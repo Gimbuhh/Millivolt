@@ -1,0 +1,21 @@
+[package]
+name = "millivolt-hw-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "millivolt-hw-service"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+millivolt-shared = { workspace = true }
+millivolt-tuner = { workspace = true }
+millivolt-win32 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }

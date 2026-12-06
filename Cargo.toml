@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shared",
+    "crates/win32",
+    "crates/tuner",
+    "crates/hw-service",
+    "crates/millivolt-cli",
+]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+windows = "0.58"
+
+millivolt-shared = { path = "crates/shared" }
+millivolt-win32 = { path = "crates/win32" }
+millivolt-tuner = { path = "crates/tuner" }

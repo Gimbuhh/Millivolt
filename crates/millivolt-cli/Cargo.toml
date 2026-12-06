@@ -1,0 +1,16 @@
+[package]
+name = "millivolt-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "millivolt-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+millivolt-shared = { workspace = true }
+millivolt-win32 = { workspace = true }
+serde_json = { workspace = true }

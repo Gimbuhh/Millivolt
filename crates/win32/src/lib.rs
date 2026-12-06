@@ -1,0 +1,24 @@
+//! Thin safe wrappers over Win32 APIs (DACLs, named pipes, SCM, Session 0 / retargeted-SYSTEM
+//! process launch, Event Log TDR subscription, and Windows service lifecycle).
+//!
+//! Per AGENTS.md §10.B, every `unsafe` block carries an explicit `// SAFETY:` comment.
+
+pub mod acl;
+pub mod error;
+pub mod pipe;
+pub mod process;
+pub mod service;
+pub mod tdr;
+
+pub use error::Win32Error;
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+
+pub(crate) fn to_wide_null(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn to_wide_str(s: &str) -> Vec<u16> {
+    to_wide_null(OsStr::new(s))
+}
