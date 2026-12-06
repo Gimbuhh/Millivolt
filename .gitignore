@@ -1,0 +1,25 @@
+# Build outputs
+/target/
+**/target/
+
+# Upstream read-only reference clones (AGENTS.md §4.B)
+/_reference/
+
+# Spike scratch / downloaded binaries / captured outputs
+/spikes/**/bin/
+/spikes/**/downloads/
+/spikes/**/output/
+/spikes/**/*.log
+/spikes/**/*.csv
+
+# Node / Tauri
+node_modules/
+dist/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
