@@ -65,6 +65,7 @@ pub struct PresentMonClient<B: PresentMonBackend, C: Clock> {
     status: PresentMonStatus,
     connected: bool,
     tracked_pid: Option<u32>,
+    probed_pid: Option<u32>,
     active_swapchain: Option<u64>,
     backoff_step: usize,
     next_connect_attempt_ms: u64,
@@ -80,6 +81,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             },
             connected: false,
             tracked_pid: None,
+            probed_pid: None,
             active_swapchain: None,
             backoff_step: 0,
             next_connect_attempt_ms: 0,
@@ -88,6 +90,10 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
 
     pub fn status(&self) -> PresentMonStatus {
         self.status.clone()
+    }
+
+    pub fn is_connected(&mut self) -> bool {
+        self.ensure_connected()
     }
 
     fn ensure_connected(&mut self) -> bool {
@@ -106,6 +112,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 self.backoff_step = 0;
                 self.next_connect_attempt_ms = 0;
                 self.tracked_pid = None;
+                self.probed_pid = None;
                 self.active_swapchain = None;
                 self.status = PresentMonStatus::Connected { api_version };
                 true
@@ -134,6 +141,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         self.backend.disconnect();
         self.connected = false;
         self.tracked_pid = None;
+        self.probed_pid = None;
         self.active_swapchain = None;
         let now_ms = self.clock.now_unix_ms();
         let delay = RECONNECT_BACKOFF_MS[0];
@@ -156,6 +164,13 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             }
         }
         if let Some(new_pid) = target_pid {
+            // If `new_pid` was already being probed, promote it directly without restarting tracking.
+            if self.probed_pid == Some(new_pid) {
+                self.probed_pid = None;
+                self.tracked_pid = Some(new_pid);
+                self.active_swapchain = None;
+                return true;
+            }
             match self.backend.start_tracking(new_pid) {
                 Ok(()) => {
                     self.tracked_pid = Some(new_pid);
@@ -237,6 +252,74 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 batch,
             },
         }
+    }
+
+    /// Probe a foreground candidate PID via PresentMon *without* disturbing `tracked_pid`.
+    /// Returns `Some(DynamicPollSample)` if the candidate currently has an active presenting
+    /// swapchain. Prevents non-3D desktop apps (even unlisted ones) from stealing tracking.
+    pub fn probe_candidate(&mut self, candidate_pid: u32) -> Option<DynamicPollSample> {
+        if !self.ensure_connected() {
+            return None;
+        }
+        if self.tracked_pid == Some(candidate_pid) {
+            return None;
+        }
+        if self.probed_pid != Some(candidate_pid) {
+            self.clear_probe();
+            match self.backend.start_tracking(candidate_pid) {
+                Ok(()) => {
+                    self.probed_pid = Some(candidate_pid);
+                }
+                Err(PresentMonError::SessionDropped(reason)) => {
+                    self.handle_session_drop(reason);
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+        match self.backend.poll_dynamic(candidate_pid) {
+            Ok(sample) => sample,
+            Err(PresentMonError::SessionDropped(reason)) => {
+                self.handle_session_drop(reason);
+                None
+            }
+            Err(PresentMonError::InvalidPid) => {
+                self.probed_pid = None;
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Stop tracking any currently probed candidate PID (leaving `tracked_pid` untouched).
+    pub fn clear_probe(&mut self) {
+        if let Some(old_probe) = self.probed_pid.take()
+            && self.connected
+            && self.tracked_pid != Some(old_probe)
+            && let Err(PresentMonError::SessionDropped(reason)) =
+                self.backend.stop_tracking(old_probe)
+        {
+            self.handle_session_drop(reason);
+        }
+    }
+
+    /// Lightweight fast-path: drain newly completed per-frame samples for the currently tracked
+    /// PID without issuing a dynamic query or touching NVML/CPU sensors. Intended for driving
+    /// smooth 15-60 Hz frametime graph updates while slow snapshots stay at 2-4 Hz (§3.B).
+    pub fn consume_frames_only(&mut self) -> Option<FrameBatch> {
+        if !self.connected {
+            return None;
+        }
+        let pid = self.tracked_pid?;
+        let samples = match self.backend.consume_frames(pid, self.active_swapchain) {
+            Ok(s) => s,
+            Err(PresentMonError::SessionDropped(reason)) => {
+                self.handle_session_drop(reason);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        (!samples.is_empty()).then_some(FrameBatch { pid, samples })
     }
 }
 

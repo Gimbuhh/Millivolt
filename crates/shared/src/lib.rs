@@ -5,16 +5,20 @@
 
 pub mod bounds;
 pub mod mocks;
+pub mod overlay;
 pub mod presets;
 pub mod protocol;
+pub mod ring_buffer;
 pub mod telemetry;
 pub mod traits;
 pub mod types;
 
 pub use bounds::*;
 pub use mocks::*;
+pub use overlay::*;
 pub use presets::*;
 pub use protocol::*;
+pub use ring_buffer::*;
 pub use telemetry::*;
 pub use traits::*;
 pub use types::*;

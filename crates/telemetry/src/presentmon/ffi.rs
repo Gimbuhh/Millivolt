@@ -29,8 +29,8 @@ pub const MIN_PM_API_MINOR: u16 = 4;
 const DYNAMIC_WINDOW_MS: f64 = 1_000.0;
 const DYNAMIC_METRIC_OFFSET_MS: f64 = 100.0;
 
-/// ETW flush period (ms) requested for smooth 60 Hz per-frame graph updates (`PM_ETW_FLUSH_PERIOD_MIN=8`).
-const ETW_FLUSH_PERIOD_MS: u32 = 16;
+/// ETW flush period (ms) requested for lowest-latency frametime graph updates (`PM_ETW_FLUSH_PERIOD_MIN=8`).
+const ETW_FLUSH_PERIOD_MS: u32 = 8;
 
 /// Maximum swapchains polled per process in `pmPollDynamicQuery`.
 const MAX_SWAPCHAINS: usize = 8;
@@ -151,7 +151,7 @@ struct ActiveSession {
     dynamic_blob_stride: usize,
     dynamic_buf: Vec<u8>,
     frame_query: PmFrameQueryHandle,
-    frame_elements: [PmQueryElement; 5],
+    frame_elements: [PmQueryElement; 3],
     frame_blob_size: usize,
     frame_buf: Vec<u8>,
 }
@@ -236,9 +236,16 @@ impl PresentMonBackend for NativePresentMonBackend {
             return Err(classify_pm_status("pmOpenSession", rc));
         }
 
-        // Request smooth ETW flush period for the frametime graph (best-effort).
+        // Request lowest-latency ETW flush period (8 ms) for the frametime graph (best-effort).
         // SAFETY: `handle` was opened by `pmOpenSession`.
-        let _ = unsafe { (syms.set_etw_flush_period)(handle, ETW_FLUSH_PERIOD_MS) };
+        let flush_rc = unsafe { (syms.set_etw_flush_period)(handle, ETW_FLUSH_PERIOD_MS) };
+        if flush_rc != PM_STATUS_SUCCESS {
+            tracing::warn!(
+                rc = flush_rc,
+                period_ms = ETW_FLUSH_PERIOD_MS,
+                "pmSetEtwFlushPeriod returned non-success"
+            );
+        }
 
         // Register dynamic query: swapchain addr, presented FPS avg, 1% low FPS, presented frametime avg,
         // present mode, present runtime.
@@ -286,12 +293,10 @@ impl PresentMonBackend for NativePresentMonBackend {
             PmQueryElement::new(PM_METRIC_SWAP_CHAIN_ADDRESS, PM_STAT_NONE),
             PmQueryElement::new(PM_METRIC_PRESENT_START_TIME, PM_STAT_NONE),
             PmQueryElement::new(PM_METRIC_BETWEEN_PRESENTS, PM_STAT_NONE),
-            PmQueryElement::new(PM_METRIC_PRESENT_MODE, PM_STAT_NONE),
-            PmQueryElement::new(PM_METRIC_PRESENT_RUNTIME, PM_STAT_NONE),
         ];
         let mut frame_query: PmFrameQueryHandle = std::ptr::null_mut();
         let mut frame_blob_size_u32 = 0u32;
-        // SAFETY: `handle` is valid; `frame_elements` is a valid mutable slice of 5 elements.
+        // SAFETY: `handle` is valid; `frame_elements` is a valid mutable slice of 3 elements.
         let rc = unsafe {
             (syms.register_frame_query)(
                 handle,
@@ -350,6 +355,10 @@ impl PresentMonBackend for NativePresentMonBackend {
         // SAFETY: `sess.handle` is a live PresentMon session.
         let rc = unsafe { (syms.start_tracking_process)(sess.handle, pid) };
         if rc == PM_STATUS_SUCCESS || rc == PM_STATUS_ALREADY_TRACKING_PROCESS {
+            // Re-assert 8 ms ETW flush period once tracking is active so PresentMonService's
+            // active flush loop picks it up immediately.
+            // SAFETY: `sess.handle` is a live PresentMon session.
+            let _ = unsafe { (syms.set_etw_flush_period)(sess.handle, ETW_FLUSH_PERIOD_MS) };
             Ok(())
         } else {
             Err(classify_pm_status("pmStartTrackingProcess", rc))
@@ -456,42 +465,60 @@ impl PresentMonBackend for NativePresentMonBackend {
             return Ok(Vec::new());
         }
 
-        let mut num_frames = MAX_FRAMES_PER_CONSUME as u32;
-        // SAFETY: `frame_buf` has size `frame_blob_size * MAX_FRAMES_PER_CONSUME`, matching
-        // `num_frames` input capacity.
-        let rc = unsafe {
-            (syms.consume_frames)(
-                sess.frame_query,
-                pid,
-                sess.frame_buf.as_mut_ptr(),
-                &mut num_frames,
-            )
-        };
-        if rc != PM_STATUS_SUCCESS {
-            return Err(classify_pm_status("pmConsumeFrames", rc));
-        }
-
-        let count = (num_frames as usize).min(MAX_FRAMES_PER_CONSUME);
-        let mut samples = Vec::with_capacity(count);
-        for idx in 0..count {
-            let base = idx * sess.frame_blob_size;
-            let blob = &sess.frame_buf[base..base + sess.frame_blob_size];
-
-            let swapchain = read_u64(blob, sess.frame_elements[0]).unwrap_or(0);
-            if let Some(pref) = preferred_swapchain
-                && pref != 0
-                && swapchain != 0
-                && swapchain != pref
-            {
-                continue;
+        let mut samples = Vec::new();
+        // Drain up to 8 batches (2048 frames) so high-FPS games (360-500+ FPS) never back up
+        // PresentMon's per-frame ring buffer even after transient ETW bursts.
+        for _ in 0..8 {
+            let mut num_frames = MAX_FRAMES_PER_CONSUME as u32;
+            // SAFETY: `frame_buf` has size `frame_blob_size * MAX_FRAMES_PER_CONSUME`, matching
+            // `num_frames` input capacity.
+            let rc = unsafe {
+                (syms.consume_frames)(
+                    sess.frame_query,
+                    pid,
+                    sess.frame_buf.as_mut_ptr(),
+                    &mut num_frames,
+                )
+            };
+            if rc != PM_STATUS_SUCCESS {
+                return Err(classify_pm_status("pmConsumeFrames", rc));
             }
-            let t_ms = read_f64(blob, sess.frame_elements[1]).unwrap_or(0.0);
-            let ft_ms = read_f64(blob, sess.frame_elements[2]).unwrap_or(0.0);
-            if t_ms.is_finite() && ft_ms.is_finite() && ft_ms > 0.0 && ft_ms < 10_000.0 {
-                samples.push(FrameSample {
-                    t_ms,
-                    frametime_ms: ft_ms as f32,
-                });
+
+            let count = (num_frames as usize).min(MAX_FRAMES_PER_CONSUME);
+            let mut dropped_swapchain = 0usize;
+            samples.reserve(count);
+            for idx in 0..count {
+                let base = idx * sess.frame_blob_size;
+                let blob = &sess.frame_buf[base..base + sess.frame_blob_size];
+
+                let swapchain = read_u64(blob, sess.frame_elements[0]).unwrap_or(0);
+                if let Some(pref) = preferred_swapchain
+                    && pref != 0
+                    && swapchain != 0
+                    && swapchain != pref
+                {
+                    dropped_swapchain += 1;
+                    continue;
+                }
+                let t_ms = read_f64(blob, sess.frame_elements[1]).unwrap_or(0.0);
+                let ft_ms = read_f64(blob, sess.frame_elements[2]).unwrap_or(0.0);
+                if t_ms.is_finite() && ft_ms.is_finite() && ft_ms > 0.0 && ft_ms < 10_000.0 {
+                    samples.push(FrameSample {
+                        t_ms,
+                        frametime_ms: ft_ms as f32,
+                    });
+                }
+            }
+            if dropped_swapchain > 0 && samples.is_empty() {
+                tracing::warn!(
+                    pid,
+                    dropped_swapchain,
+                    preferred_swapchain,
+                    "consume_frames dropped all frames due to swapchain mismatch"
+                );
+            }
+            if count < MAX_FRAMES_PER_CONSUME {
+                break;
             }
         }
         Ok(samples)

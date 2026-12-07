@@ -12,8 +12,10 @@ use millivolt_win32::window::{
 /// Default time a new foreground candidate must remain focused before retargeting (ms).
 pub const DEFAULT_DWELL_MS: u64 = 1_500;
 
-/// Default grace period to retain the active target when focus briefly jumps to an excluded
-/// window (e.g. volume OSD, Alt-Tab switcher, notification) while the target is still alive.
+/// Optional grace period constant for callers that want tracking to drop after focus moves to an
+/// excluded window. By default [`GameWatcherConfig::lost_focus_grace_ms`] is `None` (sticky while
+/// the tracked game process remains alive) so borderless games keep feeding the frametime graph
+/// when the user clicks Discord, a browser, OBS, or a second monitor.
 pub const DEFAULT_LOST_FOCUS_GRACE_MS: u64 = 3_000;
 
 /// Default case-insensitive list of non-game shell/desktop/utility executables to ignore.
@@ -46,12 +48,25 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "windowsterminal.exe",
     "conhost.exe",
     "code.exe",
-    // Browsers, comms, launchers, overlays
+    "t3 code.exe",
+    "t3-code.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    // Browsers, comms, streaming, launchers, overlays
     "msedge.exe",
     "chrome.exe",
     "firefox.exe",
     "brave.exe",
     "discord.exe",
+    "slack.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "telegram.exe",
+    "spotify.exe",
+    "vlc.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "streamlabs obs.exe",
     "steam.exe",
     "steamwebhelper.exe",
     "epicgameslauncher.exe",
@@ -61,6 +76,49 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "presentmon.exe",
     "hwinfo64.exe",
     "hwinfo32.exe",
+    "rtss.exe",
+    "msiafterburner.exe",
+    "capframex.exe",
+];
+
+/// Default case-insensitive executable name prefixes for desktop/shell/browser/IDE/streaming apps
+/// whose builds include channel suffixes (e.g. `T3 Code (Beta).exe`, `DiscordPTB.exe`, `OBS64.exe`).
+pub const DEFAULT_EXCLUDED_EXE_PREFIXES: &[&str] = &[
+    "millivolt",
+    "t3 code",
+    "t3-code",
+    "discord",
+    "obs",
+    "streamdeck",
+    "elgato",
+    "msedge",
+    "chrome",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "zen",
+    "cursor",
+    "windsurf",
+    "antigravity",
+    "nvidia ",
+    "steam",
+    "epicgames",
+    "battle.net",
+    "hwinfo",
+    "presentmon",
+    "openconsole",
+    "windowsterminal",
+    "powershell",
+    "pwsh",
+    "notepad",
+    "spotify",
+    "slack",
+    "teams",
+    "ms-teams",
+    "telegram",
+    "devenv",
+    "edgegameassist",
 ];
 
 /// Default desktop/shell window classes to ignore.
@@ -103,8 +161,12 @@ impl ForegroundWindowProvider for Win32ForegroundProvider {
 #[derive(Clone, Debug)]
 pub struct GameWatcherConfig {
     pub dwell_ms: u64,
-    pub lost_focus_grace_ms: u64,
+    /// Optional timeout before dropping an alive tracked game when focus stays on excluded windows.
+    /// `None` (default) keeps the tracked game active while alive so the frametime graph remains
+    /// live when the game is out of focus.
+    pub lost_focus_grace_ms: Option<u64>,
     pub excluded_exes: HashSet<String>,
+    pub excluded_exe_prefixes: Vec<String>,
     pub excluded_classes: HashSet<String>,
     pub self_pid: u32,
 }
@@ -113,8 +175,12 @@ impl Default for GameWatcherConfig {
     fn default() -> Self {
         Self {
             dwell_ms: DEFAULT_DWELL_MS,
-            lost_focus_grace_ms: DEFAULT_LOST_FOCUS_GRACE_MS,
+            lost_focus_grace_ms: None,
             excluded_exes: DEFAULT_EXCLUDED_EXES
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            excluded_exe_prefixes: DEFAULT_EXCLUDED_EXE_PREFIXES
                 .iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect(),
@@ -184,6 +250,35 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
         self.active.as_ref()
     }
 
+    pub fn dwell_ms(&self) -> u64 {
+        self.config.dwell_ms
+    }
+
+    /// Check whether `pid` is still a running process via the underlying provider.
+    pub fn is_process_alive(&self, pid: u32) -> bool {
+        self.provider.is_process_alive(pid)
+    }
+
+    /// Query the current foreground window if it passes basic exclusions (tool windows, shell,
+    /// browsers/overlays), without mutating watcher state. Used by [`crate::TelemetryHub`] for
+    /// PresentMon-verified game promotion & retargeting so arbitrary non-presenting desktop apps
+    /// never steal tracking even when not on any blocklist.
+    pub fn query_eligible_foreground(&self) -> Option<WatchedGame> {
+        let info = self.provider.query_foreground()?;
+        if !self.is_eligible(&info) {
+            return None;
+        }
+        Some(WatchedGame {
+            pid: info.pid,
+            exe_name: info.exe_name,
+        })
+    }
+
+    /// Resolve a process basename by PID (used for manual PID overrides).
+    pub fn query_process_name(&self, pid: u32) -> Option<String> {
+        self.provider.query_process_name(pid)
+    }
+
     fn is_eligible(&self, info: &ForegroundWindowInfo) -> bool {
         if info.pid == 0 || info.pid == self.config.self_pid {
             return false;
@@ -195,7 +290,14 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
             return false;
         }
         let lower = info.exe_name.to_ascii_lowercase();
-        !self.config.excluded_exes.contains(&lower)
+        if self.config.excluded_exes.contains(&lower) {
+            return false;
+        }
+        !self
+            .config
+            .excluded_exe_prefixes
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
     }
 
     /// Advance the watcher state machine and return the currently tracked target, if any.
@@ -275,9 +377,11 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
             None => {
                 // Focus moved to an excluded/tool/shell window -> cancel any pending retarget.
                 self.pending = None;
-                if self.active.is_some() {
+                if self.active.is_some()
+                    && let Some(grace_ms) = self.config.lost_focus_grace_ms
+                {
                     let since = *self.focus_lost_since_ms.get_or_insert(now_ms);
-                    if now_ms.saturating_sub(since) >= self.config.lost_focus_grace_ms {
+                    if now_ms.saturating_sub(since) >= grace_ms {
                         self.active = None;
                         self.focus_lost_since_ms = None;
                     }
@@ -374,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn excluded_windows_and_grace_period_preserve_target_until_timeout_or_exit() {
+    fn default_sticky_tracking_keeps_unfocused_game_alive_until_exit() {
         let mock = Arc::new(MockForeground::default());
         let clock = Arc::new(MockClock::new(100));
         let mut watcher =
@@ -392,24 +496,47 @@ mod tests {
         clock.advance_ms(1_500);
         assert_eq!(watcher.poll().unwrap().pid, 1001);
 
-        // Focus jumps to Discord (excluded) for 2000 ms (< 3000 ms grace) -> target stays 1001.
+        // Focus moves to Discord / OBS / T3 Code (Beta) for 60s -> target stays 1001.
         mock.set_fg(Some(win(777, "Discord.exe")));
-        assert_eq!(watcher.poll().unwrap().pid, 1001);
-        clock.advance_ms(2_000);
+        clock.advance_ms(20_000);
         assert_eq!(watcher.poll().unwrap().pid, 1001);
 
-        // Remaining on Discord past 3000 ms grace -> clears target.
-        clock.advance_ms(1_100);
+        mock.set_fg(Some(win(778, "obs64.exe")));
+        clock.advance_ms(20_000);
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
+
+        mock.set_fg(Some(win(779, "T3 Code (Beta).exe")));
+        clock.advance_ms(20_000);
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
+
+        // Once Game A exits -> clears immediately (no delay).
+        mock.kill_pid(1001);
         assert_eq!(watcher.poll(), None);
+    }
 
-        // Re-acquire Game A, then kill it -> clears immediately (no grace delay).
+    #[test]
+    fn optional_grace_period_drops_unfocused_target_after_timeout() {
+        let mock = Arc::new(MockForeground::default());
+        let clock = Arc::new(MockClock::new(100));
+        let cfg = GameWatcherConfig {
+            lost_focus_grace_ms: Some(DEFAULT_LOST_FOCUS_GRACE_MS),
+            ..Default::default()
+        };
+        let mut watcher = GameWatcher::new(Arc::clone(&mock), Arc::clone(&clock), cfg);
+
         mock.set_fg(Some(win(1001, "Cyberpunk2077.exe")));
         assert_eq!(watcher.poll(), None);
         clock.advance_ms(1_500);
         assert_eq!(watcher.poll().unwrap().pid, 1001);
 
-        mock.kill_pid(1001);
-        mock.set_fg(Some(win(500, "explorer.exe")));
+        // Focus jumps to Discord for 2000 ms (< 3000 ms grace) -> target stays 1001.
+        mock.set_fg(Some(win(777, "Discord.exe")));
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
+        clock.advance_ms(2_000);
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
+
+        // Past 3000 ms grace -> clears target.
+        clock.advance_ms(1_100);
         assert_eq!(watcher.poll(), None);
     }
 

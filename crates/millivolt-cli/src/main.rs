@@ -5,6 +5,8 @@
 //! All service subcommands run as a standard (non-elevated) user (H4) and verify
 //! the named-pipe server PID against SCM before sending any request (§7.A).
 
+mod overlay_test;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -17,6 +19,7 @@ use millivolt_shared::{
 };
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 use millivolt_win32::pipe::VerifiedPipeStream;
+use overlay_test::{OverlayTestArgs, run_overlay_test};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -76,6 +79,8 @@ enum Command {
     },
     /// Stream live GPU (NVML), CPU (PawnIO/PDH), RAM, and PresentMon telemetry (non-elevated).
     Telemetry(TelemetryArgs),
+    /// Launch `millivolt-overlay.exe` with the CLI acting as telemetry hub, hotkey owner, and PresentMode monitor.
+    OverlayTest(OverlayTestArgs),
 }
 
 #[derive(Args, Debug)]
@@ -176,12 +181,12 @@ enum AutoApplyAction {
 }
 
 /// Real pipe-backed [`ServiceClient`] with mandatory SCM server-PID verification (§7.A).
-struct PipeServiceClient {
+pub(crate) struct PipeServiceClient {
     stream: VerifiedPipeStream,
 }
 
 impl PipeServiceClient {
-    fn connect(pipe_name: &str) -> Result<Self> {
+    pub(crate) fn connect(pipe_name: &str) -> Result<Self> {
         let mut stream = VerifiedPipeStream::connect_verified(pipe_name, SERVICE_NAME)
             .with_context(|| {
                 format!(
@@ -309,7 +314,7 @@ fn execute_with_client<C: ServiceClient>(
         Command::AutoApply {
             action: AutoApplyAction::SkipNext,
         } => ServiceRequest::SkipNextAutoApply,
-        Command::Presets { .. } | Command::Telemetry(_) => {
+        Command::Presets { .. } | Command::Telemetry(_) | Command::OverlayTest(_) => {
             unreachable!("handled locally before service pipe command dispatch")
         }
     };
@@ -631,6 +636,9 @@ fn main() -> Result<()> {
     }
     if let Command::Telemetry(ref args) = cli.command {
         return run_telemetry(args, &cli.pipe, cli.json);
+    }
+    if let Command::OverlayTest(ref args) = cli.command {
+        return run_overlay_test(args, &cli.pipe);
     }
 
     let mut client = PipeServiceClient::connect(&cli.pipe)?;

@@ -8,6 +8,7 @@ use crate::protocol::{ServiceError, ServiceRequest, ServiceResponse};
 use crate::telemetry::{
     CpuSensorReading, CpuSensorTier, CpuStats, FrameBatch, FrameSample, FrameStats, GameInfo,
     GpuStats, GraphicsApi, MemStats, PresentMode, PresentMonStatus, TelemetrySnapshot,
+    UndervoltIndicator,
 };
 use crate::traits::{
     Clock, CpuSensorProvider, GpuTuner, PrivilegedCpuSensorReader, ServiceClient,
@@ -490,6 +491,7 @@ impl Default for MockTelemetry {
                     one_pct_low_fps: Some(142.0),
                 }),
                 active_profile: None,
+                undervolt_indicator: Some(UndervoltIndicator::CappedMv { mv: 950 }),
                 safety: SafetyState::Normal,
             },
             pending_batches: VecDeque::from([FrameBatch {

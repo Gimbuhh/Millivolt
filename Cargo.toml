@@ -6,6 +6,7 @@ members = [
     "crates/tuner",
     "crates/hw-service",
     "crates/telemetry",
+    "crates/overlay",
     "crates/millivolt-cli",
 ]
 exclude = ["spikes"]

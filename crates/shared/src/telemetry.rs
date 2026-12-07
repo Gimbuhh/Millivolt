@@ -183,6 +183,27 @@ pub struct FrameStats {
     pub one_pct_low_fps: Option<f32>,
 }
 
+/// Active GPU undervolt state displayed by the overlay QoL indicator (§8.A, H9).
+/// `None` on [`TelemetrySnapshot`] means tuning state is unknown (e.g. `hw-service` unreachable),
+/// so the overlay shows `n/a` rather than falsely claiming `Stock`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UndervoltIndicator {
+    Stock,
+    CappedMv { mv: u32 },
+    Profile { profile_id: ProfileId },
+}
+
+impl fmt::Display for UndervoltIndicator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stock => f.write_str("Stock"),
+            Self::CappedMv { mv } => write!(f, "{mv} mV"),
+            Self::Profile { profile_id } => f.write_str(profile_id.as_str()),
+        }
+    }
+}
+
 /// Slow-cadence (2–4 Hz) telemetry snapshot (AGENTS.md §3.B, §6).
 /// Never holds a growing per-frame `Vec` — per-frame samples flow via [`FrameBatch`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,6 +215,8 @@ pub struct TelemetrySnapshot {
     pub game: Option<GameInfo>,
     pub frames: Option<FrameStats>,
     pub active_profile: Option<ProfileId>,
+    #[serde(default)]
+    pub undervolt_indicator: Option<UndervoltIndicator>,
     pub safety: SafetyState,
 }
 

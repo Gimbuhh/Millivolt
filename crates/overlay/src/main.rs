@@ -1,0 +1,491 @@
+#![windows_subsystem = "windows"]
+
+//! `millivolt-overlay.exe` — injection-free native Win32 DirectComposition HUD renderer
+//! (AGENTS.md §3.B, §8.A, §9 O-7/O-9).
+//!
+//! Runs unprivileged in the user session (H4). Communicates exclusively via inherited anonymous
+//! `stdin`/`stdout` pipes; registers no global hotkeys (H2); never talks to `hw-service`, the
+//! network, or PresentMon directly (§3.B).
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use millivolt_overlay::geometry::{
+    WindowPlacement, compute_window_placement, oled_pixel_shift_offset,
+};
+use millivolt_overlay::graph::GraphCursor;
+use millivolt_overlay::pipe::{
+    HandshakeError, InboundPipeMessage, StdinCommandReader, WakeEvent, emit_stdout_event,
+    perform_handshake,
+};
+use millivolt_overlay::renderer::{DCompRenderer, RenderError};
+use millivolt_overlay::scheduler::{RenderScheduler, ScheduleDecision};
+use millivolt_overlay::window::{OverlayWindow, WindowEvent, drain_window_events};
+use millivolt_shared::{
+    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout, SystemClock,
+    TelemetrySnapshot,
+};
+use millivolt_win32::monitor::{
+    MonitorDescriptor, ScreenRect, enumerate_monitors, resolve_monitor,
+};
+use tracing::{error, info, warn};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MWMO_ALERTABLE, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
+};
+
+struct ComGuard;
+
+impl ComGuard {
+    fn init() -> Self {
+        // SAFETY: Standard STA COM initialization for DirectComposition/Direct2D/DirectWrite.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        Self
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        // SAFETY: Balances `CoInitializeEx` on this thread.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let log_dir = base.join("Millivolt").join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let appender = tracing_appender::rolling::daily(&log_dir, "millivolt-overlay.log");
+    let (non_blocking, guard) = tracing_appender::non_blocking(appender);
+    let _ = tracing_subscriber::fmt()
+        .with_writer(non_blocking)
+        .with_ansi(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+    Some(guard)
+}
+
+fn resolve_placement(layout: &OverlayLayout, dpi_override: Option<u32>) -> WindowPlacement {
+    let monitors = enumerate_monitors();
+    let (monitor, rect) = resolve_monitor(&monitors, layout.monitor).unwrap_or_else(|| {
+        let fallback = MonitorDescriptor {
+            index: 0,
+            is_primary: true,
+            monitor_rect: ScreenRect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work_rect: ScreenRect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            },
+            dpi: 96,
+        };
+        (fallback, fallback.monitor_rect)
+    });
+    compute_window_placement(layout, monitor, rect, dpi_override)
+}
+
+fn wait_for_events(handles: &[HANDLE], timeout_ms: u32) {
+    // SAFETY: `handles` contains valid kernel handles (`WakeEvent` and optionally swapchain waitable).
+    unsafe {
+        let _ = MsgWaitForMultipleObjectsEx(
+            Some(handles),
+            timeout_ms,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE | MWMO_ALERTABLE,
+        );
+    }
+}
+
+/// Wait for the swapchain's frame-latency waitable object without blocking pipe wakeups or Win32
+/// messages. Returns `true` if the waitable became signaled and we should proceed to render.
+fn wait_for_swapchain_slot(waitable: HANDLE, wake: HANDLE) -> bool {
+    let handles = [waitable, wake];
+    // SAFETY: Both handles are valid kernel objects (`IDXGISwapChain2` waitable + `WakeEvent`).
+    let res = unsafe {
+        MsgWaitForMultipleObjectsEx(
+            Some(&handles),
+            100,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE | MWMO_ALERTABLE,
+        )
+    };
+    if res == windows::Win32::Foundation::WAIT_TIMEOUT {
+        warn!("swapchain frame-latency waitable timed out after 100 ms");
+    }
+    res == WAIT_OBJECT_0
+}
+
+fn main() {
+    let _log_guard = init_logging();
+    let version = env!("CARGO_PKG_VERSION");
+
+    // 1. Mandatory protocol handshake on inherited stdin/stdout anonymous pipes (§3.B).
+    {
+        let stdin = io::stdin();
+        let stdout = io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        if let Err(err) = perform_handshake(&mut reader, &mut writer, version) {
+            match err {
+                HandshakeError::HubDisconnected => {
+                    info!("hub disconnected before handshake; exiting cleanly");
+                    return;
+                }
+                other => {
+                    error!(error = %other, "overlay pipe handshake failed");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
+
+    // 2. Initialize Per-Monitor DPI v2 + COM STA.
+    OverlayWindow::init_dpi_awareness();
+    let _com = ComGuard::init();
+
+    let wake = match WakeEvent::new() {
+        Ok(w) => Arc::new(w),
+        Err(msg) => {
+            error!(error = %msg, "failed creating wake event");
+            emit_stdout_event(&OverlayEvent::Error {
+                code: OverlayErrorCode::Internal,
+                message: msg,
+            });
+            std::process::exit(1);
+        }
+    };
+
+    let pipe_reader = match StdinCommandReader::spawn(Arc::clone(&wake)) {
+        Ok(r) => r,
+        Err(msg) => {
+            error!(error = %msg, "failed spawning stdin reader");
+            emit_stdout_event(&OverlayEvent::Error {
+                code: OverlayErrorCode::Internal,
+                message: msg,
+            });
+            std::process::exit(1);
+        }
+    };
+
+    let mut layout = OverlayLayout::classic_compact();
+    let mut dpi_override: Option<u32> = None;
+    let mut placement = resolve_placement(&layout, dpi_override);
+
+    let window = match OverlayWindow::create(placement) {
+        Ok(w) => w,
+        Err(msg) => {
+            error!(error = %msg, "OverlayWindow::create failed");
+            emit_stdout_event(&OverlayEvent::Error {
+                code: OverlayErrorCode::GraphicsInitFailed,
+                message: msg,
+            });
+            std::process::exit(1);
+        }
+    };
+
+    let mut renderer = match DCompRenderer::new(
+        window.hwnd(),
+        placement.width,
+        placement.height,
+        placement.dpi,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            error!(error = %err, "DCompRenderer::new failed");
+            emit_stdout_event(&OverlayEvent::Error {
+                code: OverlayErrorCode::GraphicsInitFailed,
+                message: err.to_string(),
+            });
+            std::process::exit(1);
+        }
+    };
+
+    emit_stdout_event(&OverlayEvent::Ready {
+        width: placement.width,
+        height: placement.height,
+        dpi: placement.dpi,
+        monitor_index: placement.monitor_index,
+    });
+    info!(
+        width = placement.width,
+        height = placement.height,
+        dpi = placement.dpi,
+        monitor = placement.monitor_index,
+        "millivolt-overlay ready"
+    );
+
+    let clock = Arc::new(SystemClock);
+    let mut scheduler = RenderScheduler::new(clock, &layout, false);
+    let mut snapshot: Option<TelemetrySnapshot> = None;
+    let mut ring = FrameRingBuffer::default();
+    let mut ring_pid: Option<u32> = None;
+    let mut graph_cursor = GraphCursor::default();
+    let started_at = Instant::now();
+    let mut last_pixel_shift = (0.0f32, 0.0f32);
+    let mut frames_presented: u64 = 0;
+    let mut running = true;
+
+    while running {
+        if window.pump_messages() {
+            break;
+        }
+
+        // Handle DPI and monitor hot-plug notifications from `wnd_proc`.
+        for wev in drain_window_events() {
+            match wev {
+                WindowEvent::Quit => {
+                    running = false;
+                }
+                WindowEvent::DpiChanged(new_dpi) => {
+                    dpi_override = Some(new_dpi);
+                    if apply_geometry_update(
+                        &window,
+                        &mut renderer,
+                        &layout,
+                        dpi_override,
+                        &mut placement,
+                    ) {
+                        scheduler.mark_dirty();
+                    }
+                }
+                WindowEvent::DisplayChanged => {
+                    dpi_override = None;
+                    if apply_geometry_update(
+                        &window,
+                        &mut renderer,
+                        &layout,
+                        dpi_override,
+                        &mut placement,
+                    ) {
+                        scheduler.mark_dirty();
+                    }
+                }
+            }
+        }
+        if !running {
+            break;
+        }
+
+        // Drain all queued hub commands from `stdin`.
+        while let Some(msg) = pipe_reader.try_recv() {
+            match msg {
+                InboundPipeMessage::HubDisconnected => {
+                    info!("hub pipe closed (EOF); shutting down overlay cleanly");
+                    running = false;
+                    break;
+                }
+                InboundPipeMessage::ReadError(err) => {
+                    warn!(error = %err, "pipe read error; shutting down overlay");
+                    emit_stdout_event(&OverlayEvent::Error {
+                        code: OverlayErrorCode::Internal,
+                        message: format!("pipe read error: {err}"),
+                    });
+                    running = false;
+                    break;
+                }
+                InboundPipeMessage::Command(cmd) => match cmd {
+                    OverlayCommand::Hello { .. } => {
+                        // Ignore duplicate Hello after handshake.
+                    }
+                    OverlayCommand::Shutdown => {
+                        info!("received Shutdown command");
+                        running = false;
+                        break;
+                    }
+                    OverlayCommand::Visibility { visible } => {
+                        window.set_visible(visible);
+                        scheduler.set_visible(visible);
+                    }
+                    OverlayCommand::Layout { layout: new_layout } => {
+                        if let Err(err) = new_layout.validate() {
+                            warn!(error = %err, "rejecting invalid overlay layout");
+                            emit_stdout_event(&OverlayEvent::Error {
+                                code: OverlayErrorCode::InvalidLayout,
+                                message: err.to_string(),
+                            });
+                            continue;
+                        }
+                        let affinity_changed = new_layout.exclude_capture != layout.exclude_capture;
+                        layout = *new_layout;
+                        dpi_override = None;
+                        if affinity_changed
+                            && let Err(err) = window.set_exclude_capture(layout.exclude_capture)
+                        {
+                            warn!(error = %err, "SetWindowDisplayAffinity failed");
+                            emit_stdout_event(&OverlayEvent::Error {
+                                code: OverlayErrorCode::DisplayAffinityFailed,
+                                message: err,
+                            });
+                        }
+                        let _ = apply_geometry_update(
+                            &window,
+                            &mut renderer,
+                            &layout,
+                            dpi_override,
+                            &mut placement,
+                        );
+                        scheduler.apply_layout(&layout);
+                    }
+                    OverlayCommand::Snapshot { snapshot: snap } => {
+                        let snap_pid = snap.game.as_ref().map(|g| g.pid);
+                        if snap_pid != ring_pid {
+                            ring.clear();
+                            ring_pid = snap_pid;
+                            graph_cursor.reset();
+                        }
+                        snapshot = Some(*snap);
+                        scheduler.mark_dirty();
+                    }
+                    OverlayCommand::FrameBatch { batch } => {
+                        if ring_pid != Some(batch.pid) {
+                            ring.clear();
+                            ring_pid = Some(batch.pid);
+                            graph_cursor.reset();
+                        }
+                        ring.push_slice(&batch.samples);
+                        if let Some(latest) = ring.latest() {
+                            let arrival_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
+                            graph_cursor.observe_batch(latest.t_ms, arrival_local_ms);
+                        }
+                        if layout.sections.frametime_graph.enabled {
+                            scheduler.mark_dirty();
+                        }
+                    }
+                },
+            }
+        }
+        if !running {
+            break;
+        }
+
+        if scheduler.is_visible()
+            && layout.sections.frametime_graph.enabled
+            && graph_cursor.has_runway()
+        {
+            scheduler.mark_dirty();
+        }
+
+        let current_shift =
+            oled_pixel_shift_offset(layout.oled_pixel_shift, started_at.elapsed().as_secs());
+        if current_shift != last_pixel_shift {
+            last_pixel_shift = current_shift;
+            scheduler.mark_dirty();
+        }
+
+        match scheduler.evaluate() {
+            ScheduleDecision::SleepUntilEvent => {
+                // Hidden or idle: zero DXGI presents, wait purely on wake_event + Win32 input.
+                // If OLED pixel-shift is enabled while visible, wake at most once every 30 s.
+                let timeout = if scheduler.is_visible() && layout.oled_pixel_shift {
+                    30_000
+                } else {
+                    INFINITE
+                };
+                wait_for_events(&[wake.raw()], timeout);
+            }
+            ScheduleDecision::WaitMs(ms) => {
+                wait_for_events(&[wake.raw()], ms);
+            }
+            ScheduleDecision::PresentNow => {
+                if !wait_for_swapchain_slot(renderer.waitable_handle(), wake.raw()) {
+                    // Woken early by pipe/window message or timeout — loop back to handle messages.
+                    continue;
+                }
+                let present_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
+                let (present_head_ms, _) = graph_cursor.step(present_local_ms);
+                match renderer.render_frame(
+                    &layout,
+                    snapshot.as_ref(),
+                    &ring,
+                    present_head_ms,
+                    present_local_ms,
+                    current_shift,
+                ) {
+                    Ok(()) => {
+                        frames_presented = frames_presented.saturating_add(1);
+                        scheduler.record_presented();
+                    }
+                    Err(RenderError::DeviceLost(detail)) => {
+                        warn!(detail = %detail, "DXGI device lost; recreating renderer");
+                        emit_stdout_event(&OverlayEvent::Error {
+                            code: OverlayErrorCode::GraphicsDeviceLost,
+                            message: detail,
+                        });
+                        if let Err(rec_err) = renderer.recreate() {
+                            error!(error = %rec_err, "renderer recreation failed");
+                            emit_stdout_event(&OverlayEvent::Error {
+                                code: OverlayErrorCode::GraphicsInitFailed,
+                                message: rec_err.to_string(),
+                            });
+                            break;
+                        }
+                        scheduler.mark_dirty();
+                    }
+                    Err(RenderError::Graphics(detail)) => {
+                        error!(detail = %detail, "render_frame error");
+                        emit_stdout_event(&OverlayEvent::Error {
+                            code: OverlayErrorCode::Internal,
+                            message: detail,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    window.set_visible(false);
+    emit_stdout_event(&OverlayEvent::Exited { frames_presented });
+    info!(frames_presented, "millivolt-overlay exited cleanly");
+}
+
+fn apply_geometry_update(
+    window: &OverlayWindow,
+    renderer: &mut DCompRenderer,
+    layout: &OverlayLayout,
+    dpi_override: Option<u32>,
+    current: &mut WindowPlacement,
+) -> bool {
+    let next = resolve_placement(layout, dpi_override);
+    if next == *current {
+        return false;
+    }
+    if let Err(err) = window.apply_placement(next) {
+        warn!(error = %err, "SetWindowPos failed during geometry update");
+        return false;
+    }
+    if let Err(err) = renderer.resize(next.width, next.height, next.dpi) {
+        warn!(error = %err, "swapchain resize failed; attempting recreate");
+        if let Err(rec) = renderer.recreate() {
+            error!(error = %rec, "renderer recreate failed after resize");
+            return false;
+        }
+    }
+    *current = next;
+    emit_stdout_event(&OverlayEvent::GeometryChanged {
+        width: next.width,
+        height: next.height,
+        dpi: next.dpi,
+        monitor_index: next.monitor_index,
+    });
+    true
+}

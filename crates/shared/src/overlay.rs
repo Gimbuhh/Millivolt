@@ -1,0 +1,1224 @@
+//! Overlay wire protocol, versioned layout JSON schema, built-in presets, MPO fallback diagnostics,
+//! and typed `RegisterHotKey` hotkey specifications (AGENTS.md §3.B, §6, §8.A, H2).
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
+
+/// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
+pub const OVERLAY_PROTOCOL_VERSION: u32 = 1;
+
+/// Current JSON schema version for [`OverlayLayout`] documents (§10.B).
+pub const OVERLAY_LAYOUT_SCHEMA_VERSION: u32 = 1;
+
+pub const PRESET_CLASSIC_COMPACT_ID: &str = "classic-compact";
+pub const PRESET_TOP_BAR_ID: &str = "top-bar";
+
+// ---------------------------------------------------------------------------
+// Anonymous-pipe protocol (Hub <-> Overlay)
+// ---------------------------------------------------------------------------
+
+/// Messages sent from the hub to `millivolt-overlay.exe` over inherited `stdin`
+/// using length-prefixed JSON frames (`write_frame` / `read_frame`, max 64 KiB).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum OverlayCommand {
+    /// Must be the first message sent by the hub; version mismatch terminates the overlay.
+    Hello { protocol_version: u32 },
+    /// Apply or hot-swap the active overlay layout/preset.
+    Layout { layout: Box<OverlayLayout> },
+    /// Slow telemetry snapshot (2-4 Hz).
+    Snapshot { snapshot: Box<TelemetrySnapshot> },
+    /// Incremental per-frame frametime samples (up to graph cadence).
+    FrameBatch { batch: FrameBatch },
+    /// Show or hide the overlay window. Hidden => zero DXGI presents.
+    Visibility { visible: bool },
+    /// Request clean overlay shutdown.
+    Shutdown,
+}
+
+/// Status and diagnostic events emitted by `millivolt-overlay.exe` to the hub over inherited `stdout`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum OverlayEvent {
+    HelloAck {
+        protocol_version: u32,
+        overlay_version: String,
+    },
+    Ready {
+        width: u32,
+        height: u32,
+        dpi: u32,
+        monitor_index: u32,
+    },
+    GeometryChanged {
+        width: u32,
+        height: u32,
+        dpi: u32,
+        monitor_index: u32,
+    },
+    Error {
+        code: OverlayErrorCode,
+        message: String,
+    },
+    Exited {
+        frames_presented: u64,
+    },
+}
+
+/// Typed error codes reported from `millivolt-overlay.exe` back to the hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayErrorCode {
+    ProtocolVersionMismatch,
+    HandshakeRequired,
+    InvalidLayout,
+    GraphicsDeviceLost,
+    GraphicsInitFailed,
+    DisplayAffinityFailed,
+    Internal,
+}
+
+// ---------------------------------------------------------------------------
+// Versioned Overlay Layout Schema & Built-in Presets (§8.A, §10.B)
+// ---------------------------------------------------------------------------
+
+/// Card vs Gamescope/SteamOS-style horizontal strip orientation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayOrientation {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+/// Screen edge/corner anchor on the chosen monitor rect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayAnchor {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+/// Visual surface style for [`OverlayOrientation::Horizontal`] bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarStyle {
+    /// Floating Dynamic-Island style capsule pill tightly hugging visible content.
+    #[default]
+    FloatingPill,
+    /// Compact content-sized rectangle sitting flush against the anchored monitor edge/corner.
+    CompactFlush,
+}
+
+/// Target display selection, including second-monitor Dock Mode (§8.A).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum MonitorSelection {
+    #[default]
+    Primary,
+    Index {
+        index: u32,
+    },
+    /// Place the overlay on a secondary monitor's work area (`rcWork`), falling back to Primary
+    /// if only one display is attached.
+    Dock {
+        #[serde(default)]
+        monitor_index: Option<u32>,
+    },
+}
+
+/// Allowed frametime-graph presentation cadences (§8.A: 60 / 30 / 15 / 4 Hz).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GraphCadenceHz {
+    #[default]
+    #[serde(rename = "60")]
+    Hz60,
+    #[serde(rename = "30")]
+    Hz30,
+    #[serde(rename = "15")]
+    Hz15,
+    #[serde(rename = "4")]
+    Hz4,
+}
+
+impl GraphCadenceHz {
+    pub fn as_hz(self) -> u32 {
+        match self {
+            Self::Hz60 => 60,
+            Self::Hz30 => 30,
+            Self::Hz15 => 15,
+            Self::Hz4 => 4,
+        }
+    }
+
+    pub fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            60 => Some(Self::Hz60),
+            30 => Some(Self::Hz30),
+            15 => Some(Self::Hz15),
+            4 => Some(Self::Hz4),
+            _ => None,
+        }
+    }
+
+    /// Next lower cadence suggested when DWM falls back to `Composed: Flip`.
+    pub fn lower_step(self) -> Option<Self> {
+        match self {
+            Self::Hz60 => Some(Self::Hz15),
+            Self::Hz30 => Some(Self::Hz15),
+            Self::Hz15 => Some(Self::Hz4),
+            Self::Hz4 => None,
+        }
+    }
+}
+
+impl fmt::Display for GraphCadenceHz {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} Hz", self.as_hz())
+    }
+}
+
+/// Y-axis scaling strategy for the frametime graph (§8.A).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum GraphYAxisMode {
+    Fixed {
+        min_ms: f32,
+        max_ms: f32,
+    },
+    Auto {
+        /// Headroom multiplier above the observed peak (e.g. `1.20` = +20% headroom).
+        #[serde(default = "default_auto_headroom")]
+        headroom_factor: f32,
+        /// Minimum ceiling in ms so flat 300 FPS frametimes remain readable (e.g. `16.7` or `20.0`).
+        #[serde(default = "default_auto_min_ceiling_ms")]
+        min_ceiling_ms: f32,
+    },
+}
+
+fn default_auto_headroom() -> f32 {
+    1.25
+}
+
+fn default_auto_min_ceiling_ms() -> f32 {
+    10.0
+}
+
+impl Default for GraphYAxisMode {
+    fn default() -> Self {
+        Self::Auto {
+            headroom_factor: default_auto_headroom(),
+            min_ceiling_ms: default_auto_min_ceiling_ms(),
+        }
+    }
+}
+
+/// Toggleable GPU fields in the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuSectionConfig {
+    pub enabled: bool,
+    pub show_name: bool,
+    pub show_temp: bool,
+    pub show_usage: bool,
+    pub show_clock: bool,
+    pub show_power: bool,
+    pub show_fan_rpm: bool,
+    pub show_vram: bool,
+}
+
+impl Default for GpuSectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_name: true,
+            show_temp: true,
+            show_usage: true,
+            show_clock: true,
+            show_power: true,
+            show_fan_rpm: true,
+            show_vram: true,
+        }
+    }
+}
+
+/// Toggleable CPU fields in the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuSectionConfig {
+    pub enabled: bool,
+    pub show_name: bool,
+    pub show_temp: bool,
+    pub show_usage: bool,
+    pub show_clock: bool,
+    pub show_power: bool,
+}
+
+impl Default for CpuSectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_name: true,
+            show_temp: true,
+            show_usage: true,
+            show_clock: true,
+            show_power: true,
+        }
+    }
+}
+
+/// Frametime graph visual configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrametimeGraphConfig {
+    pub enabled: bool,
+    /// Graph width in DIPs (used for inline graph in `Horizontal`, or minimum width in `Vertical`).
+    pub width_dip: u32,
+    /// Graph height in DIPs.
+    pub height_dip: u32,
+    #[serde(default)]
+    pub y_axis: GraphYAxisMode,
+}
+
+impl Default for FrametimeGraphConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            width_dip: 288,
+            height_dip: 52,
+            y_axis: GraphYAxisMode::default(),
+        }
+    }
+}
+
+/// Visibility of each metric block in an [`OverlayLayout`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlaySections {
+    pub gpu: GpuSectionConfig,
+    pub cpu: CpuSectionConfig,
+    pub ram: bool,
+    pub graphics_api: bool,
+    pub fps: bool,
+    pub one_pct_low: bool,
+    pub frametime_ms: bool,
+    pub frametime_graph: FrametimeGraphConfig,
+}
+
+impl Default for OverlaySections {
+    fn default() -> Self {
+        Self {
+            gpu: GpuSectionConfig::default(),
+            cpu: CpuSectionConfig::default(),
+            ram: true,
+            graphics_api: true,
+            fps: true,
+            one_pct_low: true,
+            frametime_ms: true,
+            frametime_graph: FrametimeGraphConfig::default(),
+        }
+    }
+}
+
+/// Complete versioned overlay layout document (§8.A, §10.B).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlayLayout {
+    pub schema_version: u32,
+    pub preset_id: String,
+    pub name: String,
+    pub orientation: OverlayOrientation,
+    pub anchor: OverlayAnchor,
+    pub margin_x: i32,
+    pub margin_y: i32,
+    #[serde(default)]
+    pub bar_style: BarStyle,
+    #[serde(default)]
+    pub monitor: MonitorSelection,
+    #[serde(default)]
+    pub graph_hz: GraphCadenceHz,
+    /// Slow text/numeric redraw cadence when the frametime graph is hidden (2..=4 Hz).
+    #[serde(default = "default_text_hz")]
+    pub text_hz: u32,
+    /// Global overlay surface opacity multiplier (`0.2..=1.0`).
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    /// UI scale factor applied on top of system DPI (`0.75..=2.0`).
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    /// Apply `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so OBS/Discord hide the HUD.
+    #[serde(default)]
+    pub exclude_capture: bool,
+    /// Periodically shift rendered pixels by +/- 2 DIPs to reduce OLED static burn-in.
+    #[serde(default)]
+    pub oled_pixel_shift: bool,
+    /// Show the active undervolt indicator (e.g. `950 mV` / `Stock` / `Safe Mode`).
+    #[serde(default = "default_true")]
+    pub show_undervolt_indicator: bool,
+    pub sections: OverlaySections,
+}
+
+fn default_text_hz() -> u32 {
+    2
+}
+
+fn default_opacity() -> f32 {
+    0.88
+}
+
+fn default_scale() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Validation or migration error when loading an [`OverlayLayout`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutValidationError {
+    #[error("unsupported overlay layout schema_version {found} (supported: 1)")]
+    UnsupportedSchemaVersion { found: u32 },
+    #[error("invalid layout JSON: {message}")]
+    Json { message: String },
+    #[error("invalid layout field '{field}': {message}")]
+    InvalidField {
+        field: &'static str,
+        message: String,
+    },
+}
+
+impl OverlayLayout {
+    /// Built-in **Classic Compact** vertical preset (§8.A).
+    pub fn classic_compact() -> Self {
+        Self {
+            schema_version: OVERLAY_LAYOUT_SCHEMA_VERSION,
+            preset_id: PRESET_CLASSIC_COMPACT_ID.to_string(),
+            name: "Classic Compact".to_string(),
+            orientation: OverlayOrientation::Vertical,
+            anchor: OverlayAnchor::TopLeft,
+            margin_x: 16,
+            margin_y: 16,
+            bar_style: BarStyle::FloatingPill,
+            monitor: MonitorSelection::Primary,
+            graph_hz: GraphCadenceHz::Hz60,
+            text_hz: 2,
+            opacity: 0.88,
+            scale: 1.0,
+            exclude_capture: false,
+            oled_pixel_shift: false,
+            show_undervolt_indicator: true,
+            sections: OverlaySections {
+                gpu: GpuSectionConfig {
+                    enabled: true,
+                    show_name: false,
+                    show_temp: true,
+                    show_usage: true,
+                    show_clock: true,
+                    show_power: true,
+                    show_fan_rpm: false,
+                    show_vram: true,
+                },
+                cpu: CpuSectionConfig {
+                    enabled: true,
+                    show_name: false,
+                    show_temp: true,
+                    show_usage: true,
+                    show_clock: true,
+                    show_power: true,
+                },
+                ram: true,
+                graphics_api: false,
+                fps: true,
+                one_pct_low: true,
+                frametime_ms: true,
+                frametime_graph: FrametimeGraphConfig {
+                    enabled: true,
+                    width_dip: 234,
+                    height_dip: 34,
+                    y_axis: GraphYAxisMode::default(),
+                },
+            },
+        }
+    }
+
+    /// Built-in **Top Bar** (Gamescope / SteamOS-style horizontal strip) preset (§8.A).
+    /// Tightly bounded height (~32 DIPs, within the 28-36 px spec).
+    pub fn top_bar() -> Self {
+        Self {
+            schema_version: OVERLAY_LAYOUT_SCHEMA_VERSION,
+            preset_id: PRESET_TOP_BAR_ID.to_string(),
+            name: "Top Bar".to_string(),
+            orientation: OverlayOrientation::Horizontal,
+            anchor: OverlayAnchor::TopCenter,
+            margin_x: 12,
+            margin_y: 6,
+            bar_style: BarStyle::FloatingPill,
+            monitor: MonitorSelection::Primary,
+            graph_hz: GraphCadenceHz::Hz60,
+            text_hz: 2,
+            opacity: 0.90,
+            scale: 1.0,
+            exclude_capture: false,
+            oled_pixel_shift: false,
+            show_undervolt_indicator: true,
+            sections: OverlaySections {
+                gpu: GpuSectionConfig {
+                    enabled: true,
+                    show_name: false,
+                    show_temp: true,
+                    show_usage: true,
+                    show_clock: false,
+                    show_power: true,
+                    show_fan_rpm: false,
+                    show_vram: false,
+                },
+                cpu: CpuSectionConfig {
+                    enabled: true,
+                    show_name: false,
+                    show_temp: true,
+                    show_usage: true,
+                    show_clock: false,
+                    show_power: true,
+                },
+                ram: false,
+                graphics_api: false,
+                fps: true,
+                one_pct_low: false,
+                frametime_ms: true,
+                frametime_graph: FrametimeGraphConfig {
+                    enabled: true,
+                    width_dip: 88,
+                    height_dip: 18,
+                    y_axis: GraphYAxisMode::default(),
+                },
+            },
+        }
+    }
+
+    /// Validate all fields and numeric bounds.
+    pub fn validate(&self) -> Result<(), LayoutValidationError> {
+        if self.schema_version != OVERLAY_LAYOUT_SCHEMA_VERSION {
+            return Err(LayoutValidationError::UnsupportedSchemaVersion {
+                found: self.schema_version,
+            });
+        }
+        if self.preset_id.is_empty()
+            || self.preset_id.len() > 48
+            || !self
+                .preset_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(LayoutValidationError::InvalidField {
+                field: "preset_id",
+                message: "must match [a-z0-9-]{1,48}".into(),
+            });
+        }
+        if self.name.trim().is_empty() || self.name.len() > 64 {
+            return Err(LayoutValidationError::InvalidField {
+                field: "name",
+                message: "must be 1..=64 characters".into(),
+            });
+        }
+        if !(2..=4).contains(&self.text_hz) {
+            return Err(LayoutValidationError::InvalidField {
+                field: "text_hz",
+                message: format!("{} outside 2..=4 Hz", self.text_hz),
+            });
+        }
+        if !self.opacity.is_finite() || !(0.2..=1.0).contains(&self.opacity) {
+            return Err(LayoutValidationError::InvalidField {
+                field: "opacity",
+                message: "must be finite and within 0.2..=1.0".into(),
+            });
+        }
+        if !self.scale.is_finite() || !(0.75..=2.0).contains(&self.scale) {
+            return Err(LayoutValidationError::InvalidField {
+                field: "scale",
+                message: "must be finite and within 0.75..=2.0".into(),
+            });
+        }
+        if !(-2000..=2000).contains(&self.margin_x) || !(-2000..=2000).contains(&self.margin_y) {
+            return Err(LayoutValidationError::InvalidField {
+                field: "margin",
+                message: "margin_x and margin_y must be within -2000..=2000 DIPs".into(),
+            });
+        }
+        let g = self.sections.frametime_graph;
+        if !(60..=1200).contains(&g.width_dip) || !(14..=300).contains(&g.height_dip) {
+            return Err(LayoutValidationError::InvalidField {
+                field: "frametime_graph",
+                message: "width_dip must be 60..=1200 and height_dip 14..=300".into(),
+            });
+        }
+        match g.y_axis {
+            GraphYAxisMode::Fixed { min_ms, max_ms } => {
+                if !min_ms.is_finite()
+                    || !max_ms.is_finite()
+                    || min_ms < 0.0
+                    || max_ms <= min_ms
+                    || max_ms > 500.0
+                {
+                    return Err(LayoutValidationError::InvalidField {
+                        field: "frametime_graph.y_axis",
+                        message: "fixed Y-axis requires 0 <= min_ms < max_ms <= 500".into(),
+                    });
+                }
+            }
+            GraphYAxisMode::Auto {
+                headroom_factor,
+                min_ceiling_ms,
+            } => {
+                if !headroom_factor.is_finite()
+                    || !(1.0..=3.0).contains(&headroom_factor)
+                    || !min_ceiling_ms.is_finite()
+                    || !(4.0..=250.0).contains(&min_ceiling_ms)
+                {
+                    return Err(LayoutValidationError::InvalidField {
+                        field: "frametime_graph.y_axis",
+                        message:
+                            "auto headroom_factor must be 1.0..=3.0 and min_ceiling_ms 4..=250"
+                                .into(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse, migrate if needed, and validate a JSON overlay layout document (§10.B).
+    pub fn from_json_str(raw: &str) -> Result<Self, LayoutValidationError> {
+        let mut value: Value =
+            serde_json::from_str(raw).map_err(|e| LayoutValidationError::Json {
+                message: e.to_string(),
+            })?;
+        migrate_layout_json(&mut value)?;
+        let layout: Self =
+            serde_json::from_value(value).map_err(|e| LayoutValidationError::Json {
+                message: e.to_string(),
+            })?;
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    /// Serialize this layout to pretty UTF-8 JSON.
+    pub fn to_json_pretty(&self) -> Result<String, LayoutValidationError> {
+        self.validate()?;
+        serde_json::to_string_pretty(self).map_err(|e| LayoutValidationError::Json {
+            message: e.to_string(),
+        })
+    }
+
+    /// Effective presentation rate when the overlay is visible (§8.A):
+    /// `graph_hz` while the frametime graph is visible, dropping to `text_hz` (2-4 Hz) when hidden.
+    pub fn effective_visible_hz(&self) -> u32 {
+        if self.sections.frametime_graph.enabled {
+            self.graph_hz.as_hz()
+        } else {
+            self.text_hz.clamp(2, 4)
+        }
+    }
+}
+
+/// Migrate older overlay layout JSON versions forward to [`OVERLAY_LAYOUT_SCHEMA_VERSION`].
+fn migrate_layout_json(value: &mut Value) -> Result<(), LayoutValidationError> {
+    let Some(obj) = value.as_object_mut() else {
+        return Err(LayoutValidationError::Json {
+            message: "layout document must be a JSON object".into(),
+        });
+    };
+
+    let version = match obj.get("schema_version") {
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| LayoutValidationError::InvalidField {
+                field: "schema_version",
+                message: "must be an unsigned integer".into(),
+            })?,
+        None => {
+            // Pre-v1 (unversioned draft): migrate to schema_version 1 with safe defaults.
+            0
+        }
+    };
+
+    match version {
+        0 => {
+            obj.insert(
+                "schema_version".into(),
+                Value::from(OVERLAY_LAYOUT_SCHEMA_VERSION),
+            );
+            obj.entry("show_undervolt_indicator")
+                .or_insert_with(|| Value::Bool(true));
+            obj.entry("bar_style")
+                .or_insert_with(|| Value::String("floating_pill".into()));
+            Ok(())
+        }
+        OVERLAY_LAYOUT_SCHEMA_VERSION => Ok(()),
+        other => Err(LayoutValidationError::UnsupportedSchemaVersion { found: other }),
+    }
+}
+
+/// Return all built-in overlay presets in cycle order.
+pub fn built_in_overlay_presets() -> Vec<OverlayLayout> {
+    vec![OverlayLayout::classic_compact(), OverlayLayout::top_bar()]
+}
+
+/// Look up a built-in overlay preset by ID (case-insensitive, accepts `"classic"`, `"vertical"`,
+/// `"classic-compact"`, `"top-bar"`, `"topbar"`, `"horizontal"`).
+pub fn find_built_in_overlay_preset(id: &str) -> Option<OverlayLayout> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        PRESET_CLASSIC_COMPACT_ID | "classic" | "vertical" => {
+            Some(OverlayLayout::classic_compact())
+        }
+        PRESET_TOP_BAR_ID | "topbar" | "horizontal" => Some(OverlayLayout::top_bar()),
+        _ => None,
+    }
+}
+
+/// Return the next built-in preset when cycling via hotkey / Stream Deck.
+pub fn next_built_in_overlay_preset(current_preset_id: &str) -> OverlayLayout {
+    if current_preset_id == PRESET_CLASSIC_COMPACT_ID {
+        OverlayLayout::top_bar()
+    } else {
+        OverlayLayout::classic_compact()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Composed: Flip Fallback UX Data Path (§8.A)
+// ---------------------------------------------------------------------------
+
+/// Concrete remediation suggestion surfaced in CLI output and the M4 Overlay Builder UI when
+/// DWM composition fallback (`Composed: Flip`, etc.) is detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum MpoFallbackSuggestion {
+    SwitchToDockMode,
+    LowerGraphCadence { suggested_hz: GraphCadenceHz },
+    HideFrametimeGraph,
+}
+
+impl fmt::Display for MpoFallbackSuggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SwitchToDockMode => f.write_str("Enable second-monitor Dock Mode"),
+            Self::LowerGraphCadence { suggested_hz } => {
+                write!(f, "Lower frametime graph cadence to {suggested_hz}")
+            }
+            Self::HideFrametimeGraph => f.write_str("Hide frametime graph (drops HUD to 2-4 Hz)"),
+        }
+    }
+}
+
+/// Present-mode telemetry and MPO fallback advice owned by the hub (CLI in M3, Desktop backend in M4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayPresentModeStatus {
+    pub game_exe: Option<String>,
+    pub game_pid: Option<u32>,
+    pub present_mode: PresentMode,
+    pub overlay_visible: bool,
+    pub mpo_active: bool,
+    pub fallback_detected: bool,
+    pub warning: Option<String>,
+    pub suggestions: Vec<MpoFallbackSuggestion>,
+}
+
+impl Default for OverlayPresentModeStatus {
+    fn default() -> Self {
+        Self {
+            game_exe: None,
+            game_pid: None,
+            present_mode: PresentMode::Unknown,
+            overlay_visible: false,
+            mpo_active: false,
+            fallback_detected: false,
+            warning: None,
+            suggestions: Vec::new(),
+        }
+    }
+}
+
+/// Stateful debounced tracker producing [`OverlayPresentModeStatus`] from live snapshots.
+///
+/// Requires `debounce_samples` consecutive composed snapshots (default `2`) while a game is active
+/// and the overlay is visible before raising `fallback_detected = true`, preventing false positives
+/// during Alt-Tab or initial swapchain bring-up.
+#[derive(Clone, Debug)]
+pub struct PresentModeMonitor {
+    debounce_samples: u32,
+    consecutive_composed: u32,
+    last_pid: Option<u32>,
+    current: OverlayPresentModeStatus,
+}
+
+impl Default for PresentModeMonitor {
+    fn default() -> Self {
+        Self::new(2)
+    }
+}
+
+impl PresentModeMonitor {
+    pub fn new(debounce_samples: u32) -> Self {
+        Self {
+            debounce_samples: debounce_samples.max(1),
+            consecutive_composed: 0,
+            last_pid: None,
+            current: OverlayPresentModeStatus::default(),
+        }
+    }
+
+    pub fn current(&self) -> &OverlayPresentModeStatus {
+        &self.current
+    }
+
+    /// Observe the latest snapshot, current overlay visibility, and active layout.
+    /// Returns `true` if the reported present mode or fallback state changed.
+    pub fn observe(
+        &mut self,
+        snapshot: &TelemetrySnapshot,
+        overlay_visible: bool,
+        layout: &OverlayLayout,
+    ) -> bool {
+        let prev_mode = self.current.present_mode;
+        let prev_fallback = self.current.fallback_detected;
+        let prev_pid = self.current.game_pid;
+
+        let (game_pid, game_exe, present_mode) = match &snapshot.game {
+            Some(g) => (Some(g.pid), Some(g.exe_name.clone()), g.present_mode),
+            None => (None, None, PresentMode::Unknown),
+        };
+
+        if game_pid != self.last_pid {
+            self.consecutive_composed = 0;
+            self.last_pid = game_pid;
+        }
+
+        let mpo_active = present_mode.is_independent_flip();
+        let is_composed = overlay_visible
+            && game_pid.is_some()
+            && !matches!(present_mode, PresentMode::Unknown)
+            && !mpo_active;
+
+        if is_composed {
+            self.consecutive_composed = self.consecutive_composed.saturating_add(1);
+        } else {
+            self.consecutive_composed = 0;
+        }
+
+        let fallback_detected = self.consecutive_composed >= self.debounce_samples;
+        let (warning, suggestions) = if fallback_detected {
+            let mut suggestions = Vec::new();
+            if !matches!(layout.monitor, MonitorSelection::Dock { .. }) {
+                suggestions.push(MpoFallbackSuggestion::SwitchToDockMode);
+            }
+            if layout.sections.frametime_graph.enabled {
+                if let Some(lower) = layout.graph_hz.lower_step() {
+                    suggestions.push(MpoFallbackSuggestion::LowerGraphCadence {
+                        suggested_hz: lower,
+                    });
+                }
+                suggestions.push(MpoFallbackSuggestion::HideFrametimeGraph);
+            }
+            let target = game_exe.as_deref().unwrap_or("active game");
+            let warning = format!(
+                "{present_mode} detected for {target} while overlay is visible — Windows DWM is composing the game instead of hardware MPO. Try second-monitor Dock Mode or a lower graph cadence."
+            );
+            (Some(warning), suggestions)
+        } else {
+            (None, Vec::new())
+        };
+
+        self.current = OverlayPresentModeStatus {
+            game_exe,
+            game_pid,
+            present_mode,
+            overlay_visible,
+            mpo_active,
+            fallback_detected,
+            warning,
+            suggestions,
+        };
+
+        self.current.present_mode != prev_mode
+            || self.current.fallback_detected != prev_fallback
+            || self.current.game_pid != prev_pid
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global Hotkey Specification (H2: Win32 RegisterHotKey only)
+// ---------------------------------------------------------------------------
+
+/// Modifier bitmask for Win32 `RegisterHotKey` (`MOD_CONTROL`, `MOD_SHIFT`, `MOD_ALT`, `MOD_WIN`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HotkeyModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+impl HotkeyModifiers {
+    pub fn any(self) -> bool {
+        self.ctrl || self.shift || self.alt || self.win
+    }
+}
+
+/// Parsed global hotkey ready for Win32 `RegisterHotKey` (H2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HotkeySpec {
+    pub modifiers: HotkeyModifiers,
+    /// Win32 Virtual-Key code (`VK_*`, e.g. `0x4F` for `'O'`, `0x7B` for `F12`).
+    pub vk: u32,
+    /// Canonical human-readable string (e.g. `"Ctrl+Shift+O"`).
+    pub display: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HotkeyParseError {
+    #[error("hotkey string is empty")]
+    Empty,
+    #[error("hotkey '{0}' must specify a non-modifier key")]
+    MissingKey(String),
+    #[error("hotkey '{0}' specifies more than one primary key")]
+    MultipleKeys(String),
+    #[error("unknown key or modifier '{token}' in hotkey '{raw}'")]
+    UnknownToken { raw: String, token: String },
+    #[error(
+        "hotkey '{0}' needs at least one modifier (Ctrl/Shift/Alt/Win) unless using a function key F1-F24"
+    )]
+    ModifierRequired(String),
+}
+
+impl HotkeySpec {
+    /// Parse an optional hotkey string (`"none"` / `"off"` / `""` => `Ok(None)`).
+    pub fn parse_optional(raw: &str) -> Result<Option<Self>, HotkeyParseError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("off")
+        {
+            return Ok(None);
+        }
+        Self::parse(trimmed).map(Some)
+    }
+
+    /// Parse a combo such as `"Ctrl+Shift+O"`, `"Alt+F12"`, or `"F10"`.
+    pub fn parse(raw: &str) -> Result<Self, HotkeyParseError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(HotkeyParseError::Empty);
+        }
+
+        let mut mods = HotkeyModifiers::default();
+        let mut key: Option<(u32, String, bool)> = None; // (vk, canonical_label, is_fn_key)
+
+        for part in trimmed.split('+') {
+            let tok = part.trim();
+            if tok.is_empty() {
+                return Err(HotkeyParseError::UnknownToken {
+                    raw: raw.to_string(),
+                    token: tok.to_string(),
+                });
+            }
+            let lower = tok.to_ascii_lowercase();
+            match lower.as_str() {
+                "ctrl" | "control" => mods.ctrl = true,
+                "shift" => mods.shift = true,
+                "alt" => mods.alt = true,
+                "win" | "super" | "meta" => mods.win = true,
+                _ => {
+                    if key.is_some() {
+                        return Err(HotkeyParseError::MultipleKeys(raw.to_string()));
+                    }
+                    let parsed =
+                        parse_vk_token(&lower).ok_or_else(|| HotkeyParseError::UnknownToken {
+                            raw: raw.to_string(),
+                            token: tok.to_string(),
+                        })?;
+                    key = Some(parsed);
+                }
+            }
+        }
+
+        let Some((vk, key_label, is_fn_key)) = key else {
+            return Err(HotkeyParseError::MissingKey(raw.to_string()));
+        };
+        if !mods.any() && !is_fn_key {
+            return Err(HotkeyParseError::ModifierRequired(raw.to_string()));
+        }
+
+        let mut parts = Vec::new();
+        if mods.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if mods.shift {
+            parts.push("Shift".to_string());
+        }
+        if mods.alt {
+            parts.push("Alt".to_string());
+        }
+        if mods.win {
+            parts.push("Win".to_string());
+        }
+        parts.push(key_label);
+
+        Ok(Self {
+            modifiers: mods,
+            vk,
+            display: parts.join("+"),
+        })
+    }
+}
+
+impl fmt::Display for HotkeySpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+
+fn parse_vk_token(lower: &str) -> Option<(u32, String, bool)> {
+    // Single ASCII letter A-Z -> 0x41..=0x5A
+    if lower.len() == 1 {
+        let b = lower.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            let upper = b.to_ascii_uppercase();
+            return Some((upper as u32, (upper as char).to_string(), false));
+        }
+        if b.is_ascii_digit() {
+            return Some((b as u32, (b as char).to_string(), false));
+        }
+    }
+
+    // Function keys F1..=F24 -> 0x70..=0x87
+    if let Some(rest) = lower.strip_prefix('f')
+        && let Ok(num) = rest.parse::<u32>()
+        && (1..=24).contains(&num)
+    {
+        return Some((0x70 + (num - 1), format!("F{num}"), true));
+    }
+
+    // Common named keys
+    match lower {
+        "insert" | "ins" => Some((0x2D, "Insert".into(), false)),
+        "delete" | "del" => Some((0x2E, "Delete".into(), false)),
+        "home" => Some((0x24, "Home".into(), false)),
+        "end" => Some((0x23, "End".into(), false)),
+        "pageup" | "pgup" => Some((0x21, "PageUp".into(), false)),
+        "pagedown" | "pgdn" => Some((0x22, "PageDown".into(), false)),
+        "space" => Some((0x20, "Space".into(), false)),
+        "tab" => Some((0x09, "Tab".into(), false)),
+        "tilde" | "grave" | "`" => Some((0xC0, "`".into(), false)),
+        "numpad0" => Some((0x60, "Numpad0".into(), false)),
+        "numpad1" => Some((0x61, "Numpad1".into(), false)),
+        "numpad2" => Some((0x62, "Numpad2".into(), false)),
+        "numpad3" => Some((0x63, "Numpad3".into(), false)),
+        "numpad4" => Some((0x64, "Numpad4".into(), false)),
+        "numpad5" => Some((0x65, "Numpad5".into(), false)),
+        "numpad6" => Some((0x66, "Numpad6".into(), false)),
+        "numpad7" => Some((0x67, "Numpad7".into(), false)),
+        "numpad8" => Some((0x68, "Numpad8".into(), false)),
+        "numpad9" => Some((0x69, "Numpad9".into(), false)),
+        _ => None,
+    }
+}
+
+/// Global hotkey bindings owned by the hub (§3.C, §6).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyConfig {
+    pub toggle_overlay: Option<String>,
+    pub cycle_overlay_preset: Option<String>,
+    pub toggle_benchmark_capture: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mocks::MockTelemetry;
+    use crate::protocol::{read_frame, write_frame};
+    use crate::traits::TelemetrySource;
+    use std::io::Cursor;
+
+    #[test]
+    fn overlay_commands_and_events_round_trip_over_framed_pipe() {
+        let cmds = vec![
+            OverlayCommand::Hello {
+                protocol_version: OVERLAY_PROTOCOL_VERSION,
+            },
+            OverlayCommand::Layout {
+                layout: Box::new(OverlayLayout::classic_compact()),
+            },
+            OverlayCommand::Layout {
+                layout: Box::new(OverlayLayout::top_bar()),
+            },
+            OverlayCommand::Visibility { visible: false },
+            OverlayCommand::Shutdown,
+        ];
+
+        let mut buf = Vec::new();
+        for cmd in &cmds {
+            write_frame(&mut buf, cmd).unwrap();
+        }
+        let mut cursor = Cursor::new(buf);
+        for expected in &cmds {
+            let decoded: OverlayCommand = read_frame(&mut cursor).unwrap();
+            assert_eq!(&decoded, expected);
+        }
+
+        let ev = OverlayEvent::Ready {
+            width: 312,
+            height: 184,
+            dpi: 144,
+            monitor_index: 0,
+        };
+        let mut ev_buf = Vec::new();
+        write_frame(&mut ev_buf, &ev).unwrap();
+        let decoded_ev: OverlayEvent = read_frame(&mut Cursor::new(ev_buf)).unwrap();
+        assert_eq!(decoded_ev, ev);
+    }
+
+    #[test]
+    fn built_in_presets_are_valid_and_cycle() {
+        let classic = OverlayLayout::classic_compact();
+        let top_bar = OverlayLayout::top_bar();
+        classic.validate().unwrap();
+        top_bar.validate().unwrap();
+
+        assert_eq!(classic.orientation, OverlayOrientation::Vertical);
+        assert_eq!(top_bar.orientation, OverlayOrientation::Horizontal);
+        assert_eq!(classic.effective_visible_hz(), 60);
+
+        let mut no_graph = classic.clone();
+        no_graph.sections.frametime_graph.enabled = false;
+        assert_eq!(no_graph.effective_visible_hz(), 2);
+
+        let round_trip = OverlayLayout::from_json_str(&top_bar.to_json_pretty().unwrap()).unwrap();
+        assert_eq!(round_trip, top_bar);
+
+        assert_eq!(
+            next_built_in_overlay_preset(PRESET_CLASSIC_COMPACT_ID).preset_id,
+            PRESET_TOP_BAR_ID
+        );
+        assert_eq!(
+            next_built_in_overlay_preset(PRESET_TOP_BAR_ID).preset_id,
+            PRESET_CLASSIC_COMPACT_ID
+        );
+    }
+
+    #[test]
+    fn layout_migration_upgrades_unversioned_draft_and_rejects_future_version() {
+        let mut val = serde_json::to_value(OverlayLayout::classic_compact()).unwrap();
+        {
+            let obj = val.as_object_mut().unwrap();
+            obj.remove("schema_version");
+            obj.remove("show_undervolt_indicator");
+            obj.remove("bar_style");
+        }
+
+        let migrated = OverlayLayout::from_json_str(&val.to_string()).unwrap();
+        assert_eq!(migrated.schema_version, OVERLAY_LAYOUT_SCHEMA_VERSION);
+        assert!(migrated.show_undervolt_indicator);
+
+        val.as_object_mut()
+            .unwrap()
+            .insert("schema_version".into(), Value::from(99u32));
+        let err = OverlayLayout::from_json_str(&val.to_string()).unwrap_err();
+        assert_eq!(
+            err,
+            LayoutValidationError::UnsupportedSchemaVersion { found: 99 }
+        );
+    }
+
+    #[test]
+    fn layout_rejects_out_of_bounds_fields() {
+        let mut bad = OverlayLayout::classic_compact();
+        bad.opacity = 1.5;
+        assert!(bad.validate().is_err());
+
+        let mut bad_hz = OverlayLayout::classic_compact();
+        bad_hz.text_hz = 10;
+        assert!(bad_hz.validate().is_err());
+
+        let mut bad_axis = OverlayLayout::classic_compact();
+        bad_axis.sections.frametime_graph.y_axis = GraphYAxisMode::Fixed {
+            min_ms: 20.0,
+            max_ms: 10.0,
+        };
+        assert!(bad_axis.validate().is_err());
+    }
+
+    #[test]
+    fn present_mode_monitor_debounces_composed_flip_and_emits_suggestions() {
+        let mut monitor = PresentModeMonitor::new(2);
+        let mut mock = MockTelemetry::default();
+        let layout = OverlayLayout::classic_compact();
+
+        // Independent Flip => MPO active, no warning.
+        let snap_mpo = mock.poll_snapshot();
+        assert!(monitor.observe(&snap_mpo, true, &layout));
+        assert!(monitor.current().mpo_active);
+        assert!(!monitor.current().fallback_detected);
+        assert!(monitor.current().warning.is_none());
+
+        // Single Composed: Flip sample => debounced (no warning yet).
+        mock.snapshot.game.as_mut().unwrap().present_mode = PresentMode::ComposedFlip;
+        let snap_comp = mock.poll_snapshot();
+        assert!(monitor.observe(&snap_comp, true, &layout));
+        assert!(!monitor.current().fallback_detected);
+
+        // Second consecutive Composed: Flip => warning + Dock/Cadence/HideGraph suggestions.
+        assert!(monitor.observe(&snap_comp, true, &layout));
+        assert!(monitor.current().fallback_detected);
+        assert!(
+            monitor
+                .current()
+                .warning
+                .as_deref()
+                .unwrap()
+                .contains("Composed: Flip")
+        );
+        assert!(
+            monitor
+                .current()
+                .suggestions
+                .contains(&MpoFallbackSuggestion::SwitchToDockMode)
+        );
+        assert!(monitor.current().suggestions.contains(
+            &MpoFallbackSuggestion::LowerGraphCadence {
+                suggested_hz: GraphCadenceHz::Hz15
+            }
+        ));
+
+        // When overlay is hidden, fallback warning clears.
+        monitor.observe(&snap_comp, false, &layout);
+        assert!(!monitor.current().fallback_detected);
+    }
+
+    #[test]
+    fn hotkey_parser_handles_valid_and_invalid_combos() {
+        let hk = HotkeySpec::parse("ctrl+shift+o").unwrap();
+        assert!(hk.modifiers.ctrl && hk.modifiers.shift && !hk.modifiers.alt);
+        assert_eq!(hk.vk, b'O' as u32);
+        assert_eq!(hk.display, "Ctrl+Shift+O");
+
+        let f12 = HotkeySpec::parse("F12").unwrap();
+        assert!(!f12.modifiers.any());
+        assert_eq!(f12.vk, 0x7B);
+
+        assert_eq!(HotkeySpec::parse_optional("none").unwrap(), None);
+        assert!(HotkeySpec::parse("O").is_err()); // non-Fn key without modifier
+        assert!(HotkeySpec::parse("Ctrl+Shift").is_err()); // no primary key
+        assert!(HotkeySpec::parse("Ctrl+A+B").is_err()); // multiple keys
+    }
+}

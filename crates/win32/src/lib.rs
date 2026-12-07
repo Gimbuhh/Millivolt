@@ -5,6 +5,9 @@
 
 pub mod acl;
 pub mod error;
+pub mod hotkey;
+pub mod job;
+pub mod monitor;
 pub mod nvml;
 pub mod pawnio;
 pub mod pdh;

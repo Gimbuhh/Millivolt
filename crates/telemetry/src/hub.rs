@@ -7,12 +7,13 @@ use std::sync::Arc;
 use millivolt_shared::{
     ClientKind, Clock, CpuSensorProvider, FrameBatch, GameInfo, GraphicsApi, PIPE_NAME,
     PresentMonStatus, ProfileId, SafetyState, SystemClock, TelemetrySnapshot, TelemetrySource,
+    UndervoltIndicator,
 };
 use millivolt_win32::window::detect_graphics_api_from_modules;
 
 use crate::cpu::{PdhCpuSensorProvider, PipeServiceCpuClient, TieredCpuSensorProvider};
 use crate::game_watcher::{
-    ForegroundWindowProvider, GameWatcher, GameWatcherConfig, Win32ForegroundProvider,
+    ForegroundWindowProvider, GameWatcher, GameWatcherConfig, WatchedGame, Win32ForegroundProvider,
 };
 use crate::nvml::{GpuTelemetryReader, NvmlGpuReader};
 use crate::presentmon::ffi::NativePresentMonBackend;
@@ -88,9 +89,12 @@ where
     clock: Arc<Clk>,
     ring_buffer: FrameRingBuffer,
     pending_batches: Vec<FrameBatch>,
+    active_game: Option<WatchedGame>,
+    probe_candidate: Option<(WatchedGame, u32)>,
     last_pid: Option<u32>,
     cached_enriched_api: Option<(u32, Option<GraphicsApi>)>,
     active_profile: Option<ProfileId>,
+    undervolt_indicator: Option<UndervoltIndicator>,
     safety: SafetyState,
 }
 
@@ -156,20 +160,41 @@ where
             clock,
             ring_buffer: FrameRingBuffer::new(ring_capacity),
             pending_batches: Vec::new(),
+            active_game: None,
+            probe_candidate: None,
             last_pid: None,
             cached_enriched_api: None,
             active_profile: None,
+            undervolt_indicator: None,
             safety: SafetyState::Normal,
         }
     }
 
     pub fn set_override_pid(&mut self, pid: Option<u32>) {
         self.watcher.set_override_pid(pid);
+        self.probe_candidate = None;
+        self.presentmon.clear_probe();
+        if pid.is_none() {
+            self.active_game = None;
+        }
     }
 
-    pub fn set_service_state(&mut self, active_profile: Option<ProfileId>, safety: SafetyState) {
+    pub fn set_service_state(
+        &mut self,
+        active_profile: Option<ProfileId>,
+        undervolt_indicator: Option<UndervoltIndicator>,
+        safety: SafetyState,
+    ) {
         self.active_profile = active_profile;
+        self.undervolt_indicator = undervolt_indicator;
         self.safety = safety;
+    }
+
+    /// Fast-path frame drain for up-to-60 Hz frametime graph streaming without polling NVML/CPU.
+    pub fn poll_frames_only(&mut self) -> Option<FrameBatch> {
+        let batch = self.presentmon.consume_frames_only()?;
+        self.ring_buffer.push_slice(&batch.samples);
+        Some(batch)
     }
 
     pub fn ring_buffer(&self) -> &FrameRingBuffer {
@@ -196,6 +221,84 @@ where
         };
         detected.unwrap_or(pm_api)
     }
+    fn resolve_target_game(&mut self) -> Option<WatchedGame> {
+        // 1. Manual `--pid` override always wins directly.
+        if self.watcher.override_pid().is_some() {
+            self.probe_candidate = None;
+            self.presentmon.clear_probe();
+            self.active_game = self.watcher.poll();
+            return self.active_game.clone();
+        }
+
+        // 2. If PresentMon Service is unavailable, fall back to foreground watcher directly.
+        if !self.presentmon.is_connected() {
+            self.probe_candidate = None;
+            self.active_game = self.watcher.poll();
+            return self.active_game.clone();
+        }
+
+        // 3. Drop active game immediately if its process exited.
+        if let Some(ref active) = self.active_game
+            && !self.watcher.is_process_alive(active.pid)
+        {
+            self.active_game = None;
+        }
+
+        // 4. PresentMon-verified promotion & retargeting:
+        //    - Non-presenting desktop apps (even if NOT on any blocklist) produce no swapchain
+        //      frames in PresentMon and therefore NEVER become active or steal focus from a game.
+        //    - Switching away from an already-alive game requires sustained presentation (>= 10 FPS
+        //      across 2 consecutive polls) from the new candidate.
+        match self.watcher.query_eligible_foreground() {
+            Some(fg) => {
+                if self.active_game.as_ref().is_some_and(|a| a.pid == fg.pid) {
+                    self.probe_candidate = None;
+                    self.presentmon.clear_probe();
+                    return self.active_game.clone();
+                }
+
+                let required_hits: u32 = if self.active_game.is_some() {
+                    2
+                } else if self.watcher.dwell_ms() == 0 {
+                    1
+                } else {
+                    2
+                };
+                let min_fps: f32 = if self.active_game.is_some() {
+                    10.0
+                } else {
+                    1.0
+                };
+
+                let probe_sample = self.presentmon.probe_candidate(fg.pid);
+                let is_presenting = probe_sample
+                    .as_ref()
+                    .is_some_and(|d| d.frames.fps >= min_fps);
+
+                if is_presenting {
+                    let hits = match &self.probe_candidate {
+                        Some((prev, count)) if prev.pid == fg.pid => count.saturating_add(1),
+                        _ => 1,
+                    };
+                    if hits >= required_hits {
+                        self.active_game = Some(fg);
+                        self.probe_candidate = None;
+                    } else {
+                        self.probe_candidate = Some((fg, hits));
+                    }
+                } else {
+                    self.probe_candidate = Some((fg, 0));
+                }
+            }
+            None => {
+                // Focus moved to an excluded shell/browser/IDE window: keep alive game sticky.
+                self.probe_candidate = None;
+                self.presentmon.clear_probe();
+            }
+        }
+
+        self.active_game.clone()
+    }
 }
 
 impl<G, Cpu, W, Pm, Enrich, Clk> TelemetrySource for TelemetryHub<G, Cpu, W, Pm, Enrich, Clk>
@@ -213,7 +316,7 @@ where
         let cpu = self.cpu.read_cpu_stats();
         let mem = self.cpu.read_mem_stats();
 
-        let watched = self.watcher.poll();
+        let watched = self.resolve_target_game();
         let target_pid = watched.as_ref().map(|w| w.pid);
 
         if target_pid != self.last_pid {
@@ -246,6 +349,7 @@ where
             game,
             frames: pm_out.frames,
             active_profile: self.active_profile.clone(),
+            undervolt_indicator: self.undervolt_indicator.clone(),
             safety: self.safety.clone(),
         }
     }
@@ -380,5 +484,145 @@ mod tests {
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].samples.len(), 2);
         assert!(hub.drain_frame_batches().is_empty());
+    }
+
+    #[test]
+    fn unlisted_non_presenting_app_never_steals_tracking_from_active_game() {
+        use std::collections::{HashMap, HashSet};
+        use std::sync::Mutex;
+
+        struct SwitchableFg {
+            fg: Mutex<Option<ForegroundWindowInfo>>,
+            alive: Mutex<HashSet<u32>>,
+        }
+        impl ForegroundWindowProvider for Arc<SwitchableFg> {
+            fn query_foreground(&self) -> Option<ForegroundWindowInfo> {
+                self.fg.lock().unwrap().clone()
+            }
+            fn query_process_name(&self, pid: u32) -> Option<String> {
+                self.fg
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|w| w.pid == pid)
+                    .map(|w| w.exe_name.clone())
+            }
+            fn is_process_alive(&self, pid: u32) -> bool {
+                self.alive.lock().unwrap().contains(&pid)
+            }
+        }
+
+        struct PerPidPm {
+            fps_by_pid: HashMap<u32, f32>,
+        }
+        impl PresentMonBackend for PerPidPm {
+            fn connect(&mut self) -> Result<String, PresentMonError> {
+                Ok("3.4.0".into())
+            }
+            fn disconnect(&mut self) {}
+            fn start_tracking(&mut self, _pid: u32) -> Result<(), PresentMonError> {
+                Ok(())
+            }
+            fn stop_tracking(&mut self, _pid: u32) -> Result<(), PresentMonError> {
+                Ok(())
+            }
+            fn poll_dynamic(
+                &mut self,
+                pid: u32,
+            ) -> Result<Option<DynamicPollSample>, PresentMonError> {
+                Ok(self.fps_by_pid.get(&pid).map(|&fps| DynamicPollSample {
+                    swapchain_address: pid as u64,
+                    frames: FrameStats {
+                        fps,
+                        frametime_ms: 1000.0 / fps,
+                        one_pct_low_fps: Some(fps * 0.9),
+                    },
+                    present_mode: PresentMode::HardwareComposedIndependentFlip,
+                    graphics_api: GraphicsApi::Dxgi,
+                }))
+            }
+            fn consume_frames(
+                &mut self,
+                pid: u32,
+                _pref: Option<u64>,
+            ) -> Result<Vec<FrameSample>, PresentMonError> {
+                if self.fps_by_pid.contains_key(&pid) {
+                    Ok(vec![FrameSample {
+                        t_ms: 100.0,
+                        frametime_ms: 2.78,
+                    }])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        }
+
+        let fg = Arc::new(SwitchableFg {
+            fg: Mutex::new(Some(ForegroundWindowInfo {
+                pid: 6360,
+                exe_name: "Hades2.exe".into(),
+                class_name: "GameWnd".into(),
+                is_tool_window: false,
+                is_minimized: false,
+            })),
+            alive: Mutex::new(HashSet::from([6360, 7000, 8000])),
+        });
+
+        let mut fps_by_pid = HashMap::new();
+        fps_by_pid.insert(6360, 360.0); // Hades 2 presenting
+        fps_by_pid.insert(8000, 120.0); // Second real game presenting
+        // PID 7000 (`TotallyUnlistedApp.exe`) is NOT in fps_by_pid -> produces 0 frames.
+
+        let clock = Arc::new(MockClock::new(100));
+        let watcher = GameWatcher::new(
+            Arc::clone(&fg),
+            Arc::clone(&clock),
+            GameWatcherConfig {
+                dwell_ms: 0,
+                ..Default::default()
+            },
+        );
+        let pm = PresentMonClient::new(PerPidPm { fps_by_pid }, Arc::clone(&clock));
+        let mut hub = TelemetryHub::new(
+            MockGpuReader::default(),
+            MockCpuSensors::default(),
+            watcher,
+            pm,
+            StubEnricher(Some(GraphicsApi::D3d12)),
+            clock,
+            2400,
+        );
+
+        // 1. Lock onto Hades 2.
+        let s1 = hub.poll_snapshot();
+        assert_eq!(s1.game.as_ref().unwrap().pid, 6360);
+        assert_eq!(hub.ring_buffer().len(), 1);
+
+        // 2. Focus moves to a completely unlisted non-3D app (not on any blocklist!).
+        *fg.fg.lock().unwrap() = Some(ForegroundWindowInfo {
+            pid: 7000,
+            exe_name: "TotallyUnlistedApp.exe".into(),
+            class_name: "AppWnd".into(),
+            is_tool_window: false,
+            is_minimized: false,
+        });
+        for _ in 0..5 {
+            let s = hub.poll_snapshot();
+            assert_eq!(s.game.as_ref().unwrap().pid, 6360);
+            assert!(!hub.ring_buffer().is_empty());
+        }
+
+        // 3. Focus moves to a second real presenting game -> switches after 2 presenting polls.
+        *fg.fg.lock().unwrap() = Some(ForegroundWindowInfo {
+            pid: 8000,
+            exe_name: "Cyberpunk2077.exe".into(),
+            class_name: "GameWnd".into(),
+            is_tool_window: false,
+            is_minimized: false,
+        });
+        let s_probe = hub.poll_snapshot();
+        assert_eq!(s_probe.game.as_ref().unwrap().pid, 6360); // 1st hit: still probing
+        let s_promoted = hub.poll_snapshot();
+        assert_eq!(s_promoted.game.as_ref().unwrap().pid, 8000); // 2nd hit: promoted!
     }
 }

@@ -423,6 +423,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "millivolt-overlay"
+version = "0.1.0"
+dependencies = [
+ "millivolt-shared",
+ "millivolt-win32",
+ "thiserror",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
 name = "millivolt-shared"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,477 @@
+//! Pure display formatting for overlay view models (AGENTS.md §8.A, H9).
+//!
+//! Strictly obeys H9: unavailable (`None`) sensors are rendered as `n/a` or omitted, never `0`.
+
+use millivolt_shared::{OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator};
+
+/// Accent state for the undervolt / safety vertical spine indicator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    /// Active undervolt (emerald).
+    Undervolt,
+    /// Stock or unknown/muted (slate).
+    Neutral,
+    /// Pending auto-apply countdown (amber).
+    Pending,
+    /// Safe Mode active (coral).
+    SafeMode,
+}
+
+/// Right-aligned vertical-spine undervolt status readout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderBadge {
+    pub label: String,
+    pub sublabel: String,
+    pub tone: BadgeTone,
+}
+
+/// Structured hardware telemetry row (GPU or CPU) with micro load-bar progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HardwareRowModel {
+    pub tag: &'static str,
+    pub temp_text: Option<String>,
+    pub usage_text: Option<String>,
+    /// Normalized utilization `0.0..=1.0`, or `None` when sensor is unavailable (H9).
+    pub usage_ratio: Option<f32>,
+    pub power_text: Option<String>,
+    pub clock_text: Option<String>,
+}
+
+/// Memory readout pair (`used`, optional `/ totalG`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryStat {
+    pub label: &'static str,
+    pub used: String,
+    pub total_suffix: Option<String>,
+}
+
+/// Structured Corner HUD (Variant C + Matching Vertical Spine) view model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerticalViewModel {
+    pub fps_value: Option<String>,
+    pub one_pct_low: Option<String>,
+    pub frametime_text: Option<String>,
+    pub badge: Option<HeaderBadge>,
+    pub gpu: Option<HardwareRowModel>,
+    pub cpu: Option<HardwareRowModel>,
+    pub vram: Option<MemoryStat>,
+    pub ram: Option<MemoryStat>,
+}
+
+/// Structured per-slot hardware metrics for the horizontal Top Bar (prevents horizontal jitter
+/// when digit counts change between 1, 2, and 3 digits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HorizontalHwChip {
+    pub temp: Option<String>,
+    pub usage: Option<String>,
+    pub power: Option<String>,
+    pub clock: Option<String>,
+}
+
+impl HorizontalHwChip {
+    pub fn is_empty(&self) -> bool {
+        self.temp.is_none() && self.usage.is_none() && self.power.is_none() && self.clock.is_none()
+    }
+}
+
+/// Structured single-row capsule Top Bar view model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HorizontalViewModel {
+    pub fps_value: Option<String>,
+    pub frametime_text: Option<String>,
+    pub cpu: Option<HorizontalHwChip>,
+    pub gpu: Option<HorizontalHwChip>,
+    pub ram_text: Option<String>,
+    pub badge: Option<HeaderBadge>,
+}
+
+pub fn format_badge(
+    layout: &OverlayLayout,
+    snap: Option<&TelemetrySnapshot>,
+) -> Option<HeaderBadge> {
+    if !layout.show_undervolt_indicator {
+        return None;
+    }
+    let Some(snap) = snap else {
+        return Some(HeaderBadge {
+            label: "n/a".into(),
+            sublabel: "UNDERVOLT".into(),
+            tone: BadgeTone::Neutral,
+        });
+    };
+    match &snap.safety {
+        SafetyState::SafeMode { .. } => {
+            return Some(HeaderBadge {
+                label: "SAFE MODE".into(),
+                sublabel: "UV REVERTED".into(),
+                tone: BadgeTone::SafeMode,
+            });
+        }
+        SafetyState::AutoApplyPending { seconds_left } => {
+            return Some(HeaderBadge {
+                label: format!("{seconds_left}s"),
+                sublabel: "UV PENDING".into(),
+                tone: BadgeTone::Pending,
+            });
+        }
+        SafetyState::Normal => {}
+    }
+
+    match &snap.undervolt_indicator {
+        Some(UndervoltIndicator::Stock) => Some(HeaderBadge {
+            label: "Stock".into(),
+            sublabel: "UNDERVOLT".into(),
+            tone: BadgeTone::Neutral,
+        }),
+        Some(UndervoltIndicator::CappedMv { mv }) => Some(HeaderBadge {
+            label: format!("{mv} mV"),
+            sublabel: "UNDERVOLT".into(),
+            tone: BadgeTone::Undervolt,
+        }),
+        Some(UndervoltIndicator::Profile { profile_id }) => Some(HeaderBadge {
+            label: truncate_label(profile_id.as_str(), 12),
+            sublabel: "UNDERVOLT".into(),
+            tone: BadgeTone::Undervolt,
+        }),
+        None => {
+            if let Some(ref pid) = snap.active_profile {
+                Some(HeaderBadge {
+                    label: truncate_label(pid.as_str(), 12),
+                    sublabel: "UNDERVOLT".into(),
+                    tone: BadgeTone::Undervolt,
+                })
+            } else {
+                Some(HeaderBadge {
+                    label: "n/a".into(),
+                    sublabel: "UNDERVOLT".into(),
+                    tone: BadgeTone::Neutral,
+                })
+            }
+        }
+    }
+}
+
+pub fn build_vertical_view(
+    layout: &OverlayLayout,
+    snap: Option<&TelemetrySnapshot>,
+    latest_frametime_ms: Option<f32>,
+) -> VerticalViewModel {
+    let sec = &layout.sections;
+    let frames = snap.and_then(|s| s.frames);
+
+    let fps_value = sec.fps.then(|| match frames {
+        Some(f) if f.fps.is_finite() && f.fps > 0.0 => format!("{:.0}", f.fps),
+        _ => "--".into(),
+    });
+
+    let one_pct_low = sec
+        .one_pct_low
+        .then(|| match frames.and_then(|f| f.one_pct_low_fps) {
+            Some(low) if low.is_finite() && low > 0.0 => format!("{low:.0}"),
+            _ => "n/a".into(),
+        });
+
+    let frametime_text = sec.frametime_ms.then(|| {
+        let ms = latest_frametime_ms.or_else(|| frames.map(|f| f.frametime_ms));
+        match ms {
+            Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1} ms"),
+            _ => "n/a".into(),
+        }
+    });
+
+    let gpu = sec.gpu.enabled.then(|| {
+        let g = snap.map(|s| &s.gpu);
+        let usage = g.and_then(|x| x.usage_pct).filter(|v| v.is_finite());
+        HardwareRowModel {
+            tag: "GPU",
+            temp_text: sec
+                .gpu
+                .show_temp
+                .then(|| fmt_opt_temp(g.and_then(|x| x.temp_c))),
+            usage_text: sec.gpu.show_usage.then(|| fmt_opt_pct(usage)),
+            usage_ratio: sec
+                .gpu
+                .show_usage
+                .then(|| usage.map(|u| (u / 100.0).clamp(0.0, 1.0)))
+                .flatten(),
+            power_text: sec
+                .gpu
+                .show_power
+                .then(|| fmt_opt_watts(g.and_then(|x| x.power_w))),
+            clock_text: sec
+                .gpu
+                .show_clock
+                .then(|| fmt_opt_gpu_clock(g.and_then(|x| x.clock_mhz))),
+        }
+    });
+
+    let cpu = sec.cpu.enabled.then(|| {
+        let c = snap.map(|s| &s.cpu);
+        let usage = c.and_then(|x| x.usage_pct).filter(|v| v.is_finite());
+        HardwareRowModel {
+            tag: "CPU",
+            temp_text: sec
+                .cpu
+                .show_temp
+                .then(|| fmt_opt_temp(c.and_then(|x| x.temp_c))),
+            usage_text: sec.cpu.show_usage.then(|| fmt_opt_pct(usage)),
+            usage_ratio: sec
+                .cpu
+                .show_usage
+                .then(|| usage.map(|u| (u / 100.0).clamp(0.0, 1.0)))
+                .flatten(),
+            power_text: sec
+                .cpu
+                .show_power
+                .then(|| fmt_opt_watts(c.and_then(|x| x.package_w))),
+            clock_text: sec
+                .cpu
+                .show_clock
+                .then(|| fmt_opt_cpu_clock(c.and_then(|x| x.clock_mhz))),
+        }
+    });
+
+    let vram = (sec.gpu.enabled && sec.gpu.show_vram).then(|| {
+        let g = snap.map(|s| &s.gpu);
+        match (
+            g.and_then(|x| x.vram_used_mb),
+            g.and_then(|x| x.vram_total_mb),
+        ) {
+            (Some(u), Some(t)) if t > 0 => MemoryStat {
+                label: "VRAM",
+                used: format!("{:.1}", u as f32 / 1024.0),
+                total_suffix: Some(format!("/ {:.0}G", t as f32 / 1024.0)),
+            },
+            (Some(u), _) => MemoryStat {
+                label: "VRAM",
+                used: format!("{:.1}G", u as f32 / 1024.0),
+                total_suffix: None,
+            },
+            _ => MemoryStat {
+                label: "VRAM",
+                used: "n/a".into(),
+                total_suffix: None,
+            },
+        }
+    });
+
+    let ram = sec.ram.then(|| match snap {
+        Some(s) if s.mem.ram_total_mb > 0 => MemoryStat {
+            label: "RAM",
+            used: format!("{:.1}", s.mem.ram_used_mb as f32 / 1024.0),
+            total_suffix: Some(format!("/ {:.0}G", s.mem.ram_total_mb as f32 / 1024.0)),
+        },
+        _ => MemoryStat {
+            label: "RAM",
+            used: "n/a".into(),
+            total_suffix: None,
+        },
+    });
+
+    VerticalViewModel {
+        fps_value,
+        one_pct_low,
+        frametime_text,
+        badge: format_badge(layout, snap),
+        gpu,
+        cpu,
+        vram,
+        ram,
+    }
+}
+
+pub fn build_horizontal_view(
+    layout: &OverlayLayout,
+    snap: Option<&TelemetrySnapshot>,
+    latest_frametime_ms: Option<f32>,
+) -> HorizontalViewModel {
+    let sec = &layout.sections;
+    let frames = snap.and_then(|s| s.frames);
+
+    let fps_value = sec.fps.then(|| match frames {
+        Some(f) if f.fps.is_finite() && f.fps > 0.0 => format!("{:.0}", f.fps),
+        _ => "--".into(),
+    });
+
+    let frametime_text = sec.frametime_ms.then(|| {
+        let ms = latest_frametime_ms.or_else(|| frames.map(|f| f.frametime_ms));
+        match ms {
+            Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1}ms"),
+            _ => "n/a".into(),
+        }
+    });
+
+    let gpu = sec
+        .gpu
+        .enabled
+        .then(|| {
+            let g = snap.map(|s| &s.gpu);
+            HorizontalHwChip {
+                temp: sec
+                    .gpu
+                    .show_temp
+                    .then(|| fmt_opt_temp_short(g.and_then(|x| x.temp_c))),
+                usage: sec
+                    .gpu
+                    .show_usage
+                    .then(|| fmt_opt_pct(g.and_then(|x| x.usage_pct))),
+                power: sec
+                    .gpu
+                    .show_power
+                    .then(|| fmt_opt_watts(g.and_then(|x| x.power_w))),
+                clock: sec
+                    .gpu
+                    .show_clock
+                    .then(|| fmt_opt_gpu_clock(g.and_then(|x| x.clock_mhz))),
+            }
+        })
+        .filter(|c| !c.is_empty());
+
+    let cpu = sec
+        .cpu
+        .enabled
+        .then(|| {
+            let c = snap.map(|s| &s.cpu);
+            HorizontalHwChip {
+                temp: sec
+                    .cpu
+                    .show_temp
+                    .then(|| fmt_opt_temp_short(c.and_then(|x| x.temp_c))),
+                usage: sec
+                    .cpu
+                    .show_usage
+                    .then(|| fmt_opt_pct(c.and_then(|x| x.usage_pct))),
+                power: sec
+                    .cpu
+                    .show_power
+                    .then(|| fmt_opt_watts(c.and_then(|x| x.package_w))),
+                clock: sec
+                    .cpu
+                    .show_clock
+                    .then(|| fmt_opt_cpu_clock(c.and_then(|x| x.clock_mhz))),
+            }
+        })
+        .filter(|c| !c.is_empty());
+
+    let ram_text = sec.ram.then(|| match snap {
+        Some(s) if s.mem.ram_total_mb > 0 => {
+            format!("RAM {:.1}G", s.mem.ram_used_mb as f32 / 1024.0)
+        }
+        _ => "RAM n/a".into(),
+    });
+
+    HorizontalViewModel {
+        fps_value,
+        frametime_text,
+        cpu,
+        gpu,
+        ram_text,
+        badge: format_badge(layout, snap),
+    }
+}
+
+fn fmt_opt_temp(v: Option<f32>) -> String {
+    match v {
+        Some(t) if t.is_finite() => format!("{t:.0}°C"),
+        _ => "n/a".into(),
+    }
+}
+
+fn fmt_opt_temp_short(v: Option<f32>) -> String {
+    match v {
+        Some(t) if t.is_finite() => format!("{t:.0}°"),
+        _ => "n/a".into(),
+    }
+}
+
+fn fmt_opt_pct(v: Option<f32>) -> String {
+    match v {
+        Some(p) if p.is_finite() => format!("{p:.0}%"),
+        _ => "n/a".into(),
+    }
+}
+
+fn fmt_opt_gpu_clock(v: Option<u32>) -> String {
+    match v {
+        Some(m) => format!("{m} MHz"),
+        None => "n/a".into(),
+    }
+}
+
+fn fmt_opt_cpu_clock(v: Option<u32>) -> String {
+    match v {
+        Some(m) if m >= 1000 => format!("{:.2} GHz", m as f32 / 1000.0),
+        Some(m) => format!("{m} MHz"),
+        None => "n/a".into(),
+    }
+}
+
+fn fmt_opt_watts(v: Option<f32>) -> String {
+    match v {
+        Some(w) if w.is_finite() => format!("{w:.0}W"),
+        _ => "n/a".into(),
+    }
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{truncated}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use millivolt_shared::{MockTelemetry, SafeModeReason, TelemetrySource};
+
+    #[test]
+    fn none_sensors_render_as_na_never_zero() {
+        let mut mock = MockTelemetry::default();
+        mock.snapshot.gpu.temp_c = None;
+        mock.snapshot.gpu.usage_pct = None;
+        mock.snapshot.cpu.temp_c = None;
+        mock.snapshot.cpu.package_w = None;
+        mock.snapshot.undervolt_indicator = None;
+        let snap = mock.poll_snapshot();
+
+        let vm = build_vertical_view(&OverlayLayout::classic_compact(), Some(&snap), None);
+        assert_eq!(vm.badge.as_ref().unwrap().label, "n/a");
+        let gpu = vm.gpu.as_ref().unwrap();
+        assert_eq!(gpu.temp_text.as_deref(), Some("n/a"));
+        assert_eq!(gpu.usage_text.as_deref(), Some("n/a"));
+        assert_eq!(gpu.usage_ratio, None);
+        let cpu = vm.cpu.as_ref().unwrap();
+        assert_eq!(cpu.temp_text.as_deref(), Some("n/a"));
+        assert_eq!(cpu.power_text.as_deref(), Some("n/a"));
+    }
+
+    #[test]
+    fn undervolt_and_safe_mode_badges_reflect_state() {
+        let mut mock = MockTelemetry::default();
+        let layout = OverlayLayout::top_bar();
+        let snap = mock.poll_snapshot();
+        let b = format_badge(&layout, Some(&snap)).unwrap();
+        assert_eq!(b.label, "950 mV");
+        assert_eq!(b.sublabel, "UNDERVOLT");
+        assert_eq!(b.tone, BadgeTone::Undervolt);
+
+        mock.snapshot.undervolt_indicator = Some(UndervoltIndicator::Stock);
+        let snap_stock = mock.poll_snapshot();
+        let b_stock = format_badge(&layout, Some(&snap_stock)).unwrap();
+        assert_eq!(b_stock.label, "Stock");
+        assert_eq!(b_stock.sublabel, "UNDERVOLT");
+        assert_eq!(b_stock.tone, BadgeTone::Neutral);
+
+        mock.snapshot.safety = SafetyState::SafeMode {
+            reason: SafeModeReason::Manual,
+            profile: None,
+        };
+        let snap_safe = mock.poll_snapshot();
+        let b_safe = format_badge(&layout, Some(&snap_safe)).unwrap();
+        assert_eq!(b_safe.label, "SAFE MODE");
+        assert_eq!(b_safe.sublabel, "UV REVERTED");
+        assert_eq!(b_safe.tone, BadgeTone::SafeMode);
+    }
+}
