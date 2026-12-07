@@ -1,0 +1,18 @@
+[package]
+name = "millivolt-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+millivolt-shared = { workspace = true }
+millivolt-win32 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
+
+[dev-dependencies]
+proptest = "1"

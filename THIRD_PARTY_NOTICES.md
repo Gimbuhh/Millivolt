@@ -36,3 +36,48 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Intel PresentMon (v2.6.1)
+
+- **Repository:** https://github.com/GameTechDev/PresentMon
+- **License:** MIT License
+- **Copyright:** Copyright (C) 2017-2026 Intel Corporation
+- **Usage in Millivolt:**
+  - `crates/telemetry` dynamically loads the `PresentMonAPI2.dll` deployed by the Intel PresentMon Service (`PresentMonSharedService`, >= `2.6.1`) and matches C ABI types/constants documented in `PresentMonAPI.h`.
+
+```text
+MIT License
+
+Copyright (C) 2017-2026 Intel Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## PawnIO & PawnIO.Modules (v2.2.0 / v0.2.12)
+
+- **Repositories:**
+  - Driver installer: https://github.com/namazso/PawnIO.Setup
+  - Signed hardware modules: https://github.com/namazso/PawnIO.Modules
+- **Licenses:**
+  - `PawnIO` driver: installed externally as an official signed Windows kernel driver (`PawnIO_setup.exe`).
+  - `PawnIO.Modules` (`AMDFamily17.bin`, `IntelMSR.bin`): GNU Lesser General Public License v2.1 or later (`LGPL-2.1-or-later`), Copyright (C) 2025 namazso `<admin@namazso.eu>`.
+- **Usage in Millivolt (H3, H6, H10):**
+  - Signed `.bin` modules are never linked or compiled into Millivolt binaries; they are staged as external SHA-256-verified data blobs under `%ProgramData%\Millivolt\pawnio-modules\` and loaded at runtime into the official signed PawnIO driver via `DeviceIoControl`.
+  - Millivolt's CPU register-decoding logic in `crates/hw-service/src/cpu_sensors.rs` is implemented independently in Rust from public AMD PPR (Family 17h–1Ah), Intel SDM Vol. 4, and Linux `k10temp` register specifications.
+  - Full LGPL-2.1 license text and upstream module sources are available at https://github.com/namazso/PawnIO.Modules.

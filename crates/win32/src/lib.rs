@@ -5,10 +5,14 @@
 
 pub mod acl;
 pub mod error;
+pub mod nvml;
+pub mod pawnio;
+pub mod pdh;
 pub mod pipe;
 pub mod process;
 pub mod service;
 pub mod tdr;
+pub mod window;
 
 pub use error::Win32Error;
 

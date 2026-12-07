@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, GpuTuner, ProfileId, SafeModeReason,
-    SafetyState, ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier,
-    StorageHealth, TdrEventSource, TuningProfile, validate_auto_apply, validate_gpu_selector,
-    validate_profile,
+    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, GpuTuner, MockPrivilegedCpuReader,
+    PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState, ServiceError,
+    ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier, StorageHealth,
+    TdrEventSource, TuningProfile, validate_auto_apply, validate_gpu_selector, validate_profile,
 };
 use tracing::{error, info, warn};
 
@@ -53,6 +53,7 @@ pub struct ServiceEngine<T, C, A, E> {
     clock: Arc<C>,
     acl: Arc<A>,
     tdr: Arc<E>,
+    cpu_reader: Arc<dyn PrivilegedCpuSensorReader>,
     storage: StateStorage,
     daily: DailyStore,
     journal: RunJournal,
@@ -147,6 +148,9 @@ where
             clock,
             acl,
             tdr,
+            cpu_reader: Arc::new(MockPrivilegedCpuReader::unavailable(
+                "PawnIO CPU sensor reader not attached",
+            )),
             storage,
             daily,
             journal,
@@ -156,6 +160,17 @@ where
             pending_lock_clear_at_unix_s: None,
             last_tdr_counted_unix_s: None,
         })
+    }
+
+    /// Attach a [`PrivilegedCpuSensorReader`] implementation (PawnIO in production, mock in tests).
+    pub fn with_cpu_reader(mut self, cpu_reader: Arc<dyn PrivilegedCpuSensorReader>) -> Self {
+        self.cpu_reader = cpu_reader;
+        self
+    }
+
+    /// Replace the [`PrivilegedCpuSensorReader`] in place.
+    pub fn set_cpu_reader(&mut self, cpu_reader: Arc<dyn PrivilegedCpuSensorReader>) {
+        self.cpu_reader = cpu_reader;
     }
 
     /// Snapshot of current service state for `GetState`.
@@ -482,9 +497,10 @@ where
                     state: Box::new(self.state()),
                 })
             }
-            ServiceRequest::ReadCpuSensors => Err(ServiceError::NotImplemented {
-                feature: "ReadCpuSensors (Milestone 2)".into(),
-            }),
+            ServiceRequest::ReadCpuSensors => {
+                let reading = self.cpu_reader.read_sensors();
+                Ok(ServiceResponse::CpuSensors { reading })
+            }
             ServiceRequest::GetComponentStatuses => Err(ServiceError::NotImplemented {
                 feature: "GetComponentStatuses (Milestone 5)".into(),
             }),
@@ -1330,5 +1346,42 @@ mod tests {
             h.engine.state().storage,
             StorageHealth::Insecure { .. }
         ));
+    }
+
+    #[test]
+    fn read_cpu_sensors_returns_reading_and_is_allowed_for_non_console_clients() {
+        let mut h = TestHarness::new();
+        // Default reader reports unavailable cleanly (H9: no fake zeros).
+        let unavail = h
+            .engine
+            .handle_request(ServiceRequest::ReadCpuSensors, false);
+        match unavail {
+            ServiceResponse::CpuSensors { reading } => {
+                assert!(!reading.pawnio_active);
+                assert_eq!(reading.temp_c, None);
+                assert_eq!(reading.package_w, None);
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        // With an attached PawnIO/mock reader, returns exact temperature & power.
+        h.engine
+            .set_cpu_reader(Arc::new(MockPrivilegedCpuReader::available(
+                59.25,
+                Some(72.5),
+                Some(5225),
+            )));
+        let ok = h
+            .engine
+            .handle_request(ServiceRequest::ReadCpuSensors, false);
+        match ok {
+            ServiceResponse::CpuSensors { reading } => {
+                assert!(reading.pawnio_active);
+                assert_eq!(reading.temp_c, Some(59.25));
+                assert_eq!(reading.package_w, Some(72.5));
+                assert_eq!(reading.clock_mhz, Some(5225));
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
     }
 }

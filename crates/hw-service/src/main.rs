@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
+use millivolt_hw_service::cpu_sensors::PawnIoCpuSensorReader;
 use millivolt_hw_service::engine::ServiceEngine;
 use millivolt_hw_service::server::run_pipe_server;
 use millivolt_hw_service::storage::StateStorage;
 use millivolt_shared::{
-    Clock, GpuTuner, MockAclVerifier, MockTdrEvents, MockTuner, PIPE_NAME, SERVICE_NAME,
-    StorageAclVerifier, StorageHealth, SystemClock, TdrEventSource,
+    Clock, GpuTuner, MockAclVerifier, MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME,
+    SERVICE_NAME, StorageAclVerifier, StorageHealth, SystemClock, TdrEventSource,
 };
 use millivolt_tuner::{ExecutionMode, SidecarTuner, SidecarTunerConfig};
 use millivolt_win32::acl::verify_storage_paths;
@@ -219,13 +220,19 @@ fn main() -> Result<()> {
         let (_tx, rx) = mpsc::channel::<ServiceControlEvent>();
         let state_storage = StateStorage::new(storage_root.join("state"));
         if args.mock {
-            let engine = Arc::new(Mutex::new(ServiceEngine::new(
-                Arc::new(MockTuner::new()),
-                Arc::new(SystemClock),
-                Arc::new(MockAclVerifier::healthy()),
-                Arc::new(MockTdrEvents::new()),
-                state_storage,
-            )?));
+            let engine =
+                Arc::new(Mutex::new(
+                    ServiceEngine::new(
+                        Arc::new(MockTuner::new()),
+                        Arc::new(SystemClock),
+                        Arc::new(MockAclVerifier::healthy()),
+                        Arc::new(MockTdrEvents::new()),
+                        state_storage,
+                    )?
+                    .with_cpu_reader(Arc::new(
+                        MockPrivilegedCpuReader::available(58.0, Some(68.5), Some(5225)),
+                    )),
+                ));
             run_engine_loop(engine, args.pipe, rx);
         } else {
             let mut tuner_cfg = SidecarTunerConfig::default_for_storage(&storage_root);
@@ -237,13 +244,21 @@ fn main() -> Result<()> {
                 tuner_exe: tuner_cfg.tuner_exe.clone(),
             });
             let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
-            let engine = Arc::new(Mutex::new(ServiceEngine::new(
-                Arc::new(SidecarTuner::new(tuner_cfg)),
-                Arc::new(SystemClock),
-                acl,
-                tdr,
-                state_storage,
-            )?));
+            let clock = Arc::new(SystemClock);
+            let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
+                storage_root.clone(),
+                Arc::clone(&clock),
+            ));
+            let engine = Arc::new(Mutex::new(
+                ServiceEngine::new(
+                    Arc::new(SidecarTuner::new(tuner_cfg)),
+                    clock,
+                    acl,
+                    tdr,
+                    state_storage,
+                )?
+                .with_cpu_reader(cpu_reader),
+            ));
             run_engine_loop(engine, args.pipe, rx);
         }
         return Ok(());
@@ -262,15 +277,21 @@ fn main() -> Result<()> {
         });
         let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
         let state_storage = StateStorage::new(storage_root.join("state"));
+        let clock = Arc::new(SystemClock);
+        let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
+            storage_root.clone(),
+            Arc::clone(&clock),
+        ));
 
         match ServiceEngine::new(
             Arc::new(SidecarTuner::new(tuner_cfg)),
-            Arc::new(SystemClock),
+            clock,
             acl,
             tdr,
             state_storage,
         ) {
             Ok(engine) => {
+                let engine = engine.with_cpu_reader(cpu_reader);
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);
                 status_handle.set_stop_pending(3_000);

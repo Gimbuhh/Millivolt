@@ -5,13 +5,17 @@
 //! All service subcommands run as a standard (non-elevated) user (H4) and verify
 //! the named-pipe server PID against SCM before sending any request (§7.A).
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use millivolt_shared::{
     ApplyMode, ClientKind, CurveSpec, GpuSelector, MemorySpec, PIPE_NAME, PROTOCOL_VERSION,
-    PresetId, ProfileId, SERVICE_NAME, ServiceClient, ServiceError, ServiceRequest,
-    ServiceResponse, TuningProfile, list_presets, read_frame, write_frame,
+    PresentMonStatus, PresetId, ProfileId, SERVICE_NAME, ServiceClient, ServiceError,
+    ServiceRequest, ServiceResponse, TelemetrySnapshot, TelemetrySource, TuningProfile,
+    list_presets, read_frame, write_frame,
 };
+use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 use millivolt_win32::pipe::VerifiedPipeStream;
 
 #[derive(Parser, Debug)]
@@ -70,6 +74,35 @@ enum Command {
         #[arg(long)]
         filter: Option<String>,
     },
+    /// Stream live GPU (NVML), CPU (PawnIO/PDH), RAM, and PresentMon telemetry (non-elevated).
+    Telemetry(TelemetryArgs),
+}
+
+#[derive(Args, Debug)]
+struct TelemetryArgs {
+    /// Poll interval in milliseconds (clamped 250..=5000, default 500 = 2 Hz).
+    #[arg(long, default_value_t = 500)]
+    interval_ms: u64,
+
+    /// Optional manual PID override for PresentMon tracking (bypasses foreground-game watcher).
+    #[arg(long)]
+    pid: Option<u32>,
+
+    /// NVIDIA GPU index for NVML polling (default 0).
+    #[arg(long, default_value_t = 0)]
+    gpu: u32,
+
+    /// Optional finite number of samples to print before exiting (omit to run until Ctrl+C).
+    #[arg(long)]
+    count: Option<usize>,
+
+    /// Disable hw-service PawnIO CPU sensor queries and force unprivileged PDH fallback.
+    #[arg(long)]
+    no_service: bool,
+
+    /// Include per-frame ring-buffer min/max spike envelope summary on each tick.
+    #[arg(long)]
+    frames: bool,
 }
 
 #[derive(Args, Debug)]
@@ -276,7 +309,9 @@ fn execute_with_client<C: ServiceClient>(
         Command::AutoApply {
             action: AutoApplyAction::SkipNext,
         } => ServiceRequest::SkipNextAutoApply,
-        Command::Presets { .. } => unreachable!("presets is handled locally"),
+        Command::Presets { .. } | Command::Telemetry(_) => {
+            unreachable!("handled locally before service pipe command dispatch")
+        }
     };
 
     let resp = client.send(request)?;
@@ -399,9 +434,192 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 println!("Voltage range : {min_mv}..={max_mv} mV");
             }
         }
+        ServiceResponse::CpuSensors { reading } => {
+            println!("PawnIO active : {}", reading.pawnio_active);
+            println!("CPU Temp      : {}", fmt_opt_f32(reading.temp_c, " °C", 1));
+            println!(
+                "CPU Package   : {}",
+                fmt_opt_f32(reading.package_w, " W", 1)
+            );
+            println!("CPU Clock     : {}", fmt_opt_u32(reading.clock_mhz, " MHz"));
+            if let Some(ref detail) = reading.status_detail {
+                println!("Detail        : {detail}");
+            }
+        }
         ServiceResponse::Error { error } => {
             bail!("service error: {error}");
         }
+    }
+    Ok(())
+}
+
+fn fmt_opt_f32(val: Option<f32>, unit: &str, precision: usize) -> String {
+    match val {
+        Some(v) => format!("{v:.precision$}{unit}"),
+        None => "n/a".into(),
+    }
+}
+
+fn fmt_opt_u32(val: Option<u32>, unit: &str) -> String {
+    match val {
+        Some(v) => format!("{v}{unit}"),
+        None => "n/a".into(),
+    }
+}
+
+fn format_telemetry_block(
+    snap: &TelemetrySnapshot,
+    pm_status: &PresentMonStatus,
+    ring_len: usize,
+    ring_cap: usize,
+    ring_min_max: Option<(f32, f32)>,
+    new_frame_count: usize,
+    show_frames: bool,
+) -> String {
+    let mut out = String::new();
+    let vram = match (snap.gpu.vram_used_mb, snap.gpu.vram_total_mb) {
+        (Some(u), Some(t)) => format!("{u} / {t} MB"),
+        (Some(u), None) => format!("{u} MB"),
+        _ => "n/a".into(),
+    };
+    let fan = format!(
+        "{} ({})",
+        fmt_opt_u32(snap.gpu.fan_pct, "%"),
+        fmt_opt_u32(snap.gpu.fan_rpm, " RPM")
+    );
+
+    out.push_str(&format!(
+        "=== Millivolt Telemetry (ts={} ms) ===\n",
+        snap.timestamp_ms
+    ));
+    out.push_str(&format!("GPU [NVML]    : {}\n", snap.gpu.name));
+    out.push_str(&format!(
+        "  Temp / Util : {} | {}\n",
+        fmt_opt_f32(snap.gpu.temp_c, " °C", 1),
+        fmt_opt_f32(snap.gpu.usage_pct, "%", 0),
+    ));
+    out.push_str(&format!(
+        "  Clock / Eff : {} | {}\n",
+        fmt_opt_u32(snap.gpu.clock_mhz, " MHz"),
+        fmt_opt_u32(snap.gpu.effective_clock_mhz, " MHz"),
+    ));
+    out.push_str(&format!(
+        "  Power / Fan : {} | {}\n",
+        fmt_opt_f32(snap.gpu.power_w, " W", 1),
+        fan,
+    ));
+    out.push_str(&format!("  VRAM        : {vram}\n"));
+
+    out.push_str(&format!(
+        "CPU [{}]   : {}\n",
+        snap.cpu.source, snap.cpu.name
+    ));
+    out.push_str(&format!(
+        "  Temp / Util : {} | {}\n",
+        fmt_opt_f32(snap.cpu.temp_c, " °C", 1),
+        fmt_opt_f32(snap.cpu.usage_pct, "%", 1),
+    ));
+    out.push_str(&format!(
+        "  Clock / Pwr : {} | {}\n",
+        fmt_opt_u32(snap.cpu.clock_mhz, " MHz"),
+        fmt_opt_f32(snap.cpu.package_w, " W", 1),
+    ));
+    out.push_str(&format!(
+        "  System RAM  : {} / {} MB\n",
+        snap.mem.ram_used_mb, snap.mem.ram_total_mb
+    ));
+
+    out.push_str(&format!("PresentMon    : {pm_status}\n"));
+    match &snap.game {
+        Some(g) => {
+            out.push_str(&format!(
+                "  Target      : {} (PID {}) | API: {} | Mode: {}\n",
+                g.exe_name, g.pid, g.graphics_api, g.present_mode
+            ));
+        }
+        None => {
+            out.push_str("  Target      : none (no foreground game; pass --pid <PID> to lock)\n");
+        }
+    }
+    match &snap.frames {
+        Some(f) => {
+            out.push_str(&format!(
+                "  Frames      : {:.1} FPS | 1% Low: {} | Frametime: {:.2} ms\n",
+                f.fps,
+                fmt_opt_f32(f.one_pct_low_fps, " FPS", 1),
+                f.frametime_ms
+            ));
+        }
+        None => {
+            out.push_str("  Frames      : n/a\n");
+        }
+    }
+    if show_frames {
+        let env = match ring_min_max {
+            Some((mn, mx)) => format!("min {mn:.2} ms / max {mx:.2} ms"),
+            None => "n/a".into(),
+        };
+        out.push_str(&format!(
+            "  Frame Ring  : {ring_len}/{ring_cap} samples (+{new_frame_count} new) | {env}\n"
+        ));
+    }
+    out
+}
+
+fn run_telemetry(args: &TelemetryArgs, pipe_name: &str, json_out: bool) -> Result<()> {
+    let interval_ms = args.interval_ms.clamp(250, 5_000);
+    let mut hub = LiveTelemetryHub::new_live(LiveTelemetryConfig {
+        gpu_index: args.gpu,
+        pipe_name: pipe_name.to_string(),
+        client_kind: ClientKind::Cli,
+        use_service_cpu_sensors: !args.no_service,
+        override_pid: args.pid,
+        ..Default::default()
+    });
+
+    // Brief warm-up sleep so PDH and RAPL delta counters can yield valid readings on sample #1.
+    std::thread::sleep(Duration::from_millis(250));
+
+    let mut iterations = 0usize;
+    loop {
+        let snap = hub.poll_snapshot();
+        let batches = hub.drain_frame_batches();
+        let new_frames: usize = batches.iter().map(|b| b.samples.len()).sum();
+        let pm_status = hub.presentmon_status();
+        let ring = hub.ring_buffer();
+
+        if json_out {
+            let line = serde_json::json!({
+                "snapshot": snap,
+                "presentmon_status": pm_status,
+                "ring_len": ring.len(),
+                "ring_capacity": ring.capacity(),
+                "ring_min_max_ms": ring.min_max_frametime_ms(),
+                "new_frames": new_frames,
+            });
+            println!("{}", serde_json::to_string(&line)?);
+        } else {
+            print!(
+                "{}",
+                format_telemetry_block(
+                    &snap,
+                    &pm_status,
+                    ring.len(),
+                    ring.capacity(),
+                    ring.min_max_frametime_ms(),
+                    new_frames,
+                    args.frames,
+                )
+            );
+        }
+
+        iterations += 1;
+        if let Some(max) = args.count
+            && iterations >= max
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(interval_ms));
     }
     Ok(())
 }
@@ -410,6 +628,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Command::Presets { ref filter } = cli.command {
         return print_presets(filter.as_deref(), cli.json);
+    }
+    if let Command::Telemetry(ref args) = cli.command {
+        return run_telemetry(args, &cli.pipe, cli.json);
     }
 
     let mut client = PipeServiceClient::connect(&cli.pipe)?;
@@ -424,6 +645,7 @@ mod tests {
         ActiveTuningState, AutoApplySettings, MockServiceClient, SafetyState, ServiceState,
         StorageHealth,
     };
+    use millivolt_telemetry::FrameRingBuffer;
 
     #[test]
     fn cli_apply_builds_typed_request_and_uses_mock_client() {
@@ -489,5 +711,34 @@ mod tests {
             client.sent,
             vec![ServiceRequest::EnterSafeMode, ServiceRequest::ClearSafeMode]
         );
+    }
+
+    #[test]
+    fn telemetry_formatter_prints_na_for_unavailable_sensors() {
+        let mut mock = millivolt_shared::MockTelemetry::default();
+        mock.snapshot.gpu.effective_clock_mhz = None;
+        mock.snapshot.cpu.temp_c = None;
+        mock.snapshot.cpu.package_w = None;
+        let snap = mock.poll_snapshot();
+        let batches = mock.drain_frame_batches();
+        let mut ring = FrameRingBuffer::new(300);
+        for b in &batches {
+            ring.push_slice(&b.samples);
+        }
+        let text = format_telemetry_block(
+            &snap,
+            &mock.presentmon_status(),
+            ring.len(),
+            ring.capacity(),
+            ring.min_max_frametime_ms(),
+            2,
+            true,
+        );
+        assert!(text.contains("Mock NVIDIA GeForce RTX 5070 Ti"));
+        assert!(text.contains("2745 MHz | n/a"));
+        assert!(text.contains("Temp / Util : n/a | 38.5%"));
+        assert!(text.contains("Clock / Pwr : 5225 MHz | n/a"));
+        assert!(text.contains("Hardware Composed: Independent Flip"));
+        assert!(text.contains("Frame Ring  : 2/300 samples (+2 new)"));
     }
 }

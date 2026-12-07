@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
+use crate::telemetry::CpuSensorReading;
 use crate::types::{
     ApplyMode, ClientKind, ComponentId, GpuSelector, ReferenceCurveDocument, ServiceState,
     TunerApplyResult, TunerStatus, TuningProfile,
@@ -46,8 +47,9 @@ pub enum ServiceRequest {
     },
     EnterSafeMode,
     ClearSafeMode,
-    // Reserved for M2 and M5 (return ServiceError::NotImplemented in M1).
+    // Milestone 2: privileged CPU sensors via PawnIO.
     ReadCpuSensors,
+    // Reserved for Milestone 5 (return ServiceError::NotImplemented until M5).
     GetComponentStatuses,
     InstallComponent {
         component: ComponentId,
@@ -92,6 +94,9 @@ pub enum ServiceResponse {
     },
     ReferenceCurve {
         curve: Box<ReferenceCurveDocument>,
+    },
+    CpuSensors {
+        reading: CpuSensorReading,
     },
     Ok {
         state: Box<ServiceState>,

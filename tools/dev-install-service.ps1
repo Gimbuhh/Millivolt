@@ -10,6 +10,7 @@
 param(
     [string]$ServiceExe = "",
     [string]$TunerExe = "",
+    [string]$PawnIoModulesDir = "",
     [string]$StorageRoot = "",
     [switch]$ForceRetargetedSession
 )
@@ -51,14 +52,35 @@ if ($existing) {
 Write-Host "[3/5] Creating protected storage layout under $StorageRoot..."
 $binDir = Join-Path $StorageRoot "bin"
 $tunerDir = Join-Path $StorageRoot "tuner\$PinnedVersion"
+$pawnIoDir = Join-Path $StorageRoot "pawnio-modules"
 $stateDir = Join-Path $StorageRoot "state"
 $logsDir = Join-Path $StorageRoot "logs"
-New-Item -ItemType Directory -Force -Path $StorageRoot, $binDir, $tunerDir, $stateDir, $logsDir | Out-Null
+New-Item -ItemType Directory -Force -Path $StorageRoot, $binDir, $tunerDir, $pawnIoDir, $stateDir, $logsDir | Out-Null
 
 $stagedService = Join-Path $binDir "millivolt-hw-service.exe"
 $stagedTuner = Join-Path $tunerDir "simple-nvidia-undervolt.exe"
 Copy-Item -Force $ServiceExe $stagedService
 Copy-Item -Force $TunerExe $stagedTuner
+
+# Optional M2 PawnIO signed module staging with pinned SHA-256 verification (H6).
+$PinnedPawnIoModules = @{
+    "AMDFamily17.bin" = "dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91"
+    "IntelMSR.bin"    = "30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12"
+}
+if ($PawnIoModulesDir) {
+    $resolvedModDir = (Resolve-Path $PawnIoModulesDir).Path
+    foreach ($modName in $PinnedPawnIoModules.Keys) {
+        $src = Join-Path $resolvedModDir $modName
+        if (Test-Path $src) {
+            $h = (Get-FileHash -Path $src -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($h -ne $PinnedPawnIoModules[$modName]) {
+                throw "SHA-256 mismatch for PawnIO module '$src'! Expected $($PinnedPawnIoModules[$modName]), got $h."
+            }
+            Copy-Item -Force $src (Join-Path $pawnIoDir $modName)
+            Write-Host "      Staged vetted PawnIO module: $modName ($h)"
+        }
+    }
+}
 
 Write-Host "[4/5] Applying protected DACL (inheritance disabled, SYSTEM/Admins F, Users RX)..."
 # Set owner to Builtin Administrators and disable inheritance across the entire tree (§4.C).

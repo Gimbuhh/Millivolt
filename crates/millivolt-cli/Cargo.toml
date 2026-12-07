@@ -12,5 +12,6 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true }
 millivolt-shared = { workspace = true }
+millivolt-telemetry = { workspace = true }
 millivolt-win32 = { workspace = true }
 serde_json = { workspace = true }

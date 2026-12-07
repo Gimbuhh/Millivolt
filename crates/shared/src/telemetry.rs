@@ -1,0 +1,266 @@
+//! Telemetry data contracts shared across `hw-service`, `telemetry`, `overlay`, `bench-engine`,
+//! and `millivolt-cli` (AGENTS.md §3.B, §6, H9).
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use crate::types::{ProfileId, SafetyState};
+
+/// Active CPU sensor backend tier (AGENTS.md §7.C).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuSensorTier {
+    /// Privileged PawnIO kernel driver + signed module via `hw-service`.
+    PawnIo,
+    /// Unprivileged Win32 PDH fallback (`temp_c` and `package_w` are always `None`, H9).
+    #[default]
+    PdhFallback,
+    /// Deterministic mock provider for tests and CI.
+    Mock,
+}
+
+impl fmt::Display for CpuSensorTier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PawnIo => f.write_str("PawnIO"),
+            Self::PdhFallback => f.write_str("PDH"),
+            Self::Mock => f.write_str("Mock"),
+        }
+    }
+}
+
+/// Privileged CPU sensor reading returned by `hw-service` for `ServiceRequest::ReadCpuSensors`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuSensorReading {
+    /// True when PawnIO + a vetted signed module produced this reading.
+    pub pawnio_active: bool,
+    /// Optional status/diagnostic message when `pawnio_active == false`.
+    pub status_detail: Option<String>,
+    /// CPU package temperature in °C (AMD Tctl/Tdie or Intel Package). `None` if unavailable (H9).
+    pub temp_c: Option<f32>,
+    /// CPU package power in Watts from RAPL energy delta. `None` on first sample or if unavailable (H9).
+    pub package_w: Option<f32>,
+    /// Optional core clock in MHz read from hardware MSRs if available.
+    pub clock_mhz: Option<u32>,
+}
+
+/// GPU telemetry metrics sourced from NVML (AGENTS.md §6, H9).
+/// Every numeric sensor is `Option<_>` so unavailable sensors stay `None` rather than faking `0`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GpuStats {
+    pub name: String,
+    pub temp_c: Option<f32>,
+    pub usage_pct: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    /// Effective GPU clock in MHz. `None` on NVIDIA via NVML (AGENTS.md §9 O-8, H9).
+    pub effective_clock_mhz: Option<u32>,
+    pub power_w: Option<f32>,
+    pub fan_rpm: Option<u32>,
+    pub fan_pct: Option<u32>,
+    pub vram_used_mb: Option<u32>,
+    pub vram_total_mb: Option<u32>,
+}
+
+/// CPU telemetry metrics merged from `hw-service` (PawnIO) and user-session PDH (AGENTS.md §6, §7.C).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuStats {
+    pub name: String,
+    pub temp_c: Option<f32>,
+    pub usage_pct: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    pub package_w: Option<f32>,
+    pub source: CpuSensorTier,
+}
+
+/// System RAM telemetry (AGENTS.md §6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemStats {
+    pub ram_used_mb: u64,
+    pub ram_total_mb: u64,
+}
+
+/// Graphics runtime reported by PresentMon ETW and optionally enriched via read-only module list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphicsApi {
+    #[default]
+    Unknown,
+    Dxgi,
+    D3d9,
+    D3d11,
+    D3d12,
+    Vulkan,
+    OpenGl,
+}
+
+impl fmt::Display for GraphicsApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown => f.write_str("Unknown"),
+            Self::Dxgi => f.write_str("DXGI"),
+            Self::D3d9 => f.write_str("D3D9"),
+            Self::D3d11 => f.write_str("D3D11"),
+            Self::D3d12 => f.write_str("D3D12"),
+            Self::Vulkan => f.write_str("Vulkan"),
+            Self::OpenGl => f.write_str("OpenGL"),
+        }
+    }
+}
+
+/// DXGI/WDDM presentation mode reported by PresentMon (`PM_PRESENT_MODE`, AGENTS.md §8.A).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresentMode {
+    #[default]
+    Unknown,
+    HardwareLegacyFlip,
+    HardwareLegacyCopyToFrontBuffer,
+    HardwareIndependentFlip,
+    ComposedFlip,
+    ComposedCopyWithGpuGdi,
+    ComposedCopyWithCpuGdi,
+    HardwareComposedIndependentFlip,
+}
+
+impl PresentMode {
+    /// Convert from PresentMon's `PM_PRESENT_MODE` C enum (`PresentMonAPI.h:169-179`).
+    /// Note that value `7` is intentionally unassigned in PresentMon 2.6.1.
+    pub fn from_pm_enum(raw: i32) -> Self {
+        match raw {
+            1 => Self::HardwareLegacyFlip,
+            2 => Self::HardwareLegacyCopyToFrontBuffer,
+            3 => Self::HardwareIndependentFlip,
+            4 => Self::ComposedFlip,
+            5 => Self::ComposedCopyWithGpuGdi,
+            6 => Self::ComposedCopyWithCpuGdi,
+            8 => Self::HardwareComposedIndependentFlip,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// True when the game is bypassing DWM composition (MPO success criterion, AGENTS.md §8.A).
+    pub fn is_independent_flip(&self) -> bool {
+        matches!(
+            self,
+            Self::HardwareIndependentFlip | Self::HardwareComposedIndependentFlip
+        )
+    }
+}
+
+impl fmt::Display for PresentMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown => f.write_str("Unknown"),
+            Self::HardwareLegacyFlip => f.write_str("Hardware: Legacy Flip"),
+            Self::HardwareLegacyCopyToFrontBuffer => {
+                f.write_str("Hardware: Legacy Copy to Front Buffer")
+            }
+            Self::HardwareIndependentFlip => f.write_str("Hardware: Independent Flip"),
+            Self::ComposedFlip => f.write_str("Composed: Flip"),
+            Self::ComposedCopyWithGpuGdi => f.write_str("Composed: Copy with GPU GDI"),
+            Self::ComposedCopyWithCpuGdi => f.write_str("Composed: Copy with CPU GDI"),
+            Self::HardwareComposedIndependentFlip => {
+                f.write_str("Hardware Composed: Independent Flip")
+            }
+        }
+    }
+}
+
+/// Active tracked foreground/target game metadata (AGENTS.md §6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameInfo {
+    pub pid: u32,
+    pub exe_name: String,
+    pub graphics_api: GraphicsApi,
+    pub present_mode: PresentMode,
+}
+
+/// Windowed frame pacing summary from PresentMon dynamic query (AGENTS.md §6).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameStats {
+    pub fps: f32,
+    pub frametime_ms: f32,
+    pub one_pct_low_fps: Option<f32>,
+}
+
+/// Slow-cadence (2–4 Hz) telemetry snapshot (AGENTS.md §3.B, §6).
+/// Never holds a growing per-frame `Vec` — per-frame samples flow via [`FrameBatch`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TelemetrySnapshot {
+    pub timestamp_ms: u64,
+    pub gpu: GpuStats,
+    pub cpu: CpuStats,
+    pub mem: MemStats,
+    pub game: Option<GameInfo>,
+    pub frames: Option<FrameStats>,
+    pub active_profile: Option<ProfileId>,
+    pub safety: SafetyState,
+}
+
+/// Single per-frame frametime sample from PresentMon frame query (AGENTS.md §6).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameSample {
+    pub t_ms: f64,
+    pub frametime_ms: f32,
+}
+
+/// Incremental batch of newly consumed per-frame samples for a target process (AGENTS.md §3.B, §6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameBatch {
+    pub pid: u32,
+    pub samples: Vec<FrameSample>,
+}
+
+/// Connection health of the PresentMon Service client.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PresentMonStatus {
+    Connected { api_version: String },
+    Reconnecting { reason: String },
+    Unavailable { reason: String },
+}
+
+impl Default for PresentMonStatus {
+    fn default() -> Self {
+        Self::Unavailable {
+            reason: "not initialized".into(),
+        }
+    }
+}
+
+impl fmt::Display for PresentMonStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connected { api_version } => write!(f, "Connected (API {api_version})"),
+            Self::Reconnecting { reason } => write!(f, "Reconnecting ({reason})"),
+            Self::Unavailable { reason } => write!(f, "Unavailable ({reason})"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn present_mode_enum_maps_all_presentmon_values_including_gap_at_7() {
+        assert_eq!(PresentMode::from_pm_enum(0), PresentMode::Unknown);
+        assert_eq!(
+            PresentMode::from_pm_enum(1),
+            PresentMode::HardwareLegacyFlip
+        );
+        assert_eq!(
+            PresentMode::from_pm_enum(3),
+            PresentMode::HardwareIndependentFlip
+        );
+        assert_eq!(PresentMode::from_pm_enum(4), PresentMode::ComposedFlip);
+        assert_eq!(PresentMode::from_pm_enum(7), PresentMode::Unknown);
+        assert_eq!(
+            PresentMode::from_pm_enum(8),
+            PresentMode::HardwareComposedIndependentFlip
+        );
+        assert!(PresentMode::HardwareIndependentFlip.is_independent_flip());
+        assert!(PresentMode::HardwareComposedIndependentFlip.is_independent_flip());
+        assert!(!PresentMode::ComposedFlip.is_independent_flip());
+    }
+}

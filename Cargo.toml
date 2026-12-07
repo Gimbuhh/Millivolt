@@ -5,6 +5,7 @@ members = [
     "crates/win32",
     "crates/tuner",
     "crates/hw-service",
+    "crates/telemetry",
     "crates/millivolt-cli",
 ]
 exclude = ["spikes"]
@@ -29,3 +30,4 @@ windows = "0.58"
 millivolt-shared = { path = "crates/shared" }
 millivolt-win32 = { path = "crates/win32" }
 millivolt-tuner = { path = "crates/tuner" }
+millivolt-telemetry = { path = "crates/telemetry" }

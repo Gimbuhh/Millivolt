@@ -1,6 +1,9 @@
 //! Core traits with deterministic mock implementations (AGENTS.md §6).
 
 use crate::protocol::{ServiceError, ServiceRequest, ServiceResponse};
+use crate::telemetry::{
+    CpuSensorReading, CpuStats, FrameBatch, MemStats, PresentMonStatus, TelemetrySnapshot,
+};
 use crate::types::{
     GpuSelector, ReferenceCurveDocument, StorageHealth, TdrEvent, TunerApplyResult, TunerStatus,
     TuningProfile,
@@ -10,6 +13,11 @@ use crate::types::{
 pub trait Clock: Send + Sync {
     /// Current UNIX timestamp in whole seconds.
     fn now_unix_s(&self) -> u64;
+
+    /// Current UNIX timestamp in milliseconds.
+    fn now_unix_ms(&self) -> u64 {
+        self.now_unix_s().saturating_mul(1_000)
+    }
 }
 
 /// Real wall-clock implementation backed by `std::time::SystemTime`.
@@ -21,6 +29,13 @@ impl Clock for SystemClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(0)
     }
 }
@@ -51,4 +66,22 @@ pub trait TdrEventSource: Send + Sync {
 /// Client transport for communicating with `millivolt-hw-service`.
 pub trait ServiceClient: Send + Sync {
     fn send(&mut self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError>;
+}
+
+/// Privileged CPU sensor reader owned by `hw-service` (PawnIO tier; mocked in unit tests).
+pub trait PrivilegedCpuSensorReader: Send + Sync {
+    fn read_sensors(&self) -> CpuSensorReading;
+}
+
+/// User-session CPU & system memory sensor provider (Tier 1 PawnIO via service + Tier 2 PDH fallback).
+pub trait CpuSensorProvider: Send + Sync {
+    fn read_cpu_stats(&self) -> CpuStats;
+    fn read_mem_stats(&self) -> MemStats;
+}
+
+/// Top-level telemetry hub source producing slow snapshots and incremental per-frame batches (AGENTS.md §6).
+pub trait TelemetrySource: Send {
+    fn poll_snapshot(&mut self) -> TelemetrySnapshot;
+    fn drain_frame_batches(&mut self) -> Vec<FrameBatch>;
+    fn presentmon_status(&self) -> PresentMonStatus;
 }
