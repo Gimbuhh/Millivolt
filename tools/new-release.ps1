@@ -7,7 +7,8 @@
     reviewed (DEVELOPMENT.md section 6). They may still be uncommitted; any other change stops it.
 
       1. Checks the branch (main, not behind origin/main), the working tree and that the tag is new.
-      2. Checks the release notes (tools\check-release-notes.ps1).
+      2. Replaces "Unreleased" in the version's CHANGELOG.md heading with today's date, then
+         checks the release notes (tools\check-release-notes.ps1).
       3. Sets [workspace.package] version in Cargo.toml and updates Cargo.lock.
       4. Commits "chore(release): v<version>" with the notes and the version change.
       5. Creates the annotated tag v<version>.
@@ -79,6 +80,17 @@ try {
     }
 
     Write-Host "[2/5] Checking the release notes"
+    $changelogPath = Join-Path $Root "CHANGELOG.md"
+    if (Test-Path $changelogPath) {
+        $changelog = [IO.File]::ReadAllText($changelogPath)
+        $unreleased = '(?m)^## ' + [regex]::Escape($Version) + ' - Unreleased[ \t]*$'
+        if ($changelog -match $unreleased) {
+            $today = [DateTime]::Now.ToString("yyyy-MM-dd")
+            $changelog = [regex]::new($unreleased).Replace($changelog, "## $Version - $today", 1)
+            [IO.File]::WriteAllText($changelogPath, $changelog, (New-Object Text.UTF8Encoding $false))
+            Write-Host "      CHANGELOG.md: $Version dated $today"
+        }
+    }
     & (Join-Path $PSScriptRoot "check-release-notes.ps1") -Version $Version
 
     if ($current -ne $Version) {

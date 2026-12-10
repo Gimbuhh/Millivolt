@@ -11,8 +11,9 @@
         headings one level smaller ("###").
 
     Fails if a file or the entry is missing, the entry is not the newest one, appears twice, has
-    no valid date, or its text differs from the notes file. Used by tools\new-release.ps1 and the
-    release workflow.
+    no valid date (a draft entry says "Unreleased"; tools\new-release.ps1 fills in the date), its
+    text differs from the notes file, or the notes still hold a "<!-- DRAFT" line. Used by
+    tools\new-release.ps1 and the release workflow.
 
 .EXAMPLE
     .\tools\check-release-notes.ps1 -Version 1.0.0
@@ -55,12 +56,14 @@ if (-not (Test-Path $ChangelogPath)) { throw "CHANGELOG.md is missing" }
 $notes = Get-TrimmedLines (Read-Lines $NotesPath)
 if ($notes.Count -eq 0) { throw "$NotesFile is empty" }
 if ($notes[0] -match '^# ') { throw "$NotesFile starts with a '#' title; leave it out, GitHub shows the release title" }
+$draft = @($notes | Where-Object { $_ -match '^\s*<!--\s*DRAFT' })
+if ($draft.Count -gt 0) { throw "$NotesFile is still marked as a draft; finish it and remove the line: $($draft[0])" }
 
 $log = Read-Lines $ChangelogPath
 $entryHeadings = @(for ($i = 0; $i -lt $log.Count; $i++) { if ($log[$i] -match '^## ') { $i } })
 if ($entryHeadings.Count -eq 0) { throw "CHANGELOG.md has no '## $Version - YYYY-MM-DD' entry" }
 
-$pattern = '^## ' + [regex]::Escape($Version) + ' - (\d{4}-\d{2}-\d{2})\s*$'
+$pattern = '^## ' + [regex]::Escape($Version) + ' - (\S.*?)\s*$'
 $matching = @($entryHeadings | Where-Object { $log[$_] -match $pattern })
 if ($matching.Count -eq 0) { throw "CHANGELOG.md has no '## $Version - YYYY-MM-DD' entry" }
 if ($matching.Count -gt 1) { throw "CHANGELOG.md has $($matching.Count) entries for $Version" }
@@ -70,7 +73,7 @@ $null = $log[$matching[0]] -match $pattern
 $date = $Matches[1]
 $parsed = [DateTime]::MinValue
 if (-not [DateTime]::TryParseExact($date, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) {
-    throw "the $Version entry's date '$date' is not a valid date"
+    throw "the $Version entry's date '$date' is not a YYYY-MM-DD date (tools\new-release.ps1 replaces 'Unreleased' with today's date)"
 }
 
 $start = $matching[0] + 1

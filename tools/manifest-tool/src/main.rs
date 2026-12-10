@@ -2,9 +2,10 @@
 
 //! Developer-only helper for the signed components manifest (AGENTS.md §7.B). Never shipped.
 //!
-//! - `keygen`: creates the **development** minisign keypair outside the repository.
-//! - `sign`: validates a manifest, then writes `<manifest>.minisig` with the dev key.
-//!   The offline release key is used with the official `minisign -S` CLI instead.
+//! - `keygen`: creates a **development** minisign keypair outside the repository, for
+//!   experiments. Release keys are made with the official minisign CLI (DEVELOPMENT.md section 4).
+//! - `sign`: validates a manifest, then writes `<manifest>.minisig` with the given key
+//!   (`tools/publish-manifest.ps1` calls it with the release key).
 //!
 //! The dev secret key is scrypt-encrypted (standard minisign format, so the official CLI can use
 //! it too) with the passphrase from `MILLIVOLT_MANIFEST_KEY_PASSWORD`, or the documented

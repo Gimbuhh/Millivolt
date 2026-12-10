@@ -1,7 +1,7 @@
 //! Vetted components manifest (AGENTS.md §7.B) and Component Manager status contracts.
 //!
-//! The manifest is a JSON document signed with Millivolt's offline ed25519 key in minisign
-//! format. `hw-service` installs **only** what a signature-verified manifest lists: the hash
+//! The manifest is a JSON document signed offline with one of Millivolt's SLH-DSA release keys
+//! (minisign 2 format, [`crate::manifest_key`]). `hw-service` installs **only** what a signature-verified manifest lists: the hash
 //! published next to an upstream release is never a trust anchor. Installer arguments and
 //! destination paths are hardcoded per [`InstallMethod`] in code and are never read from the
 //! manifest, so even a validly signed manifest cannot inject command lines (H5, H6).
