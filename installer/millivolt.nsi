@@ -9,10 +9,12 @@
 ;            optional components through the service (PresentMon on, PawnIO off by default) ->
 ;            Start-menu shortcut. "Reset GPU to Stock" (H8) is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
-; Uninstall: quit app -> stop service -> `setup pre-uninstall` (reset GPU to stock, remove any
-;            upstream logon task) -> delete service -> remove autostart value -> offer PawnIO
-;            removal -> remove ProgramData (offer to keep logs) -> remove files and shortcuts ->
-;            offer to remove per-user settings.
+; Uninstall: an "Uninstall options" page asks every question up front (remove PawnIO, delete
+;            logs, delete per-user settings; all off by default, also with /S) -> quit app -> stop
+;            service -> `setup pre-uninstall` (reset GPU to stock, remove any upstream logon task) ->
+;            delete service -> remove autostart value -> PawnIO removal if chosen -> remove
+;            ProgramData (logs kept unless chosen) -> remove files and shortcuts -> per-user
+;            settings if chosen.
 
 Unicode true
 ManifestDPIAware true
@@ -40,6 +42,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "Sections.nsh"
+!include "nsDialogs.nsh"
 
 Name "${APP_NAME}"
 OutFile "${OUT_FILE}"
@@ -67,12 +70,22 @@ VIAddVersionKey "LegalCopyright" "Millivolt contributors (MIT)"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
+; All uninstall questions are asked on this page, before anything is removed.
+UninstPage custom un.OptionsShow un.OptionsLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
 
-Var KeepLogs
+; Uninstall choices ("1" = do it). Defaults keep everything, which is also what /S does.
+Var UnPawnIoUninstall   ; PawnIO's QuietUninstallString, empty when PawnIO is not installed
+Var UnHasUserData       ; "1" when %LOCALAPPDATA%\Millivolt exists
+Var UnRemovePawnIo
+Var UnDeleteLogs
+Var UnDeleteUserData
+Var UnChkPawnIo
+Var UnChkLogs
+Var UnChkUserData
 
 ; ---------------------------------------------------------------------------
 ; Helpers
@@ -107,6 +120,84 @@ FunctionEnd
 
 Function un.onInit
   SetRegView 64
+  StrCpy $UnRemovePawnIo "0"
+  StrCpy $UnDeleteLogs "0"
+  StrCpy $UnDeleteUserData "0"
+  ReadRegStr $UnPawnIoUninstall HKLM "${PAWNIO_UNINSTALL_KEY}" "QuietUninstallString"
+  SetShellVarContext current
+  StrCpy $UnHasUserData "0"
+  ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\*.*"
+    StrCpy $UnHasUserData "1"
+  ${EndIf}
+FunctionEnd
+
+; Ticks one checkbox from a "0"/"1" choice (keeps the choices when the user goes Back).
+!macro UnRestoreCheck CHOICE CONTROL
+  ${If} ${CHOICE} == "1"
+    ${NSD_Check} ${CONTROL}
+  ${EndIf}
+!macroend
+
+; Reads one checkbox into a "0"/"1" choice.
+!macro UnReadCheck CONTROL CHOICE
+  ${NSD_GetState} ${CONTROL} $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy ${CHOICE} "1"
+  ${Else}
+    StrCpy ${CHOICE} "0"
+  ${EndIf}
+!macroend
+
+Function un.OptionsShow
+  !insertmacro MUI_HEADER_TEXT "Uninstall options" "Choose what else to remove along with Millivolt."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateLabel} 0 0 100% 28u "Millivolt will reset your graphics card to stock and remove its service, files and protected data. Anything below is kept unless you tick it."
+  Pop $0
+
+  StrCpy $1 34 ; next row, in dialog units
+  ${If} $UnPawnIoUninstall != ""
+    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Remove the PawnIO driver"
+    Pop $UnChkPawnIo
+    !insertmacro UnRestoreCheck $UnRemovePawnIo $UnChkPawnIo
+    IntOp $2 $1 + 13
+    ${NSD_CreateLabel} 12u $2u -12u 12u "Other apps, for example LibreHardwareMonitor, may use it."
+    Pop $0
+    IntOp $1 $1 + 32
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete Millivolt's logs"
+  Pop $UnChkLogs
+  !insertmacro UnRestoreCheck $UnDeleteLogs $UnChkLogs
+  IntOp $2 $1 + 13
+  ${NSD_CreateLabel} 12u $2u -12u 12u "$COMMONPROGRAMDATA\Millivolt\logs"
+  Pop $0
+  IntOp $1 $1 + 32
+
+  ${If} $UnHasUserData == "1"
+    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete my settings, profiles and overlay layouts"
+    Pop $UnChkUserData
+    !insertmacro UnRestoreCheck $UnDeleteUserData $UnChkUserData
+    IntOp $2 $1 + 13
+    ${NSD_CreateLabel} 12u $2u -12u 12u "$LOCALAPPDATA\Millivolt"
+    Pop $0
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function un.OptionsLeave
+  ${If} $UnPawnIoUninstall != ""
+    !insertmacro UnReadCheck $UnChkPawnIo $UnRemovePawnIo
+  ${EndIf}
+  !insertmacro UnReadCheck $UnChkLogs $UnDeleteLogs
+  ${If} $UnHasUserData == "1"
+    !insertmacro UnReadCheck $UnChkUserData $UnDeleteUserData
+  ${EndIf}
 FunctionEnd
 
 ; ---------------------------------------------------------------------------
@@ -239,22 +330,16 @@ Section "Uninstall"
   ; "Start Millivolt with Windows" lives in the signed-in user's HKCU Run key.
   DeleteRegValue HKCU "${RUN_KEY}" "Millivolt"
 
-  ; PawnIO may be used by other tools, so removing it is opt-in (default: keep).
-  ReadRegStr $1 HKLM "${PAWNIO_UNINSTALL_KEY}" "QuietUninstallString"
-  ${If} $1 != ""
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also remove the PawnIO driver? Other apps (for example LibreHardwareMonitor) may use it." /SD IDNO IDNO skip_pawnio
-      DetailPrint "Removing PawnIO..."
-      nsExec::ExecToLog '$1'
-      Pop $0
-    skip_pawnio:
+  ; PawnIO may be used by other tools, so removing it is opt-in (options page, default: keep).
+  ${If} $UnRemovePawnIo == "1"
+  ${AndIf} $UnPawnIoUninstall != ""
+    DetailPrint "Removing PawnIO..."
+    nsExec::ExecToLog '$UnPawnIoUninstall'
+    Pop $0
   ${EndIf}
 
-  StrCpy $KeepLogs "1"
-  MessageBox MB_YESNO|MB_ICONQUESTION "Keep Millivolt's logs in $COMMONPROGRAMDATA\Millivolt\logs?" /SD IDYES IDYES keep_logs
-    StrCpy $KeepLogs "0"
-  keep_logs:
   ${If} ${FileExists} "$INSTDIR\millivolt-hw-service.exe"
-    ${If} $KeepLogs == "1"
+    ${If} $UnDeleteLogs != "1"
       nsExec::ExecToLog '"$INSTDIR\millivolt-hw-service.exe" setup remove-data --keep-logs'
     ${Else}
       nsExec::ExecToLog '"$INSTDIR\millivolt-hw-service.exe" setup remove-data'
@@ -276,11 +361,10 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
 
-  ; Per-user settings and layouts are kept unless the user asks (default: keep).
+  ; Per-user settings and layouts are kept unless chosen on the options page (default: keep).
   SetShellVarContext current
-  ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\*.*"
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also delete your Millivolt settings, profiles and overlay layouts ($LOCALAPPDATA\Millivolt)?" /SD IDNO IDNO keep_user
-      RMDir /r "$LOCALAPPDATA\Millivolt"
-    keep_user:
+  ${If} $UnDeleteUserData == "1"
+    DetailPrint "Deleting your Millivolt settings..."
+    RMDir /r "$LOCALAPPDATA\Millivolt"
   ${EndIf}
 SectionEnd
