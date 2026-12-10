@@ -513,6 +513,8 @@ fn main() -> Result<()> {
                         false
                     }
                 };
+                // A restart this boot restores (read-back confirmed) the tuning recorded before it.
+                engine.on_service_start(first_start);
                 let signed_in = millivolt_win32::process::console_user_signed_in();
                 let uptime_s = millivolt_win32::process::system_uptime_s();
                 if millivolt_hw_service::engine::missed_boot_logon(first_start, signed_in, uptime_s)

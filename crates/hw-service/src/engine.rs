@@ -8,13 +8,14 @@ use millivolt_shared::{
     ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, GpuTuner,
     MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState,
     ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier, StorageHealth,
-    TdrEventSource, TuningProfile, validate_auto_apply, validate_gpu_selector, validate_profile,
+    TdrEventSource, TuningDocument, TuningProfile, validate_auto_apply, validate_gpu_selector,
+    validate_profile,
 };
 use tracing::{error, info, warn};
 
 use crate::storage::{
-    ActiveDailyRun, ApplyingLock, DailyStore, IncidentKind, IncidentRecord, PersistedSafeMode,
-    RunJournal, STATE_SCHEMA_VERSION, StateStorage,
+    ActiveDailyRun, ActiveTuningRecord, ApplyingLock, DailyStore, IncidentKind, IncidentRecord,
+    PersistedSafeMode, RunJournal, STATE_SCHEMA_VERSION, StateStorage,
 };
 
 /// Post-apply settle duration before deleting `applying.lock` (AGENTS.md §5.C).
@@ -80,6 +81,8 @@ pub struct ServiceEngine<T, C, A, E> {
     daily: DailyStore,
     journal: RunJournal,
     active_tuning: ActiveTuningState,
+    /// What the tuner applied for `active_tuning` (persisted with it, see `ActiveTuningRecord`).
+    applied_tuning: Option<TuningDocument>,
     pending_auto_apply: Option<PendingAutoApply>,
     /// True once the first post-boot console logon has been handled (§5.B).
     first_logon_handled: bool,
@@ -181,6 +184,7 @@ where
             daily,
             journal,
             active_tuning: ActiveTuningState::Stock,
+            applied_tuning: None,
             pending_auto_apply: None,
             first_logon_handled: false,
             pending_lock_clear_at_unix_s: None,
@@ -330,6 +334,16 @@ where
                 info!("recorded clean_shutdown=true in run journal");
             }
         }
+        // A clean stop or shutdown inside the post-apply settle window (e.g. the installer
+        // stopping the service seconds after an apply) is not a crash: read-back already
+        // succeeded, so the lock must not be counted as an unclean stop at the next start.
+        if self.pending_lock_clear_at_unix_s.take().is_some() {
+            if let Err(e) = self.storage.remove_applying_lock() {
+                error!(error = %e, "failed to remove applying.lock on clean shutdown");
+            } else {
+                info!("removed applying.lock early: clean shutdown during the settle window");
+            }
+        }
     }
 
     /// Periodic 1-second tick driving uptime accounting, apply-lock settle removal,
@@ -472,7 +486,7 @@ where
                 let _ = self.storage.remove_applying_lock();
                 let _status = self.tuner.reset_to_stock(gpu)?;
                 self.close_daily_run_cleanly()?;
-                self.active_tuning = ActiveTuningState::Stock;
+                self.set_active_tuning(ActiveTuningState::Stock, None);
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
                 })
@@ -537,7 +551,7 @@ where
                     warn!(error = %e, "best-effort reset_to_stock during manual EnterSafeMode failed");
                 }
                 self.close_daily_run_cleanly()?;
-                self.active_tuning = ActiveTuningState::Stock;
+                self.set_active_tuning(ActiveTuningState::Stock, None);
                 self.journal.safe_mode = Some(PersistedSafeMode {
                     reason: SafeModeReason::Manual,
                     profile: self.daily.profile.as_ref().map(|p| p.id.clone()),
@@ -619,7 +633,7 @@ where
                 self.storage.save_daily(&self.daily)?;
             }
             self.close_daily_run_cleanly()?;
-            self.active_tuning = ActiveTuningState::Stock;
+            self.set_active_tuning(ActiveTuningState::Stock, None);
             let result = millivolt_shared::TunerApplyResult {
                 applied_tuning: status.tuning.clone(),
                 readback_matched: status.is_stock,
@@ -638,9 +652,12 @@ where
                 self.close_daily_run_cleanly()?;
                 let res = self.tuner.apply(&profile)?;
                 if res.readback_matched {
-                    self.active_tuning = ActiveTuningState::SessionActive {
-                        profile_id: profile.id.clone(),
-                    };
+                    self.set_active_tuning(
+                        ActiveTuningState::SessionActive {
+                            profile_id: profile.id.clone(),
+                        },
+                        Some(res.applied_tuning.clone()),
+                    );
                     Ok(ServiceResponse::ApplyResult {
                         result: Box::new(res),
                         state: Box::new(self.state()),
@@ -650,10 +667,13 @@ where
                         .mismatch_detail
                         .clone()
                         .unwrap_or_else(|| "read-back curve did not match applied curve".into());
-                    self.active_tuning = ActiveTuningState::ApplyMismatch {
-                        profile_id: profile.id.clone(),
-                        detail: detail.clone(),
-                    };
+                    self.set_active_tuning(
+                        ActiveTuningState::ApplyMismatch {
+                            profile_id: profile.id.clone(),
+                            detail: detail.clone(),
+                        },
+                        None,
+                    );
                     Err(ServiceError::ApplyMismatch { detail })
                 }
             }
@@ -714,10 +734,13 @@ where
                 .mismatch_detail
                 .clone()
                 .unwrap_or_else(|| "read-back curve did not match applied curve".into());
-            self.active_tuning = ActiveTuningState::ApplyMismatch {
-                profile_id: profile.id.clone(),
-                detail: detail.clone(),
-            };
+            self.set_active_tuning(
+                ActiveTuningState::ApplyMismatch {
+                    profile_id: profile.id.clone(),
+                    detail: detail.clone(),
+                },
+                None,
+            );
             return Err(ServiceError::ApplyMismatch { detail });
         }
 
@@ -735,13 +758,122 @@ where
         });
         self.storage.save_journal(&self.journal)?;
 
-        self.active_tuning = ActiveTuningState::DailyActive {
-            profile_id: profile.id.clone(),
-        };
+        self.set_active_tuning(
+            ActiveTuningState::DailyActive {
+                profile_id: profile.id.clone(),
+            },
+            Some(apply_res.applied_tuning.clone()),
+        );
         // Keep applying.lock for the 15 s settle window, then delete on tick() (§5.C).
         self.pending_lock_clear_at_unix_s = Some(after_now.saturating_add(APPLY_LOCK_SETTLE_S));
 
         Ok(apply_res)
+    }
+
+    /// Sets the active tuning and persists it for a later service restart in the same boot.
+    fn set_active_tuning(&mut self, state: ActiveTuningState, applied: Option<TuningDocument>) {
+        self.active_tuning = state;
+        self.applied_tuning = applied;
+        self.persist_active_tuning();
+    }
+
+    fn persist_active_tuning(&self) {
+        let record = ActiveTuningRecord {
+            schema_version: STATE_SCHEMA_VERSION,
+            active_tuning: self.active_tuning.clone(),
+            applied_tuning: self.applied_tuning.clone(),
+        };
+        if let Err(e) = self.storage.save_active_tuning(&record) {
+            warn!(error = %e, "failed to persist active-tuning.json");
+        }
+    }
+
+    /// Call once at service start, before serving requests (§5.B).
+    ///
+    /// The first start since boot records Stock: every boot starts at stock (§9 V-5). Any later
+    /// start this boot (an update, a reinstall, failure recovery) restores the tuning the previous
+    /// instance recorded, but only after a read-only `status` read-back confirms the GPU still
+    /// carries it. Nothing is applied here. A restored Daily profile is tracked by the safety
+    /// journal again, so crashes after the restart still count (§5.C).
+    pub fn on_service_start(&mut self, first_start_this_boot: bool) {
+        if first_start_this_boot {
+            self.persist_active_tuning();
+            return;
+        }
+        let record = match self.storage.load_active_tuning() {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(e) => {
+                warn!(error = %e, "could not read the tuning recorded before the restart; assuming stock");
+                self.persist_active_tuning();
+                return;
+            }
+        };
+        let profile_id = match &record.active_tuning {
+            ActiveTuningState::Stock => {
+                self.persist_active_tuning();
+                return;
+            }
+            ActiveTuningState::SessionActive { profile_id }
+            | ActiveTuningState::DailyActive { profile_id }
+            | ActiveTuningState::ApplyMismatch { profile_id, .. } => profile_id.clone(),
+        };
+        if self.journal.safe_mode.is_some() {
+            // Entering Safe Mode resets the GPU to stock.
+            self.persist_active_tuning();
+            return;
+        }
+        if let Err(e) = self.require_healthy_storage() {
+            warn!(error = %e, "not reading back the GPU after the restart (storage is not healthy)");
+            return;
+        }
+        let gpu = self
+            .daily
+            .profile
+            .as_ref()
+            .map(|p| p.gpu)
+            .unwrap_or_default();
+        let status = match self.tuner.status(gpu) {
+            Ok(status) => status,
+            Err(e) => {
+                warn!(error = %e, "read-back after the service restart failed; showing stock");
+                self.persist_active_tuning();
+                return;
+            }
+        };
+        if status.is_stock {
+            info!(profile_id = %profile_id, "the GPU went back to stock while the service was stopped");
+            self.persist_active_tuning();
+            return;
+        }
+        let confirmed = match (&record.active_tuning, &record.applied_tuning) {
+            (ActiveTuningState::ApplyMismatch { .. }, _) => Ok(()),
+            (_, Some(applied)) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+            (_, None) => Err("no applied tuning was recorded".to_string()),
+        };
+        let restored = match confirmed {
+            Ok(()) => record.active_tuning.clone(),
+            Err(detail) => ActiveTuningState::ApplyMismatch {
+                profile_id: profile_id.clone(),
+                detail: format!(
+                    "after a service restart the GPU curve no longer matches: {detail}"
+                ),
+            },
+        };
+        if let ActiveTuningState::DailyActive { profile_id } = &restored {
+            let now = self.clock.now_unix_s();
+            self.journal.active_run = Some(ActiveDailyRun {
+                profile_id: profile_id.clone(),
+                active_since_unix_s: now,
+                last_accounted_unix_s: now,
+                clean_shutdown: false,
+            });
+            if let Err(e) = self.storage.save_journal(&self.journal) {
+                warn!(error = %e, "failed to re-open the Daily run in journal.json");
+            }
+        }
+        info!(tuning = ?restored, "restored the GPU tuning recorded before the service restart");
+        self.set_active_tuning(restored, record.applied_tuning);
     }
 
     fn handle_safe_mode_trip(&mut self) {
@@ -759,7 +891,7 @@ where
             error!(error = %e, "reset_to_stock failed during Safe Mode trip");
         }
         self.journal.active_run = None;
-        self.active_tuning = ActiveTuningState::Stock;
+        self.set_active_tuning(ActiveTuningState::Stock, None);
         if let Err(e) = self.storage.save_journal(&self.journal) {
             error!(error = %e, "failed to persist Safe Mode state to journal.json");
         }
@@ -944,6 +1076,36 @@ mod tests {
                 StateStorage::new(&self.state_dir),
             )
             .unwrap();
+        }
+    }
+
+    impl TestHarness {
+        /// A new service instance on the same GPU and state (an update, a reinstall, failure
+        /// recovery when `first_start_this_boot` is false; a reboot's first start when true).
+        fn restart_service(&mut self, first_start_this_boot: bool) {
+            self.reboot();
+            self.engine.on_service_start(first_start_this_boot);
+        }
+
+        fn apply_daily_and_settle(&mut self) {
+            let resp = self.engine.handle_request(
+                ServiceRequest::ApplyProfile {
+                    profile: daily_uv_profile(),
+                    mode: ApplyMode::Daily,
+                },
+                true,
+            );
+            assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+            self.clock.advance_secs(APPLY_LOCK_SETTLE_S);
+            self.engine.tick();
+        }
+
+        fn applied(&self) -> usize {
+            self.tuner
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, MockTunerCall::Apply(_)))
+                .count()
         }
     }
 
@@ -1469,6 +1631,148 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn restart_this_boot_restores_the_daily_profile_after_read_back_without_applying() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+
+        h.tuner.clear_calls();
+        h.restart_service(false);
+        assert_eq!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive {
+                profile_id: daily_uv_profile().id
+            }
+        );
+        // Read-only: one status read-back, no apply.
+        assert_eq!(
+            h.tuner.calls(),
+            vec![MockTunerCall::Status(GpuSelector::Index(0))]
+        );
+        // Crashes after the restart count toward Safe Mode again (§5.C).
+        let run = h
+            .engine
+            .journal
+            .active_run
+            .clone()
+            .expect("Daily run re-opened");
+        assert_eq!(run.profile_id, daily_uv_profile().id);
+        assert!(!run.clean_shutdown);
+        // Resume re-apply works again, because the service knows Daily is active.
+        h.engine.on_power_resume();
+        h.clock.advance_secs(RESUME_REAPPLY_DELAY_S);
+        h.engine.tick();
+        assert_eq!(h.applied(), 1);
+    }
+
+    #[test]
+    fn clean_stop_inside_the_settle_window_is_not_an_unclean_stop() {
+        // Seen live 2026-12-10: the installer stopped the service ~10 s after a Daily apply,
+        // twice, and the leftover applying.lock tripped Safe Mode.
+        let mut h = TestHarness::new();
+        for _ in 0..2 {
+            let resp = h.engine.handle_request(
+                ServiceRequest::ApplyProfile {
+                    profile: daily_uv_profile(),
+                    mode: ApplyMode::Daily,
+                },
+                true,
+            );
+            assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+            h.clock.advance_secs(10);
+            h.engine.tick();
+            h.engine.on_clean_shutdown();
+            h.restart_service(false);
+            assert_eq!(h.engine.state().unclean_stops_24h, 0);
+            assert_eq!(h.engine.state().safety, SafetyState::Normal);
+            assert_eq!(
+                h.engine.state().active_tuning,
+                ActiveTuningState::DailyActive {
+                    profile_id: daily_uv_profile().id
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn restart_this_boot_shows_stock_when_the_gpu_went_back_to_stock() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        // A driver reload while the service was stopped (§9 V-5).
+        h.tuner.reset_to_stock(GpuSelector::Index(0)).unwrap();
+
+        h.restart_service(false);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.journal.active_run.is_none());
+        // The Stock result is recorded for the next restart too.
+        h.restart_service(false);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn restart_this_boot_reports_a_mismatch_when_the_curve_changed() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        // Something else changed the curve while the service was stopped.
+        let mut other = daily_uv_profile();
+        other.id = ProfileId::new("other-875").unwrap();
+        other.curve = CurveSpec::Custom {
+            max_mv: 875,
+            mhz_at_max: Some(2400),
+        };
+        h.tuner.apply(&other).unwrap();
+
+        h.restart_service(false);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { ref profile_id, .. } if *profile_id == daily_uv_profile().id
+        ));
+        assert!(h.engine.journal.active_run.is_none());
+    }
+
+    #[test]
+    fn restart_this_boot_restores_a_session_profile() {
+        let mut h = TestHarness::new();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        h.engine.on_clean_shutdown();
+
+        h.restart_service(false);
+        assert_eq!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::SessionActive {
+                profile_id: daily_uv_profile().id
+            }
+        );
+        // Session runs never feed the Daily safety counters (§5.C).
+        assert!(h.engine.journal.active_run.is_none());
+    }
+
+    #[test]
+    fn first_start_after_boot_records_stock_and_reads_nothing_back() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+
+        h.tuner.clear_calls();
+        h.restart_service(true);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.tuner.calls().is_empty());
+        // A later restart this boot must not resurrect the previous boot's Daily state.
+        h.restart_service(false);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.tuner.calls().is_empty());
     }
 
     #[test]

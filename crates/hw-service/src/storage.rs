@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
-    AutoApplySettings, GpuSelector, ProfileId, ReferenceCurveDocument, SafeModeReason,
-    ServiceError, TuningProfile,
+    ActiveTuningState, AutoApplySettings, GpuSelector, ProfileId, ReferenceCurveDocument,
+    SafeModeReason, ServiceError, TuningDocument, TuningProfile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +91,18 @@ pub struct ApplyingLock {
     pub started_at_unix_s: u64,
 }
 
+/// The service's last known GPU tuning (`active-tuning.json`), rewritten on every change. A service
+/// restart within the same boot (an update, a reinstall, failure recovery) restores it after
+/// confirming it against a read-only `status` read-back; the first start after boot resets it to
+/// Stock, because every boot starts at stock (§5.B, §9 V-5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTuningRecord {
+    pub schema_version: u32,
+    pub active_tuning: ActiveTuningState,
+    /// What the tuner applied (its `--out-tuning-file` export), used to confirm the read-back.
+    pub applied_tuning: Option<TuningDocument>,
+}
+
 /// Manages files inside `<storage_root>\state\`.
 #[derive(Clone, Debug)]
 pub struct StateStorage {
@@ -114,6 +126,10 @@ impl StateStorage {
 
     pub fn journal_path(&self) -> PathBuf {
         self.state_dir.join("journal.json")
+    }
+
+    pub fn active_tuning_path(&self) -> PathBuf {
+        self.state_dir.join("active-tuning.json")
     }
 
     pub fn applying_lock_path(&self) -> PathBuf {
@@ -178,6 +194,34 @@ impl StateStorage {
 
     pub fn save_journal(&self, journal: &RunJournal) -> Result<(), ServiceError> {
         self.write_json_atomic(&self.journal_path(), journal)
+    }
+
+    /// `Ok(None)` when no record exists yet.
+    pub fn load_active_tuning(&self) -> Result<Option<ActiveTuningRecord>, ServiceError> {
+        let path = self.active_tuning_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
+            message: format!("failed to read '{}': {e}", path.display()),
+        })?;
+        let record: ActiveTuningRecord =
+            serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
+                message: format!("failed to parse '{}': {e}", path.display()),
+            })?;
+        if record.schema_version != STATE_SCHEMA_VERSION {
+            return Err(ServiceError::Persistence {
+                message: format!(
+                    "unsupported active-tuning.json schema_version {} (expected {})",
+                    record.schema_version, STATE_SCHEMA_VERSION
+                ),
+            });
+        }
+        Ok(Some(record))
+    }
+
+    pub fn save_active_tuning(&self, record: &ActiveTuningRecord) -> Result<(), ServiceError> {
+        self.write_json_atomic(&self.active_tuning_path(), record)
     }
 
     pub fn read_applying_lock(&self) -> Result<Option<ApplyingLock>, ServiceError> {
