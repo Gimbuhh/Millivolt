@@ -7,8 +7,9 @@
     release pull request (and pulling it):
 
       1. Validates the manifest against the schema.
-      2. Refuses to publish unless manifest_version is higher than the one already on the target
-         release (the service would refuse an older one anyway; AGENTS.md section 7.B).
+      2. Makes sure manifest_version is higher than the one already on the target release (the
+         service refuses an older one; AGENTS.md section 7.B). If two merged pull requests used
+         the same number, it raises it (only when this checkout is not behind origin/main).
       3. Signs it with your minisign key. The passphrase is asked for here and handed only to the
          signing process. The key never leaves this PC.
       4. Verifies the signature with the public key the service has compiled in (or -PublicKey).
@@ -81,7 +82,19 @@ try {
         if (Test-Path $remoteFile) {
             $remote = Get-Content $remoteFile -Raw | ConvertFrom-Json
             if ($local.manifest_version -le $remote.manifest_version) {
-                throw "local manifest_version $($local.manifest_version) is not newer than v$($remote.manifest_version) on $Tag; bump it (millivolt-manifest-tool bump)"
+                # Two pull requests (upstream-watch and release) can each raise the number from the
+                # same base. Give this list a fresh one, but only when this checkout has everything
+                # on main: the published list must not hold entries that this one lacks.
+                git fetch -q origin
+                if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+                $behind = (git rev-list --count HEAD..origin/main).Trim()
+                if ($behind -ne "0") {
+                    throw "manifest_version $($local.manifest_version) is not newer than v$($remote.manifest_version) on $Tag, and this checkout is $behind commit(s) behind origin/main; pull first"
+                }
+                $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+                Invoke-ManifestTool bump --manifest $Manifest --published-at $now --above $remote.manifest_version
+                $local = Get-Content $Manifest -Raw | ConvertFrom-Json
+                Write-Host "      v$($remote.manifest_version) is already published; raised this list to v$($local.manifest_version)"
             }
             Write-Host "      v$($remote.manifest_version) -> v$($local.manifest_version)"
         } else {
@@ -116,7 +129,7 @@ try {
     } else {
         & cargo run -q -p millivolt-manifest-tool -- verify --manifest $Manifest
         if ($LASTEXITCODE -ne 0) {
-            throw "the signature does not verify with the compiled-in public key. If you signed with your release key, the dev key in crates\shared\src\manifest_key.rs has not been swapped yet (DEVELOPMENT.md section 4), or pass -PublicKey"
+            throw "the signature does not verify with the public keys compiled into crates\shared\src\manifest_key.rs; check -KeyPath (DEVELOPMENT.md section 4), or pass -PublicKey"
         }
     }
 

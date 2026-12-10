@@ -1,11 +1,15 @@
 # Release build on a version tag (AGENTS.md section 9 O-10, section 10.C).
 #
-#   git tag v0.2.0 && git push origin v0.2.0
+#   tools\new-release.ps1 -Version 1.0.0   (checks the notes, sets the version, commits, tags)
+#   git push origin main v1.0.0
 #
-# 1. Checks the tag matches [workspace.package] version in Cargo.toml.
+# 1. Checks the tag matches [workspace.package] version in Cargo.toml, and that
+#    release-notes/<version>.md and its CHANGELOG.md entry exist and match
+#    (tools/check-release-notes.ps1), before anything slow runs.
 # 2. Runs the quality gates, builds the installer (tools/dev-install-nsis.ps1 + installer/build-installer.ps1).
 # 3. Creates a DRAFT release with the installer and the repository's current signed manifest pair
-#    (so releases/latest/download/ never lacks a list once the draft is published).
+#    (so releases/latest/download/ never lacks a list once the draft is published), and
+#    release-notes/<version>.md as its text.
 # 4. Opens a pull request that points the manifest's `millivolt_app` entry at this installer.
 #
 # Then, on the PC with the signing key: review + merge the PR, pull, and run
@@ -43,10 +47,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Check tag matches the workspace version
         id: version
         shell: powershell
@@ -56,6 +56,22 @@ jobs:
           $version = $Matches[1]
           if ($env:GITHUB_EVENT_NAME -eq "push" -and "v$version" -ne $env:TAG) { throw "tag $env:TAG does not match Cargo.toml version $version" }
           "version=$version" | Add-Content $env:GITHUB_OUTPUT
+
+      - name: Check release notes
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # A tag needs its notes. A dry run checks them only once they exist.
+          if ($env:GITHUB_EVENT_NAME -eq "push" -or (Test-Path "release-notes/$env:VERSION.md")) {
+            ./tools/check-release-notes.ps1 -Version $env:VERSION
+          } else {
+            Write-Host "Dry run: release-notes/$env:VERSION.md does not exist yet; skipped"
+          }
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Quality gates
         shell: powershell
@@ -86,7 +102,7 @@ jobs:
         run: |
           $installer = "target\installer\Millivolt-Setup-$env:VERSION.exe"
           gh release create $env:TAG $installer components-manifest.json components-manifest.json.minisig `
-            --draft --title "Millivolt $env:VERSION" --generate-notes
+            --draft --title "Millivolt $env:VERSION" --notes-file "release-notes/$env:VERSION.md"
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 
       - name: Propose the millivolt_app manifest entry

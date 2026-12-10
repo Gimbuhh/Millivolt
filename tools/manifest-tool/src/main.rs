@@ -104,6 +104,10 @@ enum Command {
         /// RFC 3339 UTC timestamp, e.g. 2026-12-10T06:17:00Z.
         #[arg(long)]
         published_at: String,
+        /// Also end above this version (the one already published), so a list whose number
+        /// another merged pull request already used gets a fresh one.
+        #[arg(long)]
+        above: Option<u64>,
     },
 }
 
@@ -136,9 +140,10 @@ fn main() -> Result<()> {
         Command::Bump {
             manifest,
             published_at,
+            above,
         } => {
             let mut m = load(&manifest)?;
-            m.manifest_version += 1;
+            m.manifest_version = m.manifest_version.max(above.unwrap_or(0)) + 1;
             m.published_at = published_at;
             save(&manifest, &m)?;
             println!("manifest_version -> {}", m.manifest_version);
