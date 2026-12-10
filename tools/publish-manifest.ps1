@@ -23,15 +23,16 @@
     installer build carry the signed list.
 
 .PARAMETER KeyPath
-    minisign secret key. Defaults to the DEVELOPMENT key. A release build only accepts your
-    offline release key (see DEVELOPMENT.md section 4 for the key swap).
+    minisign secret key. Defaults to the primary release key in
+    %USERPROFILE%\.millivolt-release\millivolt-primary.key (post-quantum SLH-DSA). Pass the backup
+    key here only if the primary is lost (DEVELOPMENT.md section 4).
 
 .PARAMETER Tag
     Release to publish to. Defaults to the newest release, drafts included.
 #>
 [CmdletBinding()]
 param(
-    [string]$KeyPath = (Join-Path $env:USERPROFILE ".millivolt-dev\manifest-dev.key"),
+    [string]$KeyPath = (Join-Path $env:USERPROFILE ".millivolt-release\millivolt-primary.key"),
     [string]$Tag,
     [string]$PublicKey,
     [switch]$TestLocally,

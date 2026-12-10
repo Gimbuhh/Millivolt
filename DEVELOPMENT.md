@@ -76,8 +76,8 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 
 `hw-service` installs only components listed in [`components-manifest.json`](components-manifest.json), and only when `components-manifest.json.minisig` verifies against the public key compiled into the service (`crates/shared/src/manifest_key.rs`, AGENTS.md §7.B).
 
-* **Development key (current).** `MANIFEST_PUBLIC_KEYS` holds one clearly labelled **dev** key and `MANIFEST_KEY_IS_DEV = true`, so the UI shows a "Dev key" chip. Its private half lives **outside the repo** in `%USERPROFILE%\.millivolt-dev\manifest-dev.key`, encrypted with the passphrase from `MILLIVOLT_MANIFEST_KEY_PASSWORD` (default `millivolt-dev-key`, because minisign 0.7 cannot reload unencrypted keys). Never commit a private key.
-* **Before the first release (blocker):** create **two** release keypairs offline with the official minisign CLI (`winget install jedisct1.minisign`), each with its own strong passphrase:
+* **Release keys (since 2026-12-10).** `MANIFEST_PUBLIC_KEYS` holds the two post-quantum SLH-DSA release keys (primary `3061EDD1B1013C1F`, backup `3759A8F846FCAD6B`) and `MANIFEST_KEY_IS_DEV = false`. The primary's private key is `%USERPROFILE%\.millivolt-release\millivolt-primary.key` (the default of `tools\publish-manifest.ps1`); the backup's is stored offline elsewhere. Both are passphrase-encrypted and never committed. The old development key (`%USERPROFILE%\.millivolt-dev\manifest-dev.key`) no longer verifies anything; `manifest-tool keygen` can still create one for experiments.
+* **Creating release keys (done 2026-12-10; repeat only to replace a key):** create **two** release keypairs offline with the official minisign CLI (`winget install jedisct1.minisign`), each with its own strong passphrase:
   ```powershell
   minisign -G -p millivolt-primary.pub -s <offline folder>\millivolt-primary.key
   minisign -G -p millivolt-backup.pub  -s <another place, e.g. a USB stick>\millivolt-backup.key

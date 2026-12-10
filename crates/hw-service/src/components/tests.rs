@@ -607,6 +607,47 @@ fn newer_bundled_manifest_is_adopted_at_startup() {
 }
 
 #[test]
+fn same_manifest_re_signed_with_new_keys_is_adopted_after_a_key_change() {
+    // Seen 2026-12-10: the installed service had accepted v1 signed with the dev key; the release
+    // build bundles the same v1 bytes signed with the release key and trusts only that key.
+    let mut h = H::new();
+    let p = payloads();
+    let body = manifest_json(1, &p);
+    let bundled = h.root.join("bundled");
+    std::fs::create_dir_all(&bundled).unwrap();
+    let bundle = |h: &H, body: &str| {
+        std::fs::write(bundled.join("components-manifest.json"), body).unwrap();
+        std::fs::write(
+            bundled.join("components-manifest.json.minisig"),
+            h.key.sign(body.as_bytes()),
+        )
+        .unwrap();
+    };
+    bundle(&h, &body);
+    let m = h.manager_with_bundled(Some(bundled.clone()));
+    assert_eq!(m.overview().manifest.unwrap().manifest_version, 1);
+
+    h.key = Key::new();
+    bundle(&h, &body);
+    let m = h.manager_with_bundled(Some(bundled.clone()));
+    let o = m.overview();
+    let s = o.manifest.expect("the re-signed v1 is adopted");
+    assert_eq!((s.manifest_version, s.source), (1, ManifestSource::Bundled));
+    assert!(o.manifest_error.is_none(), "{:?}", o.manifest_error);
+    // The stored signature was replaced, so the next start loads it without the bundle.
+    let m = h.manager_with_bundled(None);
+    assert_eq!(m.overview().manifest.unwrap().manifest_version, 1);
+
+    // Different bytes with the same version are still refused (anti-rollback unchanged).
+    let other = body.replace("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z");
+    assert_ne!(other, body);
+    h.key = Key::new();
+    bundle(&h, &other);
+    let m = h.manager_with_bundled(Some(bundled.clone()));
+    assert!(m.overview().manifest.is_none());
+}
+
+#[test]
 fn manifest_hosted_on_disallowed_host_is_never_fetched() {
     let h = H::new();
     // The release URL redirects somewhere off the allowlist.

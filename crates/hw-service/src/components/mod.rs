@@ -518,17 +518,26 @@ impl Inner {
             st.accepted.as_ref().map(|a| a.manifest.manifest_version)
         };
         let effective = current.max(floor);
+        let mut same_content_resigned = false;
         if effective == Some(manifest.manifest_version) {
             let stored = std::fs::read(accepted_manifest_path(&root)).ok();
             if stored.as_deref() == Some(body) {
-                return Ok(format!(
-                    "Manifest v{} is already the newest",
-                    manifest.manifest_version
-                ));
+                if current == Some(manifest.manifest_version) {
+                    return Ok(format!(
+                        "Manifest v{} is already the newest",
+                        manifest.manifest_version
+                    ));
+                }
+                // The stored copy has exactly these bytes but its signature no longer verifies
+                // (the signing keys changed, e.g. dev key -> release keys). Identical content is
+                // not a rollback, so adopt it with this valid signature.
+                same_content_resigned = true;
             }
         }
-        check_manifest_not_rollback(effective, manifest.manifest_version)
-            .map_err(|e| e.to_string())?;
+        if !same_content_resigned {
+            check_manifest_not_rollback(effective, manifest.manifest_version)
+                .map_err(|e| e.to_string())?;
+        }
 
         self.deps
             .fs
