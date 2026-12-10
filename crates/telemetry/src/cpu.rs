@@ -4,6 +4,7 @@
 //! - **Tier 2 (PDH fallback, always available)**: Win32 PDH CPU usage %, effective clock MHz,
 //!   CPUID brand string, and `GlobalMemoryStatusEx` RAM stats. Temperature & power remain `None`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
@@ -159,14 +160,26 @@ impl<C: Clock> ServiceCpuClient for PipeServiceCpuClient<C> {
 pub struct TieredCpuSensorProvider<F, S> {
     fallback: F,
     service_client: Option<S>,
+    service_enabled: AtomicBool,
 }
 
 impl<F: CpuSensorProvider, S: ServiceCpuClient> TieredCpuSensorProvider<F, S> {
     pub fn new(fallback: F, service_client: Option<S>) -> Self {
+        let enabled = service_client.is_some();
         Self {
             fallback,
             service_client,
+            service_enabled: AtomicBool::new(enabled),
         }
+    }
+
+    /// Enable or disable Tier 1 (`hw-service` PawnIO) queries at runtime without restarting.
+    pub fn set_service_enabled(&self, enabled: bool) {
+        self.service_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_service_enabled(&self) -> bool {
+        self.service_client.is_some() && self.service_enabled.load(Ordering::Relaxed)
     }
 }
 
@@ -175,6 +188,9 @@ impl<F: CpuSensorProvider, S: ServiceCpuClient> CpuSensorProvider
 {
     fn read_cpu_stats(&self) -> CpuStats {
         let mut stats = self.fallback.read_cpu_stats();
+        if !self.service_enabled.load(Ordering::Relaxed) {
+            return stats;
+        }
         let Some(ref client) = self.service_client else {
             return stats;
         };

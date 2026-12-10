@@ -2,7 +2,9 @@
 //!
 //! Strictly obeys H9: unavailable (`None`) sensors are rendered as `n/a` or omitted, never `0`.
 
-use millivolt_shared::{OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator};
+use millivolt_shared::{
+    OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator, short_hardware_name,
+};
 
 /// Accent state for the undervolt / safety vertical spine indicator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,12 +31,17 @@ pub struct HeaderBadge {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HardwareRowModel {
     pub tag: &'static str,
+    /// Short hardware name (`RTX 5070 Ti`) drawn above the row when the layout asks for it.
+    pub name_text: Option<String>,
     pub temp_text: Option<String>,
     pub usage_text: Option<String>,
     /// Normalized utilization `0.0..=1.0`, or `None` when sensor is unavailable (H9).
     pub usage_ratio: Option<f32>,
     pub power_text: Option<String>,
     pub clock_text: Option<String>,
+    /// Fan speed value without unit (`1450`, or `n/a`); the renderer draws an `RPM` caption.
+    /// Only the GPU row has a fan (CPU fans are out of scope, §1).
+    pub fan_text: Option<String>,
 }
 
 /// Memory readout pair (`used`, optional `/ totalG`).
@@ -66,11 +73,17 @@ pub struct HorizontalHwChip {
     pub usage: Option<String>,
     pub power: Option<String>,
     pub clock: Option<String>,
+    /// `1450 RPM` (or `n/a`); GPU only.
+    pub fan: Option<String>,
 }
 
 impl HorizontalHwChip {
     pub fn is_empty(&self) -> bool {
-        self.temp.is_none() && self.usage.is_none() && self.power.is_none() && self.clock.is_none()
+        self.temp.is_none()
+            && self.usage.is_none()
+            && self.power.is_none()
+            && self.clock.is_none()
+            && self.fan.is_none()
     }
 }
 
@@ -81,7 +94,10 @@ pub struct HorizontalViewModel {
     pub frametime_text: Option<String>,
     pub cpu: Option<HorizontalHwChip>,
     pub gpu: Option<HorizontalHwChip>,
-    pub ram_text: Option<String>,
+    /// Compact `VRAM 4.2G` readout (label + used value, no total) for the Top Bar memory slot.
+    pub vram: Option<MemoryStat>,
+    /// Compact `RAM 12.3G` readout (label + used value, no total) for the Top Bar memory slot.
+    pub ram: Option<MemoryStat>,
     pub badge: Option<HeaderBadge>,
 }
 
@@ -184,6 +200,10 @@ pub fn build_vertical_view(
         let usage = g.and_then(|x| x.usage_pct).filter(|v| v.is_finite());
         HardwareRowModel {
             tag: "GPU",
+            name_text: sec
+                .gpu
+                .show_name
+                .then(|| fmt_hw_name(g.map(|x| x.name.as_str()))),
             temp_text: sec
                 .gpu
                 .show_temp
@@ -202,6 +222,10 @@ pub fn build_vertical_view(
                 .gpu
                 .show_clock
                 .then(|| fmt_opt_gpu_clock(g.and_then(|x| x.clock_mhz))),
+            fan_text: sec
+                .gpu
+                .show_fan_rpm
+                .then(|| fmt_opt_rpm_value(g.and_then(|x| x.fan_rpm))),
         }
     });
 
@@ -210,6 +234,10 @@ pub fn build_vertical_view(
         let usage = c.and_then(|x| x.usage_pct).filter(|v| v.is_finite());
         HardwareRowModel {
             tag: "CPU",
+            name_text: sec
+                .cpu
+                .show_name
+                .then(|| fmt_hw_name(c.map(|x| x.name.as_str()))),
             temp_text: sec
                 .cpu
                 .show_temp
@@ -228,10 +256,11 @@ pub fn build_vertical_view(
                 .cpu
                 .show_clock
                 .then(|| fmt_opt_cpu_clock(c.and_then(|x| x.clock_mhz))),
+            fan_text: None,
         }
     });
 
-    let vram = (sec.gpu.enabled && sec.gpu.show_vram).then(|| {
+    let vram = sec.gpu.show_vram.then(|| {
         let g = snap.map(|s| &s.gpu);
         match (
             g.and_then(|x| x.vram_used_mb),
@@ -280,6 +309,14 @@ pub fn build_vertical_view(
     }
 }
 
+/// Short hardware name, or `n/a` when the source didn't report one (H9).
+fn fmt_hw_name(raw: Option<&str>) -> String {
+    match raw.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => short_hardware_name(name),
+        None => "n/a".into(),
+    }
+}
+
 pub fn build_horizontal_view(
     layout: &OverlayLayout,
     snap: Option<&TelemetrySnapshot>,
@@ -323,6 +360,10 @@ pub fn build_horizontal_view(
                     .gpu
                     .show_clock
                     .then(|| fmt_opt_gpu_clock(g.and_then(|x| x.clock_mhz))),
+                fan: sec
+                    .gpu
+                    .show_fan_rpm
+                    .then(|| fmt_opt_rpm(g.and_then(|x| x.fan_rpm))),
             }
         })
         .filter(|c| !c.is_empty());
@@ -349,15 +390,29 @@ pub fn build_horizontal_view(
                     .cpu
                     .show_clock
                     .then(|| fmt_opt_cpu_clock(c.and_then(|x| x.clock_mhz))),
+                fan: None,
             }
         })
         .filter(|c| !c.is_empty());
 
-    let ram_text = sec.ram.then(|| match snap {
-        Some(s) if s.mem.ram_total_mb > 0 => {
-            format!("RAM {:.1}G", s.mem.ram_used_mb as f32 / 1024.0)
-        }
-        _ => "RAM n/a".into(),
+    let vram = sec.gpu.show_vram.then(|| MemoryStat {
+        label: "VRAM",
+        used: match snap.and_then(|s| s.gpu.vram_used_mb) {
+            Some(u) => format!("{:.1}G", u as f32 / 1024.0),
+            None => "n/a".into(),
+        },
+        total_suffix: None,
+    });
+
+    let ram = sec.ram.then(|| MemoryStat {
+        label: "RAM",
+        used: match snap {
+            Some(s) if s.mem.ram_total_mb > 0 => {
+                format!("{:.1}G", s.mem.ram_used_mb as f32 / 1024.0)
+            }
+            _ => "n/a".into(),
+        },
+        total_suffix: None,
     });
 
     HorizontalViewModel {
@@ -365,7 +420,8 @@ pub fn build_horizontal_view(
         frametime_text,
         cpu,
         gpu,
-        ram_text,
+        vram,
+        ram,
         badge: format_badge(layout, snap),
     }
 }
@@ -402,6 +458,20 @@ fn fmt_opt_cpu_clock(v: Option<u32>) -> String {
     match v {
         Some(m) if m >= 1000 => format!("{:.2} GHz", m as f32 / 1000.0),
         Some(m) => format!("{m} MHz"),
+        None => "n/a".into(),
+    }
+}
+
+fn fmt_opt_rpm_value(v: Option<u32>) -> String {
+    match v {
+        Some(r) => r.to_string(),
+        None => "n/a".into(),
+    }
+}
+
+fn fmt_opt_rpm(v: Option<u32>) -> String {
+    match v {
+        Some(r) => format!("{r} RPM"),
         None => "n/a".into(),
     }
 }
@@ -445,6 +515,37 @@ mod tests {
         let cpu = vm.cpu.as_ref().unwrap();
         assert_eq!(cpu.temp_text.as_deref(), Some("n/a"));
         assert_eq!(cpu.power_text.as_deref(), Some("n/a"));
+    }
+
+    #[test]
+    fn gpu_fan_rpm_follows_toggle_and_h9() {
+        let mut mock = MockTelemetry::default();
+        mock.snapshot.gpu.fan_rpm = Some(1450);
+        let snap = mock.poll_snapshot();
+
+        let mut layout = OverlayLayout::classic_compact();
+        layout.sections.gpu.show_fan_rpm = true;
+        let vm = build_vertical_view(&layout, Some(&snap), None);
+        assert_eq!(vm.gpu.as_ref().unwrap().fan_text.as_deref(), Some("1450"));
+        assert_eq!(vm.cpu.as_ref().unwrap().fan_text, None);
+
+        let mut bar = OverlayLayout::top_bar();
+        bar.sections.gpu.show_fan_rpm = true;
+        let hvm = build_horizontal_view(&bar, Some(&snap), None);
+        assert_eq!(hvm.gpu.as_ref().unwrap().fan.as_deref(), Some("1450 RPM"));
+
+        // A missing sensor renders as n/a, never 0 (H9).
+        mock.snapshot.gpu.fan_rpm = None;
+        let snap_none = mock.poll_snapshot();
+        let vm_none = build_vertical_view(&layout, Some(&snap_none), None);
+        assert_eq!(
+            vm_none.gpu.as_ref().unwrap().fan_text.as_deref(),
+            Some("n/a")
+        );
+
+        layout.sections.gpu.show_fan_rpm = false;
+        let vm_off = build_vertical_view(&layout, Some(&snap), None);
+        assert_eq!(vm_off.gpu.as_ref().unwrap().fan_text, None);
     }
 
     #[test]

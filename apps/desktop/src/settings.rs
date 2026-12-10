@@ -1,0 +1,961 @@
+//! Settings page: startup and auto-apply, keyboard shortcuts (with a recorder), CPU sensor
+//! backend, game tracking, Stream Deck apply mode, and Safe Mode, as grouped lists.
+
+use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
+use millivolt_shared::{
+    ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier, HotkeyAction,
+    HotkeyConfig, PresentMonStatus, SafetyState,
+};
+
+use crate::slider::{Range, with_value};
+use crate::theme::{
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, TEXT, TEXT_SOFT, c, ca,
+    line_strong, white,
+};
+use crate::tuning::resolve_profile_title;
+use crate::view::{MainView, SliderKey};
+use crate::widgets::{
+    Btn, ICO_HOST, badge, button_sm, grouped, ico_hover, icon_button, icons, keycaps, milestone,
+    page_header, row, section_label, segmented, switch,
+};
+
+pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
+    (HotkeyAction::ToggleOverlay, "Show or hide the overlay", ""),
+    (
+        HotkeyAction::CycleOverlayPreset,
+        "Switch overlay layout",
+        "",
+    ),
+    (
+        HotkeyAction::ToggleBenchmarkCapture,
+        "Start or stop benchmark capture",
+        "Used by Benchmark (M6).",
+    ),
+    (HotkeyAction::ApplyFavorite1, "Use favorite 1", ""),
+    (HotkeyAction::ApplyFavorite2, "Use favorite 2", ""),
+    (HotkeyAction::ApplyFavorite3, "Use favorite 3", ""),
+];
+
+fn action_label(action: HotkeyAction) -> &'static str {
+    HOTKEY_ROWS
+        .iter()
+        .find(|(a, _, _)| *a == action)
+        .map_or("another action", |(_, label, _)| label)
+}
+
+/// A recorded shortcut already bound to another action, awaiting the user's choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingConflict {
+    pub action: HotkeyAction,
+    pub combo: String,
+    pub owner: HotkeyAction,
+}
+
+/// What a key press means to the shortcut recorder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecorderKey {
+    Cancel,
+    /// Backspace/Delete without modifiers: remove the shortcut.
+    Clear,
+    /// Not a usable global shortcut (no modifier, or an unsupported key).
+    Invalid,
+    Combo(String),
+}
+
+/// Map a GPUI keystroke to the hotkey syntax `HotkeySpec::parse` accepts: a modifier plus a
+/// key, or a lone F1–F24.
+pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
+    let key = ks.key.as_str();
+    if key == "escape" {
+        return RecorderKey::Cancel;
+    }
+    let m = &ks.modifiers;
+    let any_modifier = m.control || m.shift || m.alt || m.platform;
+    if (key == "backspace" || key == "delete") && !any_modifier {
+        return RecorderKey::Clear;
+    }
+    let (primary, is_fn) = match key {
+        k if k.len() >= 2
+            && k.starts_with('f')
+            && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) =>
+        {
+            (k.to_uppercase(), true)
+        }
+        k if k.len() == 1 && k.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
+            (k.to_uppercase(), false)
+        }
+        "insert" => ("Insert".into(), false),
+        "delete" => ("Delete".into(), false),
+        "home" => ("Home".into(), false),
+        "end" => ("End".into(), false),
+        "pageup" => ("PageUp".into(), false),
+        "pagedown" => ("PageDown".into(), false),
+        "space" => ("Space".into(), false),
+        "tab" => ("Tab".into(), false),
+        "`" => ("`".into(), false),
+        _ => return RecorderKey::Invalid,
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if m.control {
+        parts.push("Ctrl".into());
+    }
+    if m.shift {
+        parts.push("Shift".into());
+    }
+    if m.alt {
+        parts.push("Alt".into());
+    }
+    if m.platform {
+        parts.push("Win".into());
+    }
+    if parts.is_empty() && !is_fn {
+        return RecorderKey::Invalid;
+    }
+    parts.push(primary);
+    RecorderKey::Combo(parts.join("+"))
+}
+
+pub fn hotkey_for(cfg: &HotkeyConfig, action: HotkeyAction) -> Option<&String> {
+    cfg.binding(action)
+}
+
+pub fn with_hotkey(
+    cfg: &HotkeyConfig,
+    action: HotkeyAction,
+    combo: Option<String>,
+) -> HotkeyConfig {
+    let mut next = cfg.clone();
+    *next.binding_mut(action) = combo;
+    next
+}
+
+/// The other action already bound to `combo`, if any (case-insensitive).
+pub fn conflict_owner(
+    cfg: &HotkeyConfig,
+    action: HotkeyAction,
+    combo: &str,
+) -> Option<HotkeyAction> {
+    HOTKEY_ROWS.iter().map(|(a, _, _)| *a).find(|other| {
+        *other != action && hotkey_for(cfg, *other).is_some_and(|c| c.eq_ignore_ascii_case(combo))
+    })
+}
+
+/// Parse the manual-PID field: empty clears it, otherwise a positive 32-bit integer.
+pub fn parse_manual_pid(raw: &str) -> Result<Option<u32>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.parse::<u32>() {
+        Ok(pid) if pid > 0 => Ok(Some(pid)),
+        _ => Err("Enter a valid positive process ID.".into()),
+    }
+}
+
+impl MainView {
+    fn start_recording(
+        &mut self,
+        action: HotkeyAction,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_conflict = None;
+        self.recorder_hint = None;
+        self.recording = Some(action);
+        self.core.set_hotkeys_suspended(true);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_recording(&mut self) {
+        if self.recording.take().is_some() {
+            self.recorder_hint = None;
+            self.core.set_hotkeys_suspended(false);
+        }
+    }
+
+    pub fn handle_recorder_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) {
+        let Some(action) = self.recording else {
+            return;
+        };
+        match recorder_key(ks) {
+            RecorderKey::Cancel => self.cancel_recording(),
+            RecorderKey::Clear => {
+                self.cancel_recording();
+                self.set_hotkey(action, None, cx);
+                self.show_notice("Shortcut removed", cx);
+                return;
+            }
+            RecorderKey::Invalid => {
+                self.recorder_hint = Some(
+                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F1–F24).",
+                );
+            }
+            RecorderKey::Combo(combo) => {
+                self.cancel_recording();
+                let hotkeys = self.snapshot.settings.hotkeys.clone();
+                if let Some(owner) = conflict_owner(&hotkeys, action, &combo) {
+                    // Never save a duplicate; let the user decide whether to move it.
+                    self.pending_conflict = Some(PendingConflict {
+                        action,
+                        combo,
+                        owner,
+                    });
+                } else {
+                    let r = self.core.update_hotkeys(with_hotkey(
+                        &hotkeys,
+                        action,
+                        Some(combo.clone()),
+                    ));
+                    if r.is_ok() {
+                        self.show_notice(
+                            format!("Shortcut saved: {}", combo.replace('+', " + ")),
+                            cx,
+                        );
+                    }
+                    self.local_result(r, cx);
+                    return;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_hotkey(&mut self, action: HotkeyAction, combo: Option<String>, cx: &mut Context<Self>) {
+        self.pending_conflict = None;
+        let next = with_hotkey(&self.snapshot.settings.hotkeys, action, combo);
+        let r = self.core.update_hotkeys(next);
+        self.local_result(r, cx);
+    }
+
+    fn reset_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        let default = hotkey_for(&self.snapshot.default_hotkeys, action).cloned();
+        if let Some(combo) = &default
+            && let Some(owner) = conflict_owner(&self.snapshot.settings.hotkeys, action, combo)
+        {
+            self.pending_conflict = Some(PendingConflict {
+                action,
+                combo: combo.clone(),
+                owner,
+            });
+            cx.notify();
+            return;
+        }
+        self.set_hotkey(action, default, cx);
+    }
+
+    fn move_hotkey(&mut self, conflict: PendingConflict, cx: &mut Context<Self>) {
+        self.pending_conflict = None;
+        let cfg = with_hotkey(&self.snapshot.settings.hotkeys, conflict.owner, None);
+        let r = self
+            .core
+            .update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)));
+        self.local_result(r, cx);
+    }
+
+    pub fn submit_pid(&mut self, cx: &mut Context<Self>) {
+        match parse_manual_pid(self.pid_field.read(cx).text()) {
+            Ok(pid) => {
+                self.pid_error = None;
+                let r = self.core.set_manual_pid(pid);
+                self.local_result(r, cx);
+            }
+            Err(err) => {
+                self.pid_error = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
+    fn auto_apply(&self) -> AutoApplySettings {
+        self.snapshot
+            .service_state
+            .as_ref()
+            .map(|s| s.auto_apply)
+            .unwrap_or(AutoApplySettings {
+                enabled: true,
+                logon_delay_s: 20,
+                on_resume: true,
+            })
+    }
+
+    fn send_auto_apply(&mut self, settings: AutoApplySettings, cx: &mut Context<Self>) {
+        self.run_action("auto-apply", None, cx, move |core| {
+            core.set_auto_apply(settings)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    pub fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(page_header("Settings"))
+            .child(section_label("Startup"))
+            .child(self.render_startup(cx))
+            .child(section_label("Keyboard shortcuts"))
+            .child(self.render_shortcuts(cx))
+            .child(section_label("Sensors"))
+            .child(self.render_sensors(cx))
+            .child(section_label("Games"))
+            .child(self.render_games(cx))
+            .child(section_label("Stream Deck"))
+            .child(self.render_stream_deck(cx))
+            .child(section_label("Safety"))
+            .child(self.render_safety(cx))
+            .child(
+                div()
+                    .mt(px(18.))
+                    .mx(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(c(FAINT))
+                    .child(
+                        "Millivolt is designed to avoid known anti-cheat triggers: no injection, no \
+                         hooks, no vulnerable drivers.",
+                    ),
+            )
+    }
+
+    fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
+        let auto = self.auto_apply();
+        let s = &self.snapshot;
+        let can_edit = s.service_connected && self.busy.is_none();
+        let delay = self.logon_delay_draft.unwrap_or(auto.logon_delay_s);
+        let autostart = s.autostart_enabled;
+        let daily = s
+            .service_state
+            .as_ref()
+            .and_then(|v| v.daily_profile.as_ref())
+            .map(|p| resolve_profile_title(Some(&p.id), s));
+        let auto_sub = match daily {
+            Some(title) => format!("Everyday profile: {title}"),
+            None => "Choose “Use every day” on the Tuning page first.".into(),
+        };
+
+        let delay_slider = self.slider(
+            SliderKey::LogonDelay,
+            delay as f32,
+            Range::new(0.0, 120.0, 5.0).enabled(can_edit && auto.enabled),
+            |this, v, cx| {
+                this.logon_delay_draft = Some(v as u32);
+                cx.notify();
+            },
+            Some(|this, cx| {
+                if let Some(v) = this.logon_delay_draft.take() {
+                    let auto = this.auto_apply();
+                    if v != auto.logon_delay_s {
+                        this.send_auto_apply(
+                            AutoApplySettings {
+                                logon_delay_s: v,
+                                ..auto
+                            },
+                            cx,
+                        );
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }),
+            cx,
+        );
+
+        grouped(vec![
+            row(
+                "Open Millivolt when Windows starts",
+                None,
+                switch(
+                    "autostart",
+                    autostart,
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.set_windows_autostart(!autostart);
+                        this.local_result(r, cx);
+                    }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Apply my everyday profile at sign-in",
+                Some(auto_sub.into()),
+                switch(
+                    "auto-apply",
+                    auto.enabled,
+                    can_edit,
+                    cx.listener(move |this, _, _, cx| {
+                        this.send_auto_apply(
+                            AutoApplySettings {
+                                enabled: !auto.enabled,
+                                ..auto
+                            },
+                            cx,
+                        )
+                    }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Wait before applying",
+                Some(
+                    "Time to skip it from the tray if something feels wrong. Holding Shift while \
+                     signing in skips it too."
+                        .into(),
+                ),
+                with_value(delay_slider, format!("{delay} s")),
+            )
+            .into_any_element(),
+            row(
+                "Apply again after sleep",
+                None,
+                switch(
+                    "on-resume",
+                    auto.on_resume,
+                    can_edit && auto.enabled,
+                    cx.listener(move |this, _, _, cx| {
+                        this.send_auto_apply(
+                            AutoApplySettings {
+                                on_resume: !auto.on_resume,
+                                ..auto
+                            },
+                            cx,
+                        )
+                    }),
+                ),
+            )
+            .into_any_element(),
+        ])
+    }
+
+    fn render_shortcuts(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (idx, (action, label, desc)) in HOTKEY_ROWS.iter().copied().enumerate() {
+            let current = hotkey_for(&s.settings.hotkeys, action).cloned();
+            let default = hotkey_for(&s.default_hotkeys, action).cloned();
+            let is_recording = self.recording == Some(action);
+            let is_default = current.as_deref().unwrap_or("").to_lowercase()
+                == default.as_deref().unwrap_or("").to_lowercase();
+            let conflict = self.pending_conflict.clone().filter(|p| p.action == action);
+            let status_conflict = s
+                .hotkey_statuses
+                .iter()
+                .find(|st| st.action == action)
+                .and_then(|st| st.conflict.clone());
+
+            let subtitle: Option<SharedString> = if is_recording {
+                Some(
+                    self.recorder_hint
+                        .unwrap_or("Press the new shortcut. Esc cancels, Backspace removes it.")
+                        .into(),
+                )
+            } else if let Some(msg) = status_conflict.clone() {
+                Some(msg.into())
+            } else if let Some(slot) = action.favorite_slot() {
+                Some(match s.settings.favorite_profiles[slot].as_ref() {
+                    Some(id) => resolve_profile_title(Some(id), s).into(),
+                    None => "No profile starred".into(),
+                })
+            } else if desc.is_empty() {
+                None
+            } else {
+                Some(desc.into())
+            };
+
+            let keys: AnyElement = if is_recording {
+                div()
+                    .px(px(4.))
+                    .text_size(px(12.))
+                    .text_color(c(CYAN))
+                    .child("Press keys…")
+                    .into_any_element()
+            } else {
+                match &current {
+                    Some(combo) => keycaps(combo).into_any_element(),
+                    None => div()
+                        .px(px(4.))
+                        .text_size(px(12.))
+                        .text_color(c(FAINT))
+                        .child("Not set")
+                        .into_any_element(),
+                }
+            };
+            let recorder = div()
+                .id(("record", idx))
+                .px(px(6.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(is_recording, |d| {
+                    d.border_1().border_color(c(CYAN)).bg(ca(CYAN, 0.08))
+                })
+                .when(!is_recording, |d| d.hover(|st| st.bg(white(0.05))))
+                .child(keys)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.recording == Some(action) {
+                        this.cancel_recording();
+                        cx.notify();
+                    } else {
+                        this.cancel_recording();
+                        this.start_recording(action, window, cx);
+                    }
+                }));
+
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(recorder)
+                .when(!is_default && !is_recording, |d| {
+                    d.child(icon_button(
+                        ("reset-hk", idx),
+                        icons::RESET,
+                        true,
+                        cx.listener(move |this, _, _, cx| this.reset_hotkey(action, cx)),
+                    ))
+                });
+
+            let mut item = div().flex().flex_col().child(
+                row(label, subtitle, control)
+                    .when(status_conflict.is_some() && !is_recording, |r| {
+                        r.text_color(c(CORAL_SOFT))
+                    }),
+            );
+            if let Some(conflict) = conflict {
+                let moved = conflict.clone();
+                item = item.child(
+                    div()
+                        .mx(px(14.))
+                        .mb(px(10.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(ca(AMBER, 0.3))
+                        .bg(ca(AMBER, 0.07))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_size(px(12.))
+                        .child(div().flex_1().text_color(c(AMBER_TEXT)).child(format!(
+                            "{} is already used for “{}”.",
+                            conflict.combo.replace('+', " + "),
+                            action_label(conflict.owner)
+                        )))
+                        .child(button_sm(
+                            ("hk-move", idx),
+                            "Use it here instead",
+                            Btn::Warning,
+                            true,
+                            cx.listener(move |this, _, _, cx| this.move_hotkey(moved.clone(), cx)),
+                        ))
+                        .child(button_sm(
+                            ("hk-keep", idx),
+                            "Keep it there",
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.pending_conflict = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+            rows.push(item.into_any_element());
+        }
+        grouped(rows)
+    }
+
+    fn render_sensors(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let selected = s.settings.cpu_sensor_backend;
+        let in_use = match s.telemetry.as_ref().map(|t| t.cpu.source) {
+            Some(CpuSensorTier::PawnIo) => ("Detailed, using the PawnIO driver", MINT),
+            Some(CpuSensorTier::Mock) => ("Demo data", AMBER),
+            Some(_) => ("Basic, from Windows", SLATE),
+            None => ("Waiting for the first reading", SLATE),
+        };
+        let (pm_text, pm_dot, pm_sub) = match &s.presentmon_status {
+            PresentMonStatus::Connected { .. } => ("Connected", MINT, None),
+            PresentMonStatus::Reconnecting { .. } => ("Reconnecting…", AMBER, None),
+            PresentMonStatus::Unavailable { .. } => (
+                "Not running",
+                CORAL,
+                Some("Install Intel PresentMon to see FPS and frame times."),
+            ),
+        };
+        let entity = cx.entity();
+        let options: Vec<(CpuSensorBackendPreference, SharedString)> = vec![
+            (CpuSensorBackendPreference::AutoPawnIo, "Detailed".into()),
+            (CpuSensorBackendPreference::PdhOnly, "Basic".into()),
+        ];
+        grouped(vec![
+            row(
+                "CPU readings",
+                Some(
+                    if selected == CpuSensorBackendPreference::AutoPawnIo {
+                        "Temperature and power need the signed PawnIO driver. Without it, Millivolt \
+                         falls back to Basic."
+                    } else {
+                        "Usage and clock from Windows. Temperature and power show as n/a."
+                    }
+                    .into(),
+                ),
+                segmented("cpu-backend", &options, selected, true, move |backend, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        let r = this.core.set_cpu_sensor_backend(backend);
+                        this.local_result(r, cx);
+                    });
+                }),
+            )
+            .into_any_element(),
+            row(
+                "Currently using",
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(px(12.5))
+                    .text_color(c(MUTED))
+                    .child(div().size(px(7.)).rounded_full().bg(c(in_use.1)))
+                    .child(in_use.0),
+            )
+            .into_any_element(),
+            row(
+                "PresentMon",
+                pm_sub.map(Into::into),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(px(12.5))
+                    .text_color(c(MUTED))
+                    .child(div().size(px(7.)).rounded_full().bg(c(pm_dot)))
+                    .child(pm_text),
+            )
+            .into_any_element(),
+        ])
+    }
+
+    fn render_games(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let has_manual = s.settings.manual_pid.is_some();
+        let mut ignored = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(6.))
+            .max_w(px(320.));
+        if s.settings.ignored_game_exes.is_empty() {
+            ignored = ignored.child(div().text_size(px(12.5)).text_color(c(MUTED)).child("None"));
+        }
+        for (idx, exe) in s.settings.ignored_game_exes.iter().enumerate() {
+            let target = exe.clone();
+            ignored = ignored.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .h(px(24.))
+                    .pl(px(9.))
+                    .pr(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(line_strong())
+                    .text_size(px(12.))
+                    .text_color(c(TEXT_SOFT))
+                    .child(exe.clone())
+                    .child(
+                        div()
+                            .id(("unignore", idx))
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .text_color(c(MUTED))
+                            .cursor_pointer()
+                            .group(ICO_HOST)
+                            .hover(|st| st.bg(white(0.08)).text_color(c(TEXT)))
+                            .child(ico_hover(icons::X, 11., MUTED, c(TEXT)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let r = this.core.unignore_game_exe(&target);
+                                this.local_result(r, cx);
+                            })),
+                    ),
+            );
+        }
+
+        let pid_control = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().w(px(120.)).child(self.pid_field.clone()))
+            .child(button_sm(
+                "pid-apply",
+                "Track",
+                Btn::Secondary,
+                true,
+                cx.listener(|this, _, _, cx| this.submit_pid(cx)),
+            ))
+            .when(has_manual, |d| {
+                d.child(icon_button(
+                    "pid-clear",
+                    icons::X,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.pid_field.update(cx, |f, cx| f.set_text("", cx));
+                        this.pid_error = None;
+                        let r = this.core.set_manual_pid(None);
+                        this.local_result(r, cx);
+                    }),
+                ))
+            });
+
+        let rows = vec![
+            row("Games are found automatically", None, div()).into_any_element(),
+            row(
+                "Track a specific game",
+                Some(
+                    self.pid_error
+                        .clone()
+                        .map(|e| format!("⚠ {e}"))
+                        .unwrap_or_else(|| {
+                            "Only if a game isn’t picked up: enter its process ID from Task \
+                             Manager › Details."
+                                .into()
+                        })
+                        .into(),
+                ),
+                pid_control,
+            )
+            .into_any_element(),
+            row(
+                "Apps that aren’t games",
+                Some("Mark one from the Overlay page while it’s running.".into()),
+                ignored,
+            )
+            .into_any_element(),
+        ];
+        grouped(rows)
+    }
+
+    fn render_stream_deck(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let entity = cx.entity();
+        let options: Vec<(ApplyMode, SharedString)> = vec![
+            (ApplyMode::Session, "Until restart".into()),
+            (ApplyMode::Daily, "Every day".into()),
+        ];
+        let status: AnyElement = if s.ws_client_count > 0 {
+            badge(format!("{} connected", s.ws_client_count), MINT).into_any_element()
+        } else {
+            milestone("M7").into_any_element()
+        };
+        grouped(vec![
+            row(
+                "When a key applies a profile",
+                Some("“Every day” also makes it your everyday profile.".into()),
+                segmented(
+                    "ws-mode",
+                    &options,
+                    s.settings.ws_apply_mode,
+                    true,
+                    move |mode, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            let r = this.core.set_ws_apply_mode(mode);
+                            this.local_result(r, cx);
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
+            row("Plugin", None, status).into_any_element(),
+        ])
+    }
+
+    fn render_safety(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let svc = s.service_state.as_ref();
+        let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
+        let can_act = s.service_connected && self.busy.is_none();
+        if in_safe_mode {
+            return grouped(vec![
+                row(
+                    "Safe mode is on",
+                    Some("Your card stays at stock and nothing is applied automatically.".into()),
+                    button_sm(
+                        "leave-safe",
+                        "Leave safe mode",
+                        Btn::Secondary,
+                        can_act,
+                        cx.listener(|this, _, _, cx| {
+                            this.run_action(
+                                "clear-safe",
+                                Some("Safe mode is off. Your card stays at stock for now"),
+                                cx,
+                                |core| {
+                                    core.clear_safe_mode()
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            ]);
+        }
+        let crashes = svc.map_or(0, |v| v.unclean_stops_24h + v.driver_resets_24h);
+        grouped(vec![
+            row(
+                "Crash protection",
+                Some(
+                    "If your everyday profile causes 2 crashes within a day, Millivolt goes back to \
+                     stock and stops applying it."
+                        .into(),
+                ),
+                if crashes == 0 {
+                    badge("No crashes", MINT)
+                } else {
+                    badge(
+                        format!("{crashes} in the last day"),
+                        if crashes >= 2 { CORAL } else { AMBER },
+                    )
+                },
+            )
+            .into_any_element(),
+            row(
+                "Safe mode",
+                Some("Go back to stock now and pause automatic tuning.".into()),
+                button_sm(
+                    "enter-safe",
+                    "Enter safe mode",
+                    Btn::Danger,
+                    can_act,
+                    cx.listener(|this, _, _, cx| {
+                        this.run_action(
+                            "enter-safe",
+                            Some("Safe mode is on. Your card is at stock"),
+                            cx,
+                            |core| core.enter_safe_mode().map(|_| ()).map_err(|e| e.to_string()),
+                        );
+                    }),
+                ),
+            )
+            .into_any_element(),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    fn ks(key: &str, modifiers: Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn recorder_builds_canonical_combos() {
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            recorder_key(&ks("o", ctrl_shift)),
+            RecorderKey::Combo("Ctrl+Shift+O".into())
+        );
+        assert_eq!(
+            recorder_key(&ks("f10", Modifiers::default())),
+            RecorderKey::Combo("F10".into())
+        );
+        assert_eq!(
+            recorder_key(&ks(
+                "pageup",
+                Modifiers {
+                    alt: true,
+                    ..Default::default()
+                }
+            )),
+            RecorderKey::Combo("Alt+PageUp".into())
+        );
+        assert_eq!(
+            recorder_key(&ks("o", Modifiers::default())),
+            RecorderKey::Invalid
+        );
+        assert_eq!(
+            recorder_key(&ks("!", Modifiers::default())),
+            RecorderKey::Invalid
+        );
+        assert_eq!(recorder_key(&ks("escape", ctrl_shift)), RecorderKey::Cancel);
+        // Backspace/Delete alone unbind; with a modifier, Delete is a normal combo key.
+        assert_eq!(
+            recorder_key(&ks("backspace", Modifiers::default())),
+            RecorderKey::Clear
+        );
+        assert_eq!(
+            recorder_key(&ks("delete", Modifiers::default())),
+            RecorderKey::Clear
+        );
+        assert_eq!(
+            recorder_key(&ks("delete", ctrl_shift)),
+            RecorderKey::Combo("Ctrl+Shift+Delete".into())
+        );
+    }
+
+    #[test]
+    fn recorded_combos_are_accepted_by_the_hotkey_parser() {
+        let mods = Modifiers {
+            control: true,
+            alt: true,
+            platform: true,
+            ..Default::default()
+        };
+        for key in ["a", "7", "f24", "insert", "space", "tab", "`", "end"] {
+            let RecorderKey::Combo(combo) = recorder_key(&ks(key, mods)) else {
+                panic!("{key} should record");
+            };
+            millivolt_shared::HotkeySpec::parse(&combo)
+                .expect("parser must accept recorder output");
+        }
+    }
+
+    #[test]
+    fn conflicts_are_detected_case_insensitively() {
+        let cfg = HotkeyConfig {
+            toggle_overlay: Some("Ctrl+Shift+O".into()),
+            cycle_overlay_preset: Some("Ctrl+Shift+P".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            conflict_owner(&cfg, HotkeyAction::CycleOverlayPreset, "ctrl+shift+o"),
+            Some(HotkeyAction::ToggleOverlay)
+        );
+        assert_eq!(
+            conflict_owner(&cfg, HotkeyAction::ToggleOverlay, "Ctrl+Shift+O"),
+            None
+        );
+        let moved = with_hotkey(
+            &cfg,
+            HotkeyAction::ToggleBenchmarkCapture,
+            Some("F9".into()),
+        );
+        assert_eq!(moved.toggle_benchmark_capture.as_deref(), Some("F9"));
+    }
+
+    #[test]
+    fn manual_pid_parsing() {
+        assert_eq!(parse_manual_pid("  "), Ok(None));
+        assert_eq!(parse_manual_pid("4242"), Ok(Some(4242)));
+        assert!(parse_manual_pid("0").is_err());
+        assert!(parse_manual_pid("99999999999").is_err());
+    }
+}

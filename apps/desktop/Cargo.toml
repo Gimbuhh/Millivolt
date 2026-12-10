@@ -1,0 +1,32 @@
+[package]
+name = "millivolt-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Millivolt desktop app (millivolt.exe): GPUI window, tray and the desktop-core backend."
+build = "build.rs"
+
+[[bin]]
+name = "millivolt"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+futures = "0.3"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+image = { version = "0.25", default-features = false }
+millivolt-desktop-core = { workspace = true }
+millivolt-overlay = { workspace = true }
+millivolt-shared = { workspace = true }
+millivolt-win32 = { workspace = true }
+png = "0.18"
+raw-window-handle = "0.6"
+tokio = { version = "1", features = ["rt", "sync"] }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+tray-icon = { version = "0.27", default-features = false }
+
+[build-dependencies]
+embed-resource = "3"

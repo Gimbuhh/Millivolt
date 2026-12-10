@@ -24,8 +24,8 @@ use millivolt_overlay::renderer::{DCompRenderer, RenderError};
 use millivolt_overlay::scheduler::{RenderScheduler, ScheduleDecision};
 use millivolt_overlay::window::{OverlayWindow, WindowEvent, drain_window_events};
 use millivolt_shared::{
-    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout, SystemClock,
-    TelemetrySnapshot,
+    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout,
+    OverlayOrientation, SystemClock, TelemetrySnapshot,
 };
 use millivolt_win32::monitor::{
     MonitorDescriptor, ScreenRect, enumerate_monitors, resolve_monitor,
@@ -78,7 +78,11 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     Some(guard)
 }
 
-fn resolve_placement(layout: &OverlayLayout, dpi_override: Option<u32>) -> WindowPlacement {
+fn resolve_placement(
+    layout: &OverlayLayout,
+    dpi_override: Option<u32>,
+    bar_width_dip: Option<f32>,
+) -> WindowPlacement {
     let monitors = enumerate_monitors();
     let (monitor, rect) = resolve_monitor(&monitors, layout.monitor).unwrap_or_else(|| {
         let fallback = MonitorDescriptor {
@@ -100,7 +104,7 @@ fn resolve_placement(layout: &OverlayLayout, dpi_override: Option<u32>) -> Windo
         };
         (fallback, fallback.monitor_rect)
     });
-    compute_window_placement(layout, monitor, rect, dpi_override)
+    compute_window_placement(layout, monitor, rect, dpi_override, bar_width_dip)
 }
 
 fn wait_for_events(handles: &[HANDLE], timeout_ms: u32) {
@@ -188,7 +192,7 @@ fn main() {
 
     let mut layout = OverlayLayout::classic_compact();
     let mut dpi_override: Option<u32> = None;
-    let mut placement = resolve_placement(&layout, dpi_override);
+    let mut placement = resolve_placement(&layout, dpi_override, None);
 
     let window = match OverlayWindow::create(placement) {
         Ok(w) => w,
@@ -243,6 +247,9 @@ fn main() {
     let mut last_pixel_shift = (0.0f32, 0.0f32);
     let mut frames_presented: u64 = 0;
     let mut running = true;
+    // Z-order guard: games that are themselves `WS_EX_TOPMOST` jump above the overlay when they
+    // gain focus. Re-assert our topmost position on every foreground change and periodically.
+    let mut last_foreground: isize = 0;
 
     while running {
         if window.pump_messages() {
@@ -377,6 +384,17 @@ fn main() {
             break;
         }
 
+        // A game that is itself topmost jumps above us when it is activated, so re-raise once per
+        // focus change. Checked only on wakeups the loop already does (snapshots/frames); no timer,
+        // and nothing at all while hidden.
+        if scheduler.is_visible() {
+            let fg = OverlayWindow::foreground_window_id();
+            if fg != last_foreground {
+                last_foreground = fg;
+                window.reassert_topmost();
+            }
+        }
+
         if scheduler.is_visible()
             && layout.sections.frametime_graph.enabled
             && graph_cursor.has_runway()
@@ -465,7 +483,15 @@ fn apply_geometry_update(
     dpi_override: Option<u32>,
     current: &mut WindowPlacement,
 ) -> bool {
-    let next = resolve_placement(layout, dpi_override);
+    // The Top Bar is sized from the renderer's own text measurements so nothing gets clipped.
+    let bar_width = match layout.orientation {
+        OverlayOrientation::Horizontal => renderer
+            .horizontal_bar_width_dip(layout)
+            .inspect_err(|err| warn!(error = %err, "measuring the Top Bar failed; estimating"))
+            .ok(),
+        OverlayOrientation::Vertical => None,
+    };
+    let next = resolve_placement(layout, dpi_override, bar_width);
     if next == *current {
         return false;
     }

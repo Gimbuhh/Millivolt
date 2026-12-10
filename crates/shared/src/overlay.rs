@@ -329,6 +329,31 @@ impl Default for OverlaySections {
     }
 }
 
+/// Reorderable top-level HUD block identifiers for Overlay Builder drag-and-drop (§8.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayBlockId {
+    FpsHeader,
+    FrametimeGraph,
+    Cpu,
+    Gpu,
+    Memory,
+    UndervoltBadge,
+}
+
+/// Default block order for Classic Compact / Top Bar. GPU comes before CPU because GPU
+/// telemetry is the primary concern of a GPU-tuning overlay.
+pub fn default_section_order() -> Vec<OverlayBlockId> {
+    vec![
+        OverlayBlockId::FpsHeader,
+        OverlayBlockId::FrametimeGraph,
+        OverlayBlockId::Gpu,
+        OverlayBlockId::Cpu,
+        OverlayBlockId::Memory,
+        OverlayBlockId::UndervoltBadge,
+    ]
+}
+
 /// Complete versioned overlay layout document (§8.A, §10.B).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -358,12 +383,16 @@ pub struct OverlayLayout {
     /// Apply `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so OBS/Discord hide the HUD.
     #[serde(default)]
     pub exclude_capture: bool,
-    /// Periodically shift rendered pixels by +/- 2 DIPs to reduce OLED static burn-in.
-    #[serde(default)]
+    /// Periodically shift rendered pixels by +/- 2 DIPs to reduce OLED static burn-in. On by
+    /// default: the shift is invisible in practice and protects OLED panels.
+    #[serde(default = "default_true")]
     pub oled_pixel_shift: bool,
     /// Show the active undervolt indicator (e.g. `950 mV` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
+    /// Display order of top-level HUD blocks (populated with canonical defaults if omitted).
+    #[serde(default = "default_section_order")]
+    pub section_order: Vec<OverlayBlockId>,
     pub sections: OverlaySections,
 }
 
@@ -415,8 +444,9 @@ impl OverlayLayout {
             opacity: 0.88,
             scale: 1.0,
             exclude_capture: false,
-            oled_pixel_shift: false,
+            oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            section_order: default_section_order(),
             sections: OverlaySections {
                 gpu: GpuSectionConfig {
                     enabled: true,
@@ -469,8 +499,9 @@ impl OverlayLayout {
             opacity: 0.90,
             scale: 1.0,
             exclude_capture: false,
-            oled_pixel_shift: false,
+            oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            section_order: default_section_order(),
             sections: OverlaySections {
                 gpu: GpuSectionConfig {
                     enabled: true,
@@ -480,7 +511,7 @@ impl OverlayLayout {
                     show_clock: false,
                     show_power: true,
                     show_fan_rpm: false,
-                    show_vram: false,
+                    show_vram: true,
                 },
                 cpu: CpuSectionConfig {
                     enabled: true,
@@ -490,7 +521,7 @@ impl OverlayLayout {
                     show_clock: false,
                     show_power: true,
                 },
-                ram: false,
+                ram: true,
                 graphics_api: false,
                 fps: true,
                 one_pct_low: false,
@@ -593,7 +624,38 @@ impl OverlayLayout {
                 }
             }
         }
+        if self.section_order.len() > 6 {
+            return Err(LayoutValidationError::InvalidField {
+                field: "section_order",
+                message: "cannot contain more than 6 blocks".into(),
+            });
+        }
+        for (i, block) in self.section_order.iter().enumerate() {
+            if self.section_order[i + 1..].contains(block) {
+                return Err(LayoutValidationError::InvalidField {
+                    field: "section_order",
+                    message: "contains duplicate block entries".into(),
+                });
+            }
+        }
         Ok(())
+    }
+
+    /// Returns a complete, deduplicated block order: all entries in `self.section_order`
+    /// followed by any omitted canonical blocks so no enabled section is ever silently dropped.
+    pub fn effective_section_order(&self) -> Vec<OverlayBlockId> {
+        let mut order = Vec::with_capacity(6);
+        for &b in &self.section_order {
+            if !order.contains(&b) {
+                order.push(b);
+            }
+        }
+        for b in default_section_order() {
+            if !order.contains(&b) {
+                order.push(b);
+            }
+        }
+        order
     }
 
     /// Parse, migrate if needed, and validate a JSON overlay layout document (§10.B).
@@ -721,12 +783,55 @@ impl fmt::Display for MpoFallbackSuggestion {
     }
 }
 
+/// Where the tracked game's window sits, which decides whether a composed present mode can be
+/// blamed on the overlay at all.
+///
+/// DWM always composes windowed swapchains and games covered by a focused window, with or without
+/// an overlay; only a fullscreen/borderless game in front is eligible for Independent Flip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameWindowState {
+    /// Not determined (no game, or the window could not be inspected).
+    #[default]
+    Unknown,
+    /// No visible window of the game covers a whole monitor.
+    Windowed,
+    /// Fullscreen/borderless, but another window is in front of it on its monitor.
+    Background,
+    /// Fullscreen/borderless and in front: eligible for Independent Flip.
+    FullscreenInFront,
+}
+
+impl GameWindowState {
+    /// Classify from the foreground window (`(pid, monitor)`) and the monitors the game's visible
+    /// windows fully cover. A fullscreen game counts as in front when it owns the foreground
+    /// window, or when the focused window is on a different monitor.
+    pub fn classify(
+        game_pid: u32,
+        foreground: Option<(u32, isize)>,
+        game_fullscreen_monitors: &[isize],
+    ) -> Self {
+        if game_fullscreen_monitors.is_empty() {
+            return Self::Windowed;
+        }
+        match foreground {
+            Some((pid, _)) if pid == game_pid => Self::FullscreenInFront,
+            Some((_, fg_monitor)) if game_fullscreen_monitors.iter().any(|m| *m != fg_monitor) => {
+                Self::FullscreenInFront
+            }
+            _ => Self::Background,
+        }
+    }
+}
+
 /// Present-mode telemetry and MPO fallback advice owned by the hub (CLI in M3, Desktop backend in M4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayPresentModeStatus {
     pub game_exe: Option<String>,
     pub game_pid: Option<u32>,
     pub present_mode: PresentMode,
+    #[serde(default)]
+    pub game_window: GameWindowState,
     pub overlay_visible: bool,
     pub mpo_active: bool,
     pub fallback_detected: bool,
@@ -740,6 +845,7 @@ impl Default for OverlayPresentModeStatus {
             game_exe: None,
             game_pid: None,
             present_mode: PresentMode::Unknown,
+            game_window: GameWindowState::Unknown,
             overlay_visible: false,
             mpo_active: false,
             fallback_detected: false,
@@ -751,9 +857,10 @@ impl Default for OverlayPresentModeStatus {
 
 /// Stateful debounced tracker producing [`OverlayPresentModeStatus`] from live snapshots.
 ///
-/// Requires `debounce_samples` consecutive composed snapshots (default `2`) while a game is active
-/// and the overlay is visible before raising `fallback_detected = true`, preventing false positives
-/// during Alt-Tab or initial swapchain bring-up.
+/// Requires `debounce_samples` consecutive composed snapshots (default `2`) while the overlay is
+/// visible over a fullscreen game that is in front before raising `fallback_detected = true`.
+/// Windowed or backgrounded games are composed by DWM regardless of the overlay, so they never
+/// raise the warning (that would blame the overlay for something it does not cause).
 #[derive(Clone, Debug)]
 pub struct PresentModeMonitor {
     debounce_samples: u32,
@@ -782,21 +889,29 @@ impl PresentModeMonitor {
         &self.current
     }
 
-    /// Observe the latest snapshot, current overlay visibility, and active layout.
-    /// Returns `true` if the reported present mode or fallback state changed.
+    /// Observe the latest snapshot, current overlay visibility, the game's window state, and the
+    /// active layout. Returns `true` if the reported present mode, window state, or fallback
+    /// state changed.
     pub fn observe(
         &mut self,
         snapshot: &TelemetrySnapshot,
         overlay_visible: bool,
+        game_window: GameWindowState,
         layout: &OverlayLayout,
     ) -> bool {
         let prev_mode = self.current.present_mode;
         let prev_fallback = self.current.fallback_detected;
         let prev_pid = self.current.game_pid;
+        let prev_window = self.current.game_window;
 
-        let (game_pid, game_exe, present_mode) = match &snapshot.game {
-            Some(g) => (Some(g.pid), Some(g.exe_name.clone()), g.present_mode),
-            None => (None, None, PresentMode::Unknown),
+        let (game_pid, game_exe, present_mode, game_window) = match &snapshot.game {
+            Some(g) => (
+                Some(g.pid),
+                Some(g.exe_name.clone()),
+                g.present_mode,
+                game_window,
+            ),
+            None => (None, None, PresentMode::Unknown, GameWindowState::Unknown),
         };
 
         if game_pid != self.last_pid {
@@ -807,6 +922,7 @@ impl PresentModeMonitor {
         let mpo_active = present_mode.is_independent_flip();
         let is_composed = overlay_visible
             && game_pid.is_some()
+            && game_window == GameWindowState::FullscreenInFront
             && !matches!(present_mode, PresentMode::Unknown)
             && !mpo_active;
 
@@ -843,6 +959,7 @@ impl PresentModeMonitor {
             game_exe,
             game_pid,
             present_mode,
+            game_window,
             overlay_visible,
             mpo_active,
             fallback_detected,
@@ -853,6 +970,7 @@ impl PresentModeMonitor {
         self.current.present_mode != prev_mode
             || self.current.fallback_detected != prev_fallback
             || self.current.game_pid != prev_pid
+            || self.current.game_window != prev_window
     }
 }
 
@@ -1040,6 +1158,13 @@ pub struct HotkeyConfig {
     pub toggle_overlay: Option<String>,
     pub cycle_overlay_preset: Option<String>,
     pub toggle_benchmark_capture: Option<String>,
+    /// Apply the favorite tuning profile in slot 1/2/3 (unbound by default).
+    #[serde(default)]
+    pub apply_favorite_1: Option<String>,
+    #[serde(default)]
+    pub apply_favorite_2: Option<String>,
+    #[serde(default)]
+    pub apply_favorite_3: Option<String>,
 }
 
 #[cfg(test)]
@@ -1156,6 +1281,29 @@ mod tests {
             max_ms: 10.0,
         };
         assert!(bad_axis.validate().is_err());
+
+        let mut dup_order = OverlayLayout::classic_compact();
+        dup_order.section_order = vec![OverlayBlockId::Cpu, OverlayBlockId::Cpu];
+        assert!(dup_order.validate().is_err());
+
+        // Partial order fills remaining canonical blocks via `effective_section_order`.
+        let mut partial = OverlayLayout::classic_compact();
+        partial.section_order = vec![OverlayBlockId::Gpu, OverlayBlockId::Cpu];
+        assert!(partial.validate().is_ok());
+        let eff = partial.effective_section_order();
+        assert_eq!(eff[0], OverlayBlockId::Gpu);
+        assert_eq!(eff[1], OverlayBlockId::Cpu);
+        assert_eq!(eff.len(), 6);
+
+        // Canonical default lists GPU before CPU.
+        let def = default_section_order();
+        let gpu_idx = def.iter().position(|b| *b == OverlayBlockId::Gpu);
+        let cpu_idx = def.iter().position(|b| *b == OverlayBlockId::Cpu);
+        assert!(gpu_idx < cpu_idx);
+
+        // Top Bar shows VRAM and system RAM by default.
+        let top = OverlayLayout::top_bar();
+        assert!(top.sections.ram && top.sections.gpu.show_vram);
     }
 
     #[test]
@@ -1163,10 +1311,11 @@ mod tests {
         let mut monitor = PresentModeMonitor::new(2);
         let mut mock = MockTelemetry::default();
         let layout = OverlayLayout::classic_compact();
+        let fs = GameWindowState::FullscreenInFront;
 
         // Independent Flip => MPO active, no warning.
         let snap_mpo = mock.poll_snapshot();
-        assert!(monitor.observe(&snap_mpo, true, &layout));
+        assert!(monitor.observe(&snap_mpo, true, fs, &layout));
         assert!(monitor.current().mpo_active);
         assert!(!monitor.current().fallback_detected);
         assert!(monitor.current().warning.is_none());
@@ -1174,11 +1323,11 @@ mod tests {
         // Single Composed: Flip sample => debounced (no warning yet).
         mock.snapshot.game.as_mut().unwrap().present_mode = PresentMode::ComposedFlip;
         let snap_comp = mock.poll_snapshot();
-        assert!(monitor.observe(&snap_comp, true, &layout));
+        assert!(monitor.observe(&snap_comp, true, fs, &layout));
         assert!(!monitor.current().fallback_detected);
 
         // Second consecutive Composed: Flip => warning + Dock/Cadence/HideGraph suggestions.
-        assert!(monitor.observe(&snap_comp, true, &layout));
+        assert!(monitor.observe(&snap_comp, true, fs, &layout));
         assert!(monitor.current().fallback_detected);
         assert!(
             monitor
@@ -1201,8 +1350,56 @@ mod tests {
         ));
 
         // When overlay is hidden, fallback warning clears.
-        monitor.observe(&snap_comp, false, &layout);
+        monitor.observe(&snap_comp, false, fs, &layout);
         assert!(!monitor.current().fallback_detected);
+    }
+
+    #[test]
+    fn game_window_state_classification() {
+        use GameWindowState::*;
+        // No monitor-covering window => windowed, whatever has focus.
+        assert_eq!(GameWindowState::classify(7, Some((7, 1)), &[]), Windowed);
+        // Fullscreen and focused.
+        assert_eq!(
+            GameWindowState::classify(7, Some((7, 1)), &[1]),
+            FullscreenInFront
+        );
+        // Fullscreen on monitor 1, user focused a window on monitor 2.
+        assert_eq!(
+            GameWindowState::classify(7, Some((9, 2)), &[1]),
+            FullscreenInFront
+        );
+        // Fullscreen on monitor 1, another window focused on the same monitor.
+        assert_eq!(GameWindowState::classify(7, Some((9, 1)), &[1]), Background);
+        assert_eq!(GameWindowState::classify(7, None, &[1]), Background);
+    }
+
+    #[test]
+    fn composed_windowed_or_background_game_is_not_blamed_on_overlay() {
+        let layout = OverlayLayout::classic_compact();
+        let mut mock = MockTelemetry::default();
+        mock.snapshot.game.as_mut().unwrap().present_mode = PresentMode::ComposedFlip;
+        let snap = mock.poll_snapshot();
+
+        for state in [
+            GameWindowState::Windowed,
+            GameWindowState::Background,
+            GameWindowState::Unknown,
+        ] {
+            let mut monitor = PresentModeMonitor::new(1);
+            for _ in 0..3 {
+                monitor.observe(&snap, true, state, &layout);
+            }
+            assert!(!monitor.current().fallback_detected, "{state:?}");
+            assert!(monitor.current().warning.is_none());
+            assert_eq!(monitor.current().game_window, state);
+        }
+
+        // The window state changing (e.g. windowed -> borderless) is reported as a change.
+        let mut monitor = PresentModeMonitor::new(1);
+        monitor.observe(&snap, true, GameWindowState::Windowed, &layout);
+        assert!(monitor.observe(&snap, true, GameWindowState::FullscreenInFront, &layout));
+        assert!(monitor.current().fallback_detected);
     }
 
     #[test]

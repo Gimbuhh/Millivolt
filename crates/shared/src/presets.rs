@@ -57,6 +57,42 @@ pub enum PresetGoal {
     DeepPowerCut,
 }
 
+impl PresetGoal {
+    /// Plain-language goal name shown on the Tuning page.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::PowerCutSamePerf => "Same speed, less heat",
+            Self::DeepPowerCut => "Coolest and quietest",
+            Self::PerfBoost => "More speed",
+        }
+    }
+
+    /// Short goal name for tight spaces (sidebar favorites, tray menu).
+    pub fn short_title(self) -> &'static str {
+        match self {
+            Self::PowerCutSamePerf => "Less heat",
+            Self::DeepPowerCut => "Coolest",
+            Self::PerfBoost => "More speed",
+        }
+    }
+}
+
+impl PresetDefinition {
+    /// Friendly name, e.g. "Same speed, less heat · Balanced".
+    pub fn friendly_name(&self) -> String {
+        format!("{} · {}", self.goal.title(), self.risk.strength_label())
+    }
+
+    /// Short friendly name, e.g. "Less heat · Balanced".
+    pub fn short_name(&self) -> String {
+        format!(
+            "{} · {}",
+            self.goal.short_title(),
+            self.risk.strength_label()
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresetRiskTier {
@@ -64,6 +100,18 @@ pub enum PresetRiskTier {
     Moderate,
     High,
     VeryHigh,
+}
+
+impl PresetRiskTier {
+    /// Plain-language strength name shown in the UI and tray ("Gentle" .. "Max").
+    pub fn strength_label(self) -> &'static str {
+        match self {
+            Self::Low => "Gentle",
+            Self::Moderate => "Balanced",
+            Self::High => "Strong",
+            Self::VeryHigh => "Max",
+        }
+    }
 }
 
 /// Typed tuning parameters for a vetted preset (H5: no CLI strings).

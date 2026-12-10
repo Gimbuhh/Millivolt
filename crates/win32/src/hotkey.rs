@@ -10,8 +10,8 @@ use millivolt_shared::HotkeySpec;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, UnregisterHotKey, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
@@ -24,6 +24,22 @@ use crate::Win32Error;
 pub struct HotkeyBinding {
     pub id: i32,
     pub spec: HotkeySpec,
+}
+
+/// Per-binding failure returned by [`HotkeyListener::start_partial`] (e.g. another app owns the combo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyRegistrationFailure {
+    pub id: i32,
+    pub display: String,
+    pub message: String,
+}
+
+/// Check whether either Shift key is currently held down in the interactive user session.
+/// Used on desktop startup to send `SkipNextAutoApply` (AGENTS.md §5.C.6; not a low-level hook).
+pub fn is_shift_held() -> bool {
+    // SAFETY: `GetAsyncKeyState` is a pure read-only Win32 query with no pointer parameters.
+    let state = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) };
+    (state as u16 & 0x8000) != 0
 }
 
 /// Owns a dedicated Win32 message-loop thread that listens for `WM_HOTKEY` notifications.
@@ -124,6 +140,96 @@ impl HotkeyListener {
                 let _ = join.join();
                 Err(Win32Error::Api {
                     api: "HotkeyListener::start",
+                    message: "hotkey thread terminated during startup".into(),
+                })
+            }
+        }
+    }
+
+    /// Start a hotkey listener thread and attempt to register every binding independently.
+    /// Non-conflicting bindings remain active while failures are returned with per-binding details
+    /// so the Settings UI can highlight exact OS hotkey conflicts.
+    pub fn start_partial(
+        bindings: Vec<HotkeyBinding>,
+    ) -> Result<(Self, Vec<HotkeyRegistrationFailure>), Win32Error> {
+        let (tx_events, rx_events) = mpsc::channel::<i32>();
+        let (tx_init, rx_init) = mpsc::channel::<(u32, Vec<HotkeyRegistrationFailure>)>();
+
+        let join = thread::Builder::new()
+            .name("millivolt-hotkeys".into())
+            .spawn(move || {
+                // SAFETY: `GetCurrentThreadId` has no preconditions.
+                let tid = unsafe { GetCurrentThreadId() };
+
+                let mut msg = MSG::default();
+                // SAFETY: Valid `MSG` pointer; `PeekMessageW` with `PM_NOREMOVE` initializes the queue.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+                }
+
+                let mut registered_ids = Vec::with_capacity(bindings.len());
+                let mut failures = Vec::new();
+                for binding in &bindings {
+                    let mods = to_win32_modifiers(&binding.spec);
+                    // SAFETY: Thread-owned hotkey (`HWND(null)`), paired with `UnregisterHotKey`
+                    // on thread exit.
+                    match unsafe {
+                        RegisterHotKey(HWND::default(), binding.id, mods, binding.spec.vk)
+                    } {
+                        Ok(()) => registered_ids.push(binding.id),
+                        Err(_) => failures.push(HotkeyRegistrationFailure {
+                            id: binding.id,
+                            display: binding.spec.display.clone(),
+                            message: format!(
+                                "Another app is already using {}. Pick a different shortcut.",
+                                binding.spec.display
+                            ),
+                        }),
+                    }
+                }
+
+                let _ = tx_init.send((tid, failures));
+
+                loop {
+                    // SAFETY: Blocking `GetMessageW` on this thread's message queue; returns 0 on `WM_QUIT`
+                    // and -1 on error.
+                    let ret = unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) };
+                    if ret.0 <= 0 {
+                        break;
+                    }
+                    if msg.message == WM_HOTKEY {
+                        let id = msg.wParam.0 as i32;
+                        if tx_events.send(id).is_err() {
+                            break;
+                        }
+                    }
+                }
+
+                for id in registered_ids {
+                    // SAFETY: Unregistering IDs registered earlier on this same thread.
+                    unsafe {
+                        let _ = UnregisterHotKey(HWND::default(), id);
+                    }
+                }
+            })
+            .map_err(|e| Win32Error::Api {
+                api: "thread::spawn",
+                message: e.to_string(),
+            })?;
+
+        match rx_init.recv() {
+            Ok((thread_id, failures)) => Ok((
+                Self {
+                    thread_id,
+                    join: Some(join),
+                    rx: rx_events,
+                },
+                failures,
+            )),
+            Err(_) => {
+                let _ = join.join();
+                Err(Win32Error::Api {
+                    api: "HotkeyListener::start_partial",
                     message: "hotkey thread terminated during startup".into(),
                 })
             }

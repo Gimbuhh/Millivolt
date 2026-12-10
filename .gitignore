@@ -12,7 +12,7 @@
 /spikes/**/*.log
 /spikes/**/*.csv
 
-# Node / Tauri
+# Node (Stream Deck plugin)
 node_modules/
 dist/
 *.tsbuildinfo

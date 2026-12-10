@@ -1,0 +1,529 @@
+//! Root window view: sidebar, integrated title bar and the active page. All state comes from
+//! the shared `AppCore`; this view only renders it and forwards user actions to the backend.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
+use millivolt_desktop_core::trend::GpuTrend;
+use millivolt_shared::{
+    ActiveTuningState, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
+    PresetRiskTier, TelemetrySnapshot,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use tracing::{info, warn};
+
+use crate::overlay_preview::HudPreview;
+use crate::settings::PendingConflict;
+use crate::sidebar::TrendMetric;
+use crate::text_field::{Submit, TextField};
+use crate::theme::{APP_BG, CORAL, CORAL_SOFT, MICA_TINT, MINT, TEXT, c, ca, white};
+use crate::tuning::{CustomForm, preset_for_id};
+use crate::widgets::{Btn, banner, banner_text, button_sm};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavTab {
+    Tuning,
+    Overlay,
+    Settings,
+}
+
+/// Slider identities, used to remember each track's on-screen bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SliderKey {
+    OverlaySize,
+    OverlayOpacity,
+    OverlayMargin,
+    LogonDelay,
+}
+
+pub struct MainView {
+    pub core: Arc<AppCore>,
+    pub snapshot: DesktopStateSnapshot,
+    pub tab: NavTab,
+    /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
+    pub mica: bool,
+    pub slider_bounds: HashMap<SliderKey, Rc<Cell<Bounds<Pixels>>>>,
+    /// Slider whose drag is in progress (only it reacts to pointer moves).
+    pub dragging_slider: Option<SliderKey>,
+    /// Tag of the service action in flight (buttons disable while set).
+    pub busy: Option<&'static str>,
+    /// Last action error, shown in a dismissible banner above the page.
+    pub toast_error: Option<String>,
+    /// Short confirmation shown at the bottom of the window for a few seconds.
+    pub notice: Option<SharedString>,
+    notice_generation: u64,
+    /// Root focus target; holds keyboard focus while a shortcut is being recorded.
+    pub focus: FocusHandle,
+
+    // Sidebar graph: last minute of GPU readings (seeded from the backend, then appended).
+    pub trend: GpuTrend,
+    pub trend_metric: TrendMetric,
+    pub trend_hover: Option<usize>,
+    pub trend_bounds: Rc<Cell<Bounds<Pixels>>>,
+
+    // Tuning page
+    pub goal: PresetGoal,
+    pub strength: PresetRiskTier,
+    pub selected_family: Option<String>,
+    pub family_menu_open: bool,
+    pub custom_form: Option<CustomForm>,
+    pub tuning_advanced: bool,
+
+    // Settings page
+    pub recording: Option<HotkeyAction>,
+    pub recorder_hint: Option<&'static str>,
+    pub pending_conflict: Option<PendingConflict>,
+    pub pid_field: Entity<TextField>,
+    pub pid_error: Option<String>,
+    /// Logon-delay slider value while dragging; sent to the service on release.
+    pub logon_delay_draft: Option<u32>,
+
+    // Overlay page
+    pub save_copy_field: Option<(Entity<TextField>, Subscription)>,
+    pub overlay_advanced: bool,
+    pub display_menu_open: bool,
+    pub hud_preview: HudPreview,
+
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainView {
+    pub fn new(
+        core: Arc<AppCore>,
+        mica: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let snapshot = core.snapshot();
+        let trend = core.gpu_trend();
+        let slider_bounds = [
+            SliderKey::OverlaySize,
+            SliderKey::OverlayOpacity,
+            SliderKey::OverlayMargin,
+            SliderKey::LogonDelay,
+        ]
+        .into_iter()
+        .map(|k| (k, Rc::new(Cell::new(Bounds::default()))))
+        .collect();
+
+        // §8.C: minimizing destroys the window just like closing it, so nothing is kept alive in
+        // the tray. GPUI reports minimize as a visibility change; `IsIconic` tells it apart from
+        // simply being covered by another window.
+        let visibility = window.observe_window_visibility(|visibility, window, _cx| {
+            if !visibility.is_visible()
+                && millivolt_win32::window::is_window_minimized(hwnd_of(window))
+            {
+                info!("Main window minimized -> destroying window to release RAM (tray-first)");
+                window.remove_window();
+            }
+        });
+        // The app is dark-only: keep the frame (and so the Mica tint) dark even when Windows uses
+        // the light theme. GPUI re-applies the system theme whenever it changes, so follow it.
+        millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
+        let appearance = window.observe_window_appearance(|window, _cx| {
+            millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
+        });
+
+        let pid_initial = snapshot
+            .settings
+            .manual_pid
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+        let pid_field = cx.new(|cx| {
+            TextField::new(cx, &pid_initial, "Process ID")
+                .digits(10)
+                .monospace()
+        });
+        let pid_submit = cx.subscribe(&pid_field, |this, _, _: &Submit, cx| this.submit_pid(cx));
+
+        // Open the Tuning page on whatever is applied (or saved as Daily), so the goal and
+        // strength controls describe the current state rather than a default.
+        let svc = snapshot.service_state.as_ref();
+        let current = svc
+            .and_then(|s| match &s.active_tuning {
+                ActiveTuningState::SessionActive { profile_id }
+                | ActiveTuningState::DailyActive { profile_id }
+                | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
+                ActiveTuningState::Stock => None,
+            })
+            .or_else(|| svc.and_then(|s| s.daily_profile.as_ref().map(|p| p.id.clone())));
+        let preset = current
+            .as_ref()
+            .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
+
+        Self {
+            core,
+            tab: NavTab::Tuning,
+            mica,
+            slider_bounds,
+            dragging_slider: None,
+            busy: None,
+            toast_error: None,
+            notice: None,
+            notice_generation: 0,
+            focus: cx.focus_handle(),
+            trend,
+            trend_metric: TrendMetric::default(),
+            trend_hover: None,
+            trend_bounds: Rc::new(Cell::new(Bounds::default())),
+            goal: preset.map_or(PresetGoal::PowerCutSamePerf, |p| p.goal),
+            strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
+            selected_family: preset.map(|p| p.family.clone()),
+            family_menu_open: false,
+            custom_form: None,
+            tuning_advanced: false,
+            recording: None,
+            recorder_hint: None,
+            pending_conflict: None,
+            pid_field,
+            pid_error: None,
+            logon_delay_draft: None,
+            save_copy_field: None,
+            overlay_advanced: false,
+            display_menu_open: false,
+            hud_preview: HudPreview::default(),
+            snapshot,
+            _subscriptions: vec![visibility, appearance, pid_submit],
+        }
+    }
+
+    /// Run a backend call that may block (a `hw-service` pipe round-trip) off the UI thread.
+    /// Buttons disable while it runs; an error lands in the banner, success shows `ok` briefly.
+    pub fn run_action(
+        &mut self,
+        tag: &'static str,
+        ok: Option<&'static str>,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&AppCore) -> Result<(), String> + Send + 'static,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(tag);
+        self.toast_error = None;
+        cx.notify();
+        let core = Arc::clone(&self.core);
+        let task = cx.background_spawn(async move { action(&core) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(()) => {
+                        if let Some(msg) = ok {
+                            this.show_notice(msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        warn!(action = tag, error = %err, "action failed");
+                        this.toast_error = Some(err);
+                    }
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Record the outcome of a quick local (non-service) backend call.
+    pub fn local_result<T>(&mut self, result: Result<T, String>, cx: &mut Context<Self>) {
+        self.toast_error = result.err();
+        self.refresh(cx);
+    }
+
+    /// Show a short confirmation at the bottom of the window; it clears itself after a moment
+    /// unless a newer one replaced it.
+    pub fn show_notice(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(msg.into());
+        self.notice_generation += 1;
+        let generation = self.notice_generation;
+        let timer = cx.background_executor().timer(Duration::from_millis(2600));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice_generation == generation {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shortcut recorder: while recording, the root holds focus and gets every key press.
+    fn on_root_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.recording.is_some() {
+            self.handle_recorder_key(&event.keystroke, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Full refresh from the backend (state/present-mode change or after a user action).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.snapshot = self.core.snapshot();
+        self.hud_preview.invalidate();
+        cx.notify();
+    }
+
+    pub fn set_telemetry(&mut self, snap: TelemetrySnapshot, cx: &mut Context<Self>) {
+        self.trend.push(&snap);
+        self.snapshot.telemetry = Some(snap);
+        self.hud_preview.invalidate();
+        cx.notify();
+    }
+
+    /// Apply an edit to the active overlay layout through the backend (validated + persisted).
+    pub fn patch_layout(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut OverlayLayout)) {
+        let mut next = self.snapshot.active_layout.clone();
+        edit(&mut next);
+        if next == self.snapshot.active_layout {
+            return;
+        }
+        if let Err(err) = self.core.update_overlay_layout(next) {
+            warn!(error = %err, "overlay layout update rejected");
+        }
+        self.refresh(cx);
+    }
+
+    pub fn set_overlay_mode(&mut self, mode: OverlayVisibilityMode, cx: &mut Context<Self>) {
+        self.core.set_overlay_visibility_mode(mode);
+        self.refresh(cx);
+    }
+
+    pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.cancel_recording();
+        self.family_menu_open = false;
+        self.display_menu_open = false;
+        if tab != NavTab::Overlay {
+            self.hud_preview.release(cx);
+        }
+        self.tab = tab;
+        self.hud_preview.invalidate();
+        cx.notify();
+    }
+
+    pub fn reset_to_stock(&mut self, cx: &mut Context<Self>) {
+        self.run_action(
+            "reset",
+            Some("Graphics card is back at stock"),
+            cx,
+            |core| {
+                core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+
+    /// Re-apply the stored everyday profile (the sidebar's undervolt switch).
+    pub fn apply_everyday_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .snapshot
+            .service_state
+            .as_ref()
+            .and_then(|v| v.daily_profile.clone())
+        else {
+            return;
+        };
+        self.run_action(
+            "undervolt",
+            Some("Everyday profile applied"),
+            cx,
+            move |core| {
+                core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+
+    /// Apply a starred profile as the everyday profile (sidebar quick-select).
+    pub fn apply_favorite(&mut self, id: millivolt_shared::ProfileId, cx: &mut Context<Self>) {
+        let Some(profile) = self.core.resolve_profile(&id) else {
+            return;
+        };
+        self.run_action("favorite", None, cx, move |core| {
+            core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    fn render_error(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let err = self.toast_error.clone()?;
+        Some(
+            banner(CORAL)
+                .mb(px(16.))
+                .child(banner_text("Something went wrong", err, CORAL_SOFT))
+                .child(button_sm(
+                    "toast-dismiss",
+                    "Dismiss",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.toast_error = None;
+                        cx.notify();
+                    }),
+                )),
+        )
+    }
+
+    fn render_notice(&self) -> Option<impl IntoElement> {
+        let msg = self.notice.clone()?;
+        Some(
+            div()
+                .absolute()
+                .bottom(px(18.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(white(0.11))
+                        .bg(c(0x1F2630))
+                        .shadow_lg()
+                        .text_size(px(12.5))
+                        .text_color(c(TEXT))
+                        .child(div().size(px(7.)).rounded_full().bg(c(MINT)))
+                        .child(msg),
+                ),
+        )
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab == NavTab::Overlay {
+            let frames = self.core.preview_frames();
+            self.hud_preview.prepare(
+                &self.snapshot.active_layout,
+                self.snapshot.telemetry.as_ref(),
+                &frames,
+                window,
+                cx,
+            );
+        }
+        let page = match self.tab {
+            NavTab::Tuning => self.render_tuning(cx).into_any_element(),
+            NavTab::Overlay => self.render_overlay_page(cx).into_any_element(),
+            NavTab::Settings => self.render_settings(cx).into_any_element(),
+        };
+        let bg = if self.mica {
+            ca(APP_BG, MICA_TINT)
+        } else {
+            c(APP_BG)
+        };
+        div()
+            .id("root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_root_key_down))
+            .relative()
+            .flex()
+            .size_full()
+            .overflow_hidden()
+            .bg(bg)
+            .font_family(crate::theme::ui_font())
+            .text_color(c(TEXT))
+            .child(self.render_sidebar(window.viewport_size().height, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_titlebar(window))
+                    .child(
+                        div()
+                            // One scroll state per page, so switching tabs starts at the top.
+                            .id(("main-scroll", self.tab as usize))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(28.))
+                            .pt(px(18.))
+                            .pb(px(32.))
+                            .child(
+                                div()
+                                    .max_w(px(760.))
+                                    .mx_auto()
+                                    .children(self.render_error(cx))
+                                    .child(page),
+                            ),
+                    )
+                    .children(self.render_notice()),
+            )
+    }
+}
+
+impl Drop for MainView {
+    fn drop(&mut self) {
+        // Closing the window mid-recording must not leave the global hotkeys switched off.
+        if self.recording.is_some() {
+            self.core.set_hotkeys_suspended(false);
+        }
+    }
+}
+
+pub fn short_gpu_name(raw: Option<&str>) -> SharedString {
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
+        return "NVIDIA GPU".into();
+    };
+    // Mock telemetry names start with "Mock "; the titlebar already shows a "Demo data" chip.
+    let name = raw.trim();
+    let name = name.strip_prefix("Mock ").unwrap_or(name);
+    let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
+    name.trim_end_matches(" (Mock)").trim().to_string().into()
+}
+
+/// Raw `HWND` value of a GPUI window (0 if unavailable).
+pub fn hwnd_of(window: &Window) -> isize {
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_gpu_name;
+
+    #[test]
+    fn gpu_name_is_shortened_for_the_sidebar() {
+        assert_eq!(
+            short_gpu_name(Some("NVIDIA GeForce RTX 5070 Ti")).as_ref(),
+            "GeForce RTX 5070 Ti"
+        );
+        assert_eq!(
+            short_gpu_name(Some("NVIDIA GeForce RTX 5070 Ti (Mock)")).as_ref(),
+            "GeForce RTX 5070 Ti"
+        );
+        assert_eq!(
+            short_gpu_name(Some("Mock NVIDIA GeForce RTX 5070 Ti")).as_ref(),
+            "GeForce RTX 5070 Ti"
+        );
+        assert_eq!(
+            short_gpu_name(Some("NVIDIA RTX A2000")).as_ref(),
+            "RTX A2000"
+        );
+        assert_eq!(short_gpu_name(None).as_ref(), "NVIDIA GPU");
+    }
+}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="mv-grad" x1="14" y1="128" x2="246" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <clipPath id="mv-tray-clip">
+      <rect x="0" y="64" width="256" height="140"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#mv-tray-clip)">
+    <path
+      d="M 22 192 L 22 113 A 34 34 0 0 1 90 113 L 90 192 M 90 113 A 34 34 0 0 1 155 98 L 165 123"
+      fill="none"
+      stroke="url(#mv-grad)"
+      stroke-width="23"
+      stroke-linecap="butt"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M 171 137 L 192 186 L 243 60"
+      fill="none"
+      stroke="url(#mv-grad)"
+      stroke-width="23"
+      stroke-linecap="butt"
+      stroke-linejoin="round"
+    />
+  </g>
+</svg>

@@ -1,0 +1,631 @@
+//! Reusable controls for the grouped-list design: page headers, section labels, inset grouped
+//! cards with hairline separators, switches, segmented controls, buttons, chips, keycaps and
+//! SVG icons. GPUI 0.3.0 ships no widget library, so these are hand-built.
+
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement, SharedString,
+    Stateful, Svg, Window, div, prelude::*, px, svg,
+};
+
+use crate::theme::{
+    AMBER, AMBER_TEXT, CARD, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MUTED, SECTION, TEXT,
+    TEXT_SOFT, TEXT_STRONG, c, ca, line, line_strong, white,
+};
+
+/// Monochrome stroke icons (24×24 unless noted), tinted with `text_color`.
+pub mod icons {
+    pub const BOLT: &[u8] = include_bytes!("../icons/ui/bolt.svg");
+    pub const OVERLAY: &[u8] = include_bytes!("../icons/ui/overlay.svg");
+    pub const SETTINGS: &[u8] = include_bytes!("../icons/ui/settings.svg");
+    pub const BENCHMARK: &[u8] = include_bytes!("../icons/ui/benchmark.svg");
+    pub const UPDATES: &[u8] = include_bytes!("../icons/ui/updates.svg");
+    pub const RESET: &[u8] = include_bytes!("../icons/ui/reset.svg");
+    pub const LEAF: &[u8] = include_bytes!("../icons/ui/leaf.svg");
+    pub const SNOW: &[u8] = include_bytes!("../icons/ui/snow.svg");
+    pub const STOCK: &[u8] = include_bytes!("../icons/ui/stock.svg");
+    pub const SHIELD: &[u8] = include_bytes!("../icons/ui/shield.svg");
+    pub const WARNING: &[u8] = include_bytes!("../icons/ui/warning.svg");
+    pub const CLOCK: &[u8] = include_bytes!("../icons/ui/clock.svg");
+    pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../icons/ui/chevron-right.svg");
+    pub const CHEVRON_DOWN: &[u8] = include_bytes!("../icons/ui/chevron-down.svg");
+    pub const PLUS: &[u8] = include_bytes!("../icons/ui/plus.svg");
+    pub const TRASH: &[u8] = include_bytes!("../icons/ui/trash.svg");
+    pub const X: &[u8] = include_bytes!("../icons/ui/x.svg");
+    pub const CHECK: &[u8] = include_bytes!("../icons/ui/check.svg");
+    pub const GRIP: &[u8] = include_bytes!("../icons/ui/grip.svg");
+    pub const STAR: &[u8] = include_bytes!("../icons/ui/star.svg");
+    pub const STAR_FILL: &[u8] = include_bytes!("../icons/ui/star-fill.svg");
+    /// Caption buttons (10×10, 1 px strokes).
+    pub const CAP_MIN: &[u8] = include_bytes!("../icons/ui/cap-min.svg");
+    pub const CAP_MAX: &[u8] = include_bytes!("../icons/ui/cap-max.svg");
+    pub const CAP_RESTORE: &[u8] = include_bytes!("../icons/ui/cap-restore.svg");
+    pub const CAP_CLOSE: &[u8] = include_bytes!("../icons/ui/cap-close.svg");
+}
+
+/// Square SVG icon of `size` px; colour it with `.text_color(..)`.
+/// An icon. GPUI SVGs don't inherit the parent's text colour, so callers always set one with
+/// `.text_color(..)`, or use [`ico_hover`] when the icon should follow a hover.
+pub fn ico(data: &'static [u8], size: f32) -> Svg {
+    svg().data(data).flex_none().size(px(size))
+}
+
+/// Group name an icon's parent sets (`.group(ICO_HOST)`) so [`ico_hover`] can follow its hover.
+pub const ICO_HOST: &str = "ico-host";
+
+/// An icon in `color` that turns `hover` while the nearest `ICO_HOST` parent is hovered.
+pub fn ico_hover(data: &'static [u8], size: f32, color: u32, hover: Hsla) -> Svg {
+    ico(data, size)
+        .text_color(c(color))
+        .group_hover(ICO_HOST, move |s| s.text_color(hover))
+}
+
+/// Large page title.
+pub fn page_header(title: &'static str) -> Div {
+    div()
+        .text_size(px(24.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(TEXT_STRONG))
+        .child(title)
+}
+
+/// Small heading above a group.
+pub fn section_label(title: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_end()
+        .justify_between()
+        .gap(px(12.))
+        .mt(px(22.))
+        .mb(px(7.))
+        .mx(px(4.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(SECTION))
+        .child(title.into())
+}
+
+/// Section heading with a quiet hint on the right.
+pub fn section_label_with(title: impl Into<SharedString>, aside: impl Into<SharedString>) -> Div {
+    section_label(title).child(
+        div()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(c(FAINT))
+            .child(aside.into()),
+    )
+}
+
+/// Translucent card fill used by groups and cards.
+pub fn card_bg() -> gpui::Hsla {
+    ca(CARD, 0.86)
+}
+
+/// Inset grouped card. Add rows with [`grouped`] so they get hairline separators.
+pub fn group() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(line())
+        .bg(card_bg())
+}
+
+/// A group whose rows are separated by inset hairlines.
+pub fn grouped(rows: Vec<AnyElement>) -> Div {
+    let mut g = group();
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            g = g.child(div().ml(px(14.)).h(px(1.)).bg(line()));
+        }
+        g = g.child(r);
+    }
+    g
+}
+
+/// Title, optional explanation and a trailing control.
+pub fn row(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(46.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(c(TEXT))
+                        .child(title.into()),
+                )
+                .when_some(subtitle, |d, s| {
+                    d.child(
+                        div()
+                            .mt(px(1.))
+                            .text_size(px(11.5))
+                            .text_color(c(MUTED))
+                            .child(s),
+                    )
+                }),
+        )
+        .child(control)
+}
+
+/// On/off switch (cyan when on).
+pub fn switch(
+    id: impl Into<ElementId>,
+    on: bool,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .flex_none()
+        .w(px(36.))
+        .h(px(20.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .bg(if on { c(CYAN) } else { c(0x2B323C) })
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(c(0xE9EDF2))
+                .shadow_sm()
+                .ml(if on { px(18.) } else { px(2.) }),
+        );
+    if enabled {
+        base.cursor_pointer().on_click(on_click)
+    } else {
+        base.opacity(0.4)
+    }
+}
+
+/// Segmented control with one selected segment.
+pub fn segmented<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    selected: T,
+    enabled: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let mut group = div()
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(line())
+        .bg(c(INSET))
+        .p(px(2.));
+    if !enabled {
+        group = group.opacity(0.45);
+    }
+    for (idx, (value, label)) in options.iter().enumerate() {
+        let value = *value;
+        let is_selected = value == selected;
+        let on_select = on_select.clone();
+        let mut seg = div()
+            .id((id_prefix, idx))
+            .h(px(24.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .when(is_selected, |d| {
+                d.bg(c(0x28303B)).text_color(c(TEXT_STRONG)).shadow_sm()
+            })
+            .when(!is_selected, |d| d.text_color(c(0xA9B2BE)))
+            .child(label.clone());
+        if enabled {
+            seg = seg
+                .cursor_pointer()
+                .when(!is_selected, |d| d.hover(|s| s.text_color(c(TEXT))))
+                .on_click(move |_, window, cx| on_select(value, window, cx));
+        }
+        group = group.child(seg);
+    }
+    group
+}
+
+/// Button colour treatment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Btn {
+    /// Solid cyan call to action.
+    Primary,
+    /// Neutral translucent fill.
+    Secondary,
+    /// Coral, for "back to stock" style escapes.
+    Danger,
+    /// Amber, for time-sensitive choices.
+    Warning,
+}
+
+fn button_base(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    kind: Btn,
+    enabled: bool,
+    height: f32,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (bg, hover, text) = match kind {
+        Btn::Primary => (c(CYAN), c(0x62CDFA), c(0x04202D)),
+        Btn::Secondary => (white(0.07), white(0.11), c(TEXT)),
+        Btn::Danger => (ca(CORAL, 0.14), ca(CORAL, 0.24), c(CORAL_SOFT)),
+        Btn::Warning => (ca(AMBER, 0.16), ca(AMBER, 0.26), c(AMBER_TEXT)),
+    };
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(height))
+        .px(px(if height >= 30. { 14. } else { 11. }))
+        .rounded(px(8.))
+        .bg(bg)
+        .text_size(px(if height >= 30. { 12.5 } else { 12. }))
+        .font_weight(if kind == Btn::Primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(text)
+        .child(label);
+    if enabled {
+        base.cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(on_click)
+    } else {
+        base.opacity(0.45)
+    }
+}
+
+/// Regular 32 px button.
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    kind: Btn,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, label, kind, enabled, 32., on_click)
+}
+
+/// Compact 26 px button for use inside rows.
+pub fn button_sm(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    kind: Btn,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, label, kind, enabled, 26., on_click)
+}
+
+/// Icon-only square button (row accessories such as "remove" or "reset").
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    data: &'static [u8],
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .flex_none()
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .group(ICO_HOST)
+        .text_color(c(MUTED))
+        .child(if enabled {
+            ico_hover(data, 13., MUTED, c(TEXT))
+        } else {
+            ico(data, 13.).text_color(c(MUTED))
+        });
+    if enabled {
+        base.cursor_pointer()
+            .hover(|s| s.bg(white(0.07)).text_color(c(TEXT)))
+            .on_click(on_click)
+    } else {
+        base.opacity(0.3)
+    }
+}
+
+/// Favorite toggle: an outline star, or a filled amber star once starred. With `label` it is a
+/// regular 32 px button, without it a 26 px icon button for rows.
+pub fn star_button(
+    id: impl Into<ElementId>,
+    label: Option<&'static str>,
+    starred: bool,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let icon_size = if label.is_some() { 14. } else { 13. };
+    let star = if starred {
+        ico(icons::STAR_FILL, icon_size).text_color(c(AMBER))
+    } else {
+        ico_hover(icons::STAR, icon_size, MUTED, c(TEXT))
+    };
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .group(ICO_HOST)
+        .text_color(c(TEXT))
+        .child(star);
+    let base = match label {
+        Some(text) => base
+            .h(px(32.))
+            .px(px(12.))
+            .bg(white(0.07))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(text),
+        None => base.size(px(26.)),
+    };
+    if enabled {
+        base.cursor_pointer()
+            .hover(|s| s.bg(white(0.11)))
+            .on_click(on_click)
+    } else {
+        base.opacity(0.45)
+    }
+}
+
+/// "▸ Advanced" style disclosure toggle.
+pub fn disclosure(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .mt(px(22.))
+        .mb(px(8.))
+        .mx(px(4.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(SECTION))
+        .cursor_pointer()
+        .group(ICO_HOST)
+        .hover(|s| s.text_color(c(TEXT)))
+        .child(ico_hover(
+            if open {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            },
+            12.,
+            SECTION,
+            c(TEXT),
+        ))
+        .child(label)
+        .on_click(on_click)
+}
+
+/// Toggleable pill used for metric choices.
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .h(px(26.))
+        .px(px(10.))
+        .rounded_full()
+        .border_1()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .when(on, |d| {
+            d.bg(ca(CYAN, 0.12))
+                .border_color(ca(CYAN, 0.45))
+                .text_color(c(0xE4F4FD))
+                .child(ico(icons::CHECK, 11.).text_color(c(CYAN)))
+        })
+        .when(!on, |d| {
+            d.border_color(line_strong())
+                .text_color(c(SECTION))
+                .hover(|s| s.border_color(white(0.2)))
+        })
+        .child(label.into())
+        .on_click(on_click)
+}
+
+/// Small status pill (e.g. "Installed", "Connected").
+pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_none()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .bg(ca(color, 0.13))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(color))
+        .child(text.into())
+}
+
+/// Outlined milestone tag for features that are not built yet ("M5", "M7").
+pub fn milestone(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(line_strong())
+        .text_size(px(10.5))
+        .text_color(c(FAINT))
+        .child(text)
+}
+
+/// `Ctrl+Shift+O` drawn as keycaps.
+pub fn keycaps(combo: &str) -> Div {
+    let mut keys = div().flex().items_center().gap(px(4.));
+    for (i, part) in combo.split('+').filter(|p| !p.is_empty()).enumerate() {
+        if i > 0 {
+            keys = keys.child(div().text_size(px(11.)).text_color(c(FAINT)).child("+"));
+        }
+        keys = keys.child(
+            div()
+                .min_w(px(24.))
+                .h(px(24.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(c(0x202731))
+                .border_1()
+                .border_b_2()
+                .border_color(c(0x2E3641))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(0xDCE2E9))
+                .child(part.to_string()),
+        );
+    }
+    keys
+}
+
+/// Alert/notice banner with a coloured border and tinted fill.
+pub fn banner(accent: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(ca(accent, 0.35))
+        .bg(ca(accent, 0.09))
+        .px(px(14.))
+        .py(px(12.))
+        .text_size(px(12.))
+        .text_color(c(TEXT_SOFT))
+}
+
+/// Banner body: bold title over a softer explanation.
+pub fn banner_text(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    title_color: u32,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(title_color))
+                .child(title.into()),
+        )
+        .child(div().text_color(c(TEXT_SOFT)).child(body.into()))
+}
+
+/// Dropdown-style trigger showing the current value and a chevron.
+pub fn select_trigger(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .max_w(px(280.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if open { ca(CYAN, 0.7) } else { line_strong() })
+        .bg(c(INSET))
+        .text_size(px(12.))
+        .text_color(c(TEXT_SOFT))
+        .cursor_pointer()
+        .child(div().truncate().child(value.into()))
+        .child(ico(icons::CHEVRON_DOWN, 12.).text_color(c(MUTED)))
+}
+
+/// Floating menu panel for [`select_trigger`] (wrap in `deferred`).
+pub fn menu_panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(line_strong())
+        .bg(c(0x171C24))
+        .shadow_lg()
+        .py(px(4.))
+}
+
+/// One entry of a [`menu_panel`].
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(4.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .text_color(if selected {
+            c(TEXT_STRONG)
+        } else {
+            c(TEXT_SOFT)
+        })
+        .hover(|s| s.bg(white(0.07)))
+        .child(div().flex_1().truncate().child(label.into()))
+        .when(selected, |d| {
+            d.child(ico(icons::CHECK, 12.).text_color(c(CYAN)))
+        })
+}
+
+/// Used where an error message should read as a warning line under a control.
+pub fn error_line(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(c(CORAL))
+        .child(text.into())
+}

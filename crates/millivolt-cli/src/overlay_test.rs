@@ -14,15 +14,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use millivolt_shared::{
-    ActiveTuningState, BarStyle, ClientKind, CurveSpec, FrameBatch, FrameSample, GpuSelector,
-    GraphCadenceHz, HotkeySpec, MonitorSelection, OVERLAY_PROTOCOL_VERSION, OverlayAnchor,
-    OverlayCommand, OverlayEvent, OverlayLayout, PresentModeMonitor, ServiceClient, ServiceRequest,
-    ServiceResponse, TelemetrySnapshot, TelemetrySource, UndervoltIndicator,
+    ActiveTuningState, BarStyle, ClientKind, CurveSpec, FrameBatch, FrameSample, GameWindowState,
+    GpuSelector, GraphCadenceHz, HotkeySpec, MonitorSelection, OVERLAY_PROTOCOL_VERSION,
+    OverlayAnchor, OverlayCommand, OverlayEvent, OverlayLayout, PresentModeMonitor, ServiceClient,
+    ServiceRequest, ServiceResponse, TelemetrySnapshot, TelemetrySource, UndervoltIndicator,
     find_built_in_overlay_preset, next_built_in_overlay_preset, read_frame, write_frame,
 };
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
 use millivolt_win32::job::{KillOnCloseJob, ctrl_c_requested, install_ctrl_c_handler};
+use millivolt_win32::window::{foreground_placement, fullscreen_monitors_of_process};
 
 use crate::PipeServiceClient;
 
@@ -88,9 +89,9 @@ pub struct OverlayTestArgs {
     #[arg(long, value_enum)]
     pub anchor: Option<CliAnchor>,
 
-    /// Enable periodic +/- 2 DIP OLED anti-burn-in pixel shift.
+    /// Disable the periodic +/- 2 DIP OLED anti-burn-in pixel shift (on by default).
     #[arg(long)]
-    pub oled_shift: bool,
+    pub no_oled_shift: bool,
 
     /// Optional PID override for PresentMon tracking (bypasses foreground-game watcher).
     #[arg(long)]
@@ -161,7 +162,7 @@ pub fn build_layout_from_args(
     layout.graph_hz = graph_hz;
     layout.monitor = monitor;
     layout.exclude_capture = args.exclude_capture;
-    layout.oled_pixel_shift = args.oled_shift;
+    layout.oled_pixel_shift = !args.no_oled_shift;
     layout.sections.frametime_graph.enabled = !args.no_graph;
     layout.bar_style = match args.bar_style {
         CliBarStyle::Pill => BarStyle::FloatingPill,
@@ -707,7 +708,16 @@ pub fn run_overlay_test(args: &OverlayTestArgs, pipe_name: &str) -> Result<()> {
                 d.record_snapshot_duration(snap_start.elapsed());
             }
 
-            let mode_changed = pm_monitor.observe(&snap, visible, &layout);
+            let game_window = match snap.game.as_ref() {
+                None => GameWindowState::Unknown,
+                Some(_) if mock_src.is_some() => GameWindowState::FullscreenInFront,
+                Some(game) => GameWindowState::classify(
+                    game.pid,
+                    foreground_placement().map(|f| (f.pid, f.monitor)),
+                    &fullscreen_monitors_of_process(game.pid),
+                ),
+            };
+            let mode_changed = pm_monitor.observe(&snap, visible, game_window, &layout);
             if overlay
                 .send(&OverlayCommand::Snapshot {
                     snapshot: Box::new(snap.clone()),
@@ -890,6 +900,10 @@ fn print_live_present_mode_line(
         "MPO OK"
     } else if pm.fallback_detected {
         "FALLBACK!"
+    } else if pm.game_window == GameWindowState::Windowed {
+        "WINDOWED (DWM-composed)"
+    } else if pm.game_window == GameWindowState::Background {
+        "NOT IN FRONT"
     } else {
         "CHECKING"
     };

@@ -1,0 +1,375 @@
+//! Named-pipe client bridge to `millivolt-hw-service` + stateful deterministic mock backend
+//! for `--mock` mode and unit tests (AGENTS.md §3.A, §7.A, H4, H5).
+
+use std::sync::Mutex;
+
+use millivolt_shared::{
+    ActiveTuningState, ApplyMode, AutoApplySettings, ClientKind, CurvePoint, CurveSpec,
+    GpuSelector, MemorySpec, PIPE_NAME, PROTOCOL_VERSION, ProfileId, ReferenceCurveDocument,
+    SERVICE_NAME, SafeModeReason, SafetyState, ServiceError, ServiceRequest, ServiceResponse,
+    ServiceState, StockCurvePoint, StorageHealth, TunerApplyResult, TunerStatus, TuningDocument,
+    TuningProfile, validate_auto_apply, validate_profile,
+};
+use millivolt_win32::pipe::VerifiedPipeStream;
+
+/// High-level typed RPC interface to `millivolt-hw-service`.
+pub trait ServiceBackend: Send + Sync {
+    fn send(&self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError>;
+}
+
+/// Live Windows named-pipe client verifying the SCM service PID before every connection (§7.A).
+pub struct LiveServiceBridge {
+    pipe_name: String,
+    stream: Mutex<Option<VerifiedPipeStream>>,
+}
+
+impl LiveServiceBridge {
+    pub fn new(pipe_name: impl Into<String>) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            stream: Mutex::new(None),
+        }
+    }
+
+    pub fn default_pipe() -> Self {
+        Self::new(PIPE_NAME)
+    }
+
+    fn connect_and_hello(&self) -> Result<VerifiedPipeStream, ServiceError> {
+        let mut stream = VerifiedPipeStream::connect_verified(&self.pipe_name, SERVICE_NAME)
+            .map_err(|e| ServiceError::Internal {
+                message: format!("hw-service unavailable: {e}"),
+            })?;
+        millivolt_shared::write_frame(
+            &mut stream,
+            &ServiceRequest::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client: ClientKind::DesktopApp,
+            },
+        )
+        .map_err(|e| ServiceError::Internal {
+            message: format!("failed sending Hello to hw-service: {e}"),
+        })?;
+
+        let ack: ServiceResponse =
+            millivolt_shared::read_frame(&mut stream).map_err(|e| ServiceError::Internal {
+                message: format!("failed reading HelloAck from hw-service: {e}"),
+            })?;
+        match ack {
+            ServiceResponse::HelloAck { .. } => Ok(stream),
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected handshake response from hw-service: {other:?}"),
+            }),
+        }
+    }
+}
+
+impl ServiceBackend for LiveServiceBridge {
+    fn send(&self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError> {
+        let mut guard = self.stream.lock().map_err(|_| ServiceError::Internal {
+            message: "service pipe mutex poisoned".into(),
+        })?;
+
+        // One retry if an existing cached pipe broke (e.g. service restarted).
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(self.connect_and_hello()?);
+            }
+            let Some(conn) = guard.as_mut() else {
+                continue;
+            };
+            let send_res = millivolt_shared::write_frame(conn, &request)
+                .and_then(|()| millivolt_shared::read_frame::<_, ServiceResponse>(conn));
+            match send_res {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    *guard = None;
+                    if attempt == 1 {
+                        return Err(ServiceError::Internal {
+                            message: format!("hw-service pipe I/O error: {err}"),
+                        });
+                    }
+                }
+            }
+        }
+
+        Err(ServiceError::Internal {
+            message: "hw-service pipe connection failed".into(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MockServiceInner {
+    state: ServiceState,
+    tuner_status: TunerStatus,
+    reference_curve: Option<ReferenceCurveDocument>,
+}
+
+/// Deterministic stateful mock of `hw-service` for `--mock` mode & automated tests.
+pub struct MockServiceBridge {
+    inner: Mutex<MockServiceInner>,
+}
+
+impl Default for MockServiceBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MockServiceBridge {
+    pub fn new() -> Self {
+        let stock = mock_stock_doc();
+        Self {
+            inner: Mutex::new(MockServiceInner {
+                state: ServiceState {
+                    active_tuning: ActiveTuningState::Stock,
+                    daily_profile: None,
+                    auto_apply: AutoApplySettings::default(),
+                    safety: SafetyState::Normal,
+                    storage: StorageHealth::Healthy,
+                    unclean_stops_24h: 0,
+                    driver_resets_24h: 0,
+                    pending_reboot: false,
+                },
+                tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
+                reference_curve: None,
+            }),
+        }
+    }
+
+    pub fn set_auto_apply_pending(&self, seconds_left: u32) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.safety = SafetyState::AutoApplyPending { seconds_left };
+        }
+    }
+
+    pub fn set_safe_mode(&self, reason: SafeModeReason, profile: Option<ProfileId>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.safety = SafetyState::SafeMode { reason, profile };
+            g.state.active_tuning = ActiveTuningState::Stock;
+            g.tuner_status = TunerStatus::from_document(GpuSelector::Index(0), mock_stock_doc());
+        }
+    }
+}
+
+impl ServiceBackend for MockServiceBridge {
+    fn send(&self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError> {
+        let mut g = self.inner.lock().map_err(|_| ServiceError::Internal {
+            message: "mock service mutex poisoned".into(),
+        })?;
+
+        match request {
+            ServiceRequest::Hello {
+                protocol_version, ..
+            } => Ok(ServiceResponse::HelloAck {
+                protocol_version,
+                service_version: "0.1.0-mock".into(),
+            }),
+            ServiceRequest::GetState => Ok(ServiceResponse::State {
+                state: Box::new(g.state.clone()),
+            }),
+            ServiceRequest::GetTunerStatus { .. } => Ok(ServiceResponse::TunerStatus {
+                status: Box::new(g.tuner_status.clone()),
+            }),
+            ServiceRequest::ApplyProfile { profile, mode } => {
+                if matches!(g.state.safety, SafetyState::SafeMode { .. }) {
+                    return Err(ServiceError::SafeModeActive);
+                }
+                validate_profile(&profile, g.reference_curve.as_ref()).map_err(|e| {
+                    ServiceError::Validation {
+                        message: e.to_string(),
+                    }
+                })?;
+
+                let doc = mock_doc_for_profile(&profile);
+                let status = TunerStatus::from_document(profile.gpu, doc.clone());
+                g.tuner_status = status.clone();
+                g.state.safety = SafetyState::Normal;
+
+                if profile.is_stock() {
+                    g.state.active_tuning = ActiveTuningState::Stock;
+                    if mode == ApplyMode::Daily {
+                        g.state.daily_profile = None;
+                    }
+                } else {
+                    g.state.active_tuning = match mode {
+                        ApplyMode::Session => ActiveTuningState::SessionActive {
+                            profile_id: profile.id.clone(),
+                        },
+                        ApplyMode::Daily => {
+                            g.state.daily_profile = Some(profile.clone());
+                            ActiveTuningState::DailyActive {
+                                profile_id: profile.id.clone(),
+                            }
+                        }
+                    };
+                }
+
+                Ok(ServiceResponse::ApplyResult {
+                    result: Box::new(TunerApplyResult {
+                        applied_tuning: doc,
+                        verified_status: status,
+                        readback_matched: true,
+                        mismatch_detail: None,
+                    }),
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::ResetToStock { gpu } => {
+                g.state.active_tuning = ActiveTuningState::Stock;
+                if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {
+                    g.state.safety = SafetyState::Normal;
+                }
+                g.tuner_status = TunerStatus::from_document(gpu, mock_stock_doc());
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::CaptureReferenceCurve { .. } => {
+                if !matches!(g.state.active_tuning, ActiveTuningState::Stock) {
+                    return Err(ServiceError::ReferenceCaptureRequiresStock);
+                }
+                let curve = ReferenceCurveDocument {
+                    doc_type: Some("referenceCurve".into()),
+                    format_version: Some(1),
+                    app_version: Some("1.0.10-mock".into()),
+                    saved_at: Some("2026-12-07T00:00:00Z".into()),
+                    gpu_name: Some("NVIDIA GeForce RTX 5070 Ti (Mock)".into()),
+                    gpu_pci_ids: Some("10DE:2C05".into()),
+                    temp_c: Some(34),
+                    curve: vec![
+                        StockCurvePoint { mv: 800, mhz: 1920 },
+                        StockCurvePoint { mv: 925, mhz: 2685 },
+                        StockCurvePoint {
+                            mv: 1040,
+                            mhz: 2895,
+                        },
+                    ],
+                };
+                g.reference_curve = Some(curve.clone());
+                Ok(ServiceResponse::ReferenceCurve {
+                    curve: Box::new(curve),
+                })
+            }
+            ServiceRequest::SkipNextAutoApply => {
+                if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {
+                    g.state.safety = SafetyState::Normal;
+                }
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::SetAutoApply {
+                enabled,
+                logon_delay_s,
+                on_resume,
+            } => {
+                let next = AutoApplySettings {
+                    enabled,
+                    logon_delay_s,
+                    on_resume,
+                };
+                validate_auto_apply(&next).map_err(|e| ServiceError::Validation {
+                    message: e.to_string(),
+                })?;
+                g.state.auto_apply = next;
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::EnterSafeMode => {
+                let active_id = match &g.state.active_tuning {
+                    ActiveTuningState::DailyActive { profile_id }
+                    | ActiveTuningState::SessionActive { profile_id }
+                    | ActiveTuningState::ApplyMismatch { profile_id, .. } => {
+                        Some(profile_id.clone())
+                    }
+                    ActiveTuningState::Stock => {
+                        g.state.daily_profile.as_ref().map(|p| p.id.clone())
+                    }
+                };
+                g.state.active_tuning = ActiveTuningState::Stock;
+                g.state.safety = SafetyState::SafeMode {
+                    reason: SafeModeReason::Manual,
+                    profile: active_id,
+                };
+                g.tuner_status =
+                    TunerStatus::from_document(GpuSelector::Index(0), mock_stock_doc());
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::ClearSafeMode => {
+                g.state.safety = SafetyState::Normal;
+                g.state.unclean_stops_24h = 0;
+                g.state.driver_resets_24h = 0;
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::ReadCpuSensors => Ok(ServiceResponse::CpuSensors {
+                reading: millivolt_shared::CpuSensorReading {
+                    pawnio_active: true,
+                    status_detail: None,
+                    temp_c: Some(58.5),
+                    package_w: Some(66.2),
+                    clock_mhz: Some(5225),
+                },
+            }),
+            ServiceRequest::GetComponentStatuses | ServiceRequest::InstallComponent { .. } => {
+                Err(ServiceError::NotImplemented {
+                    feature: "Component Manager (Milestone 5)".into(),
+                })
+            }
+        }
+    }
+}
+
+fn mock_stock_doc() -> TuningDocument {
+    TuningDocument {
+        doc_type: Some("tuning".into()),
+        format_version: Some(1),
+        app_version: Some("1.0.10-mock".into()),
+        saved_at: None,
+        gpu_name: Some("NVIDIA GeForce RTX 5070 Ti (Mock)".into()),
+        gpu_pci_ids: Some("10DE:2C05".into()),
+        memory_offset: 0,
+        curve: vec![CurvePoint {
+            mv: 1040,
+            offset: 0,
+            mhz: Some(2865),
+        }],
+    }
+}
+
+fn mock_doc_for_profile(profile: &TuningProfile) -> TuningDocument {
+    let mut doc = mock_stock_doc();
+    let (mv, mhz, mem) = match &profile.curve {
+        CurveSpec::Stock => (1040, Some(2865), profile.memory),
+        CurveSpec::Preset { preset_id } => {
+            let def = preset_id.definition();
+            let mem = if matches!(profile.memory, MemorySpec::Stock) {
+                def.memory
+            } else {
+                profile.memory
+            };
+            (def.max_mv, Some(2745), mem)
+        }
+        CurveSpec::Custom { max_mv, mhz_at_max } => {
+            (*max_mv, mhz_at_max.or(Some(2730)), profile.memory)
+        }
+    };
+    doc.memory_offset = match mem {
+        MemorySpec::Stock => 0,
+        MemorySpec::OffsetMhz(m) => m,
+        MemorySpec::OffsetPct(pct) => (14_000.0 * pct / 100.0).round() as i32,
+    };
+    doc.curve = vec![CurvePoint {
+        mv,
+        offset: if profile.is_stock() { 0 } else { 150 },
+        mhz,
+    }];
+    doc
+}

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="mv-grad" x1="40" y1="128" x2="216" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131820"/>
+      <stop offset="100%" stop-color="#0C0F14"/>
+    </linearGradient>
+    <clipPath id="mv-top-clip">
+      <rect x="0" y="83" width="256" height="110"/>
+    </clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg-grad)" stroke="#232C3B" stroke-width="4"/>
+  <g clip-path="url(#mv-top-clip)">
+    <!-- Rounded lowercase 'm' flowing smoothly into the diagonal of the 'V' -->
+    <path
+      d="M 48 176 L 48 117 A 25.5 25.5 0 0 1 99 117 L 99 176 M 99 117 A 25.5 25.5 0 0 1 148 106 L 155.5 124.5"
+      fill="none"
+      stroke="url(#mv-grad)"
+      stroke-width="15.5"
+      stroke-linecap="butt"
+      stroke-linejoin="round"
+    />
+    <!-- Clean tight diagonal notch, then crisp angular 'V' rising to a level top edge -->
+    <path
+      d="M 159.5 134 L 175.5 171 L 214 78"
+      fill="none"
+      stroke="url(#mv-grad)"
+      stroke-width="15.5"
+      stroke-linecap="butt"
+      stroke-linejoin="round"
+    />
+  </g>
+</svg>

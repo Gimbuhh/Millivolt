@@ -1,0 +1,559 @@
+//! Desktop application settings, WebSocket loopback API contracts, and UI sync models
+//! (AGENTS.md §3.B, §5.B, §8.C, §10.B, H5).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::bounds::validate_profile;
+use crate::overlay::{HotkeyConfig, HotkeySpec, PRESET_CLASSIC_COMPACT_ID};
+use crate::telemetry::TelemetrySnapshot;
+use crate::types::{ApplyMode, ProfileId, SafetyState, TuningProfile};
+
+/// Current JSON schema version for `%LOCALAPPDATA%\Millivolt\settings.json` (§10.B).
+pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
+
+/// Loopback WebSocket API protocol version written into `%LOCALAPPDATA%\Millivolt\api.json`.
+pub const WS_API_PROTOCOL_VERSION: u32 = 1;
+
+/// Maximum incoming WebSocket text/binary frame size (AGENTS.md §8.C: 64 KiB).
+pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// User preference for CPU sensor backend tier (§7.C).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuSensorBackendPreference {
+    /// Prefer Tier 1 PawnIO via `hw-service`, falling back cleanly to Tier 2 PDH.
+    #[default]
+    AutoPawnIo,
+    /// Force unprivileged Tier 2 PDH only (CPU temp/power remain `None` per H9).
+    PdhOnly,
+}
+
+/// When the native DirectComposition HUD should be displayed on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayVisibilityMode {
+    /// Show only while the tracked game is in front (focused, or fullscreen on a monitor other
+    /// than the focused window's); hidden (0 presents) on the desktop and over other apps.
+    #[default]
+    InGamesOnly,
+    /// Keep visible on both desktop and in games.
+    AlwaysOn,
+    /// Disabled (0 presents everywhere).
+    Off,
+}
+
+/// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppSettings {
+    pub schema_version: u32,
+    #[serde(default = "default_hotkeys")]
+    pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub cpu_sensor_backend: CpuSensorBackendPreference,
+    #[serde(default)]
+    pub manual_pid: Option<u32>,
+    /// Persistence mode used when WebSocket clients invoke `apply_profile` (§8.C).
+    /// Defaults to `Session` (safest per H8).
+    #[serde(default = "default_ws_apply_mode")]
+    pub ws_apply_mode: ApplyMode,
+    #[serde(default = "default_active_overlay_preset")]
+    pub active_overlay_preset_id: String,
+    #[serde(default)]
+    pub overlay_visibility_mode: OverlayVisibilityMode,
+    /// Legacy boolean kept for backward-compatible migration of existing v1 settings files.
+    #[serde(default = "default_true")]
+    pub overlay_visible_on_start: bool,
+    #[serde(default)]
+    pub custom_profiles: Vec<TuningProfile>,
+    /// Executables the user marked "Not a game" (lowercase basenames, e.g. `recomplauncher.exe`).
+    /// Automatic game detection skips them; a manual PID still works.
+    #[serde(default)]
+    pub ignored_game_exes: Vec<String>,
+    /// Starred tuning profiles (vetted preset or custom profile ids) in fixed slots, so a
+    /// favorite's hotkey keeps pointing at it when another favorite is removed.
+    #[serde(default)]
+    pub favorite_profiles: [Option<ProfileId>; MAX_FAVORITE_PROFILES],
+}
+
+/// Number of favorite-profile slots (sidebar quick-select, tray menu, hotkeys).
+pub const MAX_FAVORITE_PROFILES: usize = 3;
+
+/// Maximum number of entries in [`AppSettings::ignored_game_exes`].
+pub const MAX_IGNORED_GAME_EXES: usize = 128;
+
+/// Normalize a user-supplied executable basename for the "Not a game" list.
+///
+/// Accepts only a bare `*.exe` file name (no directories, drive letters, or control characters),
+/// 5..=128 characters, and returns it lowercased so comparisons are case-insensitive.
+pub fn normalize_game_exe(raw: &str) -> Result<String, SettingsValidationError> {
+    let name = raw.trim();
+    let invalid = |message: &str| SettingsValidationError::InvalidField {
+        field: "ignored_game_exes",
+        message: message.into(),
+    };
+    if name.len() < 5 || name.len() > 128 {
+        return Err(invalid("must be 5..=128 characters"));
+    }
+    if name.chars().any(|c| {
+        c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err(invalid("must be a bare executable file name"));
+    }
+    let lower = name.to_lowercase();
+    if !lower.ends_with(".exe") {
+        return Err(invalid("must end with .exe"));
+    }
+    Ok(lower)
+}
+
+fn default_hotkeys() -> HotkeyConfig {
+    HotkeyConfig {
+        toggle_overlay: Some("Ctrl+Shift+O".into()),
+        cycle_overlay_preset: Some("Ctrl+Shift+P".into()),
+        toggle_benchmark_capture: Some("Ctrl+Shift+B".into()),
+        apply_favorite_1: None,
+        apply_favorite_2: None,
+        apply_favorite_3: None,
+    }
+}
+
+fn default_ws_apply_mode() -> ApplyMode {
+    ApplyMode::Session
+}
+
+fn default_active_overlay_preset() -> String {
+    PRESET_CLASSIC_COMPACT_ID.to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: APP_SETTINGS_SCHEMA_VERSION,
+            hotkeys: default_hotkeys(),
+            cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
+            manual_pid: None,
+            ws_apply_mode: ApplyMode::Session,
+            active_overlay_preset_id: default_active_overlay_preset(),
+            overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
+            overlay_visible_on_start: true,
+            custom_profiles: Vec::new(),
+            ignored_game_exes: Vec::new(),
+            favorite_profiles: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsValidationError {
+    #[error("unsupported settings schema_version {found} (supported: 1)")]
+    UnsupportedSchemaVersion { found: u32 },
+    #[error("invalid settings JSON: {message}")]
+    Json { message: String },
+    #[error("invalid setting '{field}': {message}")]
+    InvalidField {
+        field: &'static str,
+        message: String,
+    },
+}
+
+impl AppSettings {
+    /// Validate every field in [`AppSettings`].
+    pub fn validate(&self) -> Result<(), SettingsValidationError> {
+        if self.schema_version != APP_SETTINGS_SCHEMA_VERSION {
+            return Err(SettingsValidationError::UnsupportedSchemaVersion {
+                found: self.schema_version,
+            });
+        }
+
+        for action in HotkeyAction::ALL {
+            if let Some(raw) = self.hotkeys.binding(action) {
+                HotkeySpec::parse(raw).map_err(|e| SettingsValidationError::InvalidField {
+                    field: action.settings_field(),
+                    message: e.to_string(),
+                })?;
+            }
+        }
+
+        let favorites: Vec<&ProfileId> = self.favorite_profiles.iter().flatten().collect();
+        if favorites
+            .iter()
+            .enumerate()
+            .any(|(i, id)| favorites[..i].contains(id))
+        {
+            return Err(SettingsValidationError::InvalidField {
+                field: "favorite_profiles",
+                message: "a profile can only be starred once".into(),
+            });
+        }
+
+        if let Some(pid) = self.manual_pid
+            && pid == 0
+        {
+            return Err(SettingsValidationError::InvalidField {
+                field: "manual_pid",
+                message: "PID must be greater than 0".into(),
+            });
+        }
+
+        if self.active_overlay_preset_id.is_empty()
+            || self.active_overlay_preset_id.len() > 48
+            || !self
+                .active_overlay_preset_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(SettingsValidationError::InvalidField {
+                field: "active_overlay_preset_id",
+                message: "must match [a-z0-9-]{1,48}".into(),
+            });
+        }
+
+        if self.ignored_game_exes.len() > MAX_IGNORED_GAME_EXES {
+            return Err(SettingsValidationError::InvalidField {
+                field: "ignored_game_exes",
+                message: format!("at most {MAX_IGNORED_GAME_EXES} entries"),
+            });
+        }
+        for exe in &self.ignored_game_exes {
+            if normalize_game_exe(exe)? != *exe {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "ignored_game_exes",
+                    message: "entries must be lowercase executable names".into(),
+                });
+            }
+        }
+
+        for profile in &self.custom_profiles {
+            validate_profile(profile, None).map_err(|e| SettingsValidationError::InvalidField {
+                field: "custom_profiles",
+                message: e.to_string(),
+            })?;
+        }
+
+        Ok(())
+    }
+
+    /// Parse, migrate older schema versions, and validate settings JSON (§10.B).
+    pub fn from_json_str(raw: &str) -> Result<Self, SettingsValidationError> {
+        let mut value: Value =
+            serde_json::from_str(raw).map_err(|e| SettingsValidationError::Json {
+                message: e.to_string(),
+            })?;
+        migrate_settings_json(&mut value)?;
+        let settings: Self =
+            serde_json::from_value(value).map_err(|e| SettingsValidationError::Json {
+                message: e.to_string(),
+            })?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, SettingsValidationError> {
+        self.validate()?;
+        serde_json::to_string_pretty(self).map_err(|e| SettingsValidationError::Json {
+            message: e.to_string(),
+        })
+    }
+}
+
+fn migrate_settings_json(value: &mut Value) -> Result<(), SettingsValidationError> {
+    let Some(obj) = value.as_object_mut() else {
+        return Err(SettingsValidationError::Json {
+            message: "settings document must be a JSON object".into(),
+        });
+    };
+
+    let version = match obj.get("schema_version") {
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| SettingsValidationError::InvalidField {
+                field: "schema_version",
+                message: "must be an unsigned integer".into(),
+            })?,
+        None => 0,
+    };
+
+    match version {
+        0 => {
+            obj.insert(
+                "schema_version".into(),
+                Value::from(APP_SETTINGS_SCHEMA_VERSION),
+            );
+            Ok(())
+        }
+        APP_SETTINGS_SCHEMA_VERSION => {
+            // Migrate v1 files written before `overlay_visibility_mode` existed.
+            if !obj.contains_key("overlay_visibility_mode") {
+                let enabled = obj
+                    .get("overlay_visible_on_start")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                obj.insert(
+                    "overlay_visibility_mode".into(),
+                    Value::String(if enabled { "in_games_only" } else { "off" }.into()),
+                );
+            }
+            Ok(())
+        }
+        other => Err(SettingsValidationError::UnsupportedSchemaVersion { found: other }),
+    }
+}
+
+/// Global hotkey actions registered via Win32 `RegisterHotKey` (H2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyAction {
+    ToggleOverlay,
+    CycleOverlayPreset,
+    ToggleBenchmarkCapture,
+    ApplyFavorite1,
+    ApplyFavorite2,
+    ApplyFavorite3,
+}
+
+impl HotkeyAction {
+    pub const ALL: [Self; 6] = [
+        Self::ToggleOverlay,
+        Self::CycleOverlayPreset,
+        Self::ToggleBenchmarkCapture,
+        Self::ApplyFavorite1,
+        Self::ApplyFavorite2,
+        Self::ApplyFavorite3,
+    ];
+
+    /// The favorite slot (0-based) this action applies, if it is a favorite hotkey.
+    pub fn favorite_slot(self) -> Option<usize> {
+        match self {
+            Self::ApplyFavorite1 => Some(0),
+            Self::ApplyFavorite2 => Some(1),
+            Self::ApplyFavorite3 => Some(2),
+            _ => None,
+        }
+    }
+
+    pub fn win32_id(self) -> i32 {
+        match self {
+            Self::ToggleOverlay => 1,
+            Self::CycleOverlayPreset => 2,
+            Self::ToggleBenchmarkCapture => 3,
+            Self::ApplyFavorite1 => 4,
+            Self::ApplyFavorite2 => 5,
+            Self::ApplyFavorite3 => 6,
+        }
+    }
+
+    pub fn from_win32_id(id: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.win32_id() == id)
+    }
+
+    /// Settings field name used in validation errors.
+    fn settings_field(self) -> &'static str {
+        match self {
+            Self::ToggleOverlay => "hotkeys.toggle_overlay",
+            Self::CycleOverlayPreset => "hotkeys.cycle_overlay_preset",
+            Self::ToggleBenchmarkCapture => "hotkeys.toggle_benchmark_capture",
+            Self::ApplyFavorite1 => "hotkeys.apply_favorite_1",
+            Self::ApplyFavorite2 => "hotkeys.apply_favorite_2",
+            Self::ApplyFavorite3 => "hotkeys.apply_favorite_3",
+        }
+    }
+}
+
+impl HotkeyConfig {
+    /// The shortcut bound to `action`, if any.
+    pub fn binding(&self, action: HotkeyAction) -> Option<&String> {
+        match action {
+            HotkeyAction::ToggleOverlay => self.toggle_overlay.as_ref(),
+            HotkeyAction::CycleOverlayPreset => self.cycle_overlay_preset.as_ref(),
+            HotkeyAction::ToggleBenchmarkCapture => self.toggle_benchmark_capture.as_ref(),
+            HotkeyAction::ApplyFavorite1 => self.apply_favorite_1.as_ref(),
+            HotkeyAction::ApplyFavorite2 => self.apply_favorite_2.as_ref(),
+            HotkeyAction::ApplyFavorite3 => self.apply_favorite_3.as_ref(),
+        }
+    }
+
+    /// Mutable slot for `action`'s shortcut.
+    pub fn binding_mut(&mut self, action: HotkeyAction) -> &mut Option<String> {
+        match action {
+            HotkeyAction::ToggleOverlay => &mut self.toggle_overlay,
+            HotkeyAction::CycleOverlayPreset => &mut self.cycle_overlay_preset,
+            HotkeyAction::ToggleBenchmarkCapture => &mut self.toggle_benchmark_capture,
+            HotkeyAction::ApplyFavorite1 => &mut self.apply_favorite_1,
+            HotkeyAction::ApplyFavorite2 => &mut self.apply_favorite_2,
+            HotkeyAction::ApplyFavorite3 => &mut self.apply_favorite_3,
+        }
+    }
+}
+
+/// Live registration status for a single hotkey action (for Settings conflict UI).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyBindingStatus {
+    pub action: HotkeyAction,
+    pub shortcut: Option<String>,
+    pub registered: bool,
+    pub conflict: Option<String>,
+}
+
+/// Attached display summary sent to the Overlay Builder monitor selector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub index: u32,
+    pub is_primary: bool,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: u32,
+}
+
+/// Discovery file written to `%LOCALAPPDATA%\Millivolt\api.json` on desktop startup (§8.C).
+/// Never log the `token` field (§10.B).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsApiFile {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+    pub protocol_version: u32,
+}
+
+/// Strictly allowlisted WebSocket client messages (AGENTS.md §8.C, H5).
+/// Empty struct variants `{}` ensure `#[serde(deny_unknown_fields)]` rejects any extra keys on
+/// parameterless actions as well.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WsClientMessage {
+    SubscribeTelemetry {
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    ApplyProfile {
+        profile_id: ProfileId,
+    },
+    ResetToStock {},
+    ToggleOverlay {},
+    CycleOverlayPreset {},
+    StartBenchmarkCapture {},
+    StopBenchmarkCapture {},
+}
+
+/// Typed WebSocket error codes returned to loopback clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WsErrorCode {
+    InvalidMessage,
+    UnknownAction,
+    RateLimited,
+    UnknownProfile,
+    ServiceUnavailable,
+    ActionFailed,
+}
+
+/// Outbound WebSocket messages pushed from the desktop backend to authenticated clients.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WsServerMessage {
+    Ack {
+        action: String,
+        ok: bool,
+    },
+    Error {
+        code: WsErrorCode,
+        message: String,
+    },
+    StateSync {
+        overlay_visible: bool,
+        active_overlay_preset_id: String,
+        active_profile: Option<ProfileId>,
+        capture_active: bool,
+        safety: SafetyState,
+    },
+    Telemetry {
+        snapshot: Box<TelemetrySnapshot>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignored_game_exes_are_normalized_and_validated() {
+        assert_eq!(
+            normalize_game_exe("  RecompLauncher.exe ").unwrap(),
+            "recomplauncher.exe"
+        );
+        assert!(normalize_game_exe("C:\\Games\\x.exe").is_err());
+        assert!(normalize_game_exe("../x.exe").is_err());
+        assert!(normalize_game_exe("launcher").is_err());
+        assert!(normalize_game_exe("a\u{0}.exe").is_err());
+
+        // Old settings files without the field still load.
+        let legacy = serde_json::json!({ "schema_version": 1 });
+        let loaded = AppSettings::from_json_str(&legacy.to_string()).unwrap();
+        assert!(loaded.ignored_game_exes.is_empty());
+
+        let mut bad = AppSettings {
+            ignored_game_exes: vec!["Upper.exe".into()],
+            ..AppSettings::default()
+        };
+        assert!(bad.validate().is_err());
+        bad.ignored_game_exes = vec!["upper.exe".into()];
+        assert!(bad.validate().is_ok());
+    }
+
+    #[test]
+    fn settings_migration_upgrades_unversioned_and_rejects_future() {
+        let mut val = serde_json::to_value(AppSettings::default()).unwrap();
+        val.as_object_mut().unwrap().remove("schema_version");
+
+        let migrated = AppSettings::from_json_str(&val.to_string()).unwrap();
+        assert_eq!(migrated.schema_version, APP_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(migrated.ws_apply_mode, ApplyMode::Session);
+
+        val.as_object_mut()
+            .unwrap()
+            .insert("schema_version".into(), Value::from(42u32));
+        assert_eq!(
+            AppSettings::from_json_str(&val.to_string()).unwrap_err(),
+            SettingsValidationError::UnsupportedSchemaVersion { found: 42 }
+        );
+    }
+
+    #[test]
+    fn ws_client_message_enforces_allowlist_and_denies_unknown_fields() {
+        let ok: WsClientMessage = serde_json::from_str(
+            r#"{"action":"apply_profile","profile_id":"rtx50-gddr7-power-2-moderate"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ok, WsClientMessage::ApplyProfile { .. }));
+
+        let sub: WsClientMessage =
+            serde_json::from_str(r#"{"action":"subscribe_telemetry"}"#).unwrap();
+        assert_eq!(sub, WsClientMessage::SubscribeTelemetry { enabled: true });
+
+        // Unknown action rejected (H5).
+        assert!(
+            serde_json::from_str::<WsClientMessage>(r#"{"action":"run_shell","cmd":"calc"}"#)
+                .is_err()
+        );
+        // Unknown field on known action rejected (H5).
+        assert!(
+            serde_json::from_str::<WsClientMessage>(
+                r#"{"action":"reset_to_stock","extra_arg":"--evil"}"#
+            )
+            .is_err()
+        );
+        // Invalid ProfileId rejected (H5).
+        assert!(
+            serde_json::from_str::<WsClientMessage>(
+                r#"{"action":"apply_profile","profile_id":"../evil;cmd"}"#
+            )
+            .is_err()
+        );
+    }
+}

@@ -72,6 +72,53 @@ pub struct CpuStats {
     pub source: CpuSensorTier,
 }
 
+/// A hardware name without vendor boilerplate, for compact displays:
+/// `NVIDIA GeForce RTX 5070 Ti` → `RTX 5070 Ti`,
+/// `AMD Ryzen 7 9800X3D 8-Core Processor` → `Ryzen 7 9800X3D`,
+/// `13th Gen Intel(R) Core(TM) i7-13700K` → `Core i7-13700K`.
+pub fn short_hardware_name(raw: &str) -> String {
+    let cleaned = raw
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "");
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        let lower = w.to_ascii_lowercase();
+        let is_gen = i + 1 < words.len()
+            && words[i + 1].eq_ignore_ascii_case("gen")
+            && lower
+                .trim_end_matches(char::is_alphabetic)
+                .parse::<u32>()
+                .is_ok();
+        if is_gen {
+            i += 2;
+            continue;
+        }
+        if lower == "with" || lower == "@" {
+            break; // "with Radeon Graphics", "@ 3.60GHz"
+        }
+        let core_count = lower
+            .strip_suffix("-core")
+            .is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric()));
+        let boilerplate = matches!(
+            lower.as_str(),
+            "nvidia" | "geforce" | "amd" | "intel" | "processor" | "cpu" | "graphics"
+        );
+        if !core_count && !boilerplate {
+            out.push(w);
+        }
+        i += 1;
+    }
+    if out.is_empty() {
+        raw.trim().to_string()
+    } else {
+        out.join(" ")
+    }
+}
+
 /// System RAM telemetry (AGENTS.md §6).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemStats {
@@ -264,6 +311,31 @@ impl fmt::Display for PresentMonStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_names_lose_vendor_boilerplate() {
+        assert_eq!(
+            short_hardware_name("NVIDIA GeForce RTX 5070 Ti"),
+            "RTX 5070 Ti"
+        );
+        assert_eq!(
+            short_hardware_name("AMD Ryzen 7 9800X3D 8-Core Processor"),
+            "Ryzen 7 9800X3D"
+        );
+        assert_eq!(
+            short_hardware_name("13th Gen Intel(R) Core(TM) i7-13700K"),
+            "Core i7-13700K"
+        );
+        assert_eq!(
+            short_hardware_name("Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"),
+            "Core i7-8700"
+        );
+        assert_eq!(
+            short_hardware_name("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"),
+            "Ryzen 7 7840HS w/ Radeon 780M"
+        );
+        assert_eq!(short_hardware_name("AMD"), "AMD");
+    }
 
     #[test]
     fn present_mode_enum_maps_all_presentmon_values_including_gap_at_7() {

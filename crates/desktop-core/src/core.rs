@@ -1,0 +1,2134 @@
+//! Authoritative single-owner backend state & action dispatcher (`AppCore`) shared across
+//! the desktop UI, system tray, Win32 `RegisterHotKey` hotkeys, overlay supervisor, and loopback
+//! WebSocket API (AGENTS.md §3.B, §3.C, §8.C).
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use millivolt_shared::{
+    ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, ClientKind,
+    CpuSensorBackendPreference, CurveSpec, FrameBatch, FrameRingBuffer, FrameSample, FrameStats,
+    GameWindowState, GpuSelector, HotkeyAction, HotkeyBindingStatus, HotkeyConfig, HotkeySpec,
+    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MemorySpec, MonitorInfo, OverlayLayout,
+    OverlayPresentModeStatus, OverlayVisibilityMode, PIPE_NAME, PRESET_CLASSIC_COMPACT_ID,
+    PRESET_TOP_BAR_ID, PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier,
+    ProfileId, ReferenceCurveDocument, SafetyState, ServiceError, ServiceRequest, ServiceResponse,
+    ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
+    UndervoltIndicator, built_in_overlay_presets, find_preset, list_presets, normalize_game_exe,
+    validate_auto_apply, validate_profile,
+};
+use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
+
+use crate::trend::GpuTrend;
+use millivolt_win32::autostart::{
+    MILLIVOLT_RUN_VALUE, format_autostart_command, is_hkcu_autostart_enabled, set_hkcu_autostart,
+};
+use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
+use millivolt_win32::monitor::enumerate_monitors;
+use millivolt_win32::window::{
+    ForegroundPlacement, foreground_placement, fullscreen_monitors_of_process,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use tracing::{info, warn};
+
+use crate::overlay_supervisor::OverlaySupervisor;
+use crate::service_bridge::{LiveServiceBridge, MockServiceBridge, ServiceBackend};
+use crate::storage::DesktopPaths;
+
+/// Visual state mapped to the 4 borderless system tray icons (AGENTS.md §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayVisualState {
+    Stock,
+    Undervolt,
+    Benchmark,
+    SafeMode,
+}
+
+/// Serializable projection of a vetted preset from `VETTED_PRESETS` for the frontend UI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VettedPresetDto {
+    pub id: String,
+    pub family: String,
+    pub display_name: String,
+    pub goal: PresetGoal,
+    pub risk: PresetRiskTier,
+    pub max_mv: u32,
+    pub mhz_pct: Option<i32>,
+    pub peak_mv: Option<u32>,
+    pub memory: MemorySpec,
+}
+
+impl VettedPresetDto {
+    pub fn all() -> Vec<Self> {
+        static CACHE: OnceLock<Vec<VettedPresetDto>> = OnceLock::new();
+        CACHE
+            .get_or_init(|| {
+                list_presets()
+                    .iter()
+                    .map(|p| Self {
+                        id: p.id.to_string(),
+                        family: p.family.to_string(),
+                        display_name: p.display_name.to_string(),
+                        goal: p.goal,
+                        risk: p.risk,
+                        max_mv: p.max_mv,
+                        mhz_pct: p.mhz_pct,
+                        peak_mv: p.peak_mv,
+                        memory: p.memory,
+                    })
+                    .collect()
+            })
+            .clone()
+    }
+}
+
+/// Complete state snapshot used to populate a newly opened/recreated window or sync state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DesktopStateSnapshot {
+    pub mock_mode: bool,
+    pub service_connected: bool,
+    pub service_error: Option<String>,
+    pub service_state: Option<ServiceState>,
+    pub tuner_status: Option<TunerStatus>,
+    /// Resolved cap voltage in mV for the active non-stock profile (never `curve[0].mv`).
+    pub active_cap_mv: Option<u32>,
+    pub reference_curve_captured: bool,
+    pub reference_curve: Option<ReferenceCurveDocument>,
+    pub settings: AppSettings,
+    pub autostart_enabled: bool,
+    pub vetted_presets: Vec<VettedPresetDto>,
+    pub layouts: Vec<OverlayLayout>,
+    pub active_layout: OverlayLayout,
+    pub overlay_visible: bool,
+    pub overlay_visibility_mode: OverlayVisibilityMode,
+    pub overlay_showing_now: bool,
+    pub overlay_running: bool,
+    pub overlay_error: Option<String>,
+    pub present_mode: OverlayPresentModeStatus,
+    pub telemetry: Option<TelemetrySnapshot>,
+    pub presentmon_status: PresentMonStatus,
+    pub monitors: Vec<MonitorInfo>,
+    pub hotkey_statuses: Vec<HotkeyBindingStatus>,
+    /// Factory default shortcuts, so the UI can offer "Reset to default" per action.
+    pub default_hotkeys: HotkeyConfig,
+    pub capture_active: bool,
+    pub tray_state: TrayVisualState,
+    pub ws_port: u16,
+    pub ws_client_count: usize,
+    pub api_json_path: String,
+}
+
+/// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StateSyncSummary {
+    pub overlay_visible: bool,
+    pub overlay_visibility_mode: OverlayVisibilityMode,
+    pub active_overlay_preset_id: String,
+    pub active_profile: Option<ProfileId>,
+    /// Short display name of `active_profile` ("Balanced", or a custom profile's name).
+    #[serde(default)]
+    pub active_profile_label: Option<String>,
+    pub capture_active: bool,
+    pub safety: SafetyState,
+    pub tray_state: TrayVisualState,
+    /// Starred profiles that still resolve, in slot order (sidebar and tray menu).
+    #[serde(default)]
+    pub favorites: Vec<FavoriteEntry>,
+}
+
+/// One starred profile as the tray and other surfaces show it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteEntry {
+    /// 0-based slot (matches the "Favorite 1/2/3" hotkeys).
+    pub slot: usize,
+    pub profile_id: ProfileId,
+    /// Short display name ("Less heat · Balanced", or a custom profile's name).
+    pub label: String,
+}
+
+/// Broadcast events pushed from [`AppCore`] to UI, tray, and WS clients.
+#[derive(Clone, Debug)]
+pub enum CoreEvent {
+    StateChanged(StateSyncSummary),
+    Telemetry(Box<TelemetrySnapshot>),
+    PresentModeChanged(OverlayPresentModeStatus),
+}
+
+/// Control messages sent from `AppCore` to the dedicated hub/overlay worker thread.
+enum HubControl {
+    UpdateLayout(Box<OverlayLayout>),
+    SetOverlayMode(OverlayVisibilityMode),
+    SetCpuBackend(CpuSensorBackendPreference),
+    SetManualPid(Option<u32>),
+    SetIgnoredGames(Vec<String>),
+    Shutdown,
+}
+
+struct MutableState {
+    service_connected: bool,
+    service_error: Option<String>,
+    service_state: Option<ServiceState>,
+    tuner_status: Option<TunerStatus>,
+    reference_curve: Option<ReferenceCurveDocument>,
+    settings: AppSettings,
+    autostart_enabled: bool,
+    layouts: Vec<OverlayLayout>,
+    active_layout: OverlayLayout,
+    overlay_visibility_mode: OverlayVisibilityMode,
+    last_enabled_overlay_mode: OverlayVisibilityMode,
+    overlay_showing_now: bool,
+    overlay_running: bool,
+    overlay_error: Option<String>,
+    present_mode: OverlayPresentModeStatus,
+    telemetry: Option<TelemetrySnapshot>,
+    gpu_trend: GpuTrend,
+    /// Recent frame times of the tracked game (what the overlay graph draws), for the preview.
+    preview_frames: FrameRingBuffer,
+    presentmon_status: PresentMonStatus,
+    hotkey_statuses: Vec<HotkeyBindingStatus>,
+    capture_active: bool,
+    hotkeys_suspended: bool,
+}
+
+/// Configuration for initializing [`AppCore`].
+#[derive(Clone, Debug)]
+pub struct AppCoreConfig {
+    pub mock_mode: bool,
+    pub enable_overlay_process: bool,
+    pub enable_global_hotkeys: bool,
+    pub paths: DesktopPaths,
+}
+
+impl AppCoreConfig {
+    pub fn production(mock_mode: bool) -> Self {
+        Self {
+            mock_mode,
+            enable_overlay_process: true,
+            enable_global_hotkeys: true,
+            paths: if mock_mode {
+                DesktopPaths::mock_user_dir()
+            } else {
+                DesktopPaths::default_user_dir()
+            },
+        }
+    }
+
+    pub fn headless_test(paths: DesktopPaths) -> Self {
+        Self {
+            mock_mode: true,
+            enable_overlay_process: false,
+            enable_global_hotkeys: false,
+            paths,
+        }
+    }
+}
+
+pub struct AppCore {
+    mock_mode: bool,
+    paths: DesktopPaths,
+    service: Arc<dyn ServiceBackend>,
+    state: RwLock<MutableState>,
+    events_tx: broadcast::Sender<CoreEvent>,
+    hub_tx: Mutex<Option<std::sync::mpsc::Sender<HubControl>>>,
+    hotkey_listener: Mutex<Option<HotkeyListener>>,
+    enable_global_hotkeys: bool,
+    ws_port: AtomicU16,
+    ws_client_count: AtomicUsize,
+    stop_flag: Arc<AtomicBool>,
+    workers: Mutex<Vec<thread::JoinHandle<()>>>,
+    /// Set while a hotkey/tray favorite apply runs, so repeated presses don't queue applies.
+    favorite_apply_running: AtomicBool,
+}
+
+impl AppCore {
+    pub fn new(config: AppCoreConfig) -> Arc<Self> {
+        let service: Arc<dyn ServiceBackend> = if config.mock_mode {
+            Arc::new(MockServiceBridge::new())
+        } else {
+            Arc::new(LiveServiceBridge::default_pipe())
+        };
+        Self::with_service(config, service)
+    }
+
+    pub fn with_service(config: AppCoreConfig, service: Arc<dyn ServiceBackend>) -> Arc<Self> {
+        let settings = config.paths.load_settings();
+        let layouts = config.paths.load_layouts();
+        let active_layout = layouts
+            .iter()
+            .find(|l| l.preset_id == settings.active_overlay_preset_id)
+            .cloned()
+            .unwrap_or_else(OverlayLayout::classic_compact);
+        let overlay_visibility_mode = settings.overlay_visibility_mode;
+        let last_enabled_overlay_mode = if overlay_visibility_mode == OverlayVisibilityMode::Off {
+            OverlayVisibilityMode::InGamesOnly
+        } else {
+            overlay_visibility_mode
+        };
+        let autostart_enabled = if config.mock_mode {
+            false
+        } else {
+            is_hkcu_autostart_enabled(MILLIVOLT_RUN_VALUE).unwrap_or(false)
+        };
+
+        let (events_tx, _) = broadcast::channel(128);
+        let core = Arc::new(Self {
+            mock_mode: config.mock_mode,
+            paths: config.paths,
+            service,
+            state: RwLock::new(MutableState {
+                service_connected: false,
+                service_error: None,
+                service_state: None,
+                tuner_status: None,
+                reference_curve: None,
+                settings,
+                autostart_enabled,
+                layouts,
+                active_layout,
+                overlay_visibility_mode,
+                last_enabled_overlay_mode,
+                overlay_showing_now: false,
+                overlay_running: false,
+                overlay_error: None,
+                present_mode: OverlayPresentModeStatus::default(),
+                telemetry: None,
+                gpu_trend: GpuTrend::default(),
+                preview_frames: FrameRingBuffer::default(),
+                presentmon_status: PresentMonStatus::default(),
+                hotkey_statuses: Vec::new(),
+                capture_active: false,
+                hotkeys_suspended: false,
+            }),
+            events_tx,
+            hub_tx: Mutex::new(None),
+            hotkey_listener: Mutex::new(None),
+            enable_global_hotkeys: config.enable_global_hotkeys,
+            ws_port: AtomicU16::new(0),
+            ws_client_count: AtomicUsize::new(0),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            workers: Mutex::new(Vec::new()),
+            favorite_apply_running: AtomicBool::new(false),
+        });
+
+        // Initial synchronous service refresh so first UI render has state immediately.
+        core.refresh_service_state(true);
+
+        // Register global hotkeys (H2: RegisterHotKey only) if enabled.
+        core.reapply_hotkeys();
+
+        // Start background hub + service poller + hotkey dispatcher when running interactively.
+        if config.enable_overlay_process || config.enable_global_hotkeys {
+            core.start_background_workers(config.enable_overlay_process);
+        }
+
+        core
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub fn paths(&self) -> &DesktopPaths {
+        &self.paths
+    }
+
+    pub fn set_ws_port(&self, port: u16) {
+        self.ws_port.store(port, Ordering::Relaxed);
+    }
+
+    pub fn ws_port(&self) -> u16 {
+        self.ws_port.load(Ordering::Relaxed)
+    }
+
+    pub fn adjust_ws_clients(&self, delta: isize) {
+        if delta >= 0 {
+            self.ws_client_count
+                .fetch_add(delta as usize, Ordering::Relaxed);
+        } else {
+            let sub = (-delta) as usize;
+            let _ = self
+                .ws_client_count
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_sub(sub))
+                });
+        }
+        self.emit_state_changed();
+    }
+
+    pub fn snapshot(&self) -> DesktopStateSnapshot {
+        let monitors: Vec<MonitorInfo> = enumerate_monitors()
+            .into_iter()
+            .map(|m| MonitorInfo {
+                index: m.index,
+                is_primary: m.is_primary,
+                width: m.monitor_rect.width(),
+                height: m.monitor_rect.height(),
+                dpi: m.dpi,
+            })
+            .collect();
+
+        let g = match self.state.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let tray_state = compute_tray_state(g.service_state.as_ref(), g.capture_active);
+        let active_cap_mv = resolve_active_cap_mv(
+            g.service_state.as_ref(),
+            g.tuner_status.as_ref(),
+            &g.settings.custom_profiles,
+        );
+
+        DesktopStateSnapshot {
+            mock_mode: self.mock_mode,
+            service_connected: g.service_connected,
+            service_error: g.service_error.clone(),
+            service_state: g.service_state.clone(),
+            tuner_status: g.tuner_status.clone(),
+            active_cap_mv,
+            reference_curve_captured: g.reference_curve.is_some(),
+            reference_curve: g.reference_curve.clone(),
+            settings: g.settings.clone(),
+            autostart_enabled: g.autostart_enabled,
+            vetted_presets: VettedPresetDto::all(),
+            layouts: g.layouts.clone(),
+            active_layout: g.active_layout.clone(),
+            overlay_visible: g.overlay_visibility_mode != OverlayVisibilityMode::Off,
+            overlay_visibility_mode: g.overlay_visibility_mode,
+            default_hotkeys: AppSettings::default().hotkeys,
+            overlay_showing_now: g.overlay_showing_now,
+            overlay_running: g.overlay_running,
+            overlay_error: g.overlay_error.clone(),
+            present_mode: g.present_mode.clone(),
+            telemetry: g.telemetry.clone(),
+            presentmon_status: g.presentmon_status.clone(),
+            monitors,
+            hotkey_statuses: g.hotkey_statuses.clone(),
+            capture_active: g.capture_active,
+            tray_state,
+            ws_port: self.ws_port.load(Ordering::Relaxed),
+            ws_client_count: self.ws_client_count.load(Ordering::Relaxed),
+            api_json_path: self.paths.api_json_path().display().to_string(),
+        }
+    }
+
+    pub fn state_sync_summary(&self) -> StateSyncSummary {
+        let g = match self.state.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let active_profile = g.service_state.as_ref().and_then(active_profile_from_state);
+        let safety = g
+            .service_state
+            .as_ref()
+            .map(|s| s.safety.clone())
+            .unwrap_or(SafetyState::Normal);
+        let tray_state = compute_tray_state(g.service_state.as_ref(), g.capture_active);
+        let active_profile_label = active_profile
+            .as_ref()
+            .map(|id| profile_label(&g.settings.custom_profiles, id));
+        let favorites = favorite_entries(&g.settings);
+        StateSyncSummary {
+            overlay_visible: g.overlay_visibility_mode != OverlayVisibilityMode::Off,
+            overlay_visibility_mode: g.overlay_visibility_mode,
+            active_overlay_preset_id: g.active_layout.preset_id.clone(),
+            active_profile,
+            active_profile_label,
+            capture_active: g.capture_active,
+            safety,
+            tray_state,
+            favorites,
+        }
+    }
+
+    /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog (H5).
+    pub fn resolve_profile(&self, profile_id: &ProfileId) -> Option<TuningProfile> {
+        let g = match self.state.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(custom) = g
+            .settings
+            .custom_profiles
+            .iter()
+            .find(|p| &p.id == profile_id)
+        {
+            return Some(custom.clone());
+        }
+        if let Some(ref daily) = g
+            .service_state
+            .as_ref()
+            .and_then(|s| s.daily_profile.clone())
+            && &daily.id == profile_id
+        {
+            return Some(daily.clone());
+        }
+        drop(g);
+
+        if profile_id.as_str() == "stock" {
+            return Some(TuningProfile {
+                id: profile_id.clone(),
+                name: "Stock".into(),
+                description: "Factory stock curve and memory".into(),
+                gpu: GpuSelector::Index(0),
+                curve: CurveSpec::Stock,
+                memory: MemorySpec::Stock,
+            });
+        }
+
+        let preset = find_preset(profile_id.as_str())?;
+        let preset_id = PresetId::new(preset.id).ok()?;
+        Some(TuningProfile {
+            id: profile_id.clone(),
+            name: preset.friendly_name(),
+            description: format!("{} ({} mV cap)", preset.family, preset.max_mv),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Preset { preset_id },
+            memory: preset.memory,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Unified Action Handlers (called identically by UI, Tray, Hotkeys, WS)
+    // -----------------------------------------------------------------------
+
+    pub fn apply_profile(
+        &self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+    ) -> Result<ServiceState, ServiceError> {
+        validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
+            message: e.to_string(),
+        })?;
+        match self
+            .service
+            .send(ServiceRequest::ApplyProfile { profile, mode })?
+        {
+            ServiceResponse::ApplyResult { result, state } => {
+                self.update_service_cache(*state.clone(), Some(result.verified_status));
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ApplyProfile response: {other:?}"),
+            }),
+        }
+    }
+
+    /// Apply a profile by `ProfileId` using the user's configured WS persistence mode (§8.C).
+    pub fn apply_profile_by_id_for_ws(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<ServiceState, ServiceError> {
+        let profile = self
+            .resolve_profile(profile_id)
+            .ok_or_else(|| ServiceError::Validation {
+                message: format!("unknown profile_id '{}'", profile_id.as_str()),
+            })?;
+        let mode = match self.state.read() {
+            Ok(g) => g.settings.ws_apply_mode,
+            Err(p) => p.into_inner().settings.ws_apply_mode,
+        };
+        self.apply_profile(profile, mode)
+    }
+
+    pub fn reset_to_stock(&self, gpu: GpuSelector) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::ResetToStock { gpu })? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.refresh_tuner_status_only(gpu);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ResetToStock response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn capture_reference_curve(
+        &self,
+        gpu: GpuSelector,
+    ) -> Result<ReferenceCurveDocument, ServiceError> {
+        match self
+            .service
+            .send(ServiceRequest::CaptureReferenceCurve { gpu })?
+        {
+            ServiceResponse::ReferenceCurve { curve } => {
+                if let Ok(mut g) = self.state.write() {
+                    g.reference_curve = Some(*curve.clone());
+                }
+                self.emit_state_changed();
+                Ok(*curve)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected CaptureReferenceCurve response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn skip_next_auto_apply(&self) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::SkipNextAutoApply)? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected SkipNextAutoApply response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn set_auto_apply(
+        &self,
+        settings: AutoApplySettings,
+    ) -> Result<ServiceState, ServiceError> {
+        validate_auto_apply(&settings).map_err(|e| ServiceError::Validation {
+            message: e.to_string(),
+        })?;
+        match self.service.send(ServiceRequest::SetAutoApply {
+            enabled: settings.enabled,
+            logon_delay_s: settings.logon_delay_s,
+            on_resume: settings.on_resume,
+        })? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected SetAutoApply response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn enter_safe_mode(&self) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::EnterSafeMode)? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.refresh_tuner_status_only(GpuSelector::Index(0));
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected EnterSafeMode response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn clear_safe_mode(&self) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::ClearSafeMode)? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ClearSafeMode response: {other:?}"),
+            }),
+        }
+    }
+
+    pub fn save_custom_profile(
+        &self,
+        profile: TuningProfile,
+    ) -> Result<Vec<TuningProfile>, String> {
+        validate_profile(&profile, None).map_err(|e| e.to_string())?;
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        if let Some(existing) = g
+            .settings
+            .custom_profiles
+            .iter_mut()
+            .find(|p| p.id == profile.id)
+        {
+            *existing = profile;
+        } else {
+            g.settings.custom_profiles.push(profile);
+        }
+        let updated = g.settings.custom_profiles.clone();
+        let settings_clone = g.settings.clone();
+        drop(g);
+        let _ = self.paths.save_settings(&settings_clone);
+        self.emit_state_changed();
+        Ok(updated)
+    }
+
+    pub fn delete_custom_profile(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<Vec<TuningProfile>, String> {
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        g.settings.custom_profiles.retain(|p| &p.id != profile_id);
+        for slot in &mut g.settings.favorite_profiles {
+            if slot.as_ref() == Some(profile_id) {
+                *slot = None;
+            }
+        }
+        let updated = g.settings.custom_profiles.clone();
+        let settings_clone = g.settings.clone();
+        drop(g);
+        let _ = self.paths.save_settings(&settings_clone);
+        self.emit_state_changed();
+        Ok(updated)
+    }
+
+    /// Star or unstar a profile. Starring takes the first empty slot; with all
+    /// [`MAX_FAVORITE_PROFILES`] slots taken it fails. Returns the new slots.
+    pub fn toggle_favorite(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<[Option<ProfileId>; MAX_FAVORITE_PROFILES], String> {
+        if self.resolve_profile(profile_id).is_none() {
+            return Err(format!("unknown profile '{}'", profile_id.as_str()));
+        }
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let slots = &mut g.settings.favorite_profiles;
+        if let Some(slot) = slots.iter_mut().find(|s| s.as_ref() == Some(profile_id)) {
+            *slot = None;
+        } else if let Some(slot) = slots.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(profile_id.clone());
+        } else {
+            return Err(format!(
+                "You can star up to {MAX_FAVORITE_PROFILES} profiles. Remove one first."
+            ));
+        }
+        let updated = g.settings.favorite_profiles.clone();
+        let settings_clone = g.settings.clone();
+        drop(g);
+        let _ = self.paths.save_settings(&settings_clone);
+        self.emit_state_changed();
+        Ok(updated)
+    }
+
+    /// The profile starred in `slot` (0-based), resolved to a full profile.
+    pub fn favorite_profile(&self, slot: usize) -> Option<TuningProfile> {
+        let id = match self.state.read() {
+            Ok(g) => g.settings.favorite_profiles.get(slot).cloned().flatten(),
+            Err(p) => p
+                .into_inner()
+                .settings
+                .favorite_profiles
+                .get(slot)
+                .cloned()
+                .flatten(),
+        }?;
+        self.resolve_profile(&id)
+    }
+
+    /// Apply the favorite in `slot` as the everyday profile, on a worker thread so the hotkey
+    /// pump and the tray stay responsive. Ignored while a previous favorite apply still runs.
+    pub fn apply_favorite_in_background(self: &Arc<Self>, slot: usize) {
+        let Some(profile) = self.favorite_profile(slot) else {
+            return;
+        };
+        if self.favorite_apply_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let core = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("millivolt-favorite-apply".into())
+            .spawn(move || {
+                if let Err(err) = core.apply_profile(profile, ApplyMode::Daily) {
+                    warn!(error = %err, slot, "applying favorite profile failed");
+                }
+                core.favorite_apply_running.store(false, Ordering::Release);
+            });
+        if let Err(err) = spawned {
+            warn!(error = %err, "failed to spawn favorite apply thread");
+            self.favorite_apply_running.store(false, Ordering::Release);
+        }
+    }
+
+    /// Recent frame times of the tracked game, as the overlay's graph has them.
+    pub fn preview_frames(&self) -> FrameRingBuffer {
+        match self.state.read() {
+            Ok(g) => g.preview_frames.clone(),
+            Err(p) => p.into_inner().preview_frames.clone(),
+        }
+    }
+
+    /// Last minute of GPU temperature/power, for the sidebar graph of a newly opened window.
+    pub fn gpu_trend(&self) -> GpuTrend {
+        match self.state.read() {
+            Ok(g) => g.gpu_trend.clone(),
+            Err(p) => p.into_inner().gpu_trend.clone(),
+        }
+    }
+
+    pub fn toggle_overlay(&self) -> bool {
+        let next_mode = {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            let next = if g.overlay_visibility_mode == OverlayVisibilityMode::Off {
+                g.last_enabled_overlay_mode
+            } else {
+                g.last_enabled_overlay_mode = g.overlay_visibility_mode;
+                OverlayVisibilityMode::Off
+            };
+            g.overlay_visibility_mode = next;
+            g.settings.overlay_visibility_mode = next;
+            g.settings.overlay_visible_on_start = next != OverlayVisibilityMode::Off;
+            let _ = self.paths.save_settings(&g.settings);
+            next
+        };
+        self.send_hub_control(HubControl::SetOverlayMode(next_mode));
+        self.emit_state_changed();
+        next_mode != OverlayVisibilityMode::Off
+    }
+
+    pub fn set_overlay_visibility_mode(
+        &self,
+        mode: OverlayVisibilityMode,
+    ) -> OverlayVisibilityMode {
+        {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            if mode != OverlayVisibilityMode::Off {
+                g.last_enabled_overlay_mode = mode;
+            }
+            g.overlay_visibility_mode = mode;
+            g.settings.overlay_visibility_mode = mode;
+            g.settings.overlay_visible_on_start = mode != OverlayVisibilityMode::Off;
+            let _ = self.paths.save_settings(&g.settings);
+        }
+        self.send_hub_control(HubControl::SetOverlayMode(mode));
+        self.emit_state_changed();
+        mode
+    }
+
+    pub fn update_overlay_layout(&self, layout: OverlayLayout) -> Result<OverlayLayout, String> {
+        layout.validate().map_err(|e| e.to_string())?;
+        let settings_clone = {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            if let Some(existing) = g
+                .layouts
+                .iter_mut()
+                .find(|l| l.preset_id == layout.preset_id)
+            {
+                *existing = layout.clone();
+            } else {
+                g.layouts.push(layout.clone());
+            }
+            g.active_layout = layout.clone();
+            g.settings.active_overlay_preset_id = layout.preset_id.clone();
+            g.settings.clone()
+        };
+
+        let _ = self.paths.save_layout(&layout);
+        let _ = self.paths.save_settings(&settings_clone);
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(layout.clone())));
+        self.emit_state_changed();
+        Ok(layout)
+    }
+
+    pub fn select_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
+        let chosen = {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            let found = g
+                .layouts
+                .iter()
+                .find(|l| l.preset_id == preset_id)
+                .cloned()
+                .ok_or_else(|| format!("unknown overlay preset '{preset_id}'"))?;
+            g.active_layout = found.clone();
+            g.settings.active_overlay_preset_id = found.preset_id.clone();
+            let _ = self.paths.save_settings(&g.settings);
+            found
+        };
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(chosen.clone())));
+        self.emit_state_changed();
+        Ok(chosen)
+    }
+
+    pub fn reset_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
+        let fresh = built_in_overlay_presets()
+            .into_iter()
+            .find(|l| l.preset_id == preset_id)
+            .ok_or_else(|| format!("'{preset_id}' is not a built-in preset"))?;
+        let _ = self.paths.delete_layout(preset_id);
+        self.update_overlay_layout(fresh)
+    }
+
+    pub fn delete_overlay_layout(&self, preset_id: &str) -> Result<Vec<OverlayLayout>, String> {
+        if preset_id == PRESET_CLASSIC_COMPACT_ID || preset_id == PRESET_TOP_BAR_ID {
+            return Err("cannot delete built-in preset; use reset instead".into());
+        }
+        let _ = self.paths.delete_layout(preset_id);
+        let (layouts, next_active) = {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            g.layouts.retain(|l| l.preset_id != preset_id);
+            let mut switched = None;
+            if g.active_layout.preset_id == preset_id {
+                let fallback = g
+                    .layouts
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(OverlayLayout::classic_compact);
+                g.active_layout = fallback.clone();
+                g.settings.active_overlay_preset_id = fallback.preset_id.clone();
+                let _ = self.paths.save_settings(&g.settings);
+                switched = Some(fallback);
+            }
+            (g.layouts.clone(), switched)
+        };
+        if let Some(layout) = next_active {
+            self.send_hub_control(HubControl::UpdateLayout(Box::new(layout)));
+        }
+        self.emit_state_changed();
+        Ok(layouts)
+    }
+
+    pub fn cycle_overlay_preset(&self) -> OverlayLayout {
+        let next = {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            let idx = g
+                .layouts
+                .iter()
+                .position(|l| l.preset_id == g.active_layout.preset_id)
+                .map(|i| (i + 1) % g.layouts.len().max(1))
+                .unwrap_or(0);
+            let chosen = g
+                .layouts
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(OverlayLayout::classic_compact);
+            g.active_layout = chosen.clone();
+            g.settings.active_overlay_preset_id = chosen.preset_id.clone();
+            let _ = self.paths.save_settings(&g.settings);
+            chosen
+        };
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(next.clone())));
+        self.emit_state_changed();
+        next
+    }
+
+    pub fn set_capture_active(&self, active: bool) -> bool {
+        {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            g.capture_active = active;
+        }
+        self.emit_state_changed();
+        active
+    }
+
+    pub fn toggle_capture_active(&self) -> bool {
+        let next = {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            g.capture_active = !g.capture_active;
+            g.capture_active
+        };
+        self.emit_state_changed();
+        next
+    }
+
+    pub fn update_hotkeys(
+        &self,
+        hotkeys: HotkeyConfig,
+    ) -> Result<Vec<HotkeyBindingStatus>, String> {
+        // Validate every non-empty binding via `HotkeySpec::parse` and canonicalize display text.
+        let mut canonical = HotkeyConfig::default();
+        for action in HotkeyAction::ALL {
+            *canonical.binding_mut(action) =
+                canonicalize_hotkey(&hotkeys.binding(action).cloned())?;
+        }
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            g.settings.hotkeys = canonical;
+            let _ = self.paths.save_settings(&g.settings);
+        }
+        let statuses = self.reapply_hotkeys();
+        self.emit_state_changed();
+        Ok(statuses)
+    }
+
+    /// Temporarily pause global `RegisterHotKey` while the user records a shortcut in Settings.
+    pub fn set_hotkeys_suspended(&self, suspended: bool) {
+        {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            if g.hotkeys_suspended == suspended {
+                return;
+            }
+            g.hotkeys_suspended = suspended;
+        }
+        if suspended {
+            if let Ok(mut guard) = self.hotkey_listener.lock() {
+                *guard = None;
+            }
+        } else {
+            self.reapply_hotkeys();
+        }
+    }
+
+    pub fn set_cpu_sensor_backend(
+        &self,
+        backend: CpuSensorBackendPreference,
+    ) -> Result<(), String> {
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            g.settings.cpu_sensor_backend = backend;
+            let _ = self.paths.save_settings(&g.settings);
+        }
+        self.send_hub_control(HubControl::SetCpuBackend(backend));
+        self.emit_state_changed();
+        Ok(())
+    }
+
+    pub fn set_manual_pid(&self, pid: Option<u32>) -> Result<(), String> {
+        if let Some(0) = pid {
+            return Err("PID must be greater than 0".into());
+        }
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            g.settings.manual_pid = pid;
+            let _ = self.paths.save_settings(&g.settings);
+        }
+        self.send_hub_control(HubControl::SetManualPid(pid));
+        self.emit_state_changed();
+        Ok(())
+    }
+
+    /// Mark an executable as "Not a game": automatic detection skips it from now on, and if it
+    /// is the currently tracked game it is dropped immediately.
+    pub fn ignore_game_exe(&self, exe: &str) -> Result<Vec<String>, String> {
+        let name = normalize_game_exe(exe).map_err(|e| e.to_string())?;
+        self.update_ignored_games(|list| {
+            if list.contains(&name) {
+                return Ok(());
+            }
+            if list.len() >= MAX_IGNORED_GAME_EXES {
+                return Err(format!(
+                    "You can ignore at most {MAX_IGNORED_GAME_EXES} apps."
+                ));
+            }
+            list.push(name);
+            list.sort();
+            Ok(())
+        })
+    }
+
+    /// Remove an executable from the "Not a game" list.
+    pub fn unignore_game_exe(&self, exe: &str) -> Result<Vec<String>, String> {
+        let name = normalize_game_exe(exe).map_err(|e| e.to_string())?;
+        self.update_ignored_games(|list| {
+            list.retain(|e| *e != name);
+            Ok(())
+        })
+    }
+
+    fn update_ignored_games(
+        &self,
+        edit: impl FnOnce(&mut Vec<String>) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let updated = {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            edit(&mut g.settings.ignored_game_exes)?;
+            let _ = self.paths.save_settings(&g.settings);
+            g.settings.ignored_game_exes.clone()
+        };
+        self.send_hub_control(HubControl::SetIgnoredGames(updated.clone()));
+        self.emit_state_changed();
+        Ok(updated)
+    }
+
+    pub fn set_ws_apply_mode(&self, mode: ApplyMode) -> Result<(), String> {
+        {
+            let mut g = self
+                .state
+                .write()
+                .map_err(|_| "state lock poisoned".to_string())?;
+            g.settings.ws_apply_mode = mode;
+            let _ = self.paths.save_settings(&g.settings);
+        }
+        self.emit_state_changed();
+        Ok(())
+    }
+
+    pub fn set_windows_autostart(&self, enabled: bool) -> Result<bool, String> {
+        if self.mock_mode {
+            if let Ok(mut g) = self.state.write() {
+                g.autostart_enabled = enabled;
+            }
+            self.emit_state_changed();
+            return Ok(enabled);
+        }
+        let cmd = if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Some(format_autostart_command(&exe))
+        } else {
+            None
+        };
+        set_hkcu_autostart(MILLIVOLT_RUN_VALUE, cmd.as_deref()).map_err(|e| e.to_string())?;
+        if let Ok(mut g) = self.state.write() {
+            g.autostart_enabled = enabled;
+        }
+        self.emit_state_changed();
+        Ok(enabled)
+    }
+
+    // -----------------------------------------------------------------------
+    // Service polling, Hotkey registration & Background Hub
+    // -----------------------------------------------------------------------
+
+    pub fn refresh_service_state(&self, include_tuner_status: bool) {
+        match self.service.send(ServiceRequest::GetState) {
+            Ok(ServiceResponse::State { state }) => {
+                let prev_tuning = self
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|g| g.service_state.as_ref().map(|s| s.active_tuning.clone()));
+                let prev_safety = self
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|g| g.service_state.as_ref().map(|s| s.safety.clone()));
+
+                let tuning_changed = prev_tuning.as_ref() != Some(&state.active_tuning);
+                let safety_changed = prev_safety.as_ref() != Some(&state.safety);
+
+                self.update_service_cache(*state, None);
+
+                if include_tuner_status || tuning_changed {
+                    self.refresh_tuner_status_only(GpuSelector::Index(0));
+                }
+                if tuning_changed || safety_changed {
+                    self.emit_state_changed();
+                }
+            }
+            Ok(ServiceResponse::Error { error }) => {
+                if let Ok(mut g) = self.state.write() {
+                    g.service_connected = false;
+                    g.service_error = Some(error.to_string());
+                }
+            }
+            Err(err) => {
+                let was_connected = self
+                    .state
+                    .read()
+                    .map(|g| g.service_connected)
+                    .unwrap_or(false);
+                if let Ok(mut g) = self.state.write() {
+                    g.service_connected = false;
+                    g.service_error = Some(err.to_string());
+                }
+                if was_connected {
+                    self.emit_state_changed();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_tuner_status_only(&self, gpu: GpuSelector) {
+        if let Ok(ServiceResponse::TunerStatus { status }) =
+            self.service.send(ServiceRequest::GetTunerStatus { gpu })
+            && let Ok(mut g) = self.state.write()
+        {
+            g.tuner_status = Some(*status);
+        }
+    }
+
+    fn update_service_cache(&self, state: ServiceState, status: Option<TunerStatus>) {
+        if let Ok(mut g) = self.state.write() {
+            g.service_connected = true;
+            g.service_error = None;
+            g.service_state = Some(state);
+            if let Some(st) = status {
+                g.tuner_status = Some(st);
+            }
+        }
+    }
+
+    fn reapply_hotkeys(&self) -> Vec<HotkeyBindingStatus> {
+        let (cfg, suspended) = {
+            let g = match self.state.read() {
+                Ok(guard) => guard,
+                Err(p) => p.into_inner(),
+            };
+            (g.settings.hotkeys.clone(), g.hotkeys_suspended)
+        };
+
+        // Always drop old listener first so we never conflict with our own previous bindings.
+        if let Ok(mut guard) = self.hotkey_listener.lock() {
+            *guard = None;
+        }
+
+        let pairs = HotkeyAction::ALL.map(|action| (action, cfg.binding(action).cloned()));
+
+        let mut seen_combos: HashSet<(u32, u8)> = HashSet::new();
+        let mut to_register = Vec::new();
+        let mut statuses = Vec::with_capacity(pairs.len());
+
+        for (action, raw_opt) in pairs {
+            let Some(raw) = raw_opt else {
+                statuses.push(HotkeyBindingStatus {
+                    action,
+                    shortcut: None,
+                    registered: false,
+                    conflict: None,
+                });
+                continue;
+            };
+            match HotkeySpec::parse(&raw) {
+                Ok(spec) => {
+                    let mod_bits = u8::from(spec.modifiers.ctrl)
+                        | (u8::from(spec.modifiers.shift) << 1)
+                        | (u8::from(spec.modifiers.alt) << 2)
+                        | (u8::from(spec.modifiers.win) << 3);
+                    if !seen_combos.insert((spec.vk, mod_bits)) {
+                        statuses.push(HotkeyBindingStatus {
+                            action,
+                            shortcut: Some(spec.display.clone()),
+                            registered: false,
+                            conflict: Some(format!(
+                                "{} is already used by another Millivolt shortcut.",
+                                spec.display
+                            )),
+                        });
+                        continue;
+                    }
+                    to_register.push(HotkeyBinding {
+                        id: action.win32_id(),
+                        spec: spec.clone(),
+                    });
+                    statuses.push(HotkeyBindingStatus {
+                        action,
+                        shortcut: Some(spec.display),
+                        registered: !self.enable_global_hotkeys || !suspended,
+                        conflict: None,
+                    });
+                }
+                Err(err) => {
+                    statuses.push(HotkeyBindingStatus {
+                        action,
+                        shortcut: Some(raw),
+                        registered: false,
+                        conflict: Some(err.to_string()),
+                    });
+                }
+            }
+        }
+
+        if self.enable_global_hotkeys && !suspended && !to_register.is_empty() {
+            match HotkeyListener::start_partial(to_register) {
+                Ok((listener, failures)) => {
+                    for fail in failures {
+                        if let Some(action) = HotkeyAction::from_win32_id(fail.id)
+                            && let Some(st) = statuses.iter_mut().find(|s| s.action == action)
+                        {
+                            st.registered = false;
+                            st.conflict = Some(fail.message);
+                        }
+                    }
+                    if let Ok(mut guard) = self.hotkey_listener.lock() {
+                        *guard = Some(listener);
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "HotkeyListener failed to start");
+                    for st in &mut statuses {
+                        if st.shortcut.is_some() && st.conflict.is_none() {
+                            st.registered = false;
+                            st.conflict = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut g) = self.state.write() {
+            g.hotkey_statuses = statuses.clone();
+        }
+        statuses
+    }
+
+    fn start_background_workers(self: &Arc<Self>, enable_overlay: bool) {
+        let (tx, rx) = std::sync::mpsc::channel::<HubControl>();
+        if let Ok(mut guard) = self.hub_tx.lock() {
+            *guard = Some(tx);
+        }
+
+        // 1. Telemetry + Overlay + Hotkey pump thread (runs continuously even with the window destroyed).
+        let core_hub = Arc::clone(self);
+        let stop_hub = Arc::clone(&self.stop_flag);
+        if let Ok(handle) = thread::Builder::new()
+            .name("millivolt-desktop-hub".into())
+            .spawn(move || {
+                run_hub_loop(core_hub, stop_hub, rx, enable_overlay);
+            })
+            && let Ok(mut w) = self.workers.lock()
+        {
+            w.push(handle);
+        }
+
+        // 2. Service poller thread (~1 Hz `GetState`, AGENTS.md §3.B).
+        let core_svc = Arc::clone(self);
+        let stop_svc = Arc::clone(&self.stop_flag);
+        if let Ok(handle) = thread::Builder::new()
+            .name("millivolt-svc-poller".into())
+            .spawn(move || {
+                while !stop_svc.load(Ordering::Relaxed) {
+                    for _ in 0..10 {
+                        if stop_svc.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    core_svc.refresh_service_state(false);
+                }
+            })
+            && let Ok(mut w) = self.workers.lock()
+        {
+            w.push(handle);
+        }
+    }
+
+    fn send_hub_control(&self, msg: HubControl) {
+        if let Ok(guard) = self.hub_tx.lock()
+            && let Some(ref tx) = *guard
+        {
+            let _ = tx.send(msg);
+        }
+    }
+
+    fn emit_state_changed(&self) {
+        let summary = self.state_sync_summary();
+        let _ = self.events_tx.send(CoreEvent::StateChanged(summary));
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        self.send_hub_control(HubControl::Shutdown);
+        if let Ok(mut guard) = self.hotkey_listener.lock() {
+            *guard = None;
+        }
+        if let Ok(mut workers) = self.workers.lock() {
+            for handle in workers.drain(..) {
+                let _ = handle.join();
+            }
+        }
+        self.paths.remove_api_file();
+        info!("Millivolt AppCore shut down cleanly");
+    }
+}
+
+fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    HotkeySpec::parse_optional(s)
+        .map(|opt| opt.map(|spec| spec.display))
+        .map_err(|e| e.to_string())
+}
+
+fn active_profile_from_state(state: &ServiceState) -> Option<ProfileId> {
+    match &state.active_tuning {
+        ActiveTuningState::Stock => None,
+        ActiveTuningState::SessionActive { profile_id }
+        | ActiveTuningState::DailyActive { profile_id }
+        | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
+    }
+}
+
+/// Short display name for a profile: a custom profile's own name, the strength of a vetted
+/// preset ("Balanced"), or the raw id as a last resort.
+/// Starred profiles that resolve to a custom profile or a vetted preset, in slot order.
+pub fn favorite_entries(settings: &AppSettings) -> Vec<FavoriteEntry> {
+    settings
+        .favorite_profiles
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, id)| {
+            let id = id.as_ref()?;
+            let label = if let Some(p) = settings.custom_profiles.iter().find(|p| &p.id == id) {
+                p.name.clone()
+            } else {
+                find_preset(id.as_str())?.short_name()
+            };
+            Some(FavoriteEntry {
+                slot,
+                profile_id: id.clone(),
+                label,
+            })
+        })
+        .collect()
+}
+
+fn profile_label(custom: &[TuningProfile], id: &ProfileId) -> String {
+    if let Some(p) = custom.iter().find(|p| &p.id == id) {
+        return p.name.clone();
+    }
+    match find_preset(id.as_str()) {
+        Some(p) => p.risk.strength_label().to_string(),
+        None => id.as_str().to_string(),
+    }
+}
+
+pub fn compute_tray_state(
+    service_state: Option<&ServiceState>,
+    capture_active: bool,
+) -> TrayVisualState {
+    if let Some(state) = service_state {
+        if matches!(state.safety, SafetyState::SafeMode { .. }) {
+            return TrayVisualState::SafeMode;
+        }
+        if capture_active || matches!(state.safety, SafetyState::AutoApplyPending { .. }) {
+            return TrayVisualState::Benchmark;
+        }
+        if matches!(
+            state.active_tuning,
+            ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. }
+        ) {
+            return TrayVisualState::Undervolt;
+        }
+    } else if capture_active {
+        return TrayVisualState::Benchmark;
+    }
+    TrayVisualState::Stock
+}
+
+fn undervolt_indicator_from_core(
+    state: Option<&ServiceState>,
+    tuner_status: Option<&TunerStatus>,
+) -> (Option<ProfileId>, Option<UndervoltIndicator>, SafetyState) {
+    let Some(state) = state else {
+        return (None, None, SafetyState::Normal);
+    };
+    let safety = state.safety.clone();
+    match &state.active_tuning {
+        ActiveTuningState::Stock => (None, Some(UndervoltIndicator::Stock), safety),
+        ActiveTuningState::SessionActive { profile_id }
+        | ActiveTuningState::DailyActive { profile_id } => {
+            let ind = if let Some(ref daily) = state.daily_profile
+                && &daily.id == profile_id
+            {
+                indicator_from_curve(&daily.curve)
+            } else if let Some(st) = tuner_status
+                && let Some((mv, _)) = st.tuning.operating_point()
+            {
+                UndervoltIndicator::CappedMv { mv }
+            } else if let Some(preset) = find_preset(profile_id.as_str()) {
+                UndervoltIndicator::CappedMv { mv: preset.max_mv }
+            } else {
+                UndervoltIndicator::Profile {
+                    profile_id: profile_id.clone(),
+                }
+            };
+            (Some(profile_id.clone()), Some(ind), safety)
+        }
+        ActiveTuningState::ApplyMismatch { profile_id, .. } => (
+            Some(profile_id.clone()),
+            Some(UndervoltIndicator::Profile {
+                profile_id: profile_id.clone(),
+            }),
+            safety,
+        ),
+    }
+}
+
+fn indicator_from_curve(curve: &CurveSpec) -> UndervoltIndicator {
+    match curve {
+        CurveSpec::Stock => UndervoltIndicator::Stock,
+        CurveSpec::Preset { preset_id } => UndervoltIndicator::CappedMv {
+            mv: preset_id.definition().max_mv,
+        },
+        CurveSpec::Custom { max_mv, .. } => UndervoltIndicator::CappedMv { mv: *max_mv },
+    }
+}
+
+/// Resolve the active undervolt cap voltage in mV without mistakenly reading the lowest curve anchor.
+fn resolve_active_cap_mv(
+    state: Option<&ServiceState>,
+    tuner_status: Option<&TunerStatus>,
+    custom_profiles: &[TuningProfile],
+) -> Option<u32> {
+    let state = state?;
+    let profile_id = match &state.active_tuning {
+        ActiveTuningState::Stock => return None,
+        ActiveTuningState::SessionActive { profile_id }
+        | ActiveTuningState::DailyActive { profile_id }
+        | ActiveTuningState::ApplyMismatch { profile_id, .. } => profile_id,
+    };
+
+    if let Some(ref daily) = state.daily_profile
+        && &daily.id == profile_id
+    {
+        return match &daily.curve {
+            CurveSpec::Stock => None,
+            CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
+            CurveSpec::Custom { max_mv, .. } => Some(*max_mv),
+        };
+    }
+
+    if let Some(custom) = custom_profiles.iter().find(|p| &p.id == profile_id) {
+        return match &custom.curve {
+            CurveSpec::Stock => None,
+            CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
+            CurveSpec::Custom { max_mv, .. } => Some(*max_mv),
+        };
+    }
+
+    if let Some(preset) = find_preset(profile_id.as_str()) {
+        return Some(preset.max_mv);
+    }
+
+    tuner_status
+        .and_then(|st| st.tuning.operating_point())
+        .map(|(mv, _)| mv)
+}
+
+struct AnimatedMockSource {
+    base: millivolt_shared::MockTelemetry,
+    started: Instant,
+    frame_idx: u64,
+    t_ms: f64,
+}
+
+impl AnimatedMockSource {
+    fn new() -> Self {
+        Self {
+            base: millivolt_shared::MockTelemetry::default(),
+            started: Instant::now(),
+            frame_idx: 0,
+            t_ms: 0.0,
+        }
+    }
+
+    fn poll_snapshot(
+        &mut self,
+        cpu_backend: CpuSensorBackendPreference,
+        active_profile: Option<ProfileId>,
+        indicator: Option<UndervoltIndicator>,
+        safety: SafetyState,
+    ) -> TelemetrySnapshot {
+        let secs = self.started.elapsed().as_secs_f32();
+        let wave = (secs * 0.7).sin();
+        self.base.snapshot.timestamp_ms = self.started.elapsed().as_millis() as u64;
+        self.base.snapshot.gpu.temp_c = Some(57.0 + wave * 3.0);
+        self.base.snapshot.gpu.usage_pct = Some(93.0 + wave * 4.0);
+        self.base.snapshot.gpu.clock_mhz = Some((2745.0 + wave * 25.0) as u32);
+        self.base.snapshot.gpu.power_w = Some(if active_profile.is_some() {
+            208.0 + wave * 10.0
+        } else {
+            262.0 + wave * 12.0
+        });
+        self.base.snapshot.cpu.usage_pct = Some(33.0 + wave * 5.0);
+        self.base.snapshot.cpu.clock_mhz = Some((5225.0 + wave * 50.0) as u32);
+        match cpu_backend {
+            CpuSensorBackendPreference::AutoPawnIo => {
+                self.base.snapshot.cpu.source = millivolt_shared::CpuSensorTier::Mock;
+                self.base.snapshot.cpu.temp_c = Some(59.0 + (secs * 0.5).cos() * 2.5);
+                self.base.snapshot.cpu.package_w = Some(66.0 + wave * 4.0);
+            }
+            CpuSensorBackendPreference::PdhOnly => {
+                self.base.snapshot.cpu.source = millivolt_shared::CpuSensorTier::PdhFallback;
+                self.base.snapshot.cpu.temp_c = None;
+                self.base.snapshot.cpu.package_w = None;
+            }
+        }
+        let fps = 180.0 + wave * 8.0;
+        self.base.snapshot.frames = Some(FrameStats {
+            fps,
+            frametime_ms: 1000.0 / fps,
+            one_pct_low_fps: Some(fps * 0.82),
+        });
+        self.base.snapshot.active_profile = active_profile;
+        self.base.snapshot.undervolt_indicator = indicator;
+        self.base.snapshot.safety = safety;
+        self.base.poll_snapshot()
+    }
+
+    fn next_frame_batch(&mut self) -> FrameBatch {
+        let target_t = self.started.elapsed().as_secs_f64() * 1_000.0;
+        let mut samples = Vec::new();
+        while self.t_ms < target_t && samples.len() < 32 {
+            let phase = (self.frame_idx as f32) * 0.17;
+            let ft = if self.frame_idx > 0 && self.frame_idx.is_multiple_of(180) {
+                21.5
+            } else {
+                5.55 + phase.sin() * 0.5
+            };
+            self.t_ms += f64::from(ft);
+            samples.push(FrameSample {
+                t_ms: self.t_ms,
+                frametime_ms: ft,
+            });
+            self.frame_idx = self.frame_idx.saturating_add(1);
+        }
+        FrameBatch { pid: 4242, samples }
+    }
+}
+
+/// Whether the tracked game is visible enough for In Games visibility.
+///
+/// * `foreground`: the focused window, if any.
+/// * `game_fullscreen_monitors`: monitors the game currently covers with a visible window.
+///
+/// True when the game itself is focused, or when it covers a monitor that the focused window
+/// doesn't also fill: the Start menu, search, a chat window or a second screen leave the game
+/// in view, a maximized browser on top of it doesn't.
+fn game_in_front(
+    game_pid: u32,
+    foreground: Option<ForegroundPlacement>,
+    game_fullscreen_monitors: &[isize],
+) -> bool {
+    match foreground {
+        Some(fg) if fg.pid == game_pid => true,
+        Some(fg) => game_fullscreen_monitors
+            .iter()
+            .any(|m| !(*m == fg.monitor && fg.fills_monitor)),
+        None => !game_fullscreen_monitors.is_empty(),
+    }
+}
+
+fn compute_effective_overlay_visible(mode: OverlayVisibilityMode, game_active: bool) -> bool {
+    match mode {
+        OverlayVisibilityMode::Off => false,
+        OverlayVisibilityMode::AlwaysOn => true,
+        OverlayVisibilityMode::InGamesOnly => game_active,
+    }
+}
+
+fn run_hub_loop(
+    core: Arc<AppCore>,
+    stop: Arc<AtomicBool>,
+    rx: std::sync::mpsc::Receiver<HubControl>,
+    enable_overlay: bool,
+) {
+    let (mut layout, mut overlay_mode, mut cpu_backend, manual_pid, ignored_exes) = {
+        let g = match core.state.read() {
+            Ok(guard) => guard,
+            Err(p) => p.into_inner(),
+        };
+        (
+            g.active_layout.clone(),
+            g.overlay_visibility_mode,
+            g.settings.cpu_sensor_backend,
+            g.settings.manual_pid,
+            g.settings.ignored_game_exes.clone(),
+        )
+    };
+
+    let mut live_hub = (!core.mock_mode).then(|| {
+        LiveTelemetryHub::new_live(LiveTelemetryConfig {
+            gpu_index: 0,
+            pipe_name: PIPE_NAME.to_string(),
+            client_kind: ClientKind::DesktopApp,
+            use_service_cpu_sensors: cpu_backend == CpuSensorBackendPreference::AutoPawnIo,
+            override_pid: manual_pid,
+            ignored_exes,
+            ..Default::default()
+        })
+    });
+    let mut mock_src = core.mock_mode.then(AnimatedMockSource::new);
+    let mut overlay = OverlaySupervisor::new(!enable_overlay);
+    let mut pm_monitor = PresentModeMonitor::default();
+    let mut game_active = false;
+    let mut effective_visible = compute_effective_overlay_visible(overlay_mode, game_active);
+
+    if effective_visible {
+        overlay.ensure_started(&layout, true);
+    }
+
+    let mut next_snapshot = Instant::now();
+    let mut next_frame = Instant::now();
+
+    while !stop.load(Ordering::Relaxed) {
+        // 1. Process control updates from AppCore.
+        let mut vis_dirty = false;
+        while let Ok(ctrl) = rx.try_recv() {
+            match ctrl {
+                HubControl::UpdateLayout(new_layout) => {
+                    layout = *new_layout;
+                    if effective_visible {
+                        overlay.ensure_started(&layout, true);
+                    }
+                    overlay.send_layout(&layout);
+                }
+                HubControl::SetOverlayMode(mode) => {
+                    overlay_mode = mode;
+                    vis_dirty = true;
+                }
+                HubControl::SetCpuBackend(pref) => {
+                    cpu_backend = pref;
+                    if let Some(ref hub) = live_hub {
+                        hub.set_use_service_cpu_sensors(
+                            pref == CpuSensorBackendPreference::AutoPawnIo,
+                        );
+                    }
+                }
+                HubControl::SetManualPid(pid) => {
+                    if let Some(ref mut hub) = live_hub {
+                        hub.set_override_pid(pid);
+                    }
+                }
+                HubControl::SetIgnoredGames(list) => {
+                    if let Some(ref mut hub) = live_hub {
+                        hub.set_ignored_exes(list);
+                    }
+                }
+                HubControl::Shutdown => {
+                    overlay.shutdown();
+                    return;
+                }
+            }
+        }
+
+        if vis_dirty {
+            let next_vis = compute_effective_overlay_visible(overlay_mode, game_active);
+            if next_vis != effective_visible {
+                effective_visible = next_vis;
+                if effective_visible {
+                    overlay.ensure_started(&layout, true);
+                }
+                overlay.send_visibility(effective_visible);
+            }
+        }
+
+        // 2. Drain global Win32 hotkeys and route through AppCore's unified actions.
+        let mut fired_actions = Vec::new();
+        if let Ok(guard) = core.hotkey_listener.lock()
+            && let Some(ref listener) = *guard
+        {
+            while let Some(id) = listener.try_recv() {
+                if let Some(action) = HotkeyAction::from_win32_id(id) {
+                    fired_actions.push(action);
+                }
+            }
+        }
+        for action in fired_actions {
+            match action {
+                HotkeyAction::ToggleOverlay => {
+                    core.toggle_overlay();
+                }
+                HotkeyAction::CycleOverlayPreset => {
+                    core.cycle_overlay_preset();
+                }
+                HotkeyAction::ToggleBenchmarkCapture => {
+                    core.toggle_capture_active();
+                }
+                HotkeyAction::ApplyFavorite1
+                | HotkeyAction::ApplyFavorite2
+                | HotkeyAction::ApplyFavorite3 => {
+                    if let Some(slot) = action.favorite_slot() {
+                        core.apply_favorite_in_background(slot);
+                    }
+                }
+            }
+        }
+
+        // 3. Supervise overlay child health (only auto-spawn when overlay should actually show).
+        overlay.poll_events();
+        if effective_visible && !overlay.is_running() {
+            overlay.ensure_started(&layout, true);
+        }
+        if let Ok(mut g) = core.state.write() {
+            g.overlay_running = overlay.is_running();
+            g.overlay_showing_now = effective_visible && overlay.is_running();
+            g.overlay_error = overlay.last_error().map(ToString::to_string);
+        }
+
+        let now = Instant::now();
+
+        // 4. Slow telemetry snapshot (2-4 Hz).
+        if now >= next_snapshot {
+            let (active_profile, indicator, safety) = {
+                let g = match core.state.read() {
+                    Ok(guard) => guard,
+                    Err(p) => p.into_inner(),
+                };
+                undervolt_indicator_from_core(g.service_state.as_ref(), g.tuner_status.as_ref())
+            };
+
+            let (snap, pm_status) = if let Some(ref mut hub) = live_hub {
+                hub.set_service_state(active_profile, indicator, safety);
+                let s = hub.poll_snapshot();
+                for batch in hub.drain_frame_batches() {
+                    if effective_visible && layout.sections.frametime_graph.enabled {
+                        overlay.send_frame_batch(batch);
+                    }
+                }
+                (s, hub.presentmon_status())
+            } else if let Some(ref mut m) = mock_src {
+                let s = m.poll_snapshot(cpu_backend, active_profile, indicator, safety);
+                (
+                    s,
+                    PresentMonStatus::Connected {
+                        api_version: "3.4.0-mock".into(),
+                    },
+                )
+            } else {
+                break;
+            };
+
+            // "In Games" shows the overlay only while the tracked game is actually in view:
+            // focused, or fullscreen on a monitor the focused window doesn't fill (see
+            // `game_in_front`). A game (or a launcher detected as one) left running behind other
+            // windows never pins the overlay on the desktop. Tracking itself stays sticky so telemetry/graphs keep running.
+            // The same window inspection classifies the game's window so a composed present mode
+            // is only blamed on the overlay when the game could have had Independent Flip.
+            let (game_in_front_now, game_window) = match snap.game.as_ref() {
+                None => (false, GameWindowState::Unknown),
+                Some(_) if core.mock_mode => (true, GameWindowState::FullscreenInFront),
+                Some(game) => {
+                    let fg = foreground_placement();
+                    let fs = fullscreen_monitors_of_process(game.pid);
+                    (
+                        game_in_front(game.pid, fg, &fs),
+                        GameWindowState::classify(game.pid, fg.map(|f| (f.pid, f.monitor)), &fs),
+                    )
+                }
+            };
+            game_active = snap.game.is_some()
+                && (overlay_mode != OverlayVisibilityMode::InGamesOnly || game_in_front_now);
+            let next_vis = compute_effective_overlay_visible(overlay_mode, game_active);
+            if next_vis != effective_visible {
+                effective_visible = next_vis;
+                if effective_visible {
+                    overlay.ensure_started(&layout, true);
+                }
+                overlay.send_visibility(effective_visible);
+            }
+
+            let pm_changed = pm_monitor.observe(&snap, effective_visible, game_window, &layout);
+            let pm_current = pm_monitor.current().clone();
+            if effective_visible {
+                overlay.send_snapshot(&snap);
+            }
+
+            // A PresentMon connect/disconnect is a state change the UI shows; the reason text
+            // inside a variant may vary per tick, so only the variant counts.
+            let mut pm_state_changed = false;
+            if let Ok(mut g) = core.state.write() {
+                g.gpu_trend.push(&snap);
+                if snap.game.is_none() {
+                    g.preview_frames.clear();
+                }
+                g.telemetry = Some(snap.clone());
+                pm_state_changed = std::mem::discriminant(&g.presentmon_status)
+                    != std::mem::discriminant(&pm_status);
+                g.presentmon_status = pm_status;
+                g.present_mode = pm_current.clone();
+                g.overlay_showing_now = effective_visible && overlay.is_running();
+            }
+
+            let _ = core.events_tx.send(CoreEvent::Telemetry(Box::new(snap)));
+            if pm_state_changed {
+                core.emit_state_changed();
+            }
+            if pm_changed {
+                let _ = core
+                    .events_tx
+                    .send(CoreEvent::PresentModeChanged(pm_current));
+            }
+
+            let snap_period =
+                Duration::from_millis((1_000 / u64::from(layout.text_hz.clamp(2, 4))).max(250));
+            next_snapshot = now + snap_period;
+        }
+
+        // 5. Fast frametime batch streaming (up to graph_hz) while overlay & graph are visible.
+        if effective_visible && layout.sections.frametime_graph.enabled && now >= next_frame {
+            let batch_opt = if let Some(ref mut hub) = live_hub {
+                hub.poll_frames_only()
+            } else {
+                mock_src.as_mut().map(|m| m.next_frame_batch())
+            };
+            if let Some(batch) = batch_opt
+                && !batch.samples.is_empty()
+            {
+                if let Ok(mut g) = core.state.write() {
+                    g.preview_frames.push_slice(&batch.samples);
+                }
+                overlay.send_frame_batch(batch);
+            }
+            let frame_period =
+                Duration::from_millis((1_000 / u64::from(layout.graph_hz.as_hz())).max(16));
+            next_frame = now + frame_period;
+        }
+
+        let mut wake_at = next_snapshot;
+        if effective_visible && layout.sections.frametime_graph.enabled && next_frame < wake_at {
+            wake_at = next_frame;
+        }
+        let sleep_dur = wake_at
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(12));
+        thread::sleep(sleep_dur.max(Duration::from_millis(3)));
+    }
+
+    overlay.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use millivolt_shared::SafeModeReason;
+
+    fn temp_core(tag: &str) -> (Arc<AppCore>, Arc<MockServiceBridge>, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("millivolt-core-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mock_svc = Arc::new(MockServiceBridge::new());
+        let core = AppCore::with_service(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            mock_svc.clone(),
+        );
+        (core, mock_svc, dir)
+    }
+
+    #[test]
+    fn tray_visual_state_prioritizes_safe_mode_then_capture_then_undervolt() {
+        let (core, mock_svc, dir) = temp_core("tray-state");
+        assert_eq!(core.snapshot().tray_state, TrayVisualState::Stock);
+
+        let pid = ProfileId::new("rtx50-gddr7-power-2-moderate").unwrap();
+        let profile = core.resolve_profile(&pid).unwrap();
+        core.apply_profile(profile, ApplyMode::Session).unwrap();
+        assert_eq!(core.snapshot().tray_state, TrayVisualState::Undervolt);
+
+        core.set_capture_active(true);
+        assert_eq!(core.snapshot().tray_state, TrayVisualState::Benchmark);
+
+        mock_svc.set_safe_mode(SafeModeReason::Manual, Some(pid));
+        core.refresh_service_state(false);
+        assert_eq!(core.snapshot().tray_state, TrayVisualState::SafeMode);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_hotkeys_report_conflict_without_crashing() {
+        let (core, _svc, dir) = temp_core("hotkey-dup");
+        let statuses = core
+            .update_hotkeys(HotkeyConfig {
+                toggle_overlay: Some("Ctrl+Shift+O".into()),
+                cycle_overlay_preset: Some("ctrl+shift+o".into()),
+                toggle_benchmark_capture: Some("F10".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert!(statuses[0].conflict.is_none());
+        assert!(
+            statuses[1]
+                .conflict
+                .as_deref()
+                .unwrap()
+                .contains("already used by another Millivolt shortcut")
+        );
+        assert!(statuses[2].conflict.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn favorites_keep_their_slot_and_cap_at_three() {
+        let (core, _svc, dir) = temp_core("favorites");
+        let ids: Vec<ProfileId> = list_presets()
+            .iter()
+            .take(4)
+            .map(|p| ProfileId::new(p.id).unwrap())
+            .collect();
+        for id in &ids[..3] {
+            core.toggle_favorite(id).unwrap();
+        }
+        assert!(
+            core.toggle_favorite(&ids[3]).is_err(),
+            "a fourth star fails"
+        );
+
+        // Unstarring slot 1 leaves slots 0 and 2 where they were; the next star refills slot 1.
+        let slots = core.toggle_favorite(&ids[1]).unwrap();
+        assert_eq!(slots, [Some(ids[0].clone()), None, Some(ids[2].clone())]);
+        let slots = core.toggle_favorite(&ids[3]).unwrap();
+        assert_eq!(slots[1], Some(ids[3].clone()));
+
+        let fav = core.favorite_profile(2).unwrap();
+        assert_eq!(fav.id, ids[2]);
+        assert!(fav.name.contains(" · "), "friendly name: {}", fav.name);
+        let labels: Vec<usize> = core
+            .state_sync_summary()
+            .favorites
+            .iter()
+            .map(|f| f.slot)
+            .collect();
+        assert_eq!(labels, vec![0, 1, 2]);
+
+        // Stars survive a restart (settings.json).
+        assert_eq!(
+            core.paths().load_settings().favorite_profiles[1],
+            Some(ids[3].clone())
+        );
+        assert!(
+            core.toggle_favorite(&ProfileId::new("no-such-profile").unwrap())
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_custom_profile_removes_its_star() {
+        let (core, _svc, dir) = temp_core("favorites-custom");
+        let profile = TuningProfile {
+            id: ProfileId::new("quiet-925").unwrap(),
+            name: "Quiet 925".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 925,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        };
+        core.save_custom_profile(profile.clone()).unwrap();
+        core.toggle_favorite(&profile.id).unwrap();
+        assert_eq!(core.state_sync_summary().favorites[0].label, "Quiet 925");
+        core.delete_custom_profile(&profile.id).unwrap();
+        assert!(core.state_sync_summary().favorites.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_follows_game_focus_not_just_running_process() {
+        const GAME: u32 = 100;
+        const MON_A: isize = 1;
+        const MON_B: isize = 2;
+        let fg = |pid, monitor, fills_monitor| {
+            Some(ForegroundPlacement {
+                pid,
+                monitor,
+                fills_monitor,
+            })
+        };
+        // Game focused.
+        assert!(game_in_front(GAME, fg(GAME, MON_A, true), &[]));
+        // Desktop/another app focused, game not fullscreen anywhere (e.g. a launcher window).
+        assert!(!game_in_front(GAME, fg(7, MON_A, false), &[]));
+        // Start menu / search / a small window over the fullscreen game -> keep.
+        assert!(game_in_front(GAME, fg(7, MON_A, false), &[MON_A]));
+        // A maximized app on the monitor the game covers -> hide.
+        assert!(!game_in_front(GAME, fg(7, MON_A, true), &[MON_A]));
+        // Another app maximized on a second monitor while the game stays fullscreen -> keep.
+        assert!(game_in_front(GAME, fg(7, MON_B, true), &[MON_A]));
+        // No foreground window (e.g. mid-switch): keep while the game is fullscreen.
+        assert!(game_in_front(GAME, None, &[MON_A]));
+        assert!(!game_in_front(GAME, None, &[]));
+    }
+
+    #[test]
+    fn ignored_game_list_is_normalized_persisted_and_deduplicated() {
+        let (core, _svc, dir) = temp_core("ignore-games");
+        assert_eq!(
+            core.ignore_game_exe("RecompLauncher.exe").unwrap(),
+            vec!["recomplauncher.exe".to_string()]
+        );
+        // Duplicate (different case) is not added twice.
+        assert_eq!(core.ignore_game_exe("RECOMPLAUNCHER.EXE").unwrap().len(), 1);
+        assert!(core.ignore_game_exe("C:\\evil\\x.exe").is_err());
+        assert_eq!(
+            core.paths().load_settings().ignored_game_exes,
+            vec!["recomplauncher.exe".to_string()]
+        );
+        assert!(
+            core.unignore_game_exe("RecompLauncher.exe")
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_games_only_overlay_stays_hidden_on_desktop_and_resolves_true_cap_mv() {
+        assert!(!compute_effective_overlay_visible(
+            OverlayVisibilityMode::InGamesOnly,
+            false
+        ));
+        assert!(compute_effective_overlay_visible(
+            OverlayVisibilityMode::InGamesOnly,
+            true
+        ));
+        assert!(compute_effective_overlay_visible(
+            OverlayVisibilityMode::AlwaysOn,
+            false
+        ));
+        assert!(!compute_effective_overlay_visible(
+            OverlayVisibilityMode::Off,
+            true
+        ));
+
+        let (core, _svc, dir) = temp_core("cap-mv");
+        assert_eq!(core.snapshot().active_cap_mv, None);
+        assert_eq!(
+            core.snapshot().overlay_visibility_mode,
+            OverlayVisibilityMode::InGamesOnly
+        );
+
+        let pid = ProfileId::new("rtx50-gddr7-power-1-low").unwrap();
+        let profile = core.resolve_profile(&pid).unwrap();
+        core.apply_profile(profile, ApplyMode::Daily).unwrap();
+        assert_eq!(core.snapshot().active_cap_mv, Some(975));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -5,7 +5,10 @@
 use std::path::Path;
 
 use millivolt_shared::GraphicsApi;
-use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, STILL_ACTIVE};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
     TH32CS_SNAPMODULE32,
@@ -15,8 +18,8 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowThreadProcessId,
-    IsIconic, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WS_EX_TOOLWINDOW,
 };
 use windows::core::PWSTR;
 
@@ -70,8 +73,127 @@ pub fn query_foreground_window() -> Option<ForegroundWindowInfo> {
     })
 }
 
+/// Owning process and monitor of the current foreground window. `monitor` is an opaque
+/// `HMONITOR` value, only meaningful for equality with other values from this module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForegroundPlacement {
+    pub pid: u32,
+    pub monitor: isize,
+    /// The window is maximized or covers at least its monitor's work area, so whatever is
+    /// behind it on that monitor is hidden. The Start menu, search and most dialogs don't.
+    pub fills_monitor: bool,
+}
+
+/// Where the foreground window is: its owning PID, the monitor it is mostly on and whether it
+/// fills that monitor.
+pub fn foreground_placement() -> Option<ForegroundPlacement> {
+    // SAFETY: `GetForegroundWindow` has no preconditions and returns null if no foreground window.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` is non-null and `pid` is a valid out-pointer.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    // SAFETY: `hwnd` is a valid window; NEAREST always returns a monitor.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut rect = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hwnd` and `monitor` are valid handles; the out-pointers are valid locals.
+    let fills_monitor = unsafe {
+        IsZoomed(hwnd).as_bool()
+            || (GetWindowRect(hwnd, &mut rect).is_ok()
+                && GetMonitorInfoW(monitor, &mut info).as_bool()
+                && rect.left <= info.rcWork.left
+                && rect.top <= info.rcWork.top
+                && rect.right >= info.rcWork.right
+                && rect.bottom >= info.rcWork.bottom)
+    };
+    Some(ForegroundPlacement {
+        pid,
+        monitor: monitor.0 as isize,
+        fills_monitor,
+    })
+}
+
+struct FullscreenSearch {
+    pid: u32,
+    monitors: Vec<isize>,
+}
+
+unsafe extern "system" fn collect_fullscreen_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` is the `&mut FullscreenSearch` passed by `fullscreen_monitors_of_process`,
+    // which outlives the synchronous `EnumWindows` call.
+    let search = unsafe { &mut *(lparam.0 as *mut FullscreenSearch) };
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` comes from `EnumWindows`; all out-pointers are valid locals.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != search.pid || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let m = info.rcMonitor;
+            let covers = rect.left <= m.left
+                && rect.top <= m.top
+                && rect.right >= m.right
+                && rect.bottom >= m.bottom;
+            let id = monitor.0 as isize;
+            if covers && !search.monitors.contains(&id) {
+                search.monitors.push(id);
+            }
+        }
+    }
+    BOOL(1)
+}
+
+/// Monitors fully covered by a visible, non-minimized top-level window of `pid` (i.e. the
+/// process is showing fullscreen or borderless-fullscreen there). Empty when it has none.
+pub fn fullscreen_monitors_of_process(pid: u32) -> Vec<isize> {
+    if pid == 0 {
+        return Vec::new();
+    }
+    let mut search = FullscreenSearch {
+        pid,
+        monitors: Vec::new(),
+    };
+    // SAFETY: The callback only dereferences `lparam` as `&mut FullscreenSearch`, which lives on
+    // this stack frame for the whole synchronous enumeration.
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect_fullscreen_windows),
+            LPARAM(&mut search as *mut FullscreenSearch as isize),
+        );
+    }
+    search.monitors
+}
+
 /// Resolve the executable basename (e.g. `Hades2.exe`) for a running PID using
 /// `PROCESS_QUERY_LIMITED_INFORMATION` (read-only, non-elevated where permitted).
+/// Whether the top-level window `hwnd` (raw handle value) is minimized. A stale or zero handle
+/// reports `false`.
+pub fn is_window_minimized(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: `IsIconic` only reads window state; an invalid handle simply returns FALSE.
+    unsafe { IsIconic(HWND(hwnd as *mut core::ffi::c_void)) }.as_bool()
+}
+
 pub fn query_process_basename(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
@@ -204,5 +326,12 @@ mod tests {
         assert!(is_process_alive(pid));
         let name = query_process_basename(pid).expect("current process basename must resolve");
         assert!(name.to_ascii_lowercase().ends_with(".exe"));
+    }
+
+    #[test]
+    fn fullscreen_query_is_empty_for_windowless_or_invalid_processes() {
+        assert!(fullscreen_monitors_of_process(0).is_empty());
+        // The test runner owns no fullscreen window.
+        assert!(fullscreen_monitors_of_process(std::process::id()).is_empty());
     }
 }

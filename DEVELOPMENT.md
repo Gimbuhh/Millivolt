@@ -19,7 +19,7 @@ One-time prerequisites and daily commands for building Millivolt on a fresh Wind
        "--norestart"
      )
      ```
-   * This is required once per dev machine so Rust's `x86_64-pc-windows-msvc` target can link native Windows binaries, Tauri v2, and PresentMon `.lib` files. End users installing Millivolt do **not** need this.
+   * This is required once per dev machine so Rust's `x86_64-pc-windows-msvc` target can link native Windows binaries (including the desktop app's embedded icon resource) and PresentMon `.lib` files. End users installing Millivolt do **not** need this.
 2. **Rust (`rustup`)**
    * Install from https://rustup.rs/ (choose the default `x86_64-pc-windows-msvc` host).
    * The exact toolchain version and components (`rustfmt`, `clippy`) are pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and auto-installed by `rustup` on the first `cargo` run.
@@ -30,8 +30,8 @@ One-time prerequisites and daily commands for building Millivolt on a fresh Wind
      git config --local user.email "<your-github-email>"
      git config --local user.useConfigOnly true
      ```
-4. **Node.js LTS (Milestone 4+ / Desktop UI & Stream Deck Plugin)**
-   * Required only when building `apps/desktop` (Tauri v2 frontend) and `apps/streamdeck-plugin`.
+4. **Node.js LTS (Milestone 7 / Stream Deck Plugin)**
+   * Required only when building `apps/streamdeck-plugin`. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
 
 ## 2. Build & Quality Gates (No GPU Required)
 
@@ -43,6 +43,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
 ```
+
+Run the desktop app without the service or hardware (mock service + animated mock telemetry):
+
+```powershell
+.\target\release\millivolt.exe --mock
+```
+
+Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`, so it never changes your real configuration. Quit the regular app first: only one Millivolt runs at a time, and a second launch just shows the running one.
 
 ## 3. Local Hardware Service Testing (Milestone 1+)
 

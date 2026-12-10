@@ -27,11 +27,20 @@ pub struct WindowPlacement {
     pub dip_height: u32,
 }
 
+/// Height of the optional hardware-name line above a CPU/GPU row in the vertical card (DIP).
+pub const HW_NAME_LINE_DIP: f32 = 13.0;
+
 /// Fixed height (in DIPs) of the horizontal capsule Top Bar (within §8.A's 28-36 px spec).
 pub const HORIZONTAL_BAR_HEIGHT_DIP: f32 = 32.0;
 
 /// Compute tight DIP bounds for `layout` given the target monitor's available DIP width.
-pub fn measure_layout_dip(layout: &OverlayLayout, available_width_dip: f32) -> DipSize {
+/// `bar_width_dip` is the Top Bar width the renderer measured with the real fonts; without it
+/// (before the renderer exists) the width is estimated.
+pub fn measure_layout_dip(
+    layout: &OverlayLayout,
+    available_width_dip: f32,
+    bar_width_dip: Option<f32>,
+) -> DipSize {
     let pad_x = 12.0f32;
 
     match layout.orientation {
@@ -57,6 +66,9 @@ pub fn measure_layout_dip(layout: &OverlayLayout, available_width_dip: f32) -> D
                     height += 9.0;
                 }
                 height += (hw_rows as f32) * 25.0;
+                let named_rows = usize::from(s.cpu.enabled && s.cpu.show_name)
+                    + usize::from(s.gpu.enabled && s.gpu.show_name);
+                height += named_rows as f32 * HW_NAME_LINE_DIP;
                 if hw_rows == 2 {
                     height += 8.0;
                 }
@@ -90,6 +102,12 @@ pub fn measure_layout_dip(layout: &OverlayLayout, available_width_dip: f32) -> D
                 (available_width_dip - (layout.margin_x.abs() as f32 * 2.0)).max(240.0)
             };
 
+            if let Some(measured) = bar_width_dip {
+                return DipSize {
+                    width: measured.clamp(220.0, max_w).ceil(),
+                    height,
+                };
+            }
             let s = &layout.sections;
             let mut est = 28.0f32; // horizontal bar padding
             let mut groups = 0usize;
@@ -112,10 +130,13 @@ pub fn measure_layout_dip(layout: &OverlayLayout, available_width_dip: f32) -> D
             }
             if s.gpu.enabled {
                 est += if s.gpu.show_clock { 174.0 } else { 126.0 };
+                if s.gpu.show_fan_rpm {
+                    est += 62.0;
+                }
                 groups += 1;
             }
-            if s.ram {
-                est += 68.0;
+            if s.ram || s.gpu.show_vram {
+                est += 4.0 + f32::from(u8::from(s.ram) + u8::from(s.gpu.show_vram)) * 68.0;
                 groups += 1;
             }
             if layout.show_undervolt_indicator {
@@ -140,12 +161,13 @@ pub fn compute_window_placement(
     monitor: MonitorDescriptor,
     target_rect: ScreenRect,
     dpi_override: Option<u32>,
+    bar_width_dip: Option<f32>,
 ) -> WindowPlacement {
     let dpi = dpi_override.unwrap_or(monitor.dpi).max(96);
     let total_scale = (dpi as f32 / 96.0) * layout.scale.clamp(0.75, 2.0);
     let avail_w_dip = (target_rect.width().max(320) as f32) / total_scale;
 
-    let dip = measure_layout_dip(layout, avail_w_dip);
+    let dip = measure_layout_dip(layout, avail_w_dip, bar_width_dip);
     let phys_w = ((dip.width * total_scale).ceil() as u32)
         .max(120)
         .min(target_rect.width().max(120) as u32);
@@ -250,7 +272,7 @@ mod tests {
     fn top_bar_height_stays_tightly_bounded_and_centered() {
         let mon = primary_1440p();
         let layout = OverlayLayout::top_bar();
-        let placed = compute_window_placement(&layout, mon, mon.monitor_rect, None);
+        let placed = compute_window_placement(&layout, mon, mon.monitor_rect, None, None);
 
         assert_eq!(placed.height, 32);
         assert!(placed.width < 2560); // never full-screen in Auto mode
@@ -262,8 +284,8 @@ mod tests {
     fn high_dpi_scales_physical_bounds_proportionally() {
         let mon = primary_1440p();
         let layout = OverlayLayout::classic_compact();
-        let p96 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(96));
-        let p144 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(144));
+        let p96 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(96), None);
+        let p144 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(144), None);
 
         assert_eq!(p144.dpi, 144);
         assert!(p144.width > p96.width);

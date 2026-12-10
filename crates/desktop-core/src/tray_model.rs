@@ -1,0 +1,263 @@
+//! UI-agnostic tray model shared by every desktop shell: tooltip text, the right-click menu
+//! entries, and the action each menu item performs (AGENTS.md §5.C.6, §8.C, H8).
+
+use std::sync::Arc;
+
+use millivolt_shared::{GpuSelector, MAX_FAVORITE_PROFILES, OverlayVisibilityMode, SafetyState};
+use millivolt_win32::tray_menu::TrayMenuEntry;
+use tracing::warn;
+
+use crate::core::{AppCore, StateSyncSummary};
+
+pub const ID_SHOW: u32 = 1;
+pub const ID_STATUS: u32 = 2;
+pub const ID_RESET: u32 = 3;
+pub const ID_SKIP_AUTO: u32 = 4;
+pub const ID_TOGGLE_OVERLAY: u32 = 5;
+pub const ID_CYCLE_PRESET: u32 = 6;
+pub const ID_QUIT: u32 = 7;
+/// Greyed "Favorites" heading above the starred profiles.
+pub const ID_FAVORITES_HEADING: u32 = 8;
+/// Favorite slot `n` (0-based) is menu id `ID_FAVORITE_BASE + n`.
+pub const ID_FAVORITE_BASE: u32 = 100;
+
+/// What the shell must do after a menu choice that the backend cannot handle by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayShellAction {
+    None,
+    OpenWindow,
+    Quit,
+}
+
+/// Longest profile name shown in the tray before it is shortened with an ellipsis.
+const MAX_PROFILE_LABEL_CHARS: usize = 24;
+
+/// One-line status for the tray menu (greyed line under the header) and tooltip.
+pub fn tray_status_text(summary: &StateSyncSummary) -> String {
+    match &summary.safety {
+        SafetyState::SafeMode { .. } => "Safe mode · GPU at stock".into(),
+        SafetyState::AutoApplyPending { seconds_left } => {
+            format!("Applying everyday profile in {seconds_left} s")
+        }
+        SafetyState::Normal if summary.capture_active => "Benchmark capture running".into(),
+        SafetyState::Normal => match (&summary.active_profile, &summary.active_profile_label) {
+            (Some(_), Some(label)) => format!("Undervolt on · {}", shorten(label)),
+            (Some(_), None) => "Undervolt on".into(),
+            (None, _) => "Stock".into(),
+        },
+    }
+}
+
+pub fn tray_tooltip_for_summary(summary: &StateSyncSummary) -> String {
+    format!("Millivolt · {}", tray_status_text(summary))
+}
+
+fn shorten(label: &str) -> String {
+    if label.chars().count() <= MAX_PROFILE_LABEL_CHARS {
+        return label.to_string();
+    }
+    let mut out: String = label.chars().take(MAX_PROFILE_LABEL_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
+pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
+    let item = |id: u32, label: String, enabled: bool| TrayMenuEntry::Item { id, label, enabled };
+    let pending = matches!(summary.safety, SafetyState::AutoApplyPending { .. });
+    let skip_label = match summary.safety {
+        SafetyState::AutoApplyPending { seconds_left } => {
+            format!("Skip auto-apply this time ({seconds_left}s)")
+        }
+        _ => "Skip auto-apply this time".into(),
+    };
+    let overlay_label = match summary.overlay_visibility_mode {
+        OverlayVisibilityMode::Off => "Turn overlay on",
+        _ => "Turn overlay off",
+    };
+    let mut entries = vec![
+        TrayMenuEntry::AppHeader {
+            id: ID_SHOW,
+            label: "Millivolt".into(),
+        },
+        item(ID_STATUS, tray_status_text(summary), false),
+        TrayMenuEntry::Separator,
+    ];
+    if !summary.favorites.is_empty() {
+        let safe_mode = matches!(summary.safety, SafetyState::SafeMode { .. });
+        // Listed inline rather than in a submenu: the tray sits at the screen's right edge, so a
+        // submenu opens to the left while Windows still draws its arrow pointing right.
+        entries.push(item(ID_FAVORITES_HEADING, "Favorites".into(), false));
+        entries.extend(summary.favorites.iter().map(|f| TrayMenuEntry::Check {
+            id: ID_FAVORITE_BASE + f.slot as u32,
+            label: f.label.clone(),
+            checked: summary.active_profile.as_ref() == Some(&f.profile_id),
+            enabled: !safe_mode,
+        }));
+        entries.push(TrayMenuEntry::Separator);
+    }
+    entries.extend([
+        // H8: Always available on every surface.
+        item(ID_RESET, "Reset GPU to stock".into(), true),
+        item(ID_SKIP_AUTO, skip_label, pending),
+        TrayMenuEntry::Separator,
+        item(ID_TOGGLE_OVERLAY, overlay_label.into(), true),
+        item(ID_CYCLE_PRESET, "Next overlay layout".into(), true),
+        TrayMenuEntry::Separator,
+        item(ID_QUIT, "Quit".into(), true),
+    ]);
+    entries
+}
+
+/// Run the backend side of a menu choice and tell the shell what (if anything) it must do.
+pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction {
+    match id {
+        id if (ID_FAVORITE_BASE..ID_FAVORITE_BASE + MAX_FAVORITE_PROFILES as u32).contains(&id) => {
+            core.apply_favorite_in_background((id - ID_FAVORITE_BASE) as usize);
+            TrayShellAction::None
+        }
+        ID_SHOW => TrayShellAction::OpenWindow,
+        ID_RESET => {
+            if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
+                warn!(error = %err, "tray Reset GPU to Stock failed");
+            }
+            TrayShellAction::None
+        }
+        ID_SKIP_AUTO => {
+            if let Err(err) = core.skip_next_auto_apply() {
+                warn!(error = %err, "tray Skip Auto-Apply failed");
+            }
+            TrayShellAction::None
+        }
+        ID_TOGGLE_OVERLAY => {
+            core.toggle_overlay();
+            TrayShellAction::None
+        }
+        ID_CYCLE_PRESET => {
+            core.cycle_overlay_preset();
+            TrayShellAction::None
+        }
+        ID_QUIT => TrayShellAction::Quit,
+        _ => TrayShellAction::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{FavoriteEntry, TrayVisualState};
+    use millivolt_shared::ProfileId;
+
+    fn summary(profile: Option<(&str, &str)>, safety: SafetyState) -> StateSyncSummary {
+        StateSyncSummary {
+            overlay_visible: true,
+            overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
+            active_overlay_preset_id: "classic-compact".into(),
+            active_profile: profile.and_then(|(id, _)| ProfileId::new(id).ok()),
+            active_profile_label: profile.map(|(_, label)| label.to_string()),
+            capture_active: false,
+            safety,
+            tray_state: TrayVisualState::Stock,
+            favorites: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn status_uses_friendly_names_not_preset_ids() {
+        let s = summary(
+            Some(("rtx50-gddr7-power-2-moderate", "Balanced")),
+            SafetyState::Normal,
+        );
+        assert_eq!(tray_status_text(&s), "Undervolt on · Balanced");
+        assert_eq!(
+            tray_tooltip_for_summary(&s),
+            "Millivolt · Undervolt on · Balanced"
+        );
+        assert_eq!(
+            tray_status_text(&summary(None, SafetyState::Normal)),
+            "Stock"
+        );
+        assert_eq!(
+            tray_status_text(&summary(
+                None,
+                SafetyState::AutoApplyPending { seconds_left: 12 }
+            )),
+            "Applying everyday profile in 12 s"
+        );
+    }
+
+    #[test]
+    fn long_custom_names_are_shortened() {
+        let s = summary(
+            Some(("my-profile", "A very long custom profile name indeed")),
+            SafetyState::Normal,
+        );
+        let text = tray_status_text(&s);
+        assert!(text.ends_with('…'), "{text}");
+        assert!(text.chars().count() <= "Undervolt on · ".chars().count() + 24);
+    }
+
+    #[test]
+    fn menu_starts_with_the_app_header() {
+        let entries = tray_menu_entries(&summary(None, SafetyState::Normal));
+        assert_eq!(
+            entries.first(),
+            Some(&TrayMenuEntry::AppHeader {
+                id: ID_SHOW,
+                label: "Millivolt".into()
+            })
+        );
+    }
+
+    #[test]
+    fn favorites_listed_only_when_starred_and_check_the_active_one() {
+        let is_favorite = |e: &TrayMenuEntry| match e {
+            TrayMenuEntry::Item { id, .. } => *id == ID_FAVORITES_HEADING,
+            TrayMenuEntry::Check { id, .. } => *id >= ID_FAVORITE_BASE,
+            _ => false,
+        };
+        let plain = tray_menu_entries(&summary(None, SafetyState::Normal));
+        assert!(!plain.iter().any(is_favorite));
+
+        let mut s = summary(
+            Some(("rtx50-gddr7-power-2-moderate", "Balanced")),
+            SafetyState::Normal,
+        );
+        s.favorites = vec![
+            FavoriteEntry {
+                slot: 0,
+                profile_id: ProfileId::new("rtx50-gddr7-power-2-moderate").unwrap(),
+                label: "Less heat · Balanced".into(),
+            },
+            FavoriteEntry {
+                slot: 2,
+                profile_id: ProfileId::new("rtx50-gddr7-deep-4-very-high").unwrap(),
+                label: "Coolest · Max".into(),
+            },
+        ];
+        let entries = tray_menu_entries(&s);
+        // Header, status, separator, then the favorites block and its own separator.
+        assert_eq!(
+            &entries[3..7],
+            &[
+                TrayMenuEntry::Item {
+                    id: ID_FAVORITES_HEADING,
+                    label: "Favorites".into(),
+                    enabled: false,
+                },
+                TrayMenuEntry::Check {
+                    id: ID_FAVORITE_BASE,
+                    label: "Less heat · Balanced".into(),
+                    checked: true,
+                    enabled: true,
+                },
+                TrayMenuEntry::Check {
+                    id: ID_FAVORITE_BASE + 2,
+                    label: "Coolest · Max".into(),
+                    checked: false,
+                    enabled: true,
+                },
+                TrayMenuEntry::Separator,
+            ]
+        );
+    }
+}

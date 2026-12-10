@@ -81,3 +81,16 @@ SOFTWARE.
   - Signed `.bin` modules are never linked or compiled into Millivolt binaries; they are staged as external SHA-256-verified data blobs under `%ProgramData%\Millivolt\pawnio-modules\` and loaded at runtime into the official signed PawnIO driver via `DeviceIoControl`.
   - Millivolt's CPU register-decoding logic in `crates/hw-service/src/cpu_sensors.rs` is implemented independently in Rust from public AMD PPR (Family 17h–1Ah), Intel SDM Vol. 4, and Linux `k10temp` register specifications.
   - Full LGPL-2.1 license text and upstream module sources are available at https://github.com/namazso/PawnIO.Modules.
+
+## GPUI (v0.3.0)
+
+- **Repository:** https://github.com/zed-industries/gpui (crates `gpui`, `gpui_platform` and their `gpui_*` sub-crates, all `=0.3.0`)
+- **License:** Apache License 2.0 (full text: https://www.apache.org/licenses/LICENSE-2.0)
+- **Copyright:** Zed Industries, Inc. and GPUI contributors
+- **Usage in Millivolt:** UI framework of the desktop app (`apps/desktop`, `millivolt.exe`), linked as a Cargo dependency (AGENTS.md §8.C). No GPUI source is copied into this repository; the UI code in `apps/desktop` is original.
+
+## tray-icon (v0.27)
+
+- **Repository:** https://github.com/tauri-apps/tray-icon
+- **License:** MIT OR Apache-2.0
+- **Usage in Millivolt:** System tray icon of the desktop app (`millivolt.exe`).

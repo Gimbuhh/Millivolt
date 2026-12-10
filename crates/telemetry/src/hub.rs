@@ -43,6 +43,8 @@ pub struct LiveTelemetryConfig {
     pub client_kind: ClientKind,
     pub use_service_cpu_sensors: bool,
     pub override_pid: Option<u32>,
+    /// Lowercase executable names the user marked "Not a game".
+    pub ignored_exes: Vec<String>,
     pub presentmon_dll_override: Option<PathBuf>,
     pub ring_capacity: usize,
 }
@@ -55,6 +57,7 @@ impl Default for LiveTelemetryConfig {
             client_kind: ClientKind::Cli,
             use_service_cpu_sensors: true,
             override_pid: None,
+            ignored_exes: Vec::new(),
             presentmon_dll_override: None,
             ring_capacity: DEFAULT_RING_CAPACITY,
         }
@@ -104,10 +107,13 @@ impl LiveTelemetryHub {
         let clock = Arc::new(SystemClock);
         let gpu = NvmlGpuReader::open(config.gpu_index);
         let pdh = PdhCpuSensorProvider::new();
-        let svc_client = config.use_service_cpu_sensors.then(|| {
-            PipeServiceCpuClient::new(config.pipe_name, config.client_kind, Arc::clone(&clock))
-        });
+        let svc_client = Some(PipeServiceCpuClient::new(
+            config.pipe_name,
+            config.client_kind,
+            Arc::clone(&clock),
+        ));
         let cpu = TieredCpuSensorProvider::new(pdh, svc_client);
+        cpu.set_service_enabled(config.use_service_cpu_sensors);
 
         let mut watcher = GameWatcher::new(
             Win32ForegroundProvider,
@@ -117,6 +123,7 @@ impl LiveTelemetryHub {
         if let Some(pid) = config.override_pid {
             watcher.set_override_pid(Some(pid));
         }
+        watcher.set_user_excluded_exes(config.ignored_exes);
 
         let pm_backend = NativePresentMonBackend::new(config.presentmon_dll_override);
         let presentmon = PresentMonClient::new(pm_backend, Arc::clone(&clock));
@@ -130,6 +137,11 @@ impl LiveTelemetryHub {
             clock,
             config.ring_capacity,
         )
+    }
+
+    /// Toggle Tier 1 (`hw-service` PawnIO) CPU sensor queries at runtime (Settings -> CPU backend).
+    pub fn set_use_service_cpu_sensors(&self, enabled: bool) {
+        self.cpu.set_service_enabled(enabled);
     }
 }
 
@@ -176,6 +188,29 @@ where
         self.presentmon.clear_probe();
         if pid.is_none() {
             self.active_game = None;
+        }
+    }
+
+    /// Replace the user's "Not a game" list; drops the tracked game at once if it is now listed.
+    pub fn set_ignored_exes(&mut self, exes: Vec<String>) {
+        self.watcher.set_user_excluded_exes(exes);
+        if self.watcher.override_pid().is_some() {
+            return;
+        }
+        if self
+            .active_game
+            .as_ref()
+            .is_some_and(|g| self.watcher.is_user_excluded(&g.exe_name))
+        {
+            self.active_game = None;
+        }
+        if self
+            .probe_candidate
+            .as_ref()
+            .is_some_and(|(g, _)| self.watcher.is_user_excluded(&g.exe_name))
+        {
+            self.probe_candidate = None;
+            self.presentmon.clear_probe();
         }
     }
 

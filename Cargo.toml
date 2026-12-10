@@ -8,6 +8,8 @@ members = [
     "crates/telemetry",
     "crates/overlay",
     "crates/millivolt-cli",
+    "crates/desktop-core",
+    "apps/desktop",
 ]
 exclude = ["spikes"]
 
@@ -32,3 +34,5 @@ millivolt-shared = { path = "crates/shared" }
 millivolt-win32 = { path = "crates/win32" }
 millivolt-tuner = { path = "crates/tuner" }
 millivolt-telemetry = { path = "crates/telemetry" }
+millivolt-desktop-core = { path = "crates/desktop-core" }
+millivolt-overlay = { path = "crates/overlay" }

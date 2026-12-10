@@ -168,6 +168,8 @@ pub struct GameWatcherConfig {
     pub excluded_exes: HashSet<String>,
     pub excluded_exe_prefixes: Vec<String>,
     pub excluded_classes: HashSet<String>,
+    /// Lowercase executable names the user marked "Not a game" (Settings / Overlay Builder).
+    pub user_excluded_exes: HashSet<String>,
     pub self_pid: u32,
 }
 
@@ -188,6 +190,7 @@ impl Default for GameWatcherConfig {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            user_excluded_exes: HashSet::new(),
             self_pid: std::process::id(),
         }
     }
@@ -242,6 +245,37 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
         }
     }
 
+    /// Replace the user's "Not a game" list. If the currently tracked process is now excluded,
+    /// tracking drops it immediately (instead of staying sticky until it exits).
+    pub fn set_user_excluded_exes(&mut self, exes: impl IntoIterator<Item = String>) {
+        self.config.user_excluded_exes = exes.into_iter().map(|e| e.to_ascii_lowercase()).collect();
+        if self.manual_override_pid.is_some() {
+            return;
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| self.is_user_excluded(&a.exe_name))
+        {
+            self.active = None;
+            self.focus_lost_since_ms = None;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| self.is_user_excluded(&p.exe_name))
+        {
+            self.pending = None;
+        }
+    }
+
+    /// Whether `exe_name` is on the user's "Not a game" list.
+    pub fn is_user_excluded(&self, exe_name: &str) -> bool {
+        self.config
+            .user_excluded_exes
+            .contains(&exe_name.to_ascii_lowercase())
+    }
+
     pub fn override_pid(&self) -> Option<u32> {
         self.manual_override_pid
     }
@@ -290,7 +324,9 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
             return false;
         }
         let lower = info.exe_name.to_ascii_lowercase();
-        if self.config.excluded_exes.contains(&lower) {
+        if self.config.excluded_exes.contains(&lower)
+            || self.config.user_excluded_exes.contains(&lower)
+        {
             return false;
         }
         !self
@@ -538,6 +574,32 @@ mod tests {
         // Past 3000 ms grace -> clears target.
         clock.advance_ms(1_100);
         assert_eq!(watcher.poll(), None);
+    }
+
+    #[test]
+    fn user_excluded_exe_is_never_tracked_and_drops_active_target() {
+        let clock = Arc::new(MockClock::new(1_000));
+        let provider = Arc::new(MockForeground::default());
+        provider.set_fg(Some(win(77, "RecompLauncher.exe")));
+        let mut watcher = GameWatcher::new(
+            Arc::clone(&provider),
+            Arc::clone(&clock),
+            GameWatcherConfig {
+                dwell_ms: 0,
+                ..GameWatcherConfig::default()
+            },
+        );
+        assert_eq!(watcher.poll().map(|g| g.pid), Some(77));
+
+        // Marking it "Not a game" drops it at once, even though it is still alive and focused.
+        watcher.set_user_excluded_exes(["recomplauncher.exe".to_string()]);
+        assert!(watcher.current_target().is_none());
+        assert!(watcher.poll().is_none());
+        assert!(watcher.query_eligible_foreground().is_none());
+
+        // Removing it from the list makes it eligible again.
+        watcher.set_user_excluded_exes(Vec::<String>::new());
+        assert_eq!(watcher.poll().map(|g| g.pid), Some(77));
     }
 
     #[test]
