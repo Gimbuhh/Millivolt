@@ -21,6 +21,8 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Dry run: gates + installer build, uploaded as a workflow artifact. No release, no PR.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -44,7 +46,7 @@ jobs:
           $toml = Get-Content Cargo.toml -Raw
           if ($toml -notmatch '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') { throw "no workspace version" }
           $version = $Matches[1]
-          if ("v$version" -ne $env:TAG) { throw "tag $env:TAG does not match Cargo.toml version $version" }
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and "v$version" -ne $env:TAG) { throw "tag $env:TAG does not match Cargo.toml version $version" }
           "version=$version" | Add-Content $env:GITHUB_OUTPUT
 
       - name: Quality gates
@@ -60,7 +62,15 @@ jobs:
           ./tools/dev-install-nsis.ps1
           ./installer/build-installer.ps1
 
+      - name: Upload installer (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Millivolt-Setup-${{ steps.version.outputs.version }}
+          path: target/installer/Millivolt-Setup-*.exe
+
       - name: Create draft release
+        if: github.event_name == 'push'
         shell: powershell
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -71,6 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 
       - name: Propose the millivolt_app manifest entry
+        if: github.event_name == 'push'
         shell: powershell
         env:
           VERSION: ${{ steps.version.outputs.version }}
