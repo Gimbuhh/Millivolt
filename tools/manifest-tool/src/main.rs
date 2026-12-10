@@ -273,7 +273,11 @@ fn keygen(out_dir: Option<PathBuf>) -> Result<()> {
             key_path.display()
         );
     }
-    let kp = minisign::KeyPair::generate_encrypted_keypair(Some(key_passphrase()))?;
+    // SLH-DSA (post-quantum, minisign 2), like the release keys.
+    let kp = minisign::KeyPair::generate_encrypted_keypair(
+        minisign::KeyAlgorithm::SlhDsa,
+        Some(key_passphrase()),
+    )?;
     let sk_box = kp.sk.to_box(Some(
         "Millivolt DEVELOPMENT manifest key - never use for releases",
     ))?;
@@ -309,8 +313,9 @@ fn sign(key: &Path, manifest_path: &Path) -> Result<()> {
     let sig_path = signature_path(manifest_path);
     std::fs::write(&sig_path, sig.to_string())?;
     println!(
-        "Signed manifest v{} -> {}",
+        "Signed manifest v{} with a {} key -> {}",
         manifest.manifest_version,
+        sk.algorithm(),
         sig_path.display()
     );
     Ok(())
@@ -326,6 +331,7 @@ fn verify(manifest: &Path, signature: Option<PathBuf>, public_key: Option<String
     let bytes = std::fs::read(manifest)?;
     let sig_path = signature.unwrap_or_else(|| signature_path(manifest));
     let sig = std::fs::read_to_string(&sig_path)?;
+    let compiled_in = public_key.is_none();
     let keys: Vec<String> = match public_key {
         Some(key) => vec![key],
         None => millivolt_shared::MANIFEST_PUBLIC_KEYS
@@ -338,7 +344,7 @@ fn verify(manifest: &Path, signature: Option<PathBuf>, public_key: Option<String
         "OK: manifest v{} ({} components) verified{}",
         parsed.manifest_version,
         parsed.components.len(),
-        if millivolt_shared::MANIFEST_KEY_IS_DEV {
+        if compiled_in && millivolt_shared::MANIFEST_KEY_IS_DEV {
             " with the DEVELOPMENT key"
         } else {
             ""

@@ -232,7 +232,11 @@ struct Key(minisign::KeyPair);
 
 impl Key {
     fn new() -> Self {
-        Self(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+        // SLH-DSA, like the release keys (§7.B).
+        Self(
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::SlhDsa)
+                .unwrap(),
+        )
     }
     fn public(&self) -> String {
         self.0.pk.to_base64()

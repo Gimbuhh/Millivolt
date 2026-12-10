@@ -8,7 +8,7 @@ license.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-minisign-verify = "0.2"
+minisign-verify = "0.3.2"
 
 [dev-dependencies]
-minisign = "0.7"
+minisign = "0.11"

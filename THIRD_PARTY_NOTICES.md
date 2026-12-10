@@ -95,11 +95,11 @@ SOFTWARE.
 - **License:** MIT OR Apache-2.0
 - **Usage in Millivolt:** System tray icon of the desktop app (`millivolt.exe`).
 
-## minisign-verify (v0.2) and minisign (v0.7)
+## minisign-verify (v0.3) and minisign (v0.11)
 
 - **Repositories:** https://github.com/jedisct1/rust-minisign-verify, https://github.com/jedisct1/rust-minisign
-- **License:** MIT, Copyright (c) Frank Denis
-- **Usage in Millivolt:** `minisign-verify` checks the signature of `components-manifest.json` against the public key compiled into `hw-service` (AGENTS.md §7.B). `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
+- **License:** MIT, Copyright (c) 2019-2026 Frank Denis (`minisign` also Copyright (c) 2017 Daniel Rangel). In `minisign-verify`, `src/crypto/{blake2b,cryptoutil,curve25519,ed25519}.rs` derive from the rust-crypto project under the ISC license (Copyright (c) 2006-2009 Graydon Hoare, 2009-2013 Mozilla Foundation); `sha256.rs`, `sha512.rs` and `slh_dsa.rs` are MIT.
+- **Usage in Millivolt:** `minisign-verify` checks the post-quantum SLH-DSA signature of `components-manifest.json` against the public keys compiled into `hw-service` (AGENTS.md §7.B). `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
 
 ## zip (v2)
 

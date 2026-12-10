@@ -16,8 +16,9 @@ use crate::types::ComponentId;
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// Upper bound for a manifest body (it is a few KiB in practice).
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
-/// Upper bound for a minisign signature file (4 short lines).
-pub const MAX_SIGNATURE_BYTES: usize = 4 * 1024;
+/// Upper bound for a minisign signature file. An SLH-DSA-SHA2-128s signature (minisign 2) is
+/// 7856 bytes, about 10.5 KiB as base64 plus two comment lines; an Ed25519 one is under 1 KiB.
+pub const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 /// Upper bound for any single downloaded artifact. The PresentMon MSI is ~162 MiB
 /// (`PresentMon-v2.6.1.msi`, 169,701,376 bytes per the GitHub release API, 2026-12-10).
 pub const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
@@ -207,9 +208,11 @@ fn invalid(field: impl Into<String>, reason: impl Into<String>) -> ManifestError
 /// Verify a minisign signature over the exact manifest bytes with `public_key_b64` (the base64
 /// line of a minisign `.pub` file), then parse and validate the manifest.
 ///
-/// Only prehashed (`ED`) signatures are accepted; legacy (`Ed`) signatures are refused. The
-/// signature's key ID must match the key, and the trusted comment is covered by the global
-/// signature, so tampering with either the body or the comment fails verification.
+/// Post-quantum SLH-DSA-SHA2-128s keys (minisign 2, `U0…`; what release builds use) and
+/// Ed25519 keys (`RW…`) are both understood; a key only accepts signatures of its own algorithm.
+/// For Ed25519 only prehashed (`ED`) signatures are accepted; legacy (`Ed`) ones are refused. The
+/// signature's key ID must match the key, and the trusted comment is covered by the signature,
+/// so tampering with either the body or the comment fails verification.
 pub fn verify_signed_manifest(
     manifest_bytes: &[u8],
     signature_text: &str,
@@ -1081,9 +1084,13 @@ mod signature_tests {
     }
 
     impl TestKey {
+        /// SLH-DSA, like the release keys.
         fn new() -> Self {
+            Self::with(minisign::KeyAlgorithm::SlhDsa)
+        }
+        fn with(alg: minisign::KeyAlgorithm) -> Self {
             Self {
-                kp: minisign::KeyPair::generate_unencrypted_keypair().unwrap(),
+                kp: minisign::KeyPair::generate_unencrypted_keypair(alg).unwrap(),
             }
         }
         fn public_b64(&self) -> String {
@@ -1171,7 +1178,10 @@ mod signature_tests {
 
     #[test]
     fn legacy_non_prehashed_signatures_are_refused() {
-        let (key, body, sig) = signed(1);
+        // Ed25519 only: SLH-DSA has no legacy variant.
+        let key = TestKey::with(minisign::KeyAlgorithm::Ed25519);
+        let body = sample_manifest_json(1).into_bytes();
+        let sig = key.sign(&body, "manifest v1");
         // Algorithm bytes "ED" (prehashed) -> "Ed" (legacy). In base64 only the second character
         // changes: 0x45 0x44 encodes as "RU", 0x45 0x64 as "RW" (the third char also carries key-id bits).
         let mut lines: Vec<String> = sig.lines().map(str::to_string).collect();
@@ -1227,7 +1237,35 @@ mod signature_tests {
                 2,
                 "release builds need the primary and the backup manifest key"
             );
+            // Decided 2026-12-10: release keys are post-quantum SLH-DSA (minisign 2). Their
+            // base64 starts with "U0" (algorithm bytes "SL"); Ed25519 keys start with "RW".
+            for key in crate::MANIFEST_PUBLIC_KEYS {
+                assert!(key.starts_with("U0"), "release key is not SLH-DSA: {key}");
+            }
         }
+    }
+
+    #[test]
+    fn slh_dsa_and_ed25519_keys_only_accept_their_own_signatures() {
+        let slh = TestKey::with(minisign::KeyAlgorithm::SlhDsa);
+        let ed = TestKey::with(minisign::KeyAlgorithm::Ed25519);
+        assert!(slh.public_b64().starts_with("U0"));
+        assert!(ed.public_b64().starts_with("RW"));
+        let body = sample_manifest_json(1).into_bytes();
+        let slh_sig = slh.sign(&body, "manifest v1");
+        let ed_sig = ed.sign(&body, "manifest v1");
+        assert!(
+            slh_sig.len() <= MAX_SIGNATURE_BYTES,
+            "{} bytes",
+            slh_sig.len()
+        );
+        assert!(verify_signed_manifest(&body, &slh_sig, &slh.public_b64()).is_ok());
+        assert!(verify_signed_manifest(&body, &ed_sig, &ed.public_b64()).is_ok());
+        assert!(verify_signed_manifest(&body, &ed_sig, &slh.public_b64()).is_err());
+        assert!(verify_signed_manifest(&body, &slh_sig, &ed.public_b64()).is_err());
+        // The trusted comment is covered by the SLH-DSA signature too.
+        let forged = slh_sig.replace("manifest v1", "manifest v9");
+        assert!(verify_signed_manifest(&body, &forged, &slh.public_b64()).is_err());
     }
 
     #[test]

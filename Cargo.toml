@@ -37,3 +37,14 @@ millivolt-tuner = { path = "crates/tuner" }
 millivolt-telemetry = { path = "crates/telemetry" }
 millivolt-desktop-core = { path = "crates/desktop-core" }
 millivolt-overlay = { path = "crates/overlay" }
+
+# SLH-DSA (post-quantum manifest signatures, AGENTS.md §7.B) is very slow unoptimised; tests sign
+# many manifests. Optimise just these crates (and the SHA-2 they hash with) in debug builds.
+[profile.dev.package.minisign]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.minisign-verify]
+opt-level = 3
