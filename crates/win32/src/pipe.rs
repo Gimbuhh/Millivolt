@@ -323,12 +323,31 @@ mod tests {
             let _ = listener.accept();
         });
         let _ = rx.recv();
-        std::thread::sleep(std::time::Duration::from_millis(50));
 
-        // Deliberately pass a bogus expected PID (current PID + 1).
+        // Deliberately pass a bogus expected PID (current PID + 1). `accept()` creates the pipe
+        // instance on the other thread, and there is no OS event for "a pipe with this name now
+        // exists" (WaitNamedPipe fails immediately while it doesn't), so retry the open until it
+        // does. A fixed sleep was flaky on slow CI runners (the open failed with
+        // ERROR_FILE_NOT_FOUND instead of reaching the PID check).
         let bogus_pid = std::process::id().wrapping_add(1);
-        let res = VerifiedPipeStream::connect_with_expected_pid(&pipe_name, Some(bogus_pid));
-        assert!(matches!(res, Err(Win32Error::ServerPidMismatch { .. })));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let res = loop {
+            let res = VerifiedPipeStream::connect_with_expected_pid(&pipe_name, Some(bogus_pid));
+            match &res {
+                Err(Win32Error::Api {
+                    api: "CreateFileW(pipe)",
+                    ..
+                }) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => break res,
+            }
+        };
+        assert!(
+            matches!(res, Err(Win32Error::ServerPidMismatch { .. })),
+            "{:?}",
+            res.as_ref().err()
+        );
         let _ = handle.join();
     }
 }
