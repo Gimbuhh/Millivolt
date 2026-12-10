@@ -13,6 +13,12 @@
 # which signs the list, uploads it to the draft and publishes it. Users' services pick it up on
 # their next check and download the installer for a one-click update.
 #
+# Build time: the tests run in release mode, so the (large) dependency tree is compiled once and
+# shared with the installer build instead of once in debug and again in release. Only runs on
+# main save the build cache: GitHub lets a tag run restore caches from main but not from other
+# tags, so saving one on a tag would cost minutes for nothing. Run the dry run on main now and
+# then (caches unused for 7 days are evicted) to keep the next release warm.
+#
 # Code signing (section 10.C) is not wired in yet: add it between "Build installer" and
 # "Create draft release" once a certificate exists, and set the `millivolt_app` entry's
 # authenticode_publisher.
@@ -38,6 +44,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check tag matches the workspace version
         id: version
@@ -54,7 +62,8 @@ jobs:
         run: |
           cargo fmt --all --check; if ($LASTEXITCODE -ne 0) { throw "fmt" }
           cargo clippy --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { throw "clippy" }
-          cargo test --workspace; if ($LASTEXITCODE -ne 0) { throw "tests" }
+          # Release mode: shares the compiled dependencies with the installer build below.
+          cargo test --workspace --release; if ($LASTEXITCODE -ne 0) { throw "tests" }
 
       - name: Build installer
         shell: powershell
