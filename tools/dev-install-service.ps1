@@ -91,13 +91,13 @@ Write-Host "[4/5] Applying the protected DACL and staging the tuner (millivolt-h
 & $stagedService --storage-root $StorageRoot setup storage
 if ($LASTEXITCODE -ne 0) { throw "setup storage failed (exit $LASTEXITCODE)" }
 
-Write-Host "[5/5] Registering and starting $ServiceName (LocalSystem, delayed-auto)..."
+Write-Host "[5/5] Registering and starting $ServiceName (LocalSystem, automatic)..."
 $binPath = "`"$stagedService`" --storage-root `"$StorageRoot`""
 if ($ForceRetargetedSession) {
     $binPath += " --force-retargeted-session"
 }
 
-& sc.exe create $ServiceName binPath= $binPath start= delayed-auto obj= LocalSystem DisplayName= $ServiceDisplayName | Out-Null
+& sc.exe create $ServiceName binPath= $binPath start= auto obj= LocalSystem DisplayName= $ServiceDisplayName | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed (exit $LASTEXITCODE)" }
 
 & sc.exe description $ServiceName "Millivolt GPU tuning, persistence, and Safe Mode hardware service." | Out-Null

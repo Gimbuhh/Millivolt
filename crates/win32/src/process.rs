@@ -17,11 +17,15 @@ use windows::Win32::Security::{
     TOKEN_ALL_ACCESS, TokenPrimary, TokenSessionId,
 };
 use windows::Win32::System::Pipes::CreatePipe;
-use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTSFreeMemory, WTSGetActiveConsoleSessionId,
+    WTSQuerySessionInformationW, WTSUserName,
+};
 use windows::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT,
     SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS_PROCESS,
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId,
     GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_FORMAT,
@@ -56,6 +60,41 @@ pub fn active_console_session_id() -> Option<u32> {
     // SAFETY: `WTSGetActiveConsoleSessionId` has no preconditions.
     let sid = unsafe { WTSGetActiveConsoleSessionId() };
     if sid == u32::MAX { None } else { Some(sid) }
+}
+
+/// Whether a user is signed in to the active console session (a session can exist at the
+/// sign-in screen with no user).
+pub fn console_user_signed_in() -> bool {
+    let Some(sid) = active_console_session_id() else {
+        return false;
+    };
+    let mut buf = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: valid out pointers; on success `buf` is a WTS-allocated, null-terminated string that
+    // is freed with `WTSFreeMemory` before returning.
+    unsafe {
+        if WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            sid,
+            WTSUserName,
+            &mut buf,
+            &mut bytes,
+        )
+        .is_err()
+            || buf.is_null()
+        {
+            return false;
+        }
+        let signed_in = !buf.as_wide().is_empty();
+        WTSFreeMemory(buf.0.cast());
+        signed_in
+    }
+}
+
+/// Seconds since Windows started.
+pub fn system_uptime_s() -> u64 {
+    // SAFETY: `GetTickCount64` has no preconditions.
+    unsafe { GetTickCount64() / 1000 }
 }
 
 /// Query the full image path of a process by PID for audit logging (§7.A).
@@ -378,6 +417,13 @@ pub fn run_in_console_session_as_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_user_and_uptime_queries_do_not_fail() {
+        // Signed in on a dev PC, maybe not on a CI runner; either way it must not panic.
+        eprintln!("console user signed in: {}", console_user_signed_in());
+        assert!(system_uptime_s() > 0);
+    }
 
     #[test]
     fn service_state_check_covers_kernel_drivers() {

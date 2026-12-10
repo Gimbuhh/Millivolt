@@ -500,9 +500,18 @@ fn main() -> Result<()> {
             state_storage,
         ) {
             Ok(engine) => {
-                let engine = engine
+                let mut engine = engine
                     .with_cpu_reader(cpu_reader)
                     .with_component_manager(components);
+                let signed_in = millivolt_win32::process::console_user_signed_in();
+                let uptime_s = millivolt_win32::process::system_uptime_s();
+                if millivolt_hw_service::engine::missed_boot_logon(signed_in, uptime_s) {
+                    info!(
+                        uptime_s,
+                        "a user signed in before the service started; handling it as the console logon"
+                    );
+                    engine.on_session_logon();
+                }
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);
                 status_handle.set_stop_pending(3_000);

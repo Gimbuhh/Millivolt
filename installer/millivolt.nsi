@@ -5,7 +5,7 @@
 ; tuner logic is shared with the service and covered by its tests.
 ;
 ; Install:   quit app -> stop service -> copy files -> `setup storage` (protected DACL, stage the
-;            bundled tuner) -> register service (delayed auto, restart on failure) -> start it ->
+;            bundled tuner) -> register service (automatic start, restart on failure) -> start it ->
 ;            optional components through the service (PresentMon on, PawnIO off by default) ->
 ;            Start-menu shortcut. "Reset GPU to Stock" (H8) is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
@@ -146,9 +146,9 @@ Section "Millivolt (required)" SecCore
   nsExec::ExecToLog '"$SYSDIR\sc.exe" query ${SERVICE_NAME}'
   Pop $0
   ${If} $0 == 0
-    nsExec::ExecToLog '"$SYSDIR\sc.exe" config ${SERVICE_NAME} binPath= "\"$INSTDIR\millivolt-hw-service.exe\"" start= delayed-auto obj= LocalSystem DisplayName= "${SERVICE_DISPLAY}"'
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" config ${SERVICE_NAME} binPath= "\"$INSTDIR\millivolt-hw-service.exe\"" start= auto obj= LocalSystem DisplayName= "${SERVICE_DISPLAY}"'
   ${Else}
-    nsExec::ExecToLog '"$SYSDIR\sc.exe" create ${SERVICE_NAME} binPath= "\"$INSTDIR\millivolt-hw-service.exe\"" start= delayed-auto obj= LocalSystem DisplayName= "${SERVICE_DISPLAY}"'
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" create ${SERVICE_NAME} binPath= "\"$INSTDIR\millivolt-hw-service.exe\"" start= auto obj= LocalSystem DisplayName= "${SERVICE_DISPLAY}"'
   ${EndIf}
   Pop $0
   ${If} $0 != 0

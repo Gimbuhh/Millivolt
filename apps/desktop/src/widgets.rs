@@ -647,9 +647,11 @@ pub fn service_unavailable_text(
             ),
         ),
         None => (
-            "Hardware service offline",
-            "Can’t reach the Millivolt service",
-            String::new(),
+            "Hardware service not running",
+            "The Millivolt service isn’t running",
+            "It starts with Windows, and this page reconnects by itself as soon as it runs. If it \
+             doesn’t, restart the PC or run the Millivolt installer again."
+                .into(),
         ),
     }
 }
