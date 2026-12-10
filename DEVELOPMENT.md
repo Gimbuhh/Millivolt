@@ -76,8 +76,13 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 
 `hw-service` installs only components listed in [`components-manifest.json`](components-manifest.json), and only when `components-manifest.json.minisig` verifies against the public key compiled into the service (`crates/shared/src/manifest_key.rs`, AGENTS.md §7.B).
 
-* **Development key (current).** `MANIFEST_PUBLIC_KEY` is a clearly labelled **dev** key and `MANIFEST_KEY_IS_DEV = true`, so the UI shows a "Dev key" chip. Its private half lives **outside the repo** in `%USERPROFILE%\.millivolt-dev\manifest-dev.key`, encrypted with the passphrase from `MILLIVOLT_MANIFEST_KEY_PASSWORD` (default `millivolt-dev-key`, because minisign 0.7 cannot reload unencrypted keys). Never commit a private key.
-* **Before the first release (blocker):** generate the release keypair offline, replace `MANIFEST_PUBLIC_KEY` with its public key, set `MANIFEST_KEY_IS_DEV = false`, and re-sign `components-manifest.json` with the release key. The test `repository_manifest_verifies_with_compiled_in_key` fails until the committed manifest is signed by the compiled-in key.
+* **Development key (current).** `MANIFEST_PUBLIC_KEYS` holds one clearly labelled **dev** key and `MANIFEST_KEY_IS_DEV = true`, so the UI shows a "Dev key" chip. Its private half lives **outside the repo** in `%USERPROFILE%\.millivolt-dev\manifest-dev.key`, encrypted with the passphrase from `MILLIVOLT_MANIFEST_KEY_PASSWORD` (default `millivolt-dev-key`, because minisign 0.7 cannot reload unencrypted keys). Never commit a private key.
+* **Before the first release (blocker):** create **two** release keypairs offline with the official minisign CLI (`winget install jedisct1.minisign`), each with its own strong passphrase:
+  ```powershell
+  minisign -G -p millivolt-primary.pub -s <offline folder>\millivolt-primary.key
+  minisign -G -p millivolt-backup.pub  -s <another place, e.g. a USB stick>\millivolt-backup.key
+  ```
+  Keep the primary for every release and the backup in a different place (each `.key` file is scrypt-encrypted; store the passphrases in a password manager). Put the second line of both `.pub` files into `MANIFEST_PUBLIC_KEYS` (primary first), set `MANIFEST_KEY_IS_DEV = false`, and re-sign the manifest: `tools\publish-manifest.ps1 -KeyPath <primary .key> -SkipUpload`. The service accepts a manifest signed by either key, so if the primary is lost, sign with the backup and name a new backup in the next release. The tests `repository_manifest_verifies_with_compiled_in_key` and `compiled_in_keys_parse_and_release_builds_carry_a_backup_key` fail until the committed manifest is signed by a compiled-in key and a release build carries both keys.
 * **Tool** (`tools/manifest-tool`, dev only, not shipped):
   ```powershell
   cargo run -p millivolt-manifest-tool -- keygen                      # new dev keypair in %USERPROFILE%\.millivolt-dev

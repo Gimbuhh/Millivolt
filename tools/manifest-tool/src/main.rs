@@ -68,7 +68,7 @@ enum Command {
         /// Signature file (default: `<manifest>.minisig`).
         #[arg(long)]
         signature: Option<PathBuf>,
-        /// Base64 public key (default: the compiled-in `MANIFEST_PUBLIC_KEY`).
+        /// Base64 public key (default: any of the compiled-in `MANIFEST_PUBLIC_KEYS`).
         #[arg(long)]
         public_key: Option<String>,
     },
@@ -326,8 +326,14 @@ fn verify(manifest: &Path, signature: Option<PathBuf>, public_key: Option<String
     let bytes = std::fs::read(manifest)?;
     let sig_path = signature.unwrap_or_else(|| signature_path(manifest));
     let sig = std::fs::read_to_string(&sig_path)?;
-    let key = public_key.unwrap_or_else(|| millivolt_shared::MANIFEST_PUBLIC_KEY.to_string());
-    let parsed = millivolt_shared::verify_signed_manifest(&bytes, &sig, &key)?;
+    let keys: Vec<String> = match public_key {
+        Some(key) => vec![key],
+        None => millivolt_shared::MANIFEST_PUBLIC_KEYS
+            .iter()
+            .map(|k| k.to_string())
+            .collect(),
+    };
+    let parsed = millivolt_shared::verify_signed_manifest_with_any(&bytes, &sig, &keys)?;
     println!(
         "OK: manifest v{} ({} components) verified{}",
         parsed.manifest_version,

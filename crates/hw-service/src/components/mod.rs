@@ -22,7 +22,7 @@ use millivolt_shared::{
     ComponentOperation, ComponentOutcome, ComponentState, ComponentStatus, ComponentsManifest,
     ComponentsOverview, InstallMethod, InstallPhase, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
     ManifestSource, ManifestSummary, ServiceError, StagedAppInstaller, check_manifest_not_rollback,
-    compare_versions, derive_component_state, verify_signed_manifest,
+    compare_versions, derive_component_state, verify_signed_manifest_with_any,
 };
 use millivolt_tuner::{
     ActiveTunerRecord, TUNER_EXE_NAME, TunerVersionRef, active_record_path, load_active_record,
@@ -64,8 +64,8 @@ pub struct ComponentManagerConfig {
     pub storage_root: PathBuf,
     /// Directory holding the installer-bundled manifest pair (next to the service exe).
     pub bundled_manifest_dir: Option<PathBuf>,
-    /// Base64 minisign public key that verifies manifests.
-    pub public_key: String,
+    /// Base64 minisign public keys that may sign manifests (primary + backup; any one verifies).
+    pub public_keys: Vec<String>,
     pub key_is_dev: bool,
     /// Version of the running Millivolt build.
     pub running_version: String,
@@ -80,7 +80,10 @@ impl ComponentManagerConfig {
         Self {
             storage_root,
             bundled_manifest_dir,
-            public_key: millivolt_shared::MANIFEST_PUBLIC_KEY.to_string(),
+            public_keys: millivolt_shared::MANIFEST_PUBLIC_KEYS
+                .iter()
+                .map(|k| k.to_string())
+                .collect(),
             key_is_dev: millivolt_shared::MANIFEST_KEY_IS_DEV,
             running_version: env!("CARGO_PKG_VERSION").to_string(),
             manifest_url: millivolt_shared::MANIFEST_RELEASE_URL.to_string(),
@@ -448,7 +451,7 @@ impl Inner {
             .ok()
             .zip(std::fs::read_to_string(accepted_signature_path(&root)).ok());
         if let Some((body, sig)) = stored {
-            match verify_signed_manifest(&body, &sig, &self.cfg.public_key) {
+            match verify_signed_manifest_with_any(&body, &sig, &self.cfg.public_keys) {
                 Ok(m) if floor.is_none_or(|f| m.manifest_version >= f) => {
                     let source = meta
                         .as_ref()
@@ -506,7 +509,7 @@ impl Inner {
         signature: &str,
         source: ManifestSource,
     ) -> Result<String, String> {
-        let manifest = verify_signed_manifest(body, signature, &self.cfg.public_key)
+        let manifest = verify_signed_manifest_with_any(body, signature, &self.cfg.public_keys)
             .map_err(|e| e.to_string())?;
         let root = self.root().to_path_buf();
         let floor = load_manifest_meta(&root).map(|m| m.highest_accepted_version);

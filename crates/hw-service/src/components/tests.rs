@@ -391,7 +391,7 @@ impl H {
         let cfg = ComponentManagerConfig {
             storage_root: self.root.clone(),
             bundled_manifest_dir: bundled,
-            public_key: self.key.public(),
+            public_keys: vec![self.key.public()],
             key_is_dev: true,
             running_version: self.running_version.clone(),
             manifest_url: MANIFEST_URL.into(),

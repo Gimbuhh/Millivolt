@@ -237,6 +237,28 @@ pub fn verify_signed_manifest(
     parse_manifest(manifest_bytes)
 }
 
+/// [`verify_signed_manifest`] against a set of trusted keys (primary + backup, see
+/// [`crate::MANIFEST_PUBLIC_KEYS`]): accepted if **any** key verifies the signature.
+pub fn verify_signed_manifest_with_any<S: AsRef<str>>(
+    manifest_bytes: &[u8],
+    signature_text: &str,
+    public_keys_b64: &[S],
+) -> Result<ComponentsManifest, ManifestError> {
+    let mut last_err =
+        ManifestError::BadPublicKey("no trusted manifest keys are configured".into());
+    for key in public_keys_b64 {
+        match verify_signed_manifest(manifest_bytes, signature_text, key.as_ref()) {
+            Ok(manifest) => return Ok(manifest),
+            // Size and parse errors do not depend on the key; stop at the first one.
+            Err(e @ (ManifestError::TooLarge { .. } | ManifestError::BadSignatureFormat(_))) => {
+                return Err(e);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
 /// Parse and validate manifest JSON **without** checking a signature. Only for tooling and
 /// tests; `hw-service` always goes through [`verify_signed_manifest`].
 pub fn parse_manifest(manifest_bytes: &[u8]) -> Result<ComponentsManifest, ManifestError> {
@@ -1183,8 +1205,56 @@ mod signature_tests {
     }
 
     #[test]
-    fn compiled_in_key_parses() {
-        assert!(minisign_verify::PublicKey::from_base64(crate::MANIFEST_PUBLIC_KEY).is_ok());
+    fn compiled_in_keys_parse_and_release_builds_carry_a_backup_key() {
+        assert!(!crate::MANIFEST_PUBLIC_KEYS.is_empty());
+        for key in crate::MANIFEST_PUBLIC_KEYS {
+            assert!(
+                minisign_verify::PublicKey::from_base64(key).is_ok(),
+                "bad key {key}"
+            );
+        }
+        let mut unique = crate::MANIFEST_PUBLIC_KEYS.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            crate::MANIFEST_PUBLIC_KEYS.len(),
+            "duplicate key"
+        );
+        if !crate::MANIFEST_KEY_IS_DEV {
+            assert_eq!(
+                crate::MANIFEST_PUBLIC_KEYS.len(),
+                2,
+                "release builds need the primary and the backup manifest key"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_signed_by_the_backup_key_verifies_and_unknown_keys_do_not() {
+        let primary = TestKey::new();
+        let backup = TestKey::new();
+        let stranger = TestKey::new();
+        let body = sample_manifest_json(1).into_bytes();
+        let sig = backup.sign(&body, "manifest v1");
+        let trusted = [primary.public_b64(), backup.public_b64()];
+        assert!(verify_signed_manifest_with_any(&body, &sig, &trusted).is_ok());
+        assert!(matches!(
+            verify_signed_manifest_with_any(&body, &sig, &[primary.public_b64()]),
+            Err(ManifestError::SignatureInvalid(_))
+        ));
+        assert!(matches!(
+            verify_signed_manifest_with_any(&body, &stranger.sign(&body, "manifest v1"), &trusted),
+            Err(ManifestError::SignatureInvalid(_))
+        ));
+        let mut tampered = body.clone();
+        tampered[10] ^= 1;
+        assert!(verify_signed_manifest_with_any(&tampered, &sig, &trusted).is_err());
+        let none: [&str; 0] = [];
+        assert!(matches!(
+            verify_signed_manifest_with_any(&body, &sig, &none),
+            Err(ManifestError::BadPublicKey(_))
+        ));
     }
 
     /// The manifest shipped in the repo must verify with the compiled-in key. After swapping in
@@ -1193,7 +1263,7 @@ mod signature_tests {
     fn repository_manifest_verifies_with_compiled_in_key() {
         let body = include_bytes!("../../../components-manifest.json");
         let sig = include_str!("../../../components-manifest.json.minisig");
-        let m = verify_signed_manifest(body, sig, crate::MANIFEST_PUBLIC_KEY)
+        let m = verify_signed_manifest_with_any(body, sig, crate::MANIFEST_PUBLIC_KEYS)
             .expect("repo manifest must verify; re-sign it with tools/manifest-tool");
         for id in [
             ComponentId::SimpleNvidiaUndervolt,
