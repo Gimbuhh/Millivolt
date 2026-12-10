@@ -318,9 +318,14 @@ mod tests {
         let pipe_name = format!(r"\\.\pipe\Millivolt.Test.{}", std::process::id());
         let mut listener = NamedPipeListener::new(&pipe_name).expect("create listener");
         let (tx, rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let handle = std::thread::spawn(move || {
             let _ = tx.send(());
-            let _ = listener.accept();
+            // Keep the server end open until the client has read the server PID; closing it
+            // early makes GetNamedPipeServerProcessId fail with ERROR_PIPE_NOT_CONNECTED.
+            let conn = listener.accept();
+            let _ = done_rx.recv();
+            drop(conn);
         });
         let _ = rx.recv();
 
@@ -348,6 +353,7 @@ mod tests {
             "{:?}",
             res.as_ref().err()
         );
+        let _ = done_tx.send(());
         let _ = handle.join();
     }
 }
