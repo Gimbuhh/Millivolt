@@ -629,3 +629,27 @@ pub fn error_line(text: impl Into<SharedString>) -> Div {
         .text_color(c(CORAL))
         .child(text.into())
 }
+
+/// Why the hardware service can't be used, as a (short label, banner title, banner body) triple.
+/// An installed service from a different build (protocol mismatch) is called out explicitly,
+/// because "offline" would send the user looking for a stopped service.
+pub fn service_unavailable_text(
+    s: &millivolt_desktop_core::core::DesktopStateSnapshot,
+) -> (&'static str, &'static str, String) {
+    match s.service_protocol_mismatch {
+        Some(server) => (
+            "Hardware service out of date",
+            "The Millivolt service is out of date",
+            format!(
+                "The installed service speaks protocol v{server}, this app needs v{}. \
+                 Run the Millivolt installer again to update the service.",
+                millivolt_shared::PROTOCOL_VERSION
+            ),
+        ),
+        None => (
+            "Hardware service offline",
+            "Can’t reach the Millivolt service",
+            String::new(),
+        ),
+    }
+}

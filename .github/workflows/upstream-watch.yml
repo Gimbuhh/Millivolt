@@ -1,0 +1,74 @@
+# Daily check of the upstream projects Millivolt installs (AGENTS.md section 7.B).
+#
+# New releases are downloaded, hash- and signature-checked, and proposed as ONE pull request on
+# the fixed branch `bot/upstream-manifest` (updated in place on later runs). Nothing is trusted
+# until a human reviews and merges it and signs the manifest offline with
+# tools/publish-manifest.ps1; this workflow never sees the signing key.
+#
+# Repository setting needed once: Settings -> Actions -> General -> Workflow permissions ->
+# "Allow GitHub Actions to create and approve pull requests".
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: bot/upstream-manifest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: manifest-tool
+
+      - name: Check upstream releases
+        shell: powershell
+        run: ./tools/update-manifest.ps1 -Write -SummaryPath "$env:RUNNER_TEMP\upstream-summary.md"
+
+      - name: Open or update the pull request
+        shell: powershell
+        run: |
+          Get-Content "$env:RUNNER_TEMP\upstream-summary.md" | Add-Content $env:GITHUB_STEP_SUMMARY
+          git diff --quiet -- components-manifest.json
+          if ($LASTEXITCODE -eq 0) { Write-Host "No new upstream releases."; exit 0 }
+
+          # Already proposed (same component versions on the open branch)? Then leave it alone
+          # instead of pushing a new timestamp every day.
+          function Get-Versions($json) { ($json | ConvertFrom-Json).components | ForEach-Object { "$($_.id)=$($_.version)" } | Sort-Object }
+          git fetch --depth 1 origin $env:BRANCH 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $proposed = Get-Versions ((git show "FETCH_HEAD:components-manifest.json") -join "`n")
+            $now = Get-Versions (Get-Content components-manifest.json -Raw)
+            if (-not (Compare-Object $proposed $now)) { Write-Host "Already proposed on $env:BRANCH."; exit 0 }
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c $env:BRANCH
+          git add components-manifest.json
+          git commit -m "chore(manifest): propose new upstream releases"
+          git push --force origin $env:BRANCH
+          if ($LASTEXITCODE -ne 0) { throw "push failed" }
+
+          $title = "Vet new upstream releases"
+          $existing = gh pr list --head $env:BRANCH --state open --json number --jq ".[0].number"
+          if ($existing) {
+            gh pr edit $existing --title $title --body-file "$env:RUNNER_TEMP\upstream-summary.md"
+          } else {
+            gh pr create --base main --head $env:BRANCH --title $title --body-file "$env:RUNNER_TEMP\upstream-summary.md"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }

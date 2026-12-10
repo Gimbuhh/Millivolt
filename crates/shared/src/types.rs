@@ -145,7 +145,8 @@ pub enum ClientKind {
     Cli,
 }
 
-/// Managed external component identifiers (AGENTS.md §6, M5).
+/// Managed external component identifiers (AGENTS.md §6, §7.B, M5). `MillivoltApp` is the app's
+/// own installer, which `hw-service` stages and the desktop app launches through UAC (§9 O-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentId {
@@ -154,6 +155,7 @@ pub enum ComponentId {
     PawnIoModules,
     PresentMonService,
     StreamDeckPlugin,
+    MillivoltApp,
 }
 
 /// Why Safe Mode was entered (AGENTS.md §5.C).
@@ -217,6 +219,10 @@ pub struct ServiceState {
     pub unclean_stops_24h: u32,
     pub driver_resets_24h: u32,
     pub pending_reboot: bool,
+    /// Component Manager operation in progress (M5), carried on the ~1 Hz `GetState` poll so the
+    /// UI needs no extra timer.
+    #[serde(default)]
+    pub component_activity: Option<crate::components::ComponentActivity>,
 }
 
 /// Single tuned anchor in upstream `simple-nvidia-undervolt` tuning JSON (§9 O-2).

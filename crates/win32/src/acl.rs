@@ -5,15 +5,17 @@ use std::path::Path;
 use std::ptr;
 
 use millivolt_shared::StorageHealth;
+use windows::Win32::Foundation::BOOL;
 use windows::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
-    GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SE_DACL_PROTECTED, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 
@@ -34,6 +36,16 @@ use crate::{Win32Error, to_wide_null, to_wide_str};
 /// - `IU` (INTERACTIVE, S-1-5-4): Generic Read + Generic Write (`GRGW`)
 /// - Nothing for `Everyone`, `NETWORK`, or anonymous.
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+
+/// Protected storage DACL for directories under `%ProgramData%\Millivolt\` (AGENTS.md §4.C):
+/// owner Administrators, inheritance disabled (`P`), SYSTEM + Administrators full control,
+/// Users read & execute (`0x1200A9`), inherited by children (`OICI`). The installer
+/// (`millivolt-hw-service setup storage`) and the service use this exact string, and
+/// [`verify_protected_path`] accepts it.
+pub const STORAGE_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+/// Same as [`STORAGE_DIR_SDDL`] for files (no inheritance flags).
+pub const STORAGE_FILE_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
 
 /// Mask of access rights that allow modifying, deleting, or weakening a directory/file ACL.
 /// Deliberately excludes `FILE_GENERIC_WRITE` because that composite macro includes
@@ -284,9 +296,123 @@ pub fn verify_storage_paths(root: &Path, subpaths: &[&Path]) -> StorageHealth {
     StorageHealth::Healthy
 }
 
+/// Apply the protected storage owner + DACL ([`STORAGE_DIR_SDDL`] / [`STORAGE_FILE_SDDL`]) to
+/// one existing path. Requires SYSTEM or an elevated administrator (it sets the owner).
+pub fn apply_protected_dacl(path: &Path) -> Result<(), Win32Error> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(Win32Error::Api {
+            api: "apply_protected_dacl",
+            message: format!(
+                "refusing to change ACL of reparse point '{}'",
+                path.display()
+            ),
+        });
+    }
+    let sddl = if meta.is_dir() {
+        STORAGE_DIR_SDDL
+    } else {
+        STORAGE_FILE_SDDL
+    };
+    let sd = OwnedSecurityDescriptor::from_sddl(sddl)?;
+    let mut owner = PSID::default();
+    let mut owner_defaulted = BOOL(0);
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut dacl_present = BOOL(0);
+    let mut dacl_defaulted = BOOL(0);
+    let wide = to_wide_null(path.as_os_str());
+    // SAFETY: `sd` is a valid self-relative descriptor that outlives the owner/DACL pointers taken
+    // from it; `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        let psd = PSECURITY_DESCRIPTOR(sd.as_ptr());
+        GetSecurityDescriptorOwner(psd, &mut owner, &mut owner_defaulted).map_err(|e| {
+            Win32Error::Api {
+                api: "GetSecurityDescriptorOwner",
+                message: e.to_string(),
+            }
+        })?;
+        GetSecurityDescriptorDacl(psd, &mut dacl_present, &mut dacl, &mut dacl_defaulted).map_err(
+            |e| Win32Error::Api {
+                api: "GetSecurityDescriptorDacl",
+                message: e.to_string(),
+            },
+        )?;
+        let err = SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            owner,
+            PSID::default(),
+            Some(dacl),
+            None,
+        );
+        if err.0 != 0 {
+            return Err(Win32Error::Api {
+                api: "SetNamedSecurityInfoW",
+                message: format!("'{}': Win32 error {}", path.display(), err.0),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Create `dir` (and missing parents below `root`) and give every directory created here the
+/// protected storage DACL, so it passes [`verify_protected_path`]. `dir` must be inside `root`.
+pub fn create_protected_dir_all(root: &Path, dir: &Path) -> Result<(), Win32Error> {
+    let rel = dir.strip_prefix(root).map_err(|_| Win32Error::Api {
+        api: "create_protected_dir_all",
+        message: format!("'{}' is not inside '{}'", dir.display(), root.display()),
+    })?;
+    let mut current = root.to_path_buf();
+    for part in rel.components() {
+        match part {
+            std::path::Component::Normal(name) => current.push(name),
+            _ => {
+                return Err(Win32Error::Api {
+                    api: "create_protected_dir_all",
+                    message: format!("unexpected path component in '{}'", dir.display()),
+                });
+            }
+        }
+        if !current.exists() {
+            std::fs::create_dir(&current)?;
+            apply_protected_dacl(&current)?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply the protected DACL to `root` and every directory and file below it (installer repair).
+pub fn protect_tree(root: &Path) -> Result<(), Win32Error> {
+    apply_protected_dacl(root)?;
+    if std::fs::symlink_metadata(root)?.is_dir() {
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_symlink() {
+                return Err(Win32Error::Api {
+                    api: "protect_tree",
+                    message: format!("reparse point inside storage: '{}'", entry.path().display()),
+                });
+            }
+            protect_tree(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_sddl_strings_parse() {
+        for sddl in [STORAGE_DIR_SDDL, STORAGE_FILE_SDDL] {
+            let sd = OwnedSecurityDescriptor::from_sddl(sddl).expect("SDDL should parse");
+            assert!(!sd.as_ptr().is_null());
+        }
+    }
 
     #[test]
     fn pipe_sddl_parses_cleanly() {

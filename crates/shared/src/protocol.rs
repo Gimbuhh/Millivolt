@@ -5,13 +5,17 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
+use crate::components::ComponentsOverview;
 use crate::telemetry::CpuSensorReading;
 use crate::types::{
     ApplyMode, ClientKind, ComponentId, GpuSelector, ReferenceCurveDocument, ServiceState,
     TunerApplyResult, TunerStatus, TuningProfile,
 };
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// v2 (M5): asynchronous Component Manager requests (`InstallComponent` returns
+/// `ComponentOperationStarted`), `RollbackComponent`, `RefreshComponentManifest`, and
+/// `ServiceState::component_activity`.
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -19,7 +23,7 @@ pub const SERVICE_DISPLAY_NAME: &str = "Millivolt Hardware Service";
 
 /// Request envelope sent by clients over `\\.\pipe\Millivolt.Service` (H5: strictly typed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServiceRequest {
     Hello {
         protocol_version: u32,
@@ -49,10 +53,24 @@ pub enum ServiceRequest {
     ClearSafeMode,
     // Milestone 2: privileged CPU sensors via PawnIO.
     ReadCpuSensors,
-    // Reserved for Milestone 5 (return ServiceError::NotImplemented until M5).
+    // Milestone 5: vetted Component Manager (§7.B). Only typed IDs cross the boundary (H5):
+    // URLs, hashes and versions always come from the signed manifest inside the service.
     GetComponentStatuses,
+    /// Starts installing the manifest-pinned version on a worker thread; progress is reported via
+    /// `ServiceState::component_activity` and `GetComponentStatuses`.
     InstallComponent {
         component: ComponentId,
+    },
+    /// Restores the kept previous version of a component.
+    RollbackComponent {
+        component: ComponentId,
+    },
+    /// Fetches the latest signed manifest from Millivolt's GitHub Releases.
+    RefreshComponentManifest,
+    /// Turns automatic installation of vetted tuner / PawnIO-module updates on or off
+    /// (→ `ComponentStatuses`).
+    SetAutoUpdate {
+        enabled: bool,
     },
 }
 
@@ -70,6 +88,9 @@ impl ServiceRequest {
                 | Self::EnterSafeMode
                 | Self::ClearSafeMode
                 | Self::InstallComponent { .. }
+                | Self::RollbackComponent { .. }
+                | Self::RefreshComponentManifest
+                | Self::SetAutoUpdate { .. }
         )
     }
 }
@@ -97,6 +118,12 @@ pub enum ServiceResponse {
     },
     CpuSensors {
         reading: CpuSensorReading,
+    },
+    ComponentStatuses {
+        overview: Box<ComponentsOverview>,
+    },
+    ComponentOperationStarted {
+        overview: Box<ComponentsOverview>,
     },
     Ok {
         state: Box<ServiceState>,
@@ -134,6 +161,12 @@ pub enum ServiceError {
     Persistence { message: String },
     #[error("request not implemented in this milestone: {feature}")]
     NotImplemented { feature: String },
+    #[error("another component operation is already running")]
+    ComponentBusy,
+    #[error("component {component:?} is installed by the desktop app, not by hw-service")]
+    ComponentNotServiceManaged { component: ComponentId },
+    #[error("component operation failed: {message}")]
+    ComponentFailed { message: String },
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -262,6 +295,27 @@ mod tests {
         frame.extend_from_slice(bad);
         let err = read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).unwrap_err();
         assert!(matches!(err, FramingError::Json(_)));
+    }
+
+    #[test]
+    fn component_requests_are_mutating_and_carry_only_typed_ids() {
+        let install = ServiceRequest::InstallComponent {
+            component: ComponentId::PawnIoDriver,
+        };
+        assert!(install.is_mutating());
+        assert!(ServiceRequest::RefreshComponentManifest.is_mutating());
+        assert!(ServiceRequest::SetAutoUpdate { enabled: false }.is_mutating());
+        assert!(!ServiceRequest::GetComponentStatuses.is_mutating());
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &install).unwrap();
+        let decoded: ServiceRequest = read_frame(&mut Cursor::new(&buf)).unwrap();
+        assert_eq!(decoded, install);
+
+        // A URL smuggled next to the typed id is rejected by the decoder.
+        let bad = br#"{"op":"install_component","component":"pawn_io_driver","url":"https://evil.com/x.exe"}"#;
+        let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(bad);
+        assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());
     }
 
     #[test]

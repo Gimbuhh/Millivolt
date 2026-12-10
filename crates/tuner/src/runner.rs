@@ -4,6 +4,7 @@
 //! to a duplicated & retargeted `SYSTEM` token in the active console session (§5.D).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -17,11 +18,25 @@ use millivolt_win32::process::{
 };
 use tracing::{info, warn};
 
+use crate::UPSTREAM_LOGON_TASK_NAME;
+use crate::active::{ResolvedTuner, resolve_active_tuner};
 use crate::argv::{
     build_apply_args, build_capture_reference_args, build_clear_args, build_status_args,
 };
 use crate::verify::{verify_readback_matches, verify_tuner_before_launch};
-use crate::{PINNED_TUNER_SHA256, UPSTREAM_LOGON_TASK_NAME};
+
+/// Serializes every tuner launch in the process: the engine, the Component Manager's smoke test
+/// and a binary swap never run `simple-nvidia-undervolt.exe` concurrently.
+static TUNER_EXEC_LOCK: Mutex<()> = Mutex::new(());
+
+/// Run `f` while holding the process-wide tuner lock (used to swap the active binary atomically
+/// with respect to launches).
+pub fn with_tuner_exec_lock<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = TUNER_EXEC_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f()
+}
 
 /// Matches upstream `ChildProcess.cs:15` bounded timeout (120 s).
 const TUNER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -40,17 +55,24 @@ pub enum ExecutionMode {
     RetargetedConsoleSessionOnly,
 }
 
+/// Which binary a [`SidecarTuner`] launches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunerBinary {
+    /// Resolve `state\components\tuner-active.json` (or the pinned fallback) before every launch.
+    Active,
+    /// A specific staged binary and its vetted hash (Component Manager smoke test).
+    Fixed { exe: PathBuf, sha256: String },
+}
+
 /// Configuration for [`SidecarTuner`].
 #[derive(Clone, Debug)]
 pub struct SidecarTunerConfig {
     /// Protected storage root (`%ProgramData%\Millivolt`).
     pub storage_root: PathBuf,
-    /// Full path to the pinned `simple-nvidia-undervolt.exe` inside `storage_root\tuner\`.
-    pub tuner_exe: PathBuf,
+    /// Binary selection (defaults to [`TunerBinary::Active`]).
+    pub binary: TunerBinary,
     /// Protected scratch directory inside `storage_root\state\tmp` for O-2 JSON exports.
     pub scratch_dir: PathBuf,
-    /// Expected SHA-256 hex digest (defaults to [`PINNED_TUNER_SHA256`]).
-    pub expected_sha256: String,
     /// Execution mode (defaults to [`ExecutionMode::DirectSession0WithFallback`]).
     pub execution_mode: ExecutionMode,
 }
@@ -58,17 +80,25 @@ pub struct SidecarTunerConfig {
 impl SidecarTunerConfig {
     pub fn default_for_storage(storage_root: impl Into<PathBuf>) -> Self {
         let root = storage_root.into();
-        let tuner_exe = root
-            .join("tuner")
-            .join(crate::PINNED_TUNER_VERSION)
-            .join("simple-nvidia-undervolt.exe");
         let scratch_dir = root.join("state").join("tmp");
         Self {
             storage_root: root,
-            tuner_exe,
+            binary: TunerBinary::Active,
             scratch_dir,
-            expected_sha256: PINNED_TUNER_SHA256.to_string(),
             execution_mode: ExecutionMode::DirectSession0WithFallback,
+        }
+    }
+
+    /// The executable and hash the next launch will use.
+    pub fn resolve(&self) -> ResolvedTuner {
+        match &self.binary {
+            TunerBinary::Active => resolve_active_tuner(&self.storage_root),
+            TunerBinary::Fixed { exe, sha256 } => ResolvedTuner {
+                exe: exe.clone(),
+                version: String::new(),
+                sha256: sha256.clone(),
+                from_record: false,
+            },
         }
     }
 }
@@ -114,53 +144,55 @@ impl SidecarTuner {
         Self { config }
     }
 
-    fn execute_tuner(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
-        // Re-verify protected ACLs (§4.C) and SHA-256 (H6) immediately before EVERY launch.
-        verify_tuner_before_launch(
-            &self.config.storage_root,
-            &self.config.tuner_exe,
-            &self.config.expected_sha256,
-        )?;
-
-        match self.config.execution_mode {
-            ExecutionMode::DirectOnly => self.run_direct(args),
-            ExecutionMode::RetargetedConsoleSessionOnly => self.run_retargeted(args),
-            ExecutionMode::DirectSession0WithFallback => {
-                let direct = self.run_direct(args)?;
-                if direct.exit_code == 0 {
-                    return Ok(direct);
-                }
-                if looks_like_session0_nvapi_failure(&direct) {
-                    warn!(
-                        exit_code = direct.exit_code,
-                        "direct Session 0 tuner call failed with session/NVAPI error; retrying via retargeted SYSTEM token"
-                    );
-                    return self.run_retargeted(args);
-                }
-                Ok(direct)
-            }
-        }
+    pub fn config(&self) -> &SidecarTunerConfig {
+        &self.config
     }
 
-    fn run_direct(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
-        run_direct_with_timeout(&self.config.tuner_exe, args, TUNER_TIMEOUT).map_err(|e| {
-            ServiceError::TunerFailed {
-                message: format!("direct launch failed: {e}"),
+    fn execute_tuner(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
+        with_tuner_exec_lock(|| {
+            let bin = self.config.resolve();
+            // Re-verify protected ACLs (§4.C) and SHA-256 (H6) immediately before EVERY launch.
+            verify_tuner_before_launch(&self.config.storage_root, &bin.exe, &bin.sha256)?;
+
+            match self.config.execution_mode {
+                ExecutionMode::DirectOnly => self.run_direct(&bin.exe, args),
+                ExecutionMode::RetargetedConsoleSessionOnly => self.run_retargeted(&bin.exe, args),
+                ExecutionMode::DirectSession0WithFallback => {
+                    let direct = self.run_direct(&bin.exe, args)?;
+                    if direct.exit_code == 0 {
+                        return Ok(direct);
+                    }
+                    if looks_like_session0_nvapi_failure(&direct) {
+                        warn!(
+                            exit_code = direct.exit_code,
+                            "direct Session 0 tuner call failed with session/NVAPI error; retrying via retargeted SYSTEM token"
+                        );
+                        return self.run_retargeted(&bin.exe, args);
+                    }
+                    Ok(direct)
+                }
             }
         })
     }
 
-    fn run_retargeted(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
+    fn run_direct(&self, exe: &Path, args: &[String]) -> Result<ProcessOutput, ServiceError> {
+        run_direct_with_timeout(exe, args, TUNER_TIMEOUT).map_err(|e| ServiceError::TunerFailed {
+            message: format!("direct launch failed: {e}"),
+        })
+    }
+
+    fn run_retargeted(&self, exe: &Path, args: &[String]) -> Result<ProcessOutput, ServiceError> {
         let Some(console_sid) = active_console_session_id() else {
             return Err(ServiceError::TunerFailed {
                 message: "no active console session available for retargeted SYSTEM fallback"
                     .into(),
             });
         };
-        run_in_console_session_as_system(&self.config.tuner_exe, args, console_sid, TUNER_TIMEOUT)
-            .map_err(|e| ServiceError::TunerFailed {
+        run_in_console_session_as_system(exe, args, console_sid, TUNER_TIMEOUT).map_err(|e| {
+            ServiceError::TunerFailed {
                 message: format!("retargeted SYSTEM launch (session {console_sid}) failed: {e}"),
-            })
+            }
+        })
     }
 
     fn parse_tuning_file(path: &Path) -> Result<TuningDocument, ServiceError> {

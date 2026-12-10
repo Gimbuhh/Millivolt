@@ -345,6 +345,19 @@ impl PresentMonBackend for NativePresentMonBackend {
         }
     }
 
+    fn unload(&mut self) {
+        self.disconnect();
+        self.syms = None;
+        self.api_version = None;
+        if let Some(module) = self.module.take() {
+            // SAFETY: `disconnect()` above closed every session and query handle, and `syms`
+            // (the only copies of the DLL's function pointers) was dropped before unloading.
+            unsafe {
+                let _ = FreeLibrary(module);
+            }
+        }
+    }
+
     fn start_tracking(&mut self, pid: u32) -> Result<(), PresentMonError> {
         let Some(ref syms) = self.syms else {
             return Err(PresentMonError::SessionDropped("not loaded".into()));

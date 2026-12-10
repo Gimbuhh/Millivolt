@@ -10,17 +10,29 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
+use millivolt_hw_service::components::deps::{
+    ComponentDeps, PawnIoDependants, ProcessInstallerRunner, SidecarTunerSmoke, WinAuthenticode,
+    WinHttpFetcher, WinProtectedFs, WinSystemProbe,
+};
+use millivolt_hw_service::components::download::sha256_file;
+use millivolt_hw_service::components::{ComponentManagerConfig, RealComponentManager};
 use millivolt_hw_service::cpu_sensors::PawnIoCpuSensorReader;
 use millivolt_hw_service::engine::ServiceEngine;
 use millivolt_hw_service::server::run_pipe_server;
 use millivolt_hw_service::storage::StateStorage;
 use millivolt_shared::{
-    Clock, GpuTuner, MockAclVerifier, MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME,
-    SERVICE_NAME, StorageAclVerifier, StorageHealth, SystemClock, TdrEventSource,
+    Clock, ComponentManager, GpuSelector, GpuTuner, MockAclVerifier, MockComponentManager,
+    MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME, SERVICE_NAME, StorageAclVerifier,
+    StorageHealth, SystemClock, TdrEventSource,
 };
-use millivolt_tuner::{ExecutionMode, SidecarTuner, SidecarTunerConfig};
-use millivolt_win32::acl::verify_storage_paths;
+use millivolt_tuner::{
+    ExecutionMode, PINNED_TUNER_SHA256, PINNED_TUNER_VERSION, SidecarTuner, SidecarTunerConfig,
+    TUNER_EXE_NAME, resolve_active_tuner, tuner_exe_path,
+};
+use millivolt_win32::acl::{
+    apply_protected_dacl, create_protected_dir_all, protect_tree, verify_storage_paths,
+};
 use millivolt_win32::process::current_session_id;
 use millivolt_win32::service::{ServiceControlEvent, run_windows_service};
 use millivolt_win32::tdr::WindowsTdrWatcher;
@@ -55,22 +67,217 @@ struct Args {
     /// Force retargeted SYSTEM token execution in the active console session instead of direct Session 0.
     #[arg(long)]
     force_retargeted_session: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
 }
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Installer/uninstaller steps (run elevated by the installer; AGENTS.md §10.C).
+    Setup {
+        #[arg(value_enum)]
+        step: SetupStep,
+        /// With `remove-data`: keep `logs\`.
+        #[arg(long)]
+        keep_logs: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum SetupStep {
+    /// Create `%ProgramData%\Millivolt` with the protected DACL (§4.C) and stage the bundled tuner.
+    Storage,
+    /// Reset the GPU to stock with the active vetted tuner and remove any upstream logon task.
+    PreUninstall,
+    /// Delete `%ProgramData%\Millivolt` (optionally keeping `logs\`).
+    RemoveData,
+}
+
+/// Subdirectories of the storage root created by `setup storage`.
+const STORAGE_SUBDIRS: [&str; 5] = ["state", "tuner", "pawnio-modules", "downloads", "logs"];
 
 struct RealAclVerifier {
     storage_root: PathBuf,
-    tuner_exe: PathBuf,
 }
 
 impl StorageAclVerifier for RealAclVerifier {
     fn verify_storage_health(&self) -> StorageHealth {
         let state_dir = self.storage_root.join("state");
         let tuner_dir = self.storage_root.join("tuner");
+        let downloads_dir = self.storage_root.join("downloads");
+        // The active tuner can change after a vetted update, so resolve it on every check.
+        let tuner_exe = resolve_active_tuner(&self.storage_root).exe;
         let mut paths: Vec<&Path> = vec![&state_dir, &tuner_dir];
-        if self.tuner_exe.exists() {
-            paths.push(&self.tuner_exe);
+        if downloads_dir.exists() {
+            paths.push(&downloads_dir);
+        }
+        if tuner_exe.exists() {
+            paths.push(&tuner_exe);
         }
         verify_storage_paths(&self.storage_root, &paths)
+    }
+}
+
+/// Directory of the running executable (holds the installer-bundled manifest and tuner).
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+fn build_component_manager(
+    storage_root: &Path,
+    clock: Arc<SystemClock>,
+    cpu_reader: Arc<PawnIoCpuSensorReader<SystemClock>>,
+) -> Arc<dyn ComponentManager> {
+    let deps = ComponentDeps {
+        http: Arc::new(WinHttpFetcher),
+        authenticode: Arc::new(WinAuthenticode),
+        installer: Arc::new(ProcessInstallerRunner),
+        probe: Arc::new(WinSystemProbe),
+        dependants: Arc::new(PawnIoDependants { reader: cpu_reader }),
+        tuner_smoke: Arc::new(SidecarTunerSmoke {
+            storage_root: storage_root.to_path_buf(),
+        }),
+        fs: Arc::new(WinProtectedFs),
+        clock,
+    };
+    let cfg = ComponentManagerConfig::production(storage_root.to_path_buf(), exe_dir());
+    Arc::new(RealComponentManager::new(cfg, deps))
+}
+
+fn build_tuner_config(storage_root: &Path, force_retargeted: bool) -> SidecarTunerConfig {
+    let mut cfg = SidecarTunerConfig::default_for_storage(storage_root);
+    if force_retargeted {
+        cfg.execution_mode = ExecutionMode::RetargetedConsoleSessionOnly;
+    }
+    cfg
+}
+
+// ---------------------------------------------------------------------------
+// Installer steps
+// ---------------------------------------------------------------------------
+
+fn setup_storage(root: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(root)
+        && meta.file_type().is_symlink()
+    {
+        anyhow::bail!("{} is a reparse point; refusing to use it", root.display());
+    }
+    std::fs::create_dir_all(root)?;
+    // Explicit admin repair action (§4.C): protect the root and everything already in it.
+    protect_tree(root)?;
+    for sub in STORAGE_SUBDIRS {
+        create_protected_dir_all(root, &root.join(sub))?;
+    }
+    info!(root = %root.display(), "protected storage ready");
+
+    // Stage the installer-bundled tuner (pinned version + hash) as the fallback binary.
+    let Some(src) = exe_dir().map(|d| d.join(TUNER_EXE_NAME)) else {
+        return Ok(());
+    };
+    if !src.is_file() {
+        warn!(path = %src.display(), "no bundled tuner next to the service; skipping");
+        return Ok(());
+    }
+    let actual = sha256_file(&src).map_err(anyhow::Error::msg)?;
+    if actual != PINNED_TUNER_SHA256 {
+        anyhow::bail!(
+            "bundled tuner hash {actual} does not match the pinned {PINNED_TUNER_SHA256}"
+        );
+    }
+    let dest = tuner_exe_path(root, PINNED_TUNER_VERSION);
+    if sha256_file(&dest).is_ok_and(|h| h == PINNED_TUNER_SHA256) {
+        apply_protected_dacl(&dest)?;
+        return Ok(());
+    }
+    if let Some(dir) = dest.parent() {
+        create_protected_dir_all(root, dir)?;
+    }
+    let tmp = dest.with_extension("tmp-copy");
+    std::fs::copy(&src, &tmp)?;
+    std::fs::rename(&tmp, &dest)?;
+    apply_protected_dacl(&dest)?;
+    info!(dest = %dest.display(), "staged bundled simple-nvidia-undervolt {PINNED_TUNER_VERSION}");
+    Ok(())
+}
+
+/// Returns `Ok(false)` when the GPU could not be confirmed at stock (uninstall continues).
+fn setup_pre_uninstall(root: &Path) -> Result<bool> {
+    let tuner = SidecarTuner::new(build_tuner_config(root, false));
+    let reset_ok = match tuner.reset_to_stock(GpuSelector::Index(0)) {
+        Ok(_) => {
+            info!("GPU reset to stock");
+            true
+        }
+        Err(e) => {
+            warn!(error = %e, "could not reset the GPU to stock during uninstall");
+            false
+        }
+    };
+    match tuner.cleanup_legacy_logon_task() {
+        Ok(true) => info!("removed upstream simple-nvidia-undervolt logon task"),
+        Ok(false) => {}
+        Err(e) => warn!(error = %e, "could not remove the upstream logon task"),
+    }
+    Ok(reset_ok)
+}
+
+/// Delete the storage tree without following reparse points.
+fn remove_tree_no_follow(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        // Remove the link itself, never its target.
+        return std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path));
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            remove_tree_no_follow(&entry?.path())?;
+        }
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+fn setup_remove_data(root: &Path, keep_logs: bool) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    if keep_logs {
+        for entry in std::fs::read_dir(root)? {
+            let path = entry?.path();
+            if path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("logs"))
+            {
+                continue;
+            }
+            remove_tree_no_follow(&path)?;
+        }
+    } else {
+        remove_tree_no_follow(root)?;
+    }
+    Ok(())
+}
+
+fn run_setup(step: SetupStep, root: &Path, keep_logs: bool) -> Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(EnvFilter::new("info"))
+        .try_init();
+    match step {
+        SetupStep::Storage => setup_storage(root),
+        SetupStep::PreUninstall => {
+            if setup_pre_uninstall(root)? {
+                Ok(())
+            } else {
+                // Distinct exit code so the uninstaller can tell the user to restart.
+                std::process::exit(2);
+            }
+        }
+        SetupStep::RemoveData => setup_remove_data(root, keep_logs),
     }
 }
 
@@ -205,6 +412,9 @@ impl TdrEventSource for DynTdrSource {
 fn main() -> Result<()> {
     let args = Args::parse();
     let storage_root = args.storage_root.unwrap_or_else(default_storage_root);
+    if let Some(Command::Setup { step, keep_logs }) = args.command {
+        return run_setup(step, &storage_root, keep_logs);
+    }
     let log_dir = storage_root.join("logs");
     let _log_guard = init_logging(&log_dir, args.console);
 
@@ -220,28 +430,26 @@ fn main() -> Result<()> {
         let (_tx, rx) = mpsc::channel::<ServiceControlEvent>();
         let state_storage = StateStorage::new(storage_root.join("state"));
         if args.mock {
-            let engine =
-                Arc::new(Mutex::new(
-                    ServiceEngine::new(
-                        Arc::new(MockTuner::new()),
-                        Arc::new(SystemClock),
-                        Arc::new(MockAclVerifier::healthy()),
-                        Arc::new(MockTdrEvents::new()),
-                        state_storage,
-                    )?
-                    .with_cpu_reader(Arc::new(
-                        MockPrivilegedCpuReader::available(58.0, Some(68.5), Some(5225)),
-                    )),
-                ));
+            let engine = Arc::new(Mutex::new(
+                ServiceEngine::new(
+                    Arc::new(MockTuner::new()),
+                    Arc::new(SystemClock),
+                    Arc::new(MockAclVerifier::healthy()),
+                    Arc::new(MockTdrEvents::new()),
+                    state_storage,
+                )?
+                .with_cpu_reader(Arc::new(MockPrivilegedCpuReader::available(
+                    58.0,
+                    Some(68.5),
+                    Some(5225),
+                )))
+                .with_component_manager(Arc::new(MockComponentManager::instant())),
+            ));
             run_engine_loop(engine, args.pipe, rx);
         } else {
-            let mut tuner_cfg = SidecarTunerConfig::default_for_storage(&storage_root);
-            if args.force_retargeted_session {
-                tuner_cfg.execution_mode = ExecutionMode::RetargetedConsoleSessionOnly;
-            }
+            let tuner_cfg = build_tuner_config(&storage_root, args.force_retargeted_session);
             let acl = Arc::new(RealAclVerifier {
                 storage_root: storage_root.clone(),
-                tuner_exe: tuner_cfg.tuner_exe.clone(),
             });
             let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
             let clock = Arc::new(SystemClock);
@@ -249,6 +457,8 @@ fn main() -> Result<()> {
                 storage_root.clone(),
                 Arc::clone(&clock),
             ));
+            let components =
+                build_component_manager(&storage_root, Arc::clone(&clock), Arc::clone(&cpu_reader));
             let engine = Arc::new(Mutex::new(
                 ServiceEngine::new(
                     Arc::new(SidecarTuner::new(tuner_cfg)),
@@ -257,7 +467,8 @@ fn main() -> Result<()> {
                     tdr,
                     state_storage,
                 )?
-                .with_cpu_reader(cpu_reader),
+                .with_cpu_reader(cpu_reader)
+                .with_component_manager(components),
             ));
             run_engine_loop(engine, args.pipe, rx);
         }
@@ -267,13 +478,9 @@ fn main() -> Result<()> {
     let pipe_name = args.pipe;
     let force_retargeted = args.force_retargeted_session;
     run_windows_service(SERVICE_NAME, move |status_handle, ctrl_rx| {
-        let mut tuner_cfg = SidecarTunerConfig::default_for_storage(&storage_root);
-        if force_retargeted {
-            tuner_cfg.execution_mode = ExecutionMode::RetargetedConsoleSessionOnly;
-        }
+        let tuner_cfg = build_tuner_config(&storage_root, force_retargeted);
         let acl = Arc::new(RealAclVerifier {
             storage_root: storage_root.clone(),
-            tuner_exe: tuner_cfg.tuner_exe.clone(),
         });
         let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
         let state_storage = StateStorage::new(storage_root.join("state"));
@@ -282,6 +489,8 @@ fn main() -> Result<()> {
             storage_root.clone(),
             Arc::clone(&clock),
         ));
+        let components =
+            build_component_manager(&storage_root, Arc::clone(&clock), Arc::clone(&cpu_reader));
 
         match ServiceEngine::new(
             Arc::new(SidecarTuner::new(tuner_cfg)),
@@ -291,7 +500,9 @@ fn main() -> Result<()> {
             state_storage,
         ) {
             Ok(engine) => {
-                let engine = engine.with_cpu_reader(cpu_reader);
+                let engine = engine
+                    .with_cpu_reader(cpu_reader)
+                    .with_component_manager(components);
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);
                 status_handle.set_stop_pending(3_000);

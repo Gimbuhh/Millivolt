@@ -26,7 +26,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{info, warn};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::view::MainView;
+use crate::view::{MainView, NavTab};
 
 const ICON_STOCK_PNG: &[u8] = include_bytes!("../icons/tray-stock.png");
 const ICON_UNDERVOLT_PNG: &[u8] = include_bytes!("../icons/tray-undervolt.png");
@@ -39,6 +39,8 @@ enum UiEvent {
     Tray(TrayIconEvent),
     /// A second launch asked us to show the window.
     Activate,
+    /// `millivolt.exe --quit` (installer/uninstaller) asked us to exit.
+    Quit,
 }
 
 struct Shell {
@@ -52,7 +54,7 @@ struct Shell {
     window_open: Arc<AtomicBool>,
 }
 
-pub fn run(options: LaunchOptions, single_instance: PrimaryInstance) -> Result<()> {
+pub fn run(options: LaunchOptions, mut single_instance: PrimaryInstance) -> Result<()> {
     let core = AppCore::new(AppCoreConfig::production(options.mock_mode));
 
     // §5.C.6: Holding Shift while the tray app starts at logon sends SkipNextAutoApply.
@@ -68,6 +70,12 @@ pub fn run(options: LaunchOptions, single_instance: PrimaryInstance) -> Result<(
 
     spawn_ws_server(Arc::clone(&core))?;
     spawn_core_event_forwarder(&core, tx.clone(), Arc::clone(&window_open))?;
+    {
+        let tx = tx.clone();
+        single_instance.listen_for_quit(move || {
+            let _ = tx.unbounded_send(UiEvent::Quit);
+        })?;
+    }
     {
         let tx = tx.clone();
         single_instance.listen_for_activation(move || {
@@ -144,6 +152,12 @@ pub fn run(options: LaunchOptions, single_instance: PrimaryInstance) -> Result<(
 fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::AsyncApp) {
     match event {
         UiEvent::Activate => cx.update(|cx| open_main_window(shell, cx)),
+        UiEvent::Quit => {
+            info!("quit requested by another process (installer)");
+            let core = Arc::clone(&shell.borrow().core);
+            core.shutdown();
+            cx.update(|cx| cx.quit());
+        }
         UiEvent::Tray(TrayIconEvent::Click {
             button,
             button_state: MouseButtonState::Up,
@@ -159,6 +173,9 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
                     Ok(Some(id)) => match tray_model::handle_tray_menu_choice(&core, id) {
                         TrayShellAction::None => {}
                         TrayShellAction::OpenWindow => cx.update(|cx| open_main_window(shell, cx)),
+                        TrayShellAction::OpenUpdates => {
+                            cx.update(|cx| open_main_window_on(shell, Some(NavTab::Components), cx))
+                        }
                         TrayShellAction::Quit => {
                             core.shutdown();
                             cx.update(|cx| cx.quit());
@@ -186,9 +203,9 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
             if let Some(handle) = window {
                 let _ = handle.update(cx, |view, _window, cx| match event {
                     CoreEvent::Telemetry(snap) => view.set_telemetry(*snap, cx),
-                    CoreEvent::StateChanged(_) | CoreEvent::PresentModeChanged(_) => {
-                        view.refresh(cx)
-                    }
+                    CoreEvent::StateChanged(_)
+                    | CoreEvent::PresentModeChanged(_)
+                    | CoreEvent::ComponentsChanged => view.refresh(cx),
                 });
             }
         }
@@ -198,6 +215,11 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
 /// Focus the window if it exists, otherwise build a fresh one (§8.C: nothing is kept in memory
 /// while the app lives in the tray).
 fn open_main_window(shell: &Rc<RefCell<Shell>>, cx: &mut App) {
+    open_main_window_on(shell, None, cx);
+}
+
+/// [`open_main_window`], then switch to `tab` (if given).
+fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut App) {
     let (existing, core) = {
         let sh = shell.borrow();
         if sh.opening {
@@ -206,7 +228,12 @@ fn open_main_window(shell: &Rc<RefCell<Shell>>, cx: &mut App) {
         (sh.window, Arc::clone(&sh.core))
     };
     if let Some(handle) = existing {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        let _ = handle.update(cx, |view, window, cx| {
+            if let Some(tab) = tab {
+                view.switch_tab(tab, cx);
+            }
+            window.activate_window();
+        });
         return;
     }
 
@@ -255,7 +282,12 @@ fn open_main_window(shell: &Rc<RefCell<Shell>>, cx: &mut App) {
                 sh.window = Some(handle);
                 sh.window_open.store(true, Ordering::SeqCst);
                 drop(sh);
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                let _ = handle.update(cx, |view, window, cx| {
+                    if let Some(tab) = tab {
+                        view.switch_tab(tab, cx);
+                    }
+                    window.activate_window();
+                });
             }
             Err(err) => warn!(error = %err, "failed to open Millivolt window"),
         }

@@ -147,7 +147,7 @@ impl MainView {
 /// Status pill text and dot colour.
 fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
     if !s.service_connected {
-        return ("Hardware service offline".into(), CORAL);
+        return (crate::widgets::service_unavailable_text(s).0.into(), CORAL);
     }
     let svc = s.service_state.as_ref();
     if matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. })) {

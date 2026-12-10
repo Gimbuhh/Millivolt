@@ -71,3 +71,49 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
    ```powershell
    .\tools\dev-uninstall-service.ps1
    ```
+
+## 4. Components Manifest & Signing Key (Milestone 5)
+
+`hw-service` installs only components listed in [`components-manifest.json`](components-manifest.json), and only when `components-manifest.json.minisig` verifies against the public key compiled into the service (`crates/shared/src/manifest_key.rs`, AGENTS.md §7.B).
+
+* **Development key (current).** `MANIFEST_PUBLIC_KEY` is a clearly labelled **dev** key and `MANIFEST_KEY_IS_DEV = true`, so the UI shows a "Dev key" chip. Its private half lives **outside the repo** in `%USERPROFILE%\.millivolt-dev\manifest-dev.key`, encrypted with the passphrase from `MILLIVOLT_MANIFEST_KEY_PASSWORD` (default `millivolt-dev-key`, because minisign 0.7 cannot reload unencrypted keys). Never commit a private key.
+* **Before the first release (blocker):** generate the release keypair offline, replace `MANIFEST_PUBLIC_KEY` with its public key, set `MANIFEST_KEY_IS_DEV = false`, and re-sign `components-manifest.json` with the release key. The test `repository_manifest_verifies_with_compiled_in_key` fails until the committed manifest is signed by the compiled-in key.
+* **Tool** (`tools/manifest-tool`, dev only, not shipped):
+  ```powershell
+  cargo run -p millivolt-manifest-tool -- keygen                      # new dev keypair in %USERPROFILE%\.millivolt-dev
+  cargo run -p millivolt-manifest-tool -- hash <file>                 # SHA-256 + size for a manifest entry
+  cargo run -p millivolt-manifest-tool -- sign --key $env:USERPROFILE\.millivolt-dev\manifest-dev.key --manifest components-manifest.json
+  cargo run -p millivolt-manifest-tool -- verify --manifest components-manifest.json
+  cargo run -p millivolt-manifest-tool -- validate --manifest components-manifest.json   # schema only, no signature
+  cargo run -p millivolt-manifest-tool -- set-component --manifest components-manifest.json --id <id> --version <v> --url <https url> --file <downloaded copy>
+  cargo run -p millivolt-manifest-tool -- bump --manifest components-manifest.json --published-at 2026-12-10T12:00:00Z
+  ```
+  Bump `manifest_version` on every change: the service refuses a manifest whose version is not strictly greater than the highest one it has accepted (anti-rollback). Published manifests go to Millivolt's GitHub Releases as `components-manifest.json` + `components-manifest.json.minisig` (`releases/latest/download/`).
+* `.gitattributes` keeps both files byte-exact (`-text`); a CRLF conversion would break the signature.
+
+## 5. Building the Installer (Milestone 5)
+
+1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
+2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
+3. The installer is **not code-signed** yet (AGENTS.md §10.C), so SmartScreen will warn.
+
+Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | rollback <id> [--wait] | refresh [--wait] | auto-update on|off`. The service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and, with auto-update on (the default), installs tuner and PawnIO-module updates without a click (AGENTS.md §7.B).
+
+## 6. Keeping Components Up to Date & Releasing (Milestone 5)
+
+Everything except signing is automated. The signing key stays on your PC; no workflow ever sees it.
+
+**Upstream updates** (simple-nvidia-undervolt, PresentMon, PawnIO setup, PawnIO modules):
+
+1. `.github/workflows/upstream-watch.yml` runs daily (and on demand). [`tools/update-manifest.ps1`](tools/update-manifest.ps1) asks the GitHub API for each project's latest release, downloads the asset, checks its size and SHA-256 against GitHub's digest and its Authenticode signer against the current entry, then edits the manifest through `millivolt-manifest-tool` and bumps `manifest_version`. It opens (or updates) one pull request on `bot/upstream-manifest` with a review checklist. Run it locally with `.\tools\update-manifest.ps1` (report only) or `-Write`.
+2. Review the upstream changes (AGENTS.md H7), merge, and pull.
+3. `.\tools\publish-manifest.ps1 -KeyPath <your key>`: validates, refuses a version that is not newer than the published one, signs (asks for the passphrase), verifies with the compiled-in key, uploads the pair to the newest release and reads it back. `-TestLocally` (elevated) first checks that the installed service adopts it. Commit the new `.minisig`.
+4. Users' services pick it up on their next check (after start, logon or resume, at most hourly). With auto-update on, tuner and module updates install by themselves; PresentMon and the PawnIO driver get a badge and wait for a click.
+
+**Millivolt releases:**
+
+1. Bump `version` in `[workspace.package]` (Cargo.toml), commit, then `git tag vX.Y.Z` and push the tag.
+2. `.github/workflows/release.yml` checks the tag matches, runs the quality gates, builds the installer, creates a **draft** release with the installer and the current signed manifest pair, and opens a pull request pointing the `millivolt_app` entry at the new installer.
+3. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -PublishRelease`: it signs, uploads the list to the draft and publishes it as latest. Users' services download the installer and the app offers "Install now".
+
+One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Code signing is not wired in yet (§10.C); `release.yml` marks where it goes.

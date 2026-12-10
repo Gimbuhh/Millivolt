@@ -1,0 +1,102 @@
+# Release build on a version tag (AGENTS.md section 9 O-10, section 10.C).
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# 1. Checks the tag matches [workspace.package] version in Cargo.toml.
+# 2. Runs the quality gates, builds the installer (tools/dev-install-nsis.ps1 + installer/build-installer.ps1).
+# 3. Creates a DRAFT release with the installer and the repository's current signed manifest pair
+#    (so releases/latest/download/ never lacks a list once the draft is published).
+# 4. Opens a pull request that points the manifest's `millivolt_app` entry at this installer.
+#
+# Then, on the PC with the signing key: review + merge the PR, pull, and run
+#   tools\publish-manifest.ps1 -KeyPath <release key> -PublishRelease
+# which signs the list, uploads it to the draft and publishes it. Users' services pick it up on
+# their next check and download the installer for a one-click update.
+#
+# Code signing (section 10.C) is not wired in yet: add it between "Build installer" and
+# "Create draft release" once a certificate exists, and set the `millivolt_app` entry's
+# authenticode_publisher.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches the workspace version
+        id: version
+        shell: powershell
+        run: |
+          $toml = Get-Content Cargo.toml -Raw
+          if ($toml -notmatch '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') { throw "no workspace version" }
+          $version = $Matches[1]
+          if ("v$version" -ne $env:TAG) { throw "tag $env:TAG does not match Cargo.toml version $version" }
+          "version=$version" | Add-Content $env:GITHUB_OUTPUT
+
+      - name: Quality gates
+        shell: powershell
+        run: |
+          cargo fmt --all --check; if ($LASTEXITCODE -ne 0) { throw "fmt" }
+          cargo clippy --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { throw "clippy" }
+          cargo test --workspace; if ($LASTEXITCODE -ne 0) { throw "tests" }
+
+      - name: Build installer
+        shell: powershell
+        run: |
+          ./tools/dev-install-nsis.ps1
+          ./installer/build-installer.ps1
+
+      - name: Create draft release
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $installer = "target\installer\Millivolt-Setup-$env:VERSION.exe"
+          gh release create $env:TAG $installer components-manifest.json components-manifest.json.minisig `
+            --draft --title "Millivolt $env:VERSION" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+
+      - name: Propose the millivolt_app manifest entry
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $version = $env:VERSION
+          $file = "Millivolt-Setup-$version.exe"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
+          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+          cargo run -q -p millivolt-manifest-tool -- set-component --manifest components-manifest.json --id millivolt_app --version $version --url $url --file "target\installer\$file"
+          if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
+          cargo run -q -p millivolt-manifest-tool -- bump --manifest components-manifest.json --published-at $now
+          if ($LASTEXITCODE -ne 0) { throw "bump failed" }
+
+          $branch = "bot/release-$env:TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c $branch
+          git add components-manifest.json
+          git commit -m "chore(manifest): vet Millivolt $version"
+          git push --force origin $branch
+          if ($LASTEXITCODE -ne 0) { throw "push failed" }
+          $body = @"
+          Points the manifest's ``millivolt_app`` entry at the installer on the draft release $env:TAG.
+
+          - [ ] Install the draft's installer on a test PC and check it works.
+          - [ ] Merge, pull, then run ``tools\publish-manifest.ps1 -KeyPath <release key> -PublishRelease`` to sign the list, upload it to $env:TAG and publish the release.
+          "@
+          gh pr create --base main --head $branch --title "Vet Millivolt $version" --body $body
+          if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }

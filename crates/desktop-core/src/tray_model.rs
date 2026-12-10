@@ -18,6 +18,8 @@ pub const ID_CYCLE_PRESET: u32 = 6;
 pub const ID_QUIT: u32 = 7;
 /// Greyed "Favorites" heading above the starred profiles.
 pub const ID_FAVORITES_HEADING: u32 = 8;
+/// "Updates ready to install" (only while vetted updates wait for a click).
+pub const ID_UPDATES: u32 = 9;
 /// Favorite slot `n` (0-based) is menu id `ID_FAVORITE_BASE + n`.
 pub const ID_FAVORITE_BASE: u32 = 100;
 
@@ -26,6 +28,8 @@ pub const ID_FAVORITE_BASE: u32 = 100;
 pub enum TrayShellAction {
     None,
     OpenWindow,
+    /// Open the window on the Updates page.
+    OpenUpdates,
     Quit,
 }
 
@@ -82,6 +86,14 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         item(ID_STATUS, tray_status_text(summary), false),
         TrayMenuEntry::Separator,
     ];
+    if summary.updates_waiting > 0 {
+        let label = match summary.updates_waiting {
+            1 => "1 update ready to install…".to_string(),
+            n => format!("{n} updates ready to install…"),
+        };
+        entries.push(item(ID_UPDATES, label, true));
+        entries.push(TrayMenuEntry::Separator);
+    }
     if !summary.favorites.is_empty() {
         let safe_mode = matches!(summary.safety, SafetyState::SafeMode { .. });
         // Listed inline rather than in a submenu: the tray sits at the screen's right edge, so a
@@ -116,6 +128,7 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
             TrayShellAction::None
         }
         ID_SHOW => TrayShellAction::OpenWindow,
+        ID_UPDATES => TrayShellAction::OpenUpdates,
         ID_RESET => {
             if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
                 warn!(error = %err, "tray Reset GPU to Stock failed");
@@ -158,7 +171,30 @@ mod tests {
             safety,
             tray_state: TrayVisualState::Stock,
             favorites: Vec::new(),
+            updates_waiting: 0,
         }
+    }
+
+    #[test]
+    fn updates_item_only_when_updates_wait_and_opens_the_updates_page() {
+        let has_updates =
+            |e: &TrayMenuEntry| matches!(e, TrayMenuEntry::Item { id, .. } if *id == ID_UPDATES);
+        assert!(
+            !tray_menu_entries(&summary(None, SafetyState::Normal))
+                .iter()
+                .any(has_updates)
+        );
+        let mut s = summary(None, SafetyState::Normal);
+        s.updates_waiting = 2;
+        let entries = tray_menu_entries(&s);
+        assert_eq!(
+            entries[3],
+            TrayMenuEntry::Item {
+                id: ID_UPDATES,
+                label: "2 updates ready to install…".into(),
+                enabled: true,
+            }
+        );
     }
 
     #[test]

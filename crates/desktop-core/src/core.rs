@@ -2,6 +2,10 @@
 //! the desktop UI, system tray, Win32 `RegisterHotKey` hotkeys, overlay supervisor, and loopback
 //! WebSocket API (AGENTS.md §3.B, §3.C, §8.C).
 
+mod components;
+
+pub use components::AppInstallerLaunch;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -9,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use millivolt_shared::{
-    ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, ClientKind,
+    ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, ClientKind, ComponentsOverview,
     CpuSensorBackendPreference, CurveSpec, FrameBatch, FrameRingBuffer, FrameSample, FrameStats,
     GameWindowState, GpuSelector, HotkeyAction, HotkeyBindingStatus, HotkeyConfig, HotkeySpec,
     MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MemorySpec, MonitorInfo, OverlayLayout,
@@ -93,6 +97,10 @@ pub struct DesktopStateSnapshot {
     pub mock_mode: bool,
     pub service_connected: bool,
     pub service_error: Option<String>,
+    /// Set when the installed `hw-service` speaks a different protocol version than this
+    /// app (`server` version), i.e. the service and the app come from different builds.
+    #[serde(default)]
+    pub service_protocol_mismatch: Option<u32>,
     pub service_state: Option<ServiceState>,
     pub tuner_status: Option<TunerStatus>,
     /// Resolved cap voltage in mV for the active non-stock profile (never `curve[0].mv`).
@@ -121,6 +129,9 @@ pub struct DesktopStateSnapshot {
     pub ws_port: u16,
     pub ws_client_count: usize,
     pub api_json_path: String,
+    /// Components & Updates (§7.B): last overview from `hw-service`, if fetched.
+    pub components: Option<ComponentsOverview>,
+    pub components_error: Option<String>,
 }
 
 /// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
@@ -139,6 +150,9 @@ pub struct StateSyncSummary {
     /// Starred profiles that still resolve, in slot order (sidebar and tray menu).
     #[serde(default)]
     pub favorites: Vec<FavoriteEntry>,
+    /// Vetted updates waiting for a click (tray "Updates ready" item, Updates badge).
+    #[serde(default)]
+    pub updates_waiting: usize,
 }
 
 /// One starred profile as the tray and other surfaces show it.
@@ -157,6 +171,8 @@ pub enum CoreEvent {
     StateChanged(StateSyncSummary),
     Telemetry(Box<TelemetrySnapshot>),
     PresentModeChanged(OverlayPresentModeStatus),
+    /// Component Manager overview or progress changed (UI only).
+    ComponentsChanged,
 }
 
 /// Control messages sent from `AppCore` to the dedicated hub/overlay worker thread.
@@ -166,12 +182,16 @@ enum HubControl {
     SetCpuBackend(CpuSensorBackendPreference),
     SetManualPid(Option<u32>),
     SetIgnoredGames(Vec<String>),
+    SetPresentMonPaused(bool),
     Shutdown,
 }
 
 struct MutableState {
     service_connected: bool,
     service_error: Option<String>,
+    service_protocol_mismatch: Option<u32>,
+    /// `ServiceBackend::connection_generation` seen by the last successful poll.
+    service_generation: u64,
     service_state: Option<ServiceState>,
     tuner_status: Option<TunerStatus>,
     reference_curve: Option<ReferenceCurveDocument>,
@@ -193,6 +213,10 @@ struct MutableState {
     hotkey_statuses: Vec<HotkeyBindingStatus>,
     capture_active: bool,
     hotkeys_suspended: bool,
+    components: Option<ComponentsOverview>,
+    components_error: Option<String>,
+    /// PresentMon client released while the PresentMon Service is updated.
+    presentmon_paused: bool,
 }
 
 /// Configuration for initializing [`AppCore`].
@@ -283,6 +307,8 @@ impl AppCore {
             state: RwLock::new(MutableState {
                 service_connected: false,
                 service_error: None,
+                service_protocol_mismatch: None,
+                service_generation: 0,
                 service_state: None,
                 tuner_status: None,
                 reference_curve: None,
@@ -303,6 +329,9 @@ impl AppCore {
                 hotkey_statuses: Vec::new(),
                 capture_active: false,
                 hotkeys_suspended: false,
+                components: None,
+                components_error: None,
+                presentmon_paused: false,
             }),
             events_tx,
             hub_tx: Mutex::new(None),
@@ -324,6 +353,8 @@ impl AppCore {
         // Start background hub + service poller + hotkey dispatcher when running interactively.
         if config.enable_overlay_process || config.enable_global_hotkeys {
             core.start_background_workers(config.enable_overlay_process);
+            // At app start, if the last check is over an hour old: fetch the newest signed manifest.
+            core.refresh_manifest_if_due_in_background();
         }
 
         core
@@ -387,6 +418,7 @@ impl AppCore {
             mock_mode: self.mock_mode,
             service_connected: g.service_connected,
             service_error: g.service_error.clone(),
+            service_protocol_mismatch: g.service_protocol_mismatch,
             service_state: g.service_state.clone(),
             tuner_status: g.tuner_status.clone(),
             active_cap_mv,
@@ -413,6 +445,8 @@ impl AppCore {
             ws_port: self.ws_port.load(Ordering::Relaxed),
             ws_client_count: self.ws_client_count.load(Ordering::Relaxed),
             api_json_path: self.paths.api_json_path().display().to_string(),
+            components: g.components.clone(),
+            components_error: g.components_error.clone(),
         }
     }
 
@@ -432,6 +466,10 @@ impl AppCore {
             .as_ref()
             .map(|id| profile_label(&g.settings.custom_profiles, id));
         let favorites = favorite_entries(&g.settings);
+        let updates_waiting = g
+            .components
+            .as_ref()
+            .map_or(0, ComponentsOverview::updates_waiting);
         StateSyncSummary {
             overlay_visible: g.overlay_visibility_mode != OverlayVisibilityMode::Off,
             overlay_visibility_mode: g.overlay_visibility_mode,
@@ -442,6 +480,7 @@ impl AppCore {
             safety,
             tray_state,
             favorites,
+            updates_waiting,
         }
     }
 
@@ -1143,8 +1182,26 @@ impl AppCore {
 
                 let tuning_changed = prev_tuning.as_ref() != Some(&state.active_tuning);
                 let safety_changed = prev_safety.as_ref() != Some(&state.safety);
+                let activity = state.component_activity.clone();
+                // Back after being unreachable, or silently reconnected to a restarted service:
+                // its component list may have changed (e.g. a newer bundled manifest).
+                let generation = self.service.connection_generation();
+                let reconnected = self
+                    .state
+                    .write()
+                    .map(|mut g| {
+                        let fresh = !g.service_connected || g.service_generation != generation;
+                        g.service_generation = generation;
+                        fresh
+                    })
+                    .unwrap_or(false);
 
                 self.update_service_cache(*state, None);
+                self.on_component_activity(activity.as_ref());
+                if reconnected {
+                    let _ = self.refresh_components();
+                    self.emit_state_changed();
+                }
 
                 if include_tuner_status || tuning_changed {
                     self.refresh_tuner_status_only(GpuSelector::Index(0));
@@ -1167,6 +1224,10 @@ impl AppCore {
                     .unwrap_or(false);
                 if let Ok(mut g) = self.state.write() {
                     g.service_connected = false;
+                    g.service_protocol_mismatch = match &err {
+                        ServiceError::ProtocolVersionMismatch { server, .. } => Some(*server),
+                        _ => None,
+                    };
                     g.service_error = Some(err.to_string());
                 }
                 if was_connected {
@@ -1190,6 +1251,7 @@ impl AppCore {
         if let Ok(mut g) = self.state.write() {
             g.service_connected = true;
             g.service_error = None;
+            g.service_protocol_mismatch = None;
             g.service_state = Some(state);
             if let Some(st) = status {
                 g.tuner_status = Some(st);
@@ -1725,6 +1787,11 @@ fn run_hub_loop(
                         hub.set_ignored_exes(list);
                     }
                 }
+                HubControl::SetPresentMonPaused(paused) => {
+                    if let Some(ref mut hub) = live_hub {
+                        hub.set_presentmon_paused(paused);
+                    }
+                }
                 HubControl::Shutdown => {
                     overlay.shutdown();
                     return;
@@ -1933,6 +2000,185 @@ mod tests {
             mock_svc.clone(),
         );
         (core, mock_svc, dir)
+    }
+
+    #[test]
+    fn component_install_pauses_presentmon_and_picks_up_outcome_from_poll() {
+        use millivolt_shared::{ComponentId, ComponentState};
+        let (core, _mock_svc, dir) = temp_core("components");
+        let ov = core.refresh_components().unwrap();
+        assert_eq!(
+            ov.status(ComponentId::PresentMonService).unwrap().state,
+            ComponentState::UpdateAvailable
+        );
+
+        let started = core
+            .install_component(ComponentId::PresentMonService)
+            .unwrap();
+        assert!(started.activity.is_some());
+        assert!(core.state.read().unwrap().presentmon_paused);
+        assert!(matches!(
+            core.install_component(ComponentId::PawnIoDriver),
+            Err(ServiceError::ComponentBusy)
+        ));
+
+        // The ~1 Hz GetState poll advances the mock one phase at a time.
+        for _ in 0..20 {
+            core.refresh_service_state(false);
+            if core
+                .component_overview()
+                .is_some_and(|o| o.activity.is_none())
+            {
+                break;
+            }
+        }
+        let done = core.component_overview().unwrap();
+        assert!(done.activity.is_none());
+        assert!(done.last_outcome.as_ref().is_some_and(|o| o.success));
+        assert_eq!(
+            done.status(ComponentId::PresentMonService).unwrap().state,
+            ComponentState::UpToDate
+        );
+        assert!(!core.state.read().unwrap().presentmon_paused);
+
+        // Stream Deck is never service-managed.
+        assert!(matches!(
+            core.install_component(ComponentId::StreamDeckPlugin),
+            Err(ServiceError::ComponentNotServiceManaged { .. })
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Backend whose handshake is refused the way an older `hw-service` build refuses it.
+    struct OutdatedService;
+    impl ServiceBackend for OutdatedService {
+        fn send(&self, _request: ServiceRequest) -> Result<ServiceResponse, ServiceError> {
+            Err(ServiceError::ProtocolVersionMismatch {
+                client: millivolt_shared::PROTOCOL_VERSION,
+                server: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn outdated_service_is_reported_as_protocol_mismatch_not_offline() {
+        let dir = std::env::temp_dir().join(format!(
+            "millivolt-core-test-outdated-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = AppCore::with_service(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            Arc::new(OutdatedService),
+        );
+        core.refresh_service_state(false);
+        let snap = core.snapshot();
+        assert!(!snap.service_connected);
+        assert_eq!(snap.service_protocol_mismatch, Some(1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Mock service that can be "down" and counts reconnections like the live pipe client.
+    struct FlakyService {
+        inner: Arc<MockServiceBridge>,
+        down: std::sync::atomic::AtomicBool,
+        generation: std::sync::atomic::AtomicU64,
+    }
+    impl ServiceBackend for FlakyService {
+        fn send(&self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(ServiceError::Internal {
+                    message: "hw-service unavailable".into(),
+                });
+            }
+            self.inner.send(request)
+        }
+        fn connection_generation(&self) -> u64 {
+            self.generation.load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn reconnect_refreshes_window_and_component_list() {
+        use millivolt_shared::{ComponentId, ComponentState, ComponentStatus};
+        let dir = std::env::temp_dir().join(format!(
+            "millivolt-core-test-reconnect-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mock = Arc::new(MockServiceBridge::new());
+        let svc = Arc::new(FlakyService {
+            inner: Arc::clone(&mock),
+            down: true.into(),
+            generation: 0.into(),
+        });
+        let core = AppCore::with_service(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            svc.clone(),
+        );
+        core.refresh_service_state(false);
+        assert!(!core.snapshot().service_connected);
+
+        // The service comes back: the window is told, and the list is fetched without a click.
+        let mut events = core.subscribe();
+        svc.down.store(false, Ordering::SeqCst);
+        svc.generation.store(1, Ordering::SeqCst);
+        core.refresh_service_state(false);
+        assert!(core.snapshot().service_connected);
+        assert!(core.component_overview().is_some());
+        let mut saw_state = false;
+        while let Ok(ev) = events.try_recv() {
+            saw_state |= matches!(ev, CoreEvent::StateChanged(_));
+        }
+        assert!(saw_state, "reconnect must redraw the window");
+
+        // Restarted between two polls (never seen down) with a changed component list.
+        let tuner = |v: &str| ComponentStatus {
+            id: ComponentId::SimpleNvidiaUndervolt,
+            installed_version: Some(v.into()),
+            vetted_version: Some("1.0.10".into()),
+            state: ComponentState::UpdateAvailable,
+            rollback_version: None,
+            download_bytes: None,
+        };
+        mock.components().set_status(tuner("1.0.9"));
+        core.refresh_service_state(false);
+        let unchanged = core.component_overview().unwrap();
+        assert_ne!(
+            unchanged
+                .status(ComponentId::SimpleNvidiaUndervolt)
+                .and_then(|s| s.installed_version.clone())
+                .as_deref(),
+            Some("1.0.9"),
+            "no reconnect, no refetch"
+        );
+        svc.generation.store(2, Ordering::SeqCst);
+        core.refresh_service_state(false);
+        assert_eq!(
+            core.component_overview()
+                .unwrap()
+                .status(ComponentId::SimpleNvidiaUndervolt)
+                .and_then(|s| s.installed_version.clone())
+                .as_deref(),
+            Some("1.0.9")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn staged_app_installer_is_simulated_in_mock_mode() {
+        use millivolt_shared::ComponentId;
+        let (core, _mock_svc, dir) = temp_core("app-installer");
+        assert!(core.launch_staged_app_installer().is_err());
+        core.install_component(ComponentId::MillivoltApp).unwrap();
+        for _ in 0..20 {
+            core.refresh_service_state(false);
+        }
+        assert_eq!(
+            core.launch_staged_app_installer(),
+            Ok(AppInstallerLaunch::Simulated)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

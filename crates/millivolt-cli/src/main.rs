@@ -12,10 +12,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use millivolt_shared::{
-    ApplyMode, ClientKind, CurveSpec, GpuSelector, MemorySpec, PIPE_NAME, PROTOCOL_VERSION,
-    PresentMonStatus, PresetId, ProfileId, SERVICE_NAME, ServiceClient, ServiceError,
-    ServiceRequest, ServiceResponse, TelemetrySnapshot, TelemetrySource, TuningProfile,
-    list_presets, read_frame, write_frame,
+    ApplyMode, ClientKind, ComponentId, ComponentState, ComponentsOverview, CurveSpec, GpuSelector,
+    MemorySpec, PIPE_NAME, PROTOCOL_VERSION, PresentMonStatus, PresetId, ProfileId, SERVICE_NAME,
+    ServiceClient, ServiceError, ServiceRequest, ServiceResponse, TelemetrySnapshot,
+    TelemetrySource, TuningProfile, list_presets, read_frame, write_frame,
 };
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 use millivolt_win32::pipe::VerifiedPipeStream;
@@ -81,6 +81,60 @@ enum Command {
     Telemetry(TelemetryArgs),
     /// Launch `millivolt-overlay.exe` with the CLI acting as telemetry hub, hotkey owner, and PresentMode monitor.
     OverlayTest(OverlayTestArgs),
+    /// Vetted components (§7.B): `status`, `install <id>`, `rollback <id>`, `refresh`.
+    Components {
+        #[command(subcommand)]
+        action: ComponentsAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ComponentsAction {
+    /// Show installed vs vetted versions and the accepted manifest.
+    Status,
+    /// Install or update a component to its manifest-pinned version.
+    Install {
+        /// One of: simple-nvidia-undervolt, pawnio-driver, pawnio-modules, presentmon-service,
+        /// millivolt-app (downloads the installer for the desktop app to run).
+        #[arg(value_parser = parse_component)]
+        component: ComponentId,
+        /// Wait for the operation to finish; exit non-zero if it fails.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Restore the previously installed vetted version.
+    Rollback {
+        #[arg(value_parser = parse_component)]
+        component: ComponentId,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Fetch the newest signed manifest from Millivolt's GitHub Releases.
+    Refresh {
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Turn automatic installs of vetted tuner / PawnIO-module updates on or off.
+    AutoUpdate {
+        #[arg(value_enum)]
+        state: OnOff,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+fn parse_component(raw: &str) -> Result<ComponentId, String> {
+    ComponentId::from_slug(raw).ok_or_else(|| {
+        let ids: Vec<_> = ComponentId::ALL.iter().map(|c| c.slug()).collect();
+        format!(
+            "unknown component '{raw}' (expected one of: {})",
+            ids.join(", ")
+        )
+    })
 }
 
 #[derive(Args, Debug)]
@@ -314,6 +368,19 @@ fn execute_with_client<C: ServiceClient>(
         Command::AutoApply {
             action: AutoApplyAction::SkipNext,
         } => ServiceRequest::SkipNextAutoApply,
+        Command::Components { action } => match action {
+            ComponentsAction::Status => ServiceRequest::GetComponentStatuses,
+            ComponentsAction::Install { component, .. } => ServiceRequest::InstallComponent {
+                component: *component,
+            },
+            ComponentsAction::Rollback { component, .. } => ServiceRequest::RollbackComponent {
+                component: *component,
+            },
+            ComponentsAction::Refresh { .. } => ServiceRequest::RefreshComponentManifest,
+            ComponentsAction::AutoUpdate { state } => ServiceRequest::SetAutoUpdate {
+                enabled: *state == OnOff::On,
+            },
+        },
         Command::Presets { .. } | Command::Telemetry(_) | Command::OverlayTest(_) => {
             unreachable!("handled locally before service pipe command dispatch")
         }
@@ -451,11 +518,139 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 println!("Detail        : {detail}");
             }
         }
+        ServiceResponse::ComponentStatuses { overview } => print_overview(overview),
+        ServiceResponse::ComponentOperationStarted { overview } => {
+            if let Some(a) = &overview.activity {
+                println!(
+                    "Started {:?}{} ({:?})",
+                    a.operation,
+                    a.component
+                        .map(|c| format!(" of {}", c.display_name()))
+                        .unwrap_or_default(),
+                    a.phase
+                );
+            } else {
+                print_outcome(overview);
+            }
+        }
         ServiceResponse::Error { error } => {
             bail!("service error: {error}");
         }
     }
     Ok(())
+}
+
+fn describe_state(state: &ComponentState) -> String {
+    match state {
+        ComponentState::NotInstalled => "not installed".into(),
+        ComponentState::UpToDate => "up to date".into(),
+        ComponentState::UpdateAvailable => "update available".into(),
+        ComponentState::NewerThanVetted => "newer than vetted".into(),
+        ComponentState::NotInManifest => "not in manifest".into(),
+        ComponentState::RequiresNewerMillivolt { min_version } => {
+            format!("requires Millivolt {min_version}")
+        }
+        ComponentState::Unhealthy { reason } => format!("unhealthy: {reason}"),
+        ComponentState::ManagedByDesktop => "managed by the desktop app".into(),
+    }
+}
+
+fn print_overview(o: &ComponentsOverview) {
+    match &o.manifest {
+        Some(m) => println!(
+            "Manifest      : v{} ({}, {:?}){}",
+            m.manifest_version,
+            m.published_at,
+            m.source,
+            if m.signing_key_is_dev {
+                "  [DEV signing key]"
+            } else {
+                ""
+            }
+        ),
+        None => println!("Manifest      : none accepted"),
+    }
+    if let Some(err) = &o.manifest_error {
+        println!("Manifest error: {err}");
+    }
+    println!(
+        "Auto-update   : {}",
+        if o.auto_update {
+            "on (undervolt tool + PawnIO modules)"
+        } else {
+            "off"
+        }
+    );
+    for c in &o.components {
+        println!(
+            "{:<26}: installed {:<10} vetted {:<10} {}{}",
+            c.id.display_name(),
+            c.installed_version.as_deref().unwrap_or("-"),
+            c.vetted_version.as_deref().unwrap_or("-"),
+            describe_state(&c.state),
+            c.rollback_version
+                .as_deref()
+                .map(|v| format!(" (can roll back to {v})"))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(a) = &o.activity {
+        println!(
+            "Running       : {:?} {:?} ({:?})",
+            a.operation, a.component, a.phase
+        );
+    }
+    if o.pending_reboot {
+        println!("Restart Windows to finish a component install.");
+    }
+    if let Some(app) = &o.staged_app_installer {
+        println!(
+            "Ready         : Millivolt {} installer downloaded",
+            app.version
+        );
+    }
+}
+
+fn print_outcome(o: &ComponentsOverview) {
+    if let Some(out) = &o.last_outcome {
+        println!(
+            "{} {}",
+            if out.success { "OK:" } else { "FAILED:" },
+            out.message
+        );
+    }
+}
+
+/// Wait for a started component operation by following `GetState` (the service has no push
+/// channel in v1, §3.B), then report the outcome. Returns whether it succeeded.
+fn wait_for_component_operation<C: ServiceClient>(client: &mut C) -> Result<bool> {
+    loop {
+        let resp = client.send(ServiceRequest::GetState)?;
+        let state = match resp {
+            ServiceResponse::State { state } => state,
+            ServiceResponse::Error { error } => bail!("service error: {error}"),
+            other => bail!("unexpected response: {other:?}"),
+        };
+        match state.component_activity {
+            Some(a) => {
+                match a.bytes_total {
+                    Some(total) if a.phase == millivolt_shared::InstallPhase::Downloading => {
+                        eprintln!("  {:?} {}/{} bytes", a.phase, a.bytes_done, total)
+                    }
+                    _ => eprintln!("  {:?}", a.phase),
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            None => break,
+        }
+    }
+    let ServiceResponse::ComponentStatuses { overview } =
+        client.send(ServiceRequest::GetComponentStatuses)?
+    else {
+        bail!("unexpected response to GetComponentStatuses");
+    };
+    print_outcome(&overview);
+    Ok(overview.last_outcome.is_some_and(|o| o.success))
 }
 
 fn fmt_opt_f32(val: Option<f32>, unit: &str, precision: usize) -> String {
@@ -643,7 +838,22 @@ fn main() -> Result<()> {
 
     let mut client = PipeServiceClient::connect(&cli.pipe)?;
     let resp = execute_with_client(&mut client, &cli.command)?;
-    print_response(&resp, cli.json)
+    let wait = matches!(
+        cli.command,
+        Command::Components {
+            action: ComponentsAction::Install { wait: true, .. }
+                | ComponentsAction::Rollback { wait: true, .. }
+                | ComponentsAction::Refresh { wait: true }
+        }
+    );
+    print_response(&resp, cli.json)?;
+    if wait
+        && matches!(resp, ServiceResponse::ComponentOperationStarted { .. })
+        && !wait_for_component_operation(&mut client)?
+    {
+        bail!("component operation failed");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -676,6 +886,7 @@ mod tests {
                 unclean_stops_24h: 0,
                 driver_resets_24h: 0,
                 pending_reboot: false,
+                component_activity: None,
             }),
         }));
 
@@ -692,6 +903,50 @@ mod tests {
     }
 
     #[test]
+    fn cli_components_map_to_typed_requests_and_reject_unknown_ids() {
+        let install = Cli::parse_from([
+            "millivolt-cli",
+            "components",
+            "install",
+            "presentmon-service",
+            "--wait",
+        ]);
+        let mut client = MockServiceClient::new();
+        client.push_response(Ok(ServiceResponse::Error {
+            error: ServiceError::ComponentBusy,
+        }));
+        let _ = execute_with_client(&mut client, &install.command).unwrap();
+        assert_eq!(
+            client.sent,
+            vec![ServiceRequest::InstallComponent {
+                component: ComponentId::PresentMonService
+            }]
+        );
+        assert!(
+            Cli::try_parse_from(["millivolt-cli", "components", "install", "C:\\evil.exe"])
+                .is_err()
+        );
+        let refresh = Cli::parse_from(["millivolt-cli", "components", "refresh"]);
+        let mut client = MockServiceClient::new();
+        client.push_response(Ok(ServiceResponse::Error {
+            error: ServiceError::ComponentBusy,
+        }));
+        let _ = execute_with_client(&mut client, &refresh.command).unwrap();
+        assert_eq!(client.sent, vec![ServiceRequest::RefreshComponentManifest]);
+
+        let off = Cli::parse_from(["millivolt-cli", "components", "auto-update", "off"]);
+        let mut client = MockServiceClient::new();
+        client.push_response(Ok(ServiceResponse::Error {
+            error: ServiceError::ComponentBusy,
+        }));
+        let _ = execute_with_client(&mut client, &off.command).unwrap();
+        assert_eq!(
+            client.sent,
+            vec![ServiceRequest::SetAutoUpdate { enabled: false }]
+        );
+    }
+
+    #[test]
     fn cli_safe_mode_enter_and_clear_map_correctly() {
         let enter = Cli::parse_from(["millivolt-cli", "safe-mode", "enter"]);
         let clear = Cli::parse_from(["millivolt-cli", "safe-mode", "clear"]);
@@ -705,6 +960,7 @@ mod tests {
             unclean_stops_24h: 0,
             driver_resets_24h: 0,
             pending_reboot: false,
+            component_activity: None,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

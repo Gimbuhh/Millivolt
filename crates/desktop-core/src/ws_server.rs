@@ -273,7 +273,7 @@ async fn handle_connection(
                             break;
                         }
                     }
-                    Ok(CoreEvent::PresentModeChanged(_)) => {}
+                    Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }

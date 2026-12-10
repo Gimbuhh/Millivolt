@@ -1,7 +1,7 @@
 ﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Developer installation script for Millivolt Milestone 1 (real installer is Milestone 5).
+    Developer installation of the service only (the full installer is installer\build-installer.ps1).
     Creates %ProgramData%\Millivolt with protected DACLs (AGENTS.md §4.C), stages the pinned
     simple-nvidia-undervolt v1.0.10 binary with SHA-256 verification (H6), and registers/starts
     MillivoltHwService as LocalSystem.
@@ -49,18 +49,21 @@ if ($existing) {
     Start-Sleep -Seconds 1
 }
 
-Write-Host "[3/5] Creating protected storage layout under $StorageRoot..."
+Write-Host "[3/5] Staging the service, bundled tuner and signed manifest under $StorageRoot\bin..."
 $binDir = Join-Path $StorageRoot "bin"
-$tunerDir = Join-Path $StorageRoot "tuner\$PinnedVersion"
 $pawnIoDir = Join-Path $StorageRoot "pawnio-modules"
-$stateDir = Join-Path $StorageRoot "state"
 $logsDir = Join-Path $StorageRoot "logs"
-New-Item -ItemType Directory -Force -Path $StorageRoot, $binDir, $tunerDir, $pawnIoDir, $stateDir, $logsDir | Out-Null
+New-Item -ItemType Directory -Force -Path $StorageRoot, $binDir, $pawnIoDir | Out-Null
 
 $stagedService = Join-Path $binDir "millivolt-hw-service.exe"
-$stagedTuner = Join-Path $tunerDir "simple-nvidia-undervolt.exe"
 Copy-Item -Force $ServiceExe $stagedService
-Copy-Item -Force $TunerExe $stagedTuner
+# `setup storage` copies this into tuner\$PinnedVersion\ after its own hash check.
+Copy-Item -Force $TunerExe (Join-Path $binDir "simple-nvidia-undervolt.exe")
+# The service reads the bundled manifest pair from its own folder (M5, §7.B).
+$RepoRoot = Join-Path $ScriptDir ".."
+foreach ($f in "components-manifest.json", "components-manifest.json.minisig") {
+    Copy-Item -Force (Join-Path $RepoRoot $f) (Join-Path $binDir $f)
+}
 
 # Optional M2 PawnIO signed module staging with pinned SHA-256 verification (H6).
 $PinnedPawnIoModules = @{
@@ -82,22 +85,11 @@ if ($PawnIoModulesDir) {
     }
 }
 
-Write-Host "[4/5] Applying protected DACL (inheritance disabled, SYSTEM/Admins F, Users RX)..."
-# Set owner to Builtin Administrators and disable inheritance across the entire tree (§4.C).
-& icacls.exe $StorageRoot /setowner "*S-1-5-32-544" /t /q | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed (exit $LASTEXITCODE)" }
-
-& icacls.exe $StorageRoot /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /t /q | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "icacls protected DACL setup failed (exit $LASTEXITCODE)" }
-
-# Ensure every child inside StorageRoot also has SE_DACL_PROTECTED explicitly set (no weak inherited ACEs).
-Get-ChildItem -Path $StorageRoot -Recurse | ForEach-Object {
-    if ($_.PSIsContainer) {
-        & icacls.exe $_.FullName /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /q | Out-Null
-    } else {
-        & icacls.exe $_.FullName /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:RX" /q | Out-Null
-    }
-}
+Write-Host "[4/5] Applying the protected DACL and staging the tuner (millivolt-hw-service setup storage)..."
+# Same code path as the real installer: owner Administrators, inheritance disabled,
+# SYSTEM/Admins full control, Users read & execute, on every directory and file (§4.C).
+& $stagedService --storage-root $StorageRoot setup storage
+if ($LASTEXITCODE -ne 0) { throw "setup storage failed (exit $LASTEXITCODE)" }
 
 Write-Host "[5/5] Registering and starting $ServiceName (LocalSystem, delayed-auto)..."
 $binPath = "`"$stagedService`" --storage-root `"$StorageRoot`""

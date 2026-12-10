@@ -4,18 +4,23 @@
 //! Per AGENTS.md §10.B, every `unsafe` block carries an explicit `// SAFETY:` comment.
 
 pub mod acl;
+pub mod authenticode;
 pub mod autostart;
 pub mod dwm;
 pub mod error;
 pub mod hotkey;
+pub mod http;
 pub mod job;
+pub mod jump_list;
 pub mod monitor;
 pub mod nvml;
 pub mod pawnio;
 pub mod pdh;
 pub mod pipe;
 pub mod process;
+pub mod registry;
 pub mod service;
+pub mod shell;
 pub mod single_instance;
 pub mod tdr;
 pub mod tray_menu;

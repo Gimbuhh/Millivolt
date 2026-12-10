@@ -1,26 +1,35 @@
 //! Named-pipe client bridge to `millivolt-hw-service` + stateful deterministic mock backend
 //! for `--mock` mode and unit tests (AGENTS.md §3.A, §7.A, H4, H5).
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, AutoApplySettings, ClientKind, CurvePoint, CurveSpec,
-    GpuSelector, MemorySpec, PIPE_NAME, PROTOCOL_VERSION, ProfileId, ReferenceCurveDocument,
-    SERVICE_NAME, SafeModeReason, SafetyState, ServiceError, ServiceRequest, ServiceResponse,
-    ServiceState, StockCurvePoint, StorageHealth, TunerApplyResult, TunerStatus, TuningDocument,
-    TuningProfile, validate_auto_apply, validate_profile,
+    ActiveTuningState, ApplyMode, AutoApplySettings, ClientKind, ComponentManager, CurvePoint,
+    CurveSpec, GpuSelector, MemorySpec, MockComponentManager, PIPE_NAME, PROTOCOL_VERSION,
+    ProfileId, ReferenceCurveDocument, SERVICE_NAME, SafeModeReason, SafetyState, ServiceError,
+    ServiceRequest, ServiceResponse, ServiceState, StockCurvePoint, StorageHealth,
+    TunerApplyResult, TunerStatus, TuningDocument, TuningProfile, validate_auto_apply,
+    validate_profile,
 };
 use millivolt_win32::pipe::VerifiedPipeStream;
 
 /// High-level typed RPC interface to `millivolt-hw-service`.
 pub trait ServiceBackend: Send + Sync {
     fn send(&self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError>;
+
+    /// Number of successful (re)connections so far. A change between two polls means the
+    /// service was restarted (or the pipe re-opened), even if no poll ever saw it down.
+    fn connection_generation(&self) -> u64 {
+        0
+    }
 }
 
 /// Live Windows named-pipe client verifying the SCM service PID before every connection (§7.A).
 pub struct LiveServiceBridge {
     pipe_name: String,
     stream: Mutex<Option<VerifiedPipeStream>>,
+    generation: AtomicU64,
 }
 
 impl LiveServiceBridge {
@@ -28,6 +37,7 @@ impl LiveServiceBridge {
         Self {
             pipe_name: pipe_name.into(),
             stream: Mutex::new(None),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -75,6 +85,7 @@ impl ServiceBackend for LiveServiceBridge {
         for attempt in 0..2 {
             if guard.is_none() {
                 *guard = Some(self.connect_and_hello()?);
+                self.generation.fetch_add(1, Ordering::Relaxed);
             }
             let Some(conn) = guard.as_mut() else {
                 continue;
@@ -98,6 +109,10 @@ impl ServiceBackend for LiveServiceBridge {
             message: "hw-service pipe connection failed".into(),
         })
     }
+
+    fn connection_generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +125,8 @@ struct MockServiceInner {
 /// Deterministic stateful mock of `hw-service` for `--mock` mode & automated tests.
 pub struct MockServiceBridge {
     inner: Mutex<MockServiceInner>,
+    /// Simulated Component Manager; one install phase advances per `GetState` poll.
+    components: Arc<MockComponentManager>,
 }
 
 impl Default for MockServiceBridge {
@@ -132,11 +149,18 @@ impl MockServiceBridge {
                     unclean_stops_24h: 0,
                     driver_resets_24h: 0,
                     pending_reboot: false,
+                    component_activity: None,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
             }),
+            components: Arc::new(MockComponentManager::new()),
         }
+    }
+
+    /// The simulated Component Manager (tests script failures / reboots through it).
+    pub fn components(&self) -> Arc<MockComponentManager> {
+        Arc::clone(&self.components)
     }
 
     pub fn set_auto_apply_pending(&self, seconds_left: u32) {
@@ -167,9 +191,15 @@ impl ServiceBackend for MockServiceBridge {
                 protocol_version,
                 service_version: "0.1.0-mock".into(),
             }),
-            ServiceRequest::GetState => Ok(ServiceResponse::State {
-                state: Box::new(g.state.clone()),
-            }),
+            ServiceRequest::GetState => {
+                self.components.advance();
+                let mut state = g.state.clone();
+                state.component_activity = self.components.activity();
+                state.pending_reboot = self.components.pending_reboot();
+                Ok(ServiceResponse::State {
+                    state: Box::new(state),
+                })
+            }
             ServiceRequest::GetTunerStatus { .. } => Ok(ServiceResponse::TunerStatus {
                 status: Box::new(g.tuner_status.clone()),
             }),
@@ -318,9 +348,31 @@ impl ServiceBackend for MockServiceBridge {
                     clock_mhz: Some(5225),
                 },
             }),
-            ServiceRequest::GetComponentStatuses | ServiceRequest::InstallComponent { .. } => {
-                Err(ServiceError::NotImplemented {
-                    feature: "Component Manager (Milestone 5)".into(),
+            ServiceRequest::GetComponentStatuses => Ok(ServiceResponse::ComponentStatuses {
+                overview: Box::new(self.components.overview()),
+            }),
+            ServiceRequest::InstallComponent { component } => {
+                self.components.start_install(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::RollbackComponent { component } => {
+                self.components.start_rollback(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::RefreshComponentManifest => {
+                self.components.start_refresh_manifest()?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::SetAutoUpdate { enabled } => {
+                self.components.set_auto_update(enabled)?;
+                Ok(ServiceResponse::ComponentStatuses {
+                    overview: Box::new(self.components.overview()),
                 })
             }
         }

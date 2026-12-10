@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "manifest_version": 1,
+  "published_at": "2026-12-10T00:00:00Z",
+  "min_millivolt_version": "0.1.0",
+  "components": [
+    {
+      "id": "simple_nvidia_undervolt",
+      "version": "1.0.10",
+      "install_method": "tuner_executable",
+      "artifacts": [
+        {
+          "file": "simple-nvidia-undervolt.exe",
+          "url": "https://github.com/vuplea/simple-nvidia-undervolt/releases/download/v1.0.10/simple-nvidia-undervolt.exe",
+          "sha256": "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40",
+          "size": 8091648
+        }
+      ]
+    },
+    {
+      "id": "present_mon_service",
+      "version": "2.6.1",
+      "install_method": "present_mon_msi",
+      "authenticode_publisher": "Intel Corporation",
+      "artifacts": [
+        {
+          "file": "PresentMon-v2.6.1.msi",
+          "url": "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-v2.6.1.msi",
+          "sha256": "8638d2331265f7e2637ff96e648bed2134cba79f80fa85e40d48371584c7ade6",
+          "size": 169701376
+        }
+      ]
+    },
+    {
+      "id": "pawn_io_driver",
+      "version": "2.2.0",
+      "install_method": "pawn_io_setup",
+      "authenticode_publisher": "namazso.eu",
+      "artifacts": [
+        {
+          "file": "PawnIO_setup.exe",
+          "url": "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe",
+          "sha256": "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032",
+          "size": 3410960
+        }
+      ]
+    },
+    {
+      "id": "pawn_io_modules",
+      "version": "0.2.12",
+      "install_method": "pawn_io_modules_archive",
+      "artifacts": [
+        {
+          "file": "release_0_2_12.zip",
+          "url": "https://github.com/namazso/PawnIO.Modules/releases/download/0.2.12/release_0_2_12.zip",
+          "sha256": "09698897ce19b92f1043a2e322cfcf0b1fe823e0b576971b178a65244fb0af9d",
+          "size": 83556,
+          "extract": [
+            {
+              "file": "AMDFamily17.bin",
+              "sha256": "dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91",
+              "size": 10652
+            },
+            {
+              "file": "IntelMSR.bin",
+              "sha256": "30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12",
+              "size": 5452
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

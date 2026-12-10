@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, GpuTuner, MockPrivilegedCpuReader,
-    PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState, ServiceError,
-    ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier, StorageHealth,
+    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, GpuTuner,
+    MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState,
+    ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier, StorageHealth,
     TdrEventSource, TuningProfile, validate_auto_apply, validate_gpu_selector, validate_profile,
 };
 use tracing::{error, info, warn};
@@ -35,6 +35,13 @@ pub const CLEAN_RESET_DAILY_UPTIME_S: u64 = 8 * 3600;
 /// Number of incidents (unclean stops + driver resets) within 24 h of Daily uptime that trips Safe Mode (§5.C).
 pub const SAFE_MODE_TRIP_THRESHOLD: u32 = 2;
 
+/// Delay before the event-driven check for a newer components manifest after service start or
+/// a console logon (lets the network come up; §7.B).
+pub const UPDATE_CHECK_DELAY_AFTER_START_S: u64 = 60;
+
+/// Delay before the components manifest check after resume from sleep/hibernate (§7.B).
+pub const UPDATE_CHECK_DELAY_AFTER_RESUME_S: u64 = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingApplyReason {
     FirstConsoleLogon,
@@ -54,6 +61,7 @@ pub struct ServiceEngine<T, C, A, E> {
     acl: Arc<A>,
     tdr: Arc<E>,
     cpu_reader: Arc<dyn PrivilegedCpuSensorReader>,
+    components: Arc<dyn ComponentManager>,
     storage: StateStorage,
     daily: DailyStore,
     journal: RunJournal,
@@ -65,6 +73,9 @@ pub struct ServiceEngine<T, C, A, E> {
     pending_lock_clear_at_unix_s: Option<u64>,
     /// Timestamp of last counted TDR incident for 30 s burst debouncing.
     last_tdr_counted_unix_s: Option<u64>,
+    /// When to ask the Component Manager for a (rate-limited) manifest check. Set only by
+    /// events: service start, console logon, resume (§7.B).
+    pending_update_check_at_unix_s: Option<u64>,
 }
 
 impl<T, C, A, E> ServiceEngine<T, C, A, E>
@@ -151,6 +162,7 @@ where
             cpu_reader: Arc::new(MockPrivilegedCpuReader::unavailable(
                 "PawnIO CPU sensor reader not attached",
             )),
+            components: Arc::new(crate::components::NoComponentManager),
             storage,
             daily,
             journal,
@@ -159,12 +171,21 @@ where
             first_logon_handled: false,
             pending_lock_clear_at_unix_s: None,
             last_tdr_counted_unix_s: None,
+            pending_update_check_at_unix_s: Some(
+                now.saturating_add(UPDATE_CHECK_DELAY_AFTER_START_S),
+            ),
         })
     }
 
     /// Attach a [`PrivilegedCpuSensorReader`] implementation (PawnIO in production, mock in tests).
     pub fn with_cpu_reader(mut self, cpu_reader: Arc<dyn PrivilegedCpuSensorReader>) -> Self {
         self.cpu_reader = cpu_reader;
+        self
+    }
+
+    /// Attach the vetted [`ComponentManager`] (§7.B).
+    pub fn with_component_manager(mut self, components: Arc<dyn ComponentManager>) -> Self {
+        self.components = components;
         self
     }
 
@@ -200,13 +221,15 @@ where
             storage,
             unclean_stops_24h,
             driver_resets_24h,
-            pending_reboot: false,
+            pending_reboot: self.components.pending_reboot(),
+            component_activity: self.components.activity(),
         }
     }
 
     /// Handle `WTS_SESSION_LOGON`: schedules the Daily profile after `logon_delay_s` on the first
     /// interactive console logon after boot (AGENTS.md §5.B).
     pub fn on_session_logon(&mut self) {
+        self.schedule_update_check(UPDATE_CHECK_DELAY_AFTER_START_S);
         if self.first_logon_handled {
             return;
         }
@@ -246,6 +269,7 @@ where
     /// Handle `PBT_APMRESUMEAUTOMATIC`: schedules re-apply after a short delay when a Daily profile
     /// was active and `on_resume` is enabled (AGENTS.md §5.B).
     pub fn on_power_resume(&mut self) {
+        self.schedule_update_check(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
         if self.journal.safe_mode.is_some() {
             info!("skipping resume re-apply because Safe Mode is active");
             return;
@@ -270,6 +294,15 @@ where
             reason: PendingApplyReason::PowerResume,
             trigger_at_unix_s: now.saturating_add(RESUME_REAPPLY_DELAY_S),
         });
+    }
+
+    /// Ask for a components manifest check `delay_s` from now (keeps an earlier pending one).
+    fn schedule_update_check(&mut self, delay_s: u64) {
+        let at = self.clock.now_unix_s().saturating_add(delay_s);
+        self.pending_update_check_at_unix_s = Some(
+            self.pending_update_check_at_unix_s
+                .map_or(at, |existing| existing.min(at)),
+        );
     }
 
     /// Handle `SERVICE_CONTROL_PRESHUTDOWN` / `SERVICE_CONTROL_SHUTDOWN` (AGENTS.md §5.C).
@@ -355,6 +388,20 @@ where
         {
             self.pending_auto_apply = None;
             self.execute_scheduled_daily_apply(pending.reason);
+        }
+
+        // 5. Event-scheduled components manifest check (+ automatic updates). The manager
+        //    rate-limits it to once an hour and skips it while an operation runs; a failed check
+        //    waits for the next event.
+        if let Some(at) = self.pending_update_check_at_unix_s
+            && now >= at
+        {
+            self.pending_update_check_at_unix_s = None;
+            if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
+                self.components.check_if_due();
+            } else {
+                info!("skipping the components manifest check because storage is not healthy");
+            }
         }
     }
 
@@ -501,12 +548,37 @@ where
                 let reading = self.cpu_reader.read_sensors();
                 Ok(ServiceResponse::CpuSensors { reading })
             }
-            ServiceRequest::GetComponentStatuses => Err(ServiceError::NotImplemented {
-                feature: "GetComponentStatuses (Milestone 5)".into(),
+            ServiceRequest::GetComponentStatuses => Ok(ServiceResponse::ComponentStatuses {
+                overview: Box::new(self.components.overview()),
             }),
-            ServiceRequest::InstallComponent { .. } => Err(ServiceError::NotImplemented {
-                feature: "InstallComponent (Milestone 5)".into(),
-            }),
+            ServiceRequest::InstallComponent { component } => {
+                self.require_healthy_storage()?;
+                self.components.start_install(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::RollbackComponent { component } => {
+                self.require_healthy_storage()?;
+                self.components.start_rollback(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::RefreshComponentManifest => {
+                self.require_healthy_storage()?;
+                self.components.start_refresh_manifest()?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::SetAutoUpdate { enabled } => {
+                self.require_healthy_storage()?;
+                self.components.set_auto_update(enabled)?;
+                Ok(ServiceResponse::ComponentStatuses {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
         }
     }
 
@@ -1383,5 +1455,111 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn components_manifest_check_is_scheduled_by_start_logon_and_resume_events() {
+        use millivolt_shared::{MockComponentCall, MockComponentManager};
+        let checks = |mgr: &MockComponentManager| {
+            mgr.calls()
+                .iter()
+                .filter(|c| **c == MockComponentCall::CheckIfDue)
+                .count()
+        };
+        let mut h = TestHarness::new();
+        let mgr = Arc::new(MockComponentManager::instant());
+        h.engine.components = mgr.clone();
+
+        // Service start: one check after the start delay, not before, and not repeated.
+        h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_START_S - 1);
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 0);
+        h.clock.advance_secs(1);
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 1);
+        h.clock.advance_secs(3 * 3600);
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 1, "no timer: only events schedule checks");
+
+        // Every logon (not only the first) and every resume schedule one.
+        h.engine.on_session_logon();
+        h.engine.on_session_logon();
+        h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_START_S);
+        h.engine.tick();
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 2);
+        h.engine.on_power_resume();
+        h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 3);
+
+        // Weak storage ACLs: the check is skipped.
+        h.acl.set(StorageHealth::Insecure {
+            reason: "test".into(),
+        });
+        h.engine.on_power_resume();
+        h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
+        h.engine.tick();
+        assert_eq!(checks(&mgr), 3);
+    }
+
+    #[test]
+    fn component_requests_dispatch_to_manager_with_session_and_storage_checks() {
+        use millivolt_shared::{ComponentId, MockComponentCall, MockComponentManager};
+        let mut h = TestHarness::new();
+        let mgr = Arc::new(MockComponentManager::instant());
+        h.engine.components = mgr.clone();
+
+        // Reading statuses is allowed from any session.
+        let read = h
+            .engine
+            .handle_request(ServiceRequest::GetComponentStatuses, false);
+        assert!(matches!(read, ServiceResponse::ComponentStatuses { .. }));
+
+        // Installing is mutating: console session only.
+        let install = ServiceRequest::InstallComponent {
+            component: ComponentId::PresentMonService,
+        };
+        assert!(matches!(
+            h.engine.handle_request(install.clone(), false),
+            ServiceResponse::Error {
+                error: ServiceError::UnauthorizedSession
+            }
+        ));
+        assert!(mgr.calls().is_empty());
+        assert!(matches!(
+            h.engine.handle_request(install.clone(), true),
+            ServiceResponse::ComponentOperationStarted { .. }
+        ));
+        assert_eq!(
+            mgr.calls(),
+            vec![MockComponentCall::Install(ComponentId::PresentMonService)]
+        );
+
+        // Manager errors are surfaced as typed errors.
+        assert!(matches!(
+            h.engine.handle_request(
+                ServiceRequest::InstallComponent {
+                    component: ComponentId::StreamDeckPlugin
+                },
+                true
+            ),
+            ServiceResponse::Error {
+                error: ServiceError::ComponentNotServiceManaged { .. }
+            }
+        ));
+
+        // Insecure storage blocks every component mutation before it reaches the manager.
+        h.acl.set(millivolt_shared::StorageHealth::Insecure {
+            reason: "Users can write".into(),
+        });
+        assert!(matches!(
+            h.engine
+                .handle_request(ServiceRequest::RefreshComponentManifest, true),
+            ServiceResponse::Error {
+                error: ServiceError::StorageInsecure { .. }
+            }
+        ));
+        assert_eq!(mgr.calls().len(), 2);
     }
 }

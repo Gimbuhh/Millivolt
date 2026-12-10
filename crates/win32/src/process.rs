@@ -20,7 +20,7 @@ use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT,
-    SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_STATUS_PROCESS,
+    SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS_PROCESS,
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId,
@@ -83,6 +83,22 @@ pub fn query_process_image_path(pid: u32) -> Option<String> {
 
 /// Query the Service Control Manager for the PID of a running Windows service (§7.A client verification).
 pub fn query_service_pid(service_name: &str) -> Result<u32, Win32Error> {
+    let ssp = query_service_status(service_name)?;
+    if ssp.dwProcessId == 0 {
+        return Err(Win32Error::ServiceNotRunning {
+            service: service_name.to_string(),
+        });
+    }
+    Ok(ssp.dwProcessId)
+}
+
+/// Whether the SCM reports `service_name` as `SERVICE_RUNNING`. Unlike [`query_service_pid`] this
+/// also works for kernel-driver services (e.g. `PawnIO`), which never have a process ID.
+pub fn service_is_running(service_name: &str) -> bool {
+    query_service_status(service_name).is_ok_and(|ssp| ssp.dwCurrentState == SERVICE_RUNNING)
+}
+
+fn query_service_status(service_name: &str) -> Result<SERVICE_STATUS_PROCESS, Win32Error> {
     let name_wide = to_wide_str(service_name);
     // SAFETY: Both SCM and service handles are closed before returning.
     unsafe {
@@ -121,12 +137,7 @@ pub fn query_service_pid(service_name: &str) -> Result<u32, Win32Error> {
             message: e.to_string(),
         })?;
 
-        if ssp.dwProcessId == 0 {
-            return Err(Win32Error::ServiceNotRunning {
-                service: service_name.to_string(),
-            });
-        }
-        Ok(ssp.dwProcessId)
+        Ok(ssp)
     }
 }
 
@@ -367,6 +378,17 @@ pub fn run_in_console_session_as_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_state_check_covers_kernel_drivers() {
+        // RpcSs (a user-mode service with a PID) and Tcpip (a kernel driver, PID 0, like PawnIO)
+        // run on every Windows install.
+        assert!(service_is_running("RpcSs"));
+        assert!(query_service_pid("RpcSs").is_ok());
+        assert!(service_is_running("Tcpip"));
+        assert!(query_service_pid("Tcpip").is_err());
+        assert!(!service_is_running("MillivoltNoSuchService"));
+    }
 
     #[test]
     fn quote_win_arg_handles_spaces_and_quotes() {

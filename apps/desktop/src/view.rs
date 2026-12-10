@@ -33,6 +33,7 @@ pub enum NavTab {
     Tuning,
     Overlay,
     Settings,
+    Components,
 }
 
 /// Slider identities, used to remember each track's on-screen bounds.
@@ -308,6 +309,9 @@ impl MainView {
         }
         self.tab = tab;
         self.hud_preview.invalidate();
+        if tab == NavTab::Components {
+            self.load_components(cx);
+        }
         cx.notify();
     }
 
@@ -424,6 +428,7 @@ impl Render for MainView {
             NavTab::Tuning => self.render_tuning(cx).into_any_element(),
             NavTab::Overlay => self.render_overlay_page(cx).into_any_element(),
             NavTab::Settings => self.render_settings(cx).into_any_element(),
+            NavTab::Components => self.render_components(cx).into_any_element(),
         };
         let bg = if self.mica {
             ca(APP_BG, MICA_TINT)

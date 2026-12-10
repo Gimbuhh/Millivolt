@@ -159,6 +159,9 @@ enum LoadedBackend {
 }
 
 struct ReaderState {
+    /// Set while the Component Manager updates the PawnIO driver or modules (§7.B): the device
+    /// handle is closed and no reopen is attempted until `resume()`.
+    suspended: bool,
     backend: Option<LoadedBackend>,
     last_init_attempt_ms: Option<u64>,
     last_status_detail: Option<String>,
@@ -188,6 +191,7 @@ impl<C: Clock> PawnIoCpuSensorReader<C> {
             cpu,
             clock,
             state: Mutex::new(ReaderState {
+                suspended: false,
                 backend: None,
                 last_init_attempt_ms: None,
                 last_status_detail: None,
@@ -196,19 +200,53 @@ impl<C: Clock> PawnIoCpuSensorReader<C> {
         }
     }
 
-    fn expected_module(&self) -> Result<(&'static str, &'static str), String> {
-        match self.cpu.vendor {
+    /// Close the PawnIO handle and stop reopening it (driver/module update in progress).
+    pub fn suspend(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.suspended = true;
+            state.backend = None;
+            state.last_reading = None;
+            state.last_status_detail = Some("PawnIO paused for a component update".into());
+            info!("PawnIO CPU sensor reader suspended for component update");
+        }
+    }
+
+    /// Allow the reader to reopen PawnIO on the next read (immediately, without backoff).
+    pub fn resume(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.suspended = false;
+            state.backend = None;
+            state.last_init_attempt_ms = None;
+            state.last_reading = None;
+            info!("PawnIO CPU sensor reader resumed");
+        }
+    }
+
+    /// Re-initialize from scratch and take one reading (Component Manager smoke test).
+    pub fn force_reinit_and_read(&self) -> CpuSensorReading {
+        self.resume();
+        self.read_sensors()
+    }
+
+    fn expected_module(&self) -> Result<(&'static str, String), String> {
+        let (file, pinned) = match self.cpu.vendor {
             CpuVendor::Amd if (0x17..=0x1A).contains(&self.cpu.family) => {
-                Ok((AMD_FAMILY17_MODULE_FILE, AMD_FAMILY17_MODULE_SHA256))
+                (AMD_FAMILY17_MODULE_FILE, AMD_FAMILY17_MODULE_SHA256)
             }
             CpuVendor::Intel if self.cpu.family == 0x06 => {
-                Ok((INTEL_MSR_MODULE_FILE, INTEL_MSR_MODULE_SHA256))
+                (INTEL_MSR_MODULE_FILE, INTEL_MSR_MODULE_SHA256)
             }
-            _ => Err(format!(
-                "unsupported CPU for PawnIO sensors ({:?} family 0x{:X} model 0x{:X})",
-                self.cpu.vendor, self.cpu.family, self.cpu.model
-            )),
-        }
+            _ => {
+                return Err(format!(
+                    "unsupported CPU for PawnIO sensors ({:?} family 0x{:X} model 0x{:X})",
+                    self.cpu.vendor, self.cpu.family, self.cpu.model
+                ));
+            }
+        };
+        // Hash of the module set installed from the signed manifest (M5), else the M2 pin.
+        let expected = crate::components::records::vetted_module_sha256(&self.storage_root, file)
+            .unwrap_or_else(|| pinned.to_string());
+        Ok((file, expected))
     }
 
     fn try_initialize(&self) -> Result<LoadedBackend, String> {
@@ -236,7 +274,7 @@ impl<C: Clock> PawnIoCpuSensorReader<C> {
 
         let actual_sha = sha256_file_hex(&module_path)
             .map_err(|e| format!("failed hashing '{}': {e}", module_path.display()))?;
-        if !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+        if !actual_sha.eq_ignore_ascii_case(&expected_sha256) {
             return Err(format!(
                 "PawnIO module '{}' SHA-256 mismatch (expected {expected_sha256}, got {actual_sha})",
                 module_path.display()
@@ -400,6 +438,14 @@ impl<C: Clock> PrivilegedCpuSensorReader for PawnIoCpuSensorReader<C> {
                 ..Default::default()
             };
         };
+
+        if state.suspended {
+            return CpuSensorReading {
+                pawnio_active: false,
+                status_detail: state.last_status_detail.clone(),
+                ..Default::default()
+            };
+        }
 
         if let Some((cached_ms, ref cached)) = state.last_reading
             && now_ms.saturating_sub(cached_ms) < MIN_POLL_INTERVAL_MS

@@ -4,6 +4,10 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::components::{
+    ComponentActivity, ComponentOperation, ComponentOutcome, ComponentState, ComponentStatus,
+    ComponentsOverview, InstallPhase, ManifestSource, ManifestSummary, StagedAppInstaller,
+};
 use crate::protocol::{ServiceError, ServiceRequest, ServiceResponse};
 use crate::telemetry::{
     CpuSensorReading, CpuSensorTier, CpuStats, FrameBatch, FrameSample, FrameStats, GameInfo,
@@ -11,13 +15,13 @@ use crate::telemetry::{
     UndervoltIndicator,
 };
 use crate::traits::{
-    Clock, CpuSensorProvider, GpuTuner, PrivilegedCpuSensorReader, ServiceClient,
+    Clock, ComponentManager, CpuSensorProvider, GpuTuner, PrivilegedCpuSensorReader, ServiceClient,
     StorageAclVerifier, TdrEventSource, TelemetrySource,
 };
 use crate::types::{
-    CurvePoint, CurveSpec, GpuSelector, MemorySpec, ReferenceCurveDocument, SafetyState,
-    StockCurvePoint, StorageHealth, TdrEvent, TunerApplyResult, TunerStatus, TuningDocument,
-    TuningProfile,
+    ComponentId, CurvePoint, CurveSpec, GpuSelector, MemorySpec, ReferenceCurveDocument,
+    SafetyState, StockCurvePoint, StorageHealth, TdrEvent, TunerApplyResult, TunerStatus,
+    TuningDocument, TuningProfile,
 };
 
 /// Controllable deterministic clock for unit tests.
@@ -525,5 +529,393 @@ impl TelemetrySource for MockTelemetry {
 
     fn presentmon_status(&self) -> PresentMonStatus {
         self.pm_status.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MockComponentManager
+// ---------------------------------------------------------------------------
+
+/// Recorded call made against [`MockComponentManager`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MockComponentCall {
+    Install(ComponentId),
+    Rollback(ComponentId),
+    RefreshManifest,
+    SetAutoUpdate(bool),
+    CheckIfDue,
+}
+
+#[derive(Debug)]
+struct MockComponentInner {
+    overview: ComponentsOverview,
+    remaining_phases: Vec<InstallPhase>,
+    fail_next: Option<String>,
+    reboot_on_next: bool,
+    calls: Vec<MockComponentCall>,
+    now_unix_s: u64,
+}
+
+/// Deterministic Component Manager mock. Operations advance one phase per [`Self::advance`]
+/// call (the desktop mock bridge calls it on every `GetState`), or finish synchronously when
+/// built with [`Self::instant`].
+#[derive(Debug)]
+pub struct MockComponentManager {
+    inner: Mutex<MockComponentInner>,
+    instant: bool,
+}
+
+impl Default for MockComponentManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const MOCK_INSTALL_PHASES: [InstallPhase; 6] = [
+    InstallPhase::Downloading,
+    InstallPhase::Verifying,
+    InstallPhase::StoppingDependants,
+    InstallPhase::Installing,
+    InstallPhase::SmokeTest,
+    InstallPhase::Finalizing,
+];
+
+fn mock_status(
+    id: ComponentId,
+    installed: Option<&str>,
+    vetted: Option<&str>,
+    state: ComponentState,
+    rollback: Option<&str>,
+    bytes: Option<u64>,
+) -> ComponentStatus {
+    ComponentStatus {
+        id,
+        installed_version: installed.map(str::to_string),
+        vetted_version: vetted.map(str::to_string),
+        state,
+        rollback_version: rollback.map(str::to_string),
+        download_bytes: bytes,
+    }
+}
+
+impl MockComponentManager {
+    /// A representative machine: a Millivolt update and a PresentMon update waiting, tuner up to date, PawnIO
+    /// not installed, Stream Deck plugin reserved for Milestone 7.
+    pub fn new() -> Self {
+        let components = vec![
+            mock_status(
+                ComponentId::MillivoltApp,
+                Some("0.1.0"),
+                Some("0.2.0"),
+                ComponentState::UpdateAvailable,
+                None,
+                Some(14_200_000),
+            ),
+            mock_status(
+                ComponentId::SimpleNvidiaUndervolt,
+                Some("1.0.10"),
+                Some("1.0.10"),
+                ComponentState::UpToDate,
+                None,
+                Some(8_091_648),
+            ),
+            mock_status(
+                ComponentId::PresentMonService,
+                Some("2.6.0"),
+                Some("2.6.1"),
+                ComponentState::UpdateAvailable,
+                None,
+                Some(169_701_376),
+            ),
+            mock_status(
+                ComponentId::PawnIoDriver,
+                None,
+                Some("2.2.0"),
+                ComponentState::NotInstalled,
+                None,
+                Some(3_410_960),
+            ),
+            mock_status(
+                ComponentId::PawnIoModules,
+                None,
+                Some("0.2.12"),
+                ComponentState::NotInstalled,
+                None,
+                Some(83_556),
+            ),
+            mock_status(
+                ComponentId::StreamDeckPlugin,
+                None,
+                None,
+                ComponentState::ManagedByDesktop,
+                None,
+                None,
+            ),
+        ];
+        Self {
+            inner: Mutex::new(MockComponentInner {
+                overview: ComponentsOverview {
+                    service_version: "0.1.0-mock".into(),
+                    manifest: Some(ManifestSummary {
+                        manifest_version: 1,
+                        published_at: "2026-12-10T00:00:00Z".into(),
+                        source: ManifestSource::Bundled,
+                        signing_key_is_dev: true,
+                    }),
+                    manifest_error: None,
+                    components,
+                    activity: None,
+                    last_outcome: None,
+                    pending_reboot: false,
+                    staged_app_installer: None,
+                    auto_update: true,
+                    last_checked_unix_s: None,
+                },
+                remaining_phases: Vec::new(),
+                fail_next: None,
+                reboot_on_next: false,
+                calls: Vec::new(),
+                now_unix_s: 1_765_324_800,
+            }),
+            instant: false,
+        }
+    }
+
+    /// Operations complete inside `start_*` (unit tests).
+    pub fn instant() -> Self {
+        Self {
+            instant: true,
+            ..Self::new()
+        }
+    }
+
+    /// The next operation fails with `message` and leaves the component unchanged.
+    pub fn fail_next(&self, message: impl Into<String>) {
+        self.inner.lock().unwrap().fail_next = Some(message.into());
+    }
+
+    /// The next successful install reports that a reboot is required.
+    pub fn reboot_on_next(&self) {
+        self.inner.lock().unwrap().reboot_on_next = true;
+    }
+
+    /// Set the status row of one component.
+    pub fn set_status(&self, status: ComponentStatus) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(row) = g.overview.components.iter_mut().find(|c| c.id == status.id) {
+            *row = status;
+        }
+    }
+
+    pub fn calls(&self) -> Vec<MockComponentCall> {
+        self.inner.lock().unwrap().calls.clone()
+    }
+
+    /// Advance the running operation by one phase; finishes it after the last phase.
+    pub fn advance(&self) {
+        let mut g = self.inner.lock().unwrap();
+        Self::advance_locked(&mut g);
+    }
+
+    fn advance_locked(g: &mut MockComponentInner) {
+        if g.overview.activity.is_none() {
+            return;
+        }
+        g.now_unix_s += 1;
+        if !g.remaining_phases.is_empty() {
+            let phase = g.remaining_phases.remove(0);
+            if let Some(a) = g.overview.activity.as_mut() {
+                a.phase = phase;
+                if let Some(total) = a.bytes_total {
+                    a.bytes_done = if phase == InstallPhase::Downloading {
+                        total / 2
+                    } else {
+                        total
+                    };
+                }
+            }
+            return;
+        }
+        let Some(activity) = g.overview.activity.take() else {
+            return;
+        };
+        let failure = g.fail_next.take();
+        let success = failure.is_none();
+        let message = match (&failure, activity.operation, activity.component) {
+            (Some(msg), _, _) => msg.clone(),
+            (None, ComponentOperation::RefreshManifest, _) => "Manifest is up to date".into(),
+            (None, op, Some(id)) => {
+                let row = g.overview.components.iter_mut().find(|c| c.id == id);
+                let mut text = String::new();
+                if let Some(row) = row {
+                    match op {
+                        ComponentOperation::Install if id == ComponentId::MillivoltApp => {
+                            let version = row.vetted_version.clone().unwrap_or_default();
+                            g.overview.staged_app_installer = Some(StagedAppInstaller {
+                                version: version.clone(),
+                                path: format!(
+                                    r"C:\ProgramData\Millivolt\downloads\millivolt-app\{version}\Millivolt-Setup.exe"
+                                ),
+                                sha256: "0".repeat(64),
+                                authenticode_publisher: None,
+                            });
+                            text = format!("Millivolt {version} is ready to install");
+                        }
+                        ComponentOperation::Install => {
+                            row.rollback_version = row.installed_version.clone();
+                            row.installed_version = row.vetted_version.clone();
+                            row.state = ComponentState::UpToDate;
+                            text = format!(
+                                "Installed {} {}",
+                                id.display_name(),
+                                row.installed_version.clone().unwrap_or_default()
+                            );
+                        }
+                        ComponentOperation::Rollback => {
+                            let previous = row.rollback_version.take();
+                            row.installed_version = previous;
+                            row.state = ComponentState::UpdateAvailable;
+                            text = format!("Rolled back {}", id.display_name());
+                        }
+                        ComponentOperation::RefreshManifest => {}
+                    }
+                }
+                text
+            }
+            (None, _, None) => String::new(),
+        };
+        if success && std::mem::take(&mut g.reboot_on_next) {
+            g.overview.pending_reboot = true;
+        }
+        if success && activity.operation == ComponentOperation::RefreshManifest {
+            g.overview.last_checked_unix_s = Some(g.now_unix_s);
+        }
+        g.overview.last_outcome = Some(ComponentOutcome {
+            operation: activity.operation,
+            component: activity.component,
+            success,
+            message,
+            finished_at_unix_s: g.now_unix_s,
+        });
+    }
+
+    fn start(
+        &self,
+        operation: ComponentOperation,
+        component: Option<ComponentId>,
+        call: MockComponentCall,
+    ) -> Result<(), ServiceError> {
+        let mut g = self.inner.lock().unwrap();
+        g.calls.push(call);
+        if g.overview.activity.is_some() {
+            return Err(ServiceError::ComponentBusy);
+        }
+        if let Some(id) = component {
+            if !id.service_managed() {
+                return Err(ServiceError::ComponentNotServiceManaged { component: id });
+            }
+            let row = g.overview.components.iter().find(|c| c.id == id);
+            if operation == ComponentOperation::Rollback
+                && row.is_none_or(|r| r.rollback_version.is_none())
+            {
+                return Err(ServiceError::ComponentFailed {
+                    message: format!("no previous {} version is kept", id.display_name()),
+                });
+            }
+        }
+        let bytes_total = component.and_then(|id| {
+            g.overview
+                .components
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.download_bytes)
+        });
+        let first = match operation {
+            ComponentOperation::RefreshManifest => InstallPhase::FetchingManifest,
+            ComponentOperation::Rollback => InstallPhase::RollingBack,
+            ComponentOperation::Install => InstallPhase::Downloading,
+        };
+        g.remaining_phases = match operation {
+            ComponentOperation::Install => MOCK_INSTALL_PHASES[1..].to_vec(),
+            _ => vec![InstallPhase::Finalizing],
+        };
+        g.overview.activity = Some(ComponentActivity {
+            operation,
+            component,
+            phase: first,
+            bytes_done: 0,
+            bytes_total: if operation == ComponentOperation::Install {
+                bytes_total
+            } else {
+                None
+            },
+            started_at_unix_s: g.now_unix_s,
+        });
+        if self.instant {
+            while g.overview.activity.is_some() {
+                Self::advance_locked(&mut g);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ComponentManager for MockComponentManager {
+    fn overview(&self) -> ComponentsOverview {
+        self.inner.lock().unwrap().overview.clone()
+    }
+
+    fn activity(&self) -> Option<ComponentActivity> {
+        self.inner.lock().unwrap().overview.activity.clone()
+    }
+
+    fn pending_reboot(&self) -> bool {
+        self.inner.lock().unwrap().overview.pending_reboot
+    }
+
+    fn start_install(&self, component: ComponentId) -> Result<(), ServiceError> {
+        self.start(
+            ComponentOperation::Install,
+            Some(component),
+            MockComponentCall::Install(component),
+        )
+    }
+
+    fn start_rollback(&self, component: ComponentId) -> Result<(), ServiceError> {
+        self.start(
+            ComponentOperation::Rollback,
+            Some(component),
+            MockComponentCall::Rollback(component),
+        )
+    }
+
+    fn start_refresh_manifest(&self) -> Result<(), ServiceError> {
+        self.start(
+            ComponentOperation::RefreshManifest,
+            None,
+            MockComponentCall::RefreshManifest,
+        )
+    }
+
+    fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError> {
+        let mut g = self.inner.lock().unwrap();
+        g.calls.push(MockComponentCall::SetAutoUpdate(enabled));
+        g.overview.auto_update = enabled;
+        Ok(())
+    }
+
+    fn check_if_due(&self) -> bool {
+        let due = {
+            let mut g = self.inner.lock().unwrap();
+            g.calls.push(MockComponentCall::CheckIfDue);
+            g.overview.activity.is_none() && g.overview.check_due(g.now_unix_s)
+        };
+        due && self
+            .start(
+                ComponentOperation::RefreshManifest,
+                None,
+                MockComponentCall::RefreshManifest,
+            )
+            .is_ok()
     }
 }

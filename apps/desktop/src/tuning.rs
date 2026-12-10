@@ -181,14 +181,20 @@ impl MainView {
                 banner(CORAL)
                     .mt(px(16.))
                     .child(ico(icons::WARNING, 16.).text_color(c(CORAL)))
-                    .child(banner_text(
-                        "The hardware service isn’t running",
-                        s.service_error.clone().unwrap_or_else(|| {
-                            "Start MillivoltHwService to apply profiles or change startup settings."
-                                .into()
-                        }),
-                        CORAL_SOFT,
-                    ))
+                    .child(if s.service_protocol_mismatch.is_some() {
+                        let (_, title, body) = crate::widgets::service_unavailable_text(s);
+                        banner_text(title, body, CORAL_SOFT)
+                    } else {
+                        banner_text(
+                            "The hardware service isn’t running",
+                            s.service_error.clone().unwrap_or_else(|| {
+                                "Start MillivoltHwService to apply profiles or change startup \
+                                 settings."
+                                    .into()
+                            }),
+                            CORAL_SOFT,
+                        )
+                    })
                     .child(button_sm(
                         "svc-retry",
                         "Try again",

@@ -7,12 +7,16 @@
 //! backend keeps running in the tray (AGENTS.md §8.C).
 //!
 //! Flags:
-//! - `--reset-to-stock`: headless one-shot escape that sends `ResetToStock` to `hw-service` and
-//!   exits (Start-menu "Reset GPU to Stock" shortcut, §5.C.6, H8).
+//! - `--reset-to-stock`: headless one-shot escape that sends `ResetToStock` to `hw-service`,
+//!   shows the result in a message box and exits (the "Reset GPU to Stock" jump list task on
+//!   Millivolt's taskbar entry, registered at every start; §5.C.6, H8).
+//! - `--quit`: ask a running instance to exit cleanly (used by the installer and uninstaller),
+//!   then exit. Exit code 0 whether or not one was running.
 //! - `--minimized` / `--tray`: start in the tray without opening the window (autostart).
 //! - `--mock` (or `MILLIVOLT_MOCK=1`): mock service and animated mock telemetry, with its own
 //!   settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`.
 
+mod components;
 mod overlay_page;
 mod overlay_preview;
 mod settings;
@@ -31,6 +35,8 @@ use millivolt_desktop_core::service_bridge::{LiveServiceBridge, ServiceBackend};
 use millivolt_desktop_core::storage::DesktopPaths;
 use millivolt_shared::{GpuSelector, ServiceRequest, ServiceResponse};
 use millivolt_win32::hotkey::is_shift_held;
+use millivolt_win32::jump_list::{self, JumpTask};
+use millivolt_win32::shell::{MessageKind, message_box};
 use millivolt_win32::single_instance::{self, SingleInstance};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -45,6 +51,9 @@ fn main() {
     // Runs before the single-instance check so it works while the tray app is running.
     if args.iter().any(|a| a == "--reset-to-stock") {
         std::process::exit(reset_to_stock());
+    }
+    if args.iter().any(|a| a == "--quit") {
+        std::process::exit(request_quit());
     }
 
     let paths = DesktopPaths::default_user_dir();
@@ -77,32 +86,87 @@ fn main() {
         "Starting Millivolt"
     );
 
+    if !options.mock_mode {
+        register_jump_list();
+    }
+
     if let Err(err) = shell::run(options, primary) {
         error!(error = %err, "Millivolt terminated with error");
         std::process::exit(1);
     }
 }
 
-/// `millivolt.exe --reset-to-stock`: returns the process exit code.
-fn reset_to_stock() -> i32 {
-    let bridge = LiveServiceBridge::default_pipe();
-    match bridge.send(ServiceRequest::ResetToStock {
-        gpu: GpuSelector::Index(0),
-    }) {
-        Ok(ServiceResponse::Ok { .. }) => 0,
-        Ok(ServiceResponse::Error { error }) => {
-            eprintln!("Millivolt reset-to-stock failed: {error}");
-            1
+/// `millivolt.exe --quit`: signal the running instance (if any) and wait briefly for it to exit.
+fn request_quit() -> i32 {
+    match single_instance::request_quit(SINGLE_INSTANCE_ID) {
+        Ok(true) => {
+            // Wait (bounded) until the primary instance has released its mutex.
+            if single_instance::wait_for_exit(
+                SINGLE_INSTANCE_ID,
+                std::time::Duration::from_secs(10),
+            ) {
+                0
+            } else {
+                eprintln!("Millivolt did not exit within 10 s");
+                1
+            }
         }
-        Ok(other) => {
-            eprintln!("Millivolt reset-to-stock unexpected response: {other:?}");
-            1
-        }
+        Ok(false) => 0,
         Err(err) => {
-            eprintln!("Millivolt reset-to-stock could not reach hw-service: {err}");
+            eprintln!("Millivolt --quit failed: {err}");
             1
         }
     }
+}
+
+/// (Re-)register the "Reset GPU to Stock" jump list task for this executable, off the UI thread.
+/// Committing replaces the previous list, so an exe moved by an upgrade is picked up next start.
+fn register_jump_list() {
+    std::thread::spawn(|| {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                error!(error = %err, "jump list: could not resolve millivolt.exe path");
+                return;
+            }
+        };
+        let tasks = [JumpTask {
+            title: "Reset GPU to Stock",
+            arguments: "--reset-to-stock",
+            description: "Return the GPU to stock clocks and voltages now",
+        }];
+        match jump_list::set_user_tasks(&exe, &tasks) {
+            Ok(()) => info!("registered the Reset GPU to Stock jump list task"),
+            Err(err) => error!(error = %err, "jump list registration failed"),
+        }
+    });
+}
+
+/// `millivolt.exe --reset-to-stock`: returns the process exit code. Release builds have no
+/// console, so the outcome is shown in a message box (and echoed to stderr for debug builds).
+fn reset_to_stock() -> i32 {
+    let bridge = LiveServiceBridge::default_pipe();
+    let failure = match bridge.send(ServiceRequest::ResetToStock {
+        gpu: GpuSelector::Index(0),
+    }) {
+        Ok(ServiceResponse::Ok { .. }) => {
+            message_box(
+                "Millivolt",
+                "Your GPU is back at stock clocks and voltages.",
+                MessageKind::Info,
+            );
+            return 0;
+        }
+        Ok(ServiceResponse::Error { error }) => format!("The reset failed: {error}"),
+        Ok(other) => format!("The service gave an unexpected answer: {other:?}"),
+        Err(err) => format!(
+            "Couldn't reach the Millivolt service, so nothing was changed ({err}). Make sure \
+             the Millivolt Hardware Service is running, or reinstall Millivolt."
+        ),
+    };
+    eprintln!("Millivolt reset-to-stock: {failure}");
+    message_box("Millivolt — GPU not reset", &failure, MessageKind::Error);
+    1
 }
 
 fn init_logging(paths: &DesktopPaths) -> Option<tracing_appender::non_blocking::WorkerGuard> {

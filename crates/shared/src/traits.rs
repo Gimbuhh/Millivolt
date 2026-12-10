@@ -1,12 +1,13 @@
 //! Core traits with deterministic mock implementations (AGENTS.md §6).
 
+use crate::components::{ComponentActivity, ComponentsOverview};
 use crate::protocol::{ServiceError, ServiceRequest, ServiceResponse};
 use crate::telemetry::{
     CpuSensorReading, CpuStats, FrameBatch, MemStats, PresentMonStatus, TelemetrySnapshot,
 };
 use crate::types::{
-    GpuSelector, ReferenceCurveDocument, StorageHealth, TdrEvent, TunerApplyResult, TunerStatus,
-    TuningProfile,
+    ComponentId, GpuSelector, ReferenceCurveDocument, StorageHealth, TdrEvent, TunerApplyResult,
+    TunerStatus, TuningProfile,
 };
 
 /// Monotonic/wall clock abstraction so all time-dependent logic can be unit-tested (AGENTS.md §10.B).
@@ -84,4 +85,23 @@ pub trait TelemetrySource: Send {
     fn poll_snapshot(&mut self) -> TelemetrySnapshot;
     fn drain_frame_batches(&mut self) -> Vec<FrameBatch>;
     fn presentmon_status(&self) -> PresentMonStatus;
+}
+
+/// Vetted Component Manager owned by `hw-service` (AGENTS.md §7.B). Operations run on a worker
+/// thread: `start_*` returns immediately and progress is visible through [`Self::activity`].
+/// At most one operation runs at a time; a second request gets `ServiceError::ComponentBusy`.
+pub trait ComponentManager: Send + Sync {
+    fn overview(&self) -> ComponentsOverview;
+    fn activity(&self) -> Option<ComponentActivity>;
+    /// True when an installer reported that a reboot is required (e.g. exit code 3010).
+    fn pending_reboot(&self) -> bool;
+    fn start_install(&self, component: ComponentId) -> Result<(), ServiceError>;
+    fn start_rollback(&self, component: ComponentId) -> Result<(), ServiceError>;
+    fn start_refresh_manifest(&self) -> Result<(), ServiceError>;
+    /// Persist the auto-update setting (`ComponentsOverview::auto_update`).
+    fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError>;
+    /// Event-driven background check (service start, logon, resume): starts a manifest refresh
+    /// when one is due (`ComponentsOverview::check_due`) and nothing else is running. Returns
+    /// whether a check was started.
+    fn check_if_due(&self) -> bool;
 }

@@ -94,3 +94,21 @@ SOFTWARE.
 - **Repository:** https://github.com/tauri-apps/tray-icon
 - **License:** MIT OR Apache-2.0
 - **Usage in Millivolt:** System tray icon of the desktop app (`millivolt.exe`).
+
+## minisign-verify (v0.2) and minisign (v0.7)
+
+- **Repositories:** https://github.com/jedisct1/rust-minisign-verify, https://github.com/jedisct1/rust-minisign
+- **License:** MIT, Copyright (c) Frank Denis
+- **Usage in Millivolt:** `minisign-verify` checks the signature of `components-manifest.json` against the public key compiled into `hw-service` (AGENTS.md §7.B). `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
+
+## zip (v2)
+
+- **Repository:** https://github.com/zip-rs/zip2
+- **License:** MIT
+- **Usage in Millivolt:** `hw-service` extracts the vetted PawnIO module files from the pinned, hash-checked `PawnIO.Modules` release archive (only the listed `.bin` members, each size- and hash-checked).
+
+## NSIS (v3.10) — build tool only
+
+- **Website:** https://nsis.sourceforge.io/
+- **License:** zlib/libpng license (the installer stub and plug-ins; see https://nsis.sourceforge.io/License)
+- **Usage in Millivolt:** Builds `Millivolt-Setup-<version>.exe` from `installer/millivolt.nsi`. The NSIS stub, Modern UI and the bundled `nsExec` plug-in are part of every installer; the zlib license requires no attribution in the product but is recorded here.

@@ -162,12 +162,23 @@ impl MainView {
             .border_color(line())
             .bg(white(0.012))
             .child(brand())
-            .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, cx))
-            .child(self.nav_item(NavTab::Overlay, "Overlay", icons::OVERLAY, cx))
-            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, cx))
+            .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, cx))
+            .child(self.nav_item(NavTab::Overlay, "Overlay", icons::OVERLAY, 0, cx))
+            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, 0, cx))
             .child(div().h(px(1.)).mx(px(8.)).my(px(10.)).bg(line()))
             .child(future_nav("Benchmark", icons::BENCHMARK, "M6"))
-            .child(future_nav("Updates", icons::UPDATES, "M5"))
+            .child(
+                self.nav_item(
+                    NavTab::Components,
+                    "Updates",
+                    icons::UPDATES,
+                    self.snapshot
+                        .components
+                        .as_ref()
+                        .map_or(0, |o| o.updates_waiting()),
+                    cx,
+                ),
+            )
             .child(div().flex_1().min_h(px(12.)))
             .child(self.render_quick_controls(cx))
             .child(self.render_gpu_card(show_trend, cx))
@@ -178,6 +189,7 @@ impl MainView {
         tab: NavTab,
         label: &'static str,
         icon: &'static [u8],
+        badge: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
@@ -197,7 +209,25 @@ impl MainView {
                 d.text_color(c(0xB9C1CC)).hover(|s| s.bg(white(0.045)))
             })
             .child(ico(icon, 16.).text_color(if active { c(CYAN) } else { c(0xA3ACB8) }))
-            .child(label)
+            .child(div().flex_1().child(label))
+            .when(badge > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .min_w(px(18.))
+                        .h(px(18.))
+                        .px(px(5.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(ca(CYAN, 0.18))
+                        .text_color(c(CYAN))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(badge.to_string()),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
     }
 
@@ -388,7 +418,7 @@ impl MainView {
                         .mt(px(1.))
                         .text_size(px(11.5))
                         .text_color(c(CORAL))
-                        .child("Hardware service offline"),
+                        .child(crate::widgets::service_unavailable_text(s).0),
                 )
             })
             .when(show_trend, |d| d.child(self.render_trend(cx)))

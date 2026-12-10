@@ -1,0 +1,1319 @@
+//! Component Manager tests with deterministic mocks (no network, no installers, no ACL changes).
+
+use std::collections::HashMap;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use millivolt_shared::{
+    ComponentId, ComponentManager, ComponentState, InstallPhase, ManifestSource, MockClock,
+    ServiceError,
+};
+use sha2::{Digest, Sha256};
+
+use super::deps::*;
+use super::*;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn sha(bytes: &[u8]) -> String {
+    download::hex(&Sha256::digest(bytes))
+}
+
+// ---------------------------------------------------------------------------
+// Mocks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Route {
+    Body(Vec<u8>),
+    Redirect(String),
+    Status(u16),
+}
+
+#[derive(Default)]
+struct MockHttp {
+    routes: Mutex<HashMap<String, Route>>,
+    requests: Mutex<Vec<String>>,
+    /// When set, `get` blocks until a message arrives (busy test).
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl MockHttp {
+    fn route(&self, url: &str, r: Route) {
+        self.routes.lock().unwrap().insert(url.to_string(), r);
+    }
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl HttpFetcher for MockHttp {
+    fn get(
+        &self,
+        host: &str,
+        path_and_query: &str,
+        max_bytes: u64,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<FetchResponse, String> {
+        if let Some(rx) = self.gate.lock().unwrap().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+        let url = format!("https://{host}{path_and_query}");
+        self.requests.lock().unwrap().push(url.clone());
+        match self.routes.lock().unwrap().get(&url).cloned() {
+            Some(Route::Body(b)) => {
+                if b.len() as u64 > max_bytes {
+                    return Err("body exceeds limit".into());
+                }
+                sink.write_all(&b).map_err(|e| e.to_string())?;
+                progress(b.len() as u64);
+                Ok(FetchResponse {
+                    status: 200,
+                    location: None,
+                })
+            }
+            Some(Route::Redirect(loc)) => Ok(FetchResponse {
+                status: 302,
+                location: Some(loc),
+            }),
+            Some(Route::Status(s)) => Ok(FetchResponse {
+                status: s,
+                location: None,
+            }),
+            None => Ok(FetchResponse {
+                status: 404,
+                location: None,
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct MockAuthenticode {
+    /// Simple name each file name is "signed" by.
+    signers: Mutex<HashMap<String, String>>,
+    calls: AtomicUsize,
+}
+
+impl AuthenticodeVerifier for MockAuthenticode {
+    fn verify_publisher(&self, path: &Path, expected: &str) -> Result<(), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        match self.signers.lock().unwrap().get(&name) {
+            Some(s) if s == expected => Ok(()),
+            Some(s) => Err(format!("signer is '{s}', expected '{expected}'")),
+            None => Err("not signed".into()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct MockInstaller {
+    calls: Mutex<Vec<(PathBuf, Vec<String>)>>,
+    exit_codes: Mutex<Vec<i32>>,
+    /// Applied to the probe after a successful run (simulates the installer's effect).
+    on_run: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl InstallerRunner for MockInstaller {
+    fn run(&self, exe: &Path, args: &[String], _t: Duration) -> Result<i32, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((exe.to_path_buf(), args.to_vec()));
+        if let Some(f) = self.on_run.lock().unwrap().as_ref() {
+            f();
+        }
+        let mut codes = self.exit_codes.lock().unwrap();
+        Ok(if codes.is_empty() { 0 } else { codes.remove(0) })
+    }
+}
+
+#[derive(Default)]
+struct MockProbe {
+    pawnio: Mutex<Option<String>>,
+    presentmon: Mutex<Option<PresentMonInstall>>,
+    services_down: Mutex<Vec<String>>,
+}
+
+impl SystemProbe for MockProbe {
+    fn pawnio_installed_version(&self) -> Option<String> {
+        self.pawnio.lock().unwrap().clone()
+    }
+    fn presentmon_installed(&self) -> Option<PresentMonInstall> {
+        self.presentmon.lock().unwrap().clone()
+    }
+    fn service_running(&self, name: &str) -> bool {
+        !self.services_down.lock().unwrap().iter().any(|s| s == name)
+    }
+    fn presentmon_middleware_present(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct MockDependants {
+    suspended: AtomicUsize,
+    resumed: AtomicUsize,
+    sensor_smoke_fail: Mutex<Option<String>>,
+}
+
+impl DependantControl for MockDependants {
+    fn suspend_pawnio(&self) {
+        self.suspended.fetch_add(1, Ordering::SeqCst);
+    }
+    fn resume_pawnio(&self) {
+        self.resumed.fetch_add(1, Ordering::SeqCst);
+    }
+    fn pawnio_device_smoke(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn pawnio_sensor_smoke(&self) -> Result<(), String> {
+        match self.sensor_smoke_fail.lock().unwrap().take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct MockTunerSmoke {
+    fail: Mutex<Option<String>>,
+    calls: Mutex<Vec<PathBuf>>,
+}
+
+impl TunerSmokeTest for MockTunerSmoke {
+    fn smoke(&self, exe: &Path, sha256: &str) -> Result<(), String> {
+        self.calls.lock().unwrap().push(exe.to_path_buf());
+        if let Some(e) = self.fail.lock().unwrap().take() {
+            return Err(e);
+        }
+        // The smoke test must see the vetted bytes (the pinned fallback is a dummy file here).
+        if sha256 == millivolt_tuner::PINNED_TUNER_SHA256 {
+            return Ok(());
+        }
+        let actual = download::sha256_file(exe)?;
+        if actual != sha256 {
+            return Err("hash mismatch in smoke".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct MockFs {
+    insecure: Mutex<Option<String>>,
+}
+
+impl ProtectedFs for MockFs {
+    fn create_dir_all(&self, _root: &Path, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())
+    }
+    fn protect(&self, _path: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn verify(&self, _root: &Path, _paths: &[&Path]) -> Result<(), String> {
+        match self.insecure.lock().unwrap().clone() {
+            Some(r) => Err(r),
+            None => Ok(()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+struct Key(minisign::KeyPair);
+
+impl Key {
+    fn new() -> Self {
+        Self(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+    }
+    fn public(&self) -> String {
+        self.0.pk.to_base64()
+    }
+    fn sign(&self, body: &[u8]) -> String {
+        minisign::sign(
+            Some(&self.0.pk),
+            &self.0.sk,
+            Cursor::new(body),
+            Some("test"),
+            None,
+        )
+        .unwrap()
+        .to_string()
+    }
+}
+
+const MANIFEST_URL: &str =
+    "https://github.com/Gimbuhh/Millivolt/releases/latest/download/components-manifest.json";
+const SIG_URL: &str = "https://github.com/Gimbuhh/Millivolt/releases/latest/download/components-manifest.json.minisig";
+
+struct H {
+    root: PathBuf,
+    key: Key,
+    http: Arc<MockHttp>,
+    auth: Arc<MockAuthenticode>,
+    installer: Arc<MockInstaller>,
+    probe: Arc<MockProbe>,
+    dependants: Arc<MockDependants>,
+    smoke: Arc<MockTunerSmoke>,
+    fs: Arc<MockFs>,
+    synchronous: bool,
+    running_version: String,
+    /// Written to `settings.json` before each manager is built (`None` keeps what is saved).
+    /// Off by default so tests drive installs explicitly.
+    auto_update: Option<bool>,
+}
+
+/// Artifacts the tests serve.
+struct Payloads {
+    tuner: Vec<u8>,
+    modules_zip: Vec<u8>,
+    module_bin: Vec<u8>,
+    pawnio_setup: Vec<u8>,
+    presentmon_msi: Vec<u8>,
+    app_setup: Vec<u8>,
+}
+
+fn payloads() -> Payloads {
+    let module_bin = b"PAWNIO-MODULE-AMDFamily17-v0.2.13".to_vec();
+    let mut zip_buf = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut zip_buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("AMDFamily17.bin", opts).unwrap();
+        w.write_all(&module_bin).unwrap();
+        w.start_file("Evil.bin", opts).unwrap();
+        w.write_all(b"not listed, never extracted").unwrap();
+        w.finish().unwrap();
+    }
+    Payloads {
+        tuner: b"MZ-simple-nvidia-undervolt-1.0.11".to_vec(),
+        modules_zip: zip_buf.into_inner(),
+        module_bin,
+        pawnio_setup: b"MZ-PawnIO_setup-2.3.0".to_vec(),
+        presentmon_msi: b"MSI-PresentMon-2.7.0".to_vec(),
+        app_setup: b"MZ-Millivolt-Setup-0.2.0".to_vec(),
+    }
+}
+
+fn manifest_json(version: u64, p: &Payloads) -> String {
+    let gh = "https://github.com";
+    format!(
+        r#"{{
+  "schema_version": 1, "manifest_version": {version}, "published_at": "2026-12-10T00:00:00Z",
+  "min_millivolt_version": "0.1.0",
+  "components": [
+    {{ "id": "simple_nvidia_undervolt", "version": "1.0.11", "install_method": "tuner_executable",
+       "artifacts": [{{ "file": "simple-nvidia-undervolt.exe", "url": "{gh}/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe", "sha256": "{}", "size": {} }}] }},
+    {{ "id": "pawn_io_modules", "version": "0.2.13", "install_method": "pawn_io_modules_archive",
+       "artifacts": [{{ "file": "release_0_2_13.zip", "url": "{gh}/namazso/PawnIO.Modules/releases/download/0.2.13/release_0_2_13.zip", "sha256": "{}", "size": {},
+         "extract": [{{ "file": "AMDFamily17.bin", "sha256": "{}", "size": {} }}] }}] }},
+    {{ "id": "pawn_io_driver", "version": "2.3.0", "install_method": "pawn_io_setup", "authenticode_publisher": "namazso.eu",
+       "artifacts": [{{ "file": "PawnIO_setup.exe", "url": "{gh}/namazso/PawnIO.Setup/releases/download/2.3.0/PawnIO_setup.exe", "sha256": "{}", "size": {} }}] }},
+    {{ "id": "present_mon_service", "version": "2.7.0", "install_method": "present_mon_msi", "authenticode_publisher": "Intel Corporation",
+       "artifacts": [{{ "file": "PresentMon-v2.7.0.msi", "url": "{gh}/GameTechDev/PresentMon/releases/download/v2.7.0/PresentMon-v2.7.0.msi", "sha256": "{}", "size": {} }}] }},
+    {{ "id": "millivolt_app", "version": "0.2.0", "install_method": "app_installer",
+       "artifacts": [{{ "file": "Millivolt-Setup-0.2.0.exe", "url": "{gh}/Gimbuhh/Millivolt/releases/download/v0.2.0/Millivolt-Setup-0.2.0.exe", "sha256": "{}", "size": {} }}] }}
+  ]
+}}"#,
+        sha(&p.tuner),
+        p.tuner.len(),
+        sha(&p.modules_zip),
+        p.modules_zip.len(),
+        sha(&p.module_bin),
+        p.module_bin.len(),
+        sha(&p.pawnio_setup),
+        p.pawnio_setup.len(),
+        sha(&p.presentmon_msi),
+        p.presentmon_msi.len(),
+        sha(&p.app_setup),
+        p.app_setup.len(),
+    )
+}
+
+impl H {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "mv_components_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let auth = Arc::new(MockAuthenticode::default());
+        auth.signers
+            .lock()
+            .unwrap()
+            .insert("PawnIO_setup.exe".into(), "namazso.eu".into());
+        auth.signers
+            .lock()
+            .unwrap()
+            .insert("PresentMon-v2.7.0.msi".into(), "Intel Corporation".into());
+        Self {
+            root,
+            key: Key::new(),
+            http: Arc::new(MockHttp::default()),
+            auth,
+            installer: Arc::new(MockInstaller::default()),
+            probe: Arc::new(MockProbe::default()),
+            dependants: Arc::new(MockDependants::default()),
+            smoke: Arc::new(MockTunerSmoke::default()),
+            fs: Arc::new(MockFs::default()),
+            synchronous: true,
+            running_version: "0.1.0".into(),
+            auto_update: Some(false),
+        }
+    }
+
+    fn manager(&self) -> RealComponentManager {
+        self.manager_with_bundled(None)
+    }
+
+    fn manager_with_bundled(&self, bundled: Option<PathBuf>) -> RealComponentManager {
+        if let Some(auto_update) = self.auto_update {
+            records::save_settings(
+                &self.root,
+                &records::ComponentSettings {
+                    auto_update,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let cfg = ComponentManagerConfig {
+            storage_root: self.root.clone(),
+            bundled_manifest_dir: bundled,
+            public_key: self.key.public(),
+            key_is_dev: true,
+            running_version: self.running_version.clone(),
+            manifest_url: MANIFEST_URL.into(),
+            signature_url: SIG_URL.into(),
+            synchronous: self.synchronous,
+        };
+        let deps = ComponentDeps {
+            http: self.http.clone(),
+            authenticode: self.auth.clone(),
+            installer: self.installer.clone(),
+            probe: self.probe.clone(),
+            dependants: self.dependants.clone(),
+            tuner_smoke: self.smoke.clone(),
+            fs: self.fs.clone(),
+            clock: Arc::new(MockClock::new(1_765_324_800)),
+        };
+        RealComponentManager::new(cfg, deps)
+    }
+
+    /// Publish a signed manifest at the release URLs and serve every artifact.
+    fn publish(&self, version: u64, p: &Payloads) -> Vec<u8> {
+        let body = manifest_json(version, p).into_bytes();
+        self.publish_raw(&body, &self.key.sign(&body));
+        self.serve_artifacts(p);
+        body
+    }
+
+    fn publish_raw(&self, body: &[u8], sig: &str) {
+        self.http.route(MANIFEST_URL, Route::Body(body.to_vec()));
+        self.http
+            .route(SIG_URL, Route::Body(sig.as_bytes().to_vec()));
+    }
+
+    fn serve_artifacts(&self, p: &Payloads) {
+        // GitHub-style redirect hop to the allowlisted asset host.
+        let asset = |name: &str| {
+            format!("https://release-assets.githubusercontent.com/asset/{name}?sig=a%2Bb")
+        };
+        let routes: [(&str, &str, &Vec<u8>); 5] = [
+            (
+                "https://github.com/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe",
+                "tuner",
+                &p.tuner,
+            ),
+            (
+                "https://github.com/namazso/PawnIO.Modules/releases/download/0.2.13/release_0_2_13.zip",
+                "modules",
+                &p.modules_zip,
+            ),
+            (
+                "https://github.com/namazso/PawnIO.Setup/releases/download/2.3.0/PawnIO_setup.exe",
+                "pawnio",
+                &p.pawnio_setup,
+            ),
+            (
+                "https://github.com/GameTechDev/PresentMon/releases/download/v2.7.0/PresentMon-v2.7.0.msi",
+                "pm",
+                &p.presentmon_msi,
+            ),
+            (
+                "https://github.com/Gimbuhh/Millivolt/releases/download/v0.2.0/Millivolt-Setup-0.2.0.exe",
+                "app",
+                &p.app_setup,
+            ),
+        ];
+        for (url, name, bytes) in routes {
+            self.http.route(url, Route::Redirect(asset(name)));
+            self.http.route(&asset(name), Route::Body(bytes.clone()));
+        }
+    }
+
+    fn refreshed(&self, version: u64, p: &Payloads) -> RealComponentManager {
+        self.publish(version, p);
+        let m = self.manager();
+        m.start_refresh_manifest().unwrap();
+        assert_outcome(&m, true);
+        m
+    }
+
+    /// Pretend the installer staged the pinned tuner (fallback) earlier.
+    fn stage_pinned_tuner(&self) {
+        let exe =
+            millivolt_tuner::tuner_exe_path(&self.root, millivolt_tuner::PINNED_TUNER_VERSION);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"pinned-tuner").unwrap();
+    }
+}
+
+impl Drop for H {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn outcome(m: &RealComponentManager) -> (bool, String) {
+    let o = m.overview().last_outcome.expect("an outcome");
+    (o.success, o.message)
+}
+
+fn assert_outcome(m: &RealComponentManager, success: bool) -> String {
+    let (ok, msg) = outcome(m);
+    assert_eq!(ok, success, "unexpected outcome: {msg}");
+    msg
+}
+
+// ---------------------------------------------------------------------------
+// Manifest: signature, tampering, anti-rollback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn refresh_accepts_signed_manifest_and_persists_it() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(3, &p);
+    let ov = m.overview();
+    let summary = ov.manifest.unwrap();
+    assert_eq!(summary.manifest_version, 3);
+    assert_eq!(summary.source, ManifestSource::Downloaded);
+    assert!(summary.signing_key_is_dev);
+    // Restart: the accepted manifest is reloaded from protected storage.
+    assert_eq!(h.manager().overview().manifest.unwrap().manifest_version, 3);
+}
+
+#[test]
+fn tampered_manifest_is_rejected() {
+    let h = H::new();
+    let p = payloads();
+    let body = manifest_json(2, &p).into_bytes();
+    let sig = h.key.sign(&body);
+    let mut tampered = body.clone();
+    let pos = tampered.windows(6).position(|w| w == b"1.0.11").unwrap();
+    tampered[pos + 5] = b'2'; // 1.0.12
+    h.publish_raw(&tampered, &sig);
+    let m = h.manager();
+    m.start_refresh_manifest().unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("signature"), "{msg}");
+    let ov = m.overview();
+    assert!(ov.manifest.is_none());
+    assert!(ov.manifest_error.is_some());
+}
+
+#[test]
+fn manifest_signed_by_another_key_is_rejected() {
+    let h = H::new();
+    let p = payloads();
+    let body = manifest_json(2, &p).into_bytes();
+    let other = Key::new();
+    h.publish_raw(&body, &other.sign(&body));
+    let m = h.manager();
+    m.start_refresh_manifest().unwrap();
+    assert_outcome(&m, false);
+    assert!(m.overview().manifest.is_none());
+}
+
+#[test]
+fn manifest_rollback_is_refused_including_after_restart() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(5, &p);
+
+    // Older, validly signed manifest.
+    h.publish(4, &p);
+    m.start_refresh_manifest().unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("rollback"), "{msg}");
+
+    // Same version, different bytes.
+    let body = manifest_json(5, &p).replace("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z");
+    h.publish_raw(body.as_bytes(), &h.key.sign(body.as_bytes()));
+    m.start_refresh_manifest().unwrap();
+    assert_outcome(&m, false);
+
+    // Same bytes again: harmless no-op.
+    h.publish(5, &p);
+    m.start_refresh_manifest().unwrap();
+    assert_outcome(&m, true);
+
+    // An older bundled manifest is not adopted after a restart.
+    let bundled = h.root.join("bundled");
+    std::fs::create_dir_all(&bundled).unwrap();
+    let old = manifest_json(1, &p);
+    std::fs::write(bundled.join("components-manifest.json"), &old).unwrap();
+    std::fs::write(
+        bundled.join("components-manifest.json.minisig"),
+        h.key.sign(old.as_bytes()),
+    )
+    .unwrap();
+    let restarted = h.manager_with_bundled(Some(bundled));
+    assert_eq!(restarted.overview().manifest.unwrap().manifest_version, 5);
+}
+
+#[test]
+fn newer_bundled_manifest_is_adopted_at_startup() {
+    let h = H::new();
+    let p = payloads();
+    let bundled = h.root.join("bundled");
+    std::fs::create_dir_all(&bundled).unwrap();
+    let body = manifest_json(2, &p);
+    std::fs::write(bundled.join("components-manifest.json"), &body).unwrap();
+    std::fs::write(
+        bundled.join("components-manifest.json.minisig"),
+        h.key.sign(body.as_bytes()),
+    )
+    .unwrap();
+    let m = h.manager_with_bundled(Some(bundled));
+    let s = m.overview().manifest.unwrap();
+    assert_eq!((s.manifest_version, s.source), (2, ManifestSource::Bundled));
+}
+
+#[test]
+fn manifest_hosted_on_disallowed_host_is_never_fetched() {
+    let h = H::new();
+    // The release URL redirects somewhere off the allowlist.
+    h.http
+        .route(SIG_URL, Route::Redirect("https://evil.example/sig".into()));
+    let m = h.manager();
+    m.start_refresh_manifest().unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("allowlist"), "{msg}");
+    assert!(
+        h.http
+            .requests()
+            .iter()
+            .all(|u| !u.contains("evil.example"))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Downloads: SHA-256 and host allowlist
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bad_sha256_download_is_discarded_and_nothing_is_installed() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    // Serve different bytes of the same length for the tuner.
+    let mut evil = p.tuner.clone();
+    evil[0] ^= 0xFF;
+    h.http.route(
+        "https://release-assets.githubusercontent.com/asset/tuner?sig=a%2Bb",
+        Route::Body(evil),
+    );
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("SHA-256 mismatch"), "{msg}");
+    let staging = h.root.join("downloads/simple-nvidia-undervolt/1.0.11");
+    assert!(!staging.join("simple-nvidia-undervolt.exe").exists());
+    assert!(!staging.join("simple-nvidia-undervolt.exe.part").exists());
+    assert!(!millivolt_tuner::active_record_path(&h.root).exists());
+    assert!(h.smoke.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn wrong_size_download_is_rejected() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    let mut longer = p.tuner.clone();
+    longer.push(b'!');
+    h.http.route(
+        "https://release-assets.githubusercontent.com/asset/tuner?sig=a%2Bb",
+        Route::Body(longer),
+    );
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_outcome(&m, false);
+    assert!(!millivolt_tuner::active_record_path(&h.root).exists());
+}
+
+#[test]
+fn redirect_to_disallowed_host_is_refused() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.http.route(
+        "https://github.com/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe",
+        Route::Redirect("https://evil.example/simple-nvidia-undervolt.exe".into()),
+    );
+    h.http.route(
+        "https://evil.example/simple-nvidia-undervolt.exe",
+        Route::Body(p.tuner.clone()),
+    );
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("redirect"), "{msg}");
+    assert!(
+        h.http
+            .requests()
+            .iter()
+            .all(|u| !u.contains("evil.example"))
+    );
+    assert!(!millivolt_tuner::active_record_path(&h.root).exists());
+}
+
+#[test]
+fn http_error_status_fails_cleanly() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.http.route(
+        "https://release-assets.githubusercontent.com/asset/tuner?sig=a%2Bb",
+        Route::Status(503),
+    );
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("503"), "{msg}");
+}
+
+#[test]
+fn insecure_storage_blocks_installs() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.fs.insecure.lock().unwrap() = Some("Users can write".into());
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("insecure"), "{msg}");
+}
+
+// ---------------------------------------------------------------------------
+// Tuner: swap, smoke test, rollback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tuner_install_swaps_active_record_and_keeps_previous() {
+    let h = H::new();
+    let p = payloads();
+    h.stage_pinned_tuner();
+    let m = h.refreshed(1, &p);
+    let before = m.overview();
+    assert_eq!(
+        before
+            .status(ComponentId::SimpleNvidiaUndervolt)
+            .unwrap()
+            .state,
+        ComponentState::UpdateAvailable
+    );
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_outcome(&m, true);
+    let resolved = millivolt_tuner::resolve_active_tuner(&h.root);
+    assert_eq!(resolved.version, "1.0.11");
+    assert_eq!(resolved.sha256, sha(&p.tuner));
+    let row = m.overview();
+    let row = row.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_eq!(row.state, ComponentState::UpToDate);
+    assert_eq!(
+        row.rollback_version.as_deref(),
+        Some(millivolt_tuner::PINNED_TUNER_VERSION)
+    );
+
+    m.start_rollback(ComponentId::SimpleNvidiaUndervolt)
+        .unwrap();
+    assert_outcome(&m, true);
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        millivolt_tuner::PINNED_TUNER_VERSION
+    );
+}
+
+#[test]
+fn tuner_smoke_failure_keeps_previous_version_active() {
+    let h = H::new();
+    let p = payloads();
+    h.stage_pinned_tuner();
+    let m = h.refreshed(1, &p);
+    *h.smoke.fail.lock().unwrap() = Some("NVAPI error".into());
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("previous version stays active"), "{msg}");
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        millivolt_tuner::PINNED_TUNER_VERSION
+    );
+    assert!(!h.root.join("tuner/1.0.11").exists());
+}
+
+#[test]
+fn rollback_without_previous_version_fails() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    m.start_rollback(ComponentId::SimpleNvidiaUndervolt)
+        .unwrap();
+    assert_outcome(&m, false);
+}
+
+// ---------------------------------------------------------------------------
+// PawnIO modules: extraction, smoke failure rollback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn modules_install_extracts_only_listed_files_and_records_hashes() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    let dir = h.root.join("pawnio-modules");
+    assert_eq!(
+        std::fs::read(dir.join("AMDFamily17.bin")).unwrap(),
+        p.module_bin
+    );
+    assert!(!dir.join("Evil.bin").exists());
+    assert_eq!(
+        records::vetted_module_sha256(&h.root, "AMDFamily17.bin"),
+        Some(sha(&p.module_bin))
+    );
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), 1);
+    assert!(h.dependants.resumed.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn modules_smoke_failure_restores_previous_files() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    let dir = h.root.join("pawnio-modules");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Pretend a previous vetted set is active via a record.
+    std::fs::write(dir.join("AMDFamily17.bin"), b"old-module").unwrap();
+    let mut files = BTreeMap::new();
+    files.insert("AMDFamily17.bin".to_string(), sha(b"old-module"));
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    records::save_modules_record(
+        &h.root,
+        &ModulesRecord {
+            schema_version: 1,
+            active: ModuleSet {
+                version: "0.2.12".into(),
+                files,
+            },
+            previous: None,
+        },
+    )
+    .unwrap();
+    let m = h.refreshed(1, &p);
+    *h.dependants.sensor_smoke_fail.lock().unwrap() = Some("module rejected".into());
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("rolled back"), "{msg}");
+    assert_eq!(
+        std::fs::read(dir.join("AMDFamily17.bin")).unwrap(),
+        b"old-module"
+    );
+    assert_eq!(
+        records::vetted_module_sha256(&h.root, "AMDFamily17.bin"),
+        Some(sha(b"old-module"))
+    );
+}
+
+#[test]
+fn modules_require_the_driver() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("PawnIO driver"), "{msg}");
+}
+
+// ---------------------------------------------------------------------------
+// Installer-based components
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pawnio_driver_uses_verified_switches_and_flags_reboot() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("restart"), "{msg}");
+    assert!(m.pending_reboot());
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0]
+            .0
+            .ends_with("downloads/pawnio-driver/2.3.0/PawnIO_setup.exe")
+    );
+    assert_eq!(
+        calls[0].1,
+        vec!["-install".to_string(), "-silent".to_string()]
+    );
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), 1);
+    assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 1);
+    // Authenticode checked at staging and again right before launch.
+    assert!(h.auth.calls.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn pawnio_same_version_already_working_skips_setup() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    // The uninstall key's DisplayVersion has four parts (§9 O-3).
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("already installed"), "{msg}");
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), 0);
+    assert!(!m.pending_reboot());
+}
+
+#[test]
+fn pawnio_same_version_not_running_still_runs_setup_as_repair() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    h.probe
+        .services_down
+        .lock()
+        .unwrap()
+        .push(PAWNIO_SERVICE_NAME.into());
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    // The mocked driver service stays down, so the repair fails its check; setup did run.
+    assert_outcome(&m, false);
+    assert_eq!(h.installer.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn pawnio_setup_exit_183_is_explained() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.4.0.0".into());
+    h.installer.exit_codes.lock().unwrap().push(183);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("2.4.0.0 is already installed"), "{msg}");
+    assert!(msg.contains("Apps & features"), "{msg}");
+    assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unpublished_manifest_404_keeps_bundled_list_with_clear_message() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.http.route(SIG_URL, Route::Status(404));
+    m.start_refresh_manifest().unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("no signed list yet"), "{msg}");
+    assert!(msg.contains("HTTP 404"), "{msg}");
+    // The previously accepted manifest stays in effect.
+    assert!(m.overview().manifest.is_some());
+}
+
+#[test]
+fn authenticode_publisher_mismatch_blocks_installer() {
+    let h = H::new();
+    let p = payloads();
+    h.auth
+        .signers
+        .lock()
+        .unwrap()
+        .insert("PawnIO_setup.exe".into(), "Totally Legit Ltd".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("expected 'namazso.eu'"), "{msg}");
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn installer_failure_exit_code_is_reported() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.installer.exit_codes.lock().unwrap().push(1603);
+    m.start_install(ComponentId::PresentMonService).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("1603"), "{msg}");
+}
+
+#[test]
+fn presentmon_install_then_manual_rollback_uninstalls_first() {
+    let h = H::new();
+    let p = payloads();
+    // Previous vetted install (2.6.1) recorded with its kept MSI.
+    let prev_dir = h.root.join("downloads/presentmon-service/2.6.1");
+    std::fs::create_dir_all(&prev_dir).unwrap();
+    std::fs::write(prev_dir.join("PresentMon-v2.6.1.msi"), b"old-msi").unwrap();
+    h.auth
+        .signers
+        .lock()
+        .unwrap()
+        .insert("PresentMon-v2.6.1.msi".into(), "Intel Corporation".into());
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    let mut rec = records::InstallersRecord::default();
+    rec.presentmon_service.current = Some(InstallerRef {
+        version: "2.6.1".into(),
+        file: "PresentMon-v2.6.1.msi".into(),
+        sha256: sha(b"old-msi"),
+        authenticode_publisher: Some("Intel Corporation".into()),
+    });
+    records::save_installers_record(&h.root, &rec).unwrap();
+    *h.probe.presentmon.lock().unwrap() = Some(PresentMonInstall {
+        version: "2.6.1.0".into(),
+        product_code: "{7D3635BD-4731-4157-A8CB-EFB02E029522}".into(),
+    });
+
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PresentMonService).unwrap();
+    assert_outcome(&m, true);
+    {
+        let calls = h.installer.calls.lock().unwrap();
+        assert_eq!(
+            calls[0].0,
+            PathBuf::from(r"C:\Windows\System32\msiexec.exe")
+        );
+        assert_eq!(calls[0].1[0], "/i");
+        assert_eq!(&calls[0].1[2..], ["/qn", "/norestart"]);
+    }
+    assert_eq!(
+        m.overview()
+            .status(ComponentId::PresentMonService)
+            .unwrap()
+            .rollback_version
+            .as_deref(),
+        Some("2.6.1")
+    );
+
+    m.start_rollback(ComponentId::PresentMonService).unwrap();
+    assert_outcome(&m, true);
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[1].1,
+        vec![
+            "/x".to_string(),
+            "{7D3635BD-4731-4157-A8CB-EFB02E029522}".into(),
+            "/qn".into(),
+            "/norestart".into()
+        ]
+    );
+    assert_eq!(calls[2].1[0], "/i");
+    assert!(calls[2].1[1].ends_with("PresentMon-v2.6.1.msi"));
+}
+
+#[test]
+fn presentmon_service_down_after_install_is_unhealthy() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.probe
+        .services_down
+        .lock()
+        .unwrap()
+        .push("PresentMonSharedService".into());
+    *h.probe.presentmon.lock().unwrap() = Some(PresentMonInstall {
+        version: "2.7.0".into(),
+        product_code: "{7D3635BD-4731-4157-A8CB-EFB02E029522}".into(),
+    });
+    m.start_install(ComponentId::PresentMonService).unwrap();
+    assert_outcome(&m, false);
+    assert!(matches!(
+        m.overview()
+            .status(ComponentId::PresentMonService)
+            .unwrap()
+            .state,
+        ComponentState::Unhealthy { .. }
+    ));
+}
+
+#[test]
+fn app_installer_is_staged_for_the_desktop_not_executed() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    assert_eq!(
+        m.overview()
+            .status(ComponentId::MillivoltApp)
+            .unwrap()
+            .state,
+        ComponentState::UpdateAvailable
+    );
+    m.start_install(ComponentId::MillivoltApp).unwrap();
+    assert_outcome(&m, true);
+    let staged = m.overview().staged_app_installer.expect("staged");
+    assert_eq!(staged.version, "0.2.0");
+    assert_eq!(staged.sha256, sha(&p.app_setup));
+    assert!(Path::new(&staged.path).is_file());
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Request validation and concurrency
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stream_deck_plugin_is_not_service_managed() {
+    let h = H::new();
+    let m = h.manager();
+    assert_eq!(
+        m.start_install(ComponentId::StreamDeckPlugin),
+        Err(ServiceError::ComponentNotServiceManaged {
+            component: ComponentId::StreamDeckPlugin
+        })
+    );
+    assert_eq!(
+        m.overview()
+            .status(ComponentId::StreamDeckPlugin)
+            .unwrap()
+            .state,
+        ComponentState::ManagedByDesktop
+    );
+}
+
+#[test]
+fn install_without_manifest_or_on_old_millivolt_is_refused() {
+    let mut h = H::new();
+    let m = h.manager();
+    assert!(matches!(
+        m.start_install(ComponentId::PawnIoDriver),
+        Err(ServiceError::ComponentFailed { .. })
+    ));
+    let p = payloads();
+    h.running_version = "0.0.5".into();
+    let m = h.refreshed(1, &p);
+    let err = m.start_install(ComponentId::PawnIoDriver).unwrap_err();
+    assert!(err.to_string().contains("requires Millivolt"), "{err}");
+}
+
+#[test]
+fn second_operation_while_busy_is_rejected() {
+    let mut h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    h.synchronous = false;
+    let m_async = h.manager();
+    drop(m);
+    let (tx, rx) = std::sync::mpsc::channel();
+    *h.http.gate.lock().unwrap() = Some(rx);
+    m_async
+        .start_install(ComponentId::SimpleNvidiaUndervolt)
+        .unwrap();
+    let activity = m_async.activity().expect("running");
+    assert_eq!(activity.phase, InstallPhase::Downloading);
+    assert_eq!(
+        m_async.start_install(ComponentId::PawnIoDriver),
+        Err(ServiceError::ComponentBusy)
+    );
+    assert_eq!(
+        m_async.start_refresh_manifest(),
+        Err(ServiceError::ComponentBusy)
+    );
+    tx.send(()).unwrap();
+    for _ in 0..500 {
+        if m_async.activity().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(m_async.activity().is_none());
+    assert!(outcome(&m_async).0);
+}
+
+#[test]
+fn msi_product_code_validation() {
+    assert!(is_msi_product_code(
+        "{7D3635BD-4731-4157-A8CB-EFB02E029522}"
+    ));
+    assert!(!is_msi_product_code(
+        "{7D3635BD-4731-4157-A8CB-EFB02E02952}"
+    ));
+    assert!(!is_msi_product_code("7D3635BD-4731-4157-A8CB-EFB02E029522"));
+    assert!(!is_msi_product_code(
+        "{7D3635BD-4731-4157-A8CB-EFB02E02952\"} /evil"
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Automatic checks and updates (§7.B)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn auto_update_installs_tuner_and_modules_and_stages_app_after_a_check() {
+    let mut h = H::new();
+    h.auto_update = Some(true);
+    let p = payloads();
+    h.stage_pinned_tuner();
+    // PawnIO 2.2.0 is installed (2.3.0 is vetted) with an older vetted module set.
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    let mut files = BTreeMap::new();
+    files.insert("AMDFamily17.bin".to_string(), sha(b"old-module"));
+    std::fs::create_dir_all(h.root.join("pawnio-modules")).unwrap();
+    std::fs::write(h.root.join("pawnio-modules/AMDFamily17.bin"), b"old-module").unwrap();
+    records::save_modules_record(
+        &h.root,
+        &ModulesRecord {
+            schema_version: 1,
+            active: ModuleSet {
+                version: "0.2.12".into(),
+                files,
+            },
+            previous: None,
+        },
+    )
+    .unwrap();
+
+    h.publish(1, &p);
+    let m = h.manager();
+    assert!(m.check_if_due());
+
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        "1.0.11"
+    );
+    assert_eq!(
+        records::vetted_module_sha256(&h.root, "AMDFamily17.bin"),
+        Some(sha(&p.module_bin))
+    );
+    let ov = m.overview();
+    assert_eq!(
+        ov.staged_app_installer.as_ref().map(|a| a.version.as_str()),
+        Some("0.2.0")
+    );
+    // PresentMon and the PawnIO driver wait for a click; nothing was executed.
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        ov.status(ComponentId::PawnIoDriver).unwrap().state,
+        ComponentState::UpdateAvailable
+    );
+    let msg = assert_outcome(&m, true);
+    assert!(msg.starts_with("Updated automatically"), "{msg}");
+    // The app installer and the driver are what is left for the user.
+    assert!(ov.updates_waiting() >= 2, "{ov:?}");
+    assert!(ov.last_checked_unix_s.is_some());
+}
+
+#[test]
+fn auto_update_skips_components_that_are_not_installed() {
+    let mut h = H::new();
+    h.auto_update = Some(true);
+    let p = payloads();
+    // Driver installed, but no module set yet and no tuner staged.
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    h.publish(1, &p);
+    let m = h.manager();
+    assert!(m.check_if_due());
+    assert!(!h.root.join("pawnio-modules/AMDFamily17.bin").exists());
+    assert!(!h.root.join("tuner/1.0.11").exists());
+}
+
+#[test]
+fn auto_update_uses_the_accepted_list_when_the_check_fails() {
+    let h = H::new();
+    let p = payloads();
+    h.stage_pinned_tuner();
+    // v1 accepted earlier (auto-update off then); GitHub now has nothing (404), but v1 still
+    // vets 1.0.11 and the user has since turned auto-update on.
+    let m = h.refreshed(1, &p);
+    h.http.route(MANIFEST_URL, Route::Status(404));
+    h.http.route(SIG_URL, Route::Status(404));
+    m.set_auto_update(true).unwrap();
+    m.start_refresh_manifest().unwrap();
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        "1.0.11"
+    );
+    let ov = m.overview();
+    assert!(
+        ov.manifest_error.is_some(),
+        "the failed check stays visible"
+    );
+    assert!(
+        ov.last_checked_unix_s.is_some(),
+        "kept from the earlier success"
+    );
+}
+
+#[test]
+fn auto_update_off_installs_nothing_after_a_check() {
+    let h = H::new();
+    let p = payloads();
+    h.stage_pinned_tuner();
+    h.publish(1, &p);
+    let m = h.manager();
+    assert!(m.check_if_due());
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        millivolt_tuner::PINNED_TUNER_VERSION
+    );
+    assert!(m.overview().staged_app_installer.is_none());
+    let msg = assert_outcome(&m, true);
+    assert!(
+        !msg.starts_with("Updated automatically"),
+        "only the check ran: {msg}"
+    );
+}
+
+#[test]
+fn automatic_check_runs_at_most_hourly_and_retries_after_a_failure() {
+    let h = H::new();
+    let p = payloads();
+    // Nothing published yet: the check fails and does not count as done.
+    let m = h.manager();
+    assert!(m.check_if_due());
+    assert_outcome(&m, false);
+    assert!(m.overview().last_checked_unix_s.is_none());
+
+    h.publish(1, &p);
+    assert!(
+        m.check_if_due(),
+        "a failed check is retried on the next event"
+    );
+    assert_outcome(&m, true);
+    assert!(!m.check_if_due(), "a successful check holds for an hour");
+}
+
+#[test]
+fn auto_update_setting_persists_across_restarts() {
+    let mut h = H::new();
+    h.auto_update = None;
+    let m = h.manager();
+    assert!(m.overview().auto_update, "on by default");
+    m.set_auto_update(false).unwrap();
+    assert!(!m.overview().auto_update);
+    assert!(!h.manager().overview().auto_update);
+}

@@ -1,0 +1,560 @@
+//! Components & Updates page (AGENTS.md §7.B, §9 O-10): the signed manifest, Millivolt's own
+//! update, the vetted external components, and the reserved Stream Deck slot (Milestone 7).
+//!
+//! Every action is a typed request to `hw-service`; progress arrives through the regular ~1 Hz
+//! `GetState` poll (no extra timers on this page).
+
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
+use millivolt_desktop_core::core::AppInstallerLaunch;
+use millivolt_shared::{
+    ComponentActivity, ComponentId, ComponentOperation, ComponentState, ComponentStatus,
+    ComponentsOverview, InstallPhase, ManifestSource,
+};
+
+use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, c};
+use crate::view::MainView;
+use crate::widgets::{
+    Btn, badge, banner, banner_text, button_sm, grouped, milestone, page_header, row,
+    section_label, section_label_with, switch,
+};
+
+/// Components the service installs, in display order (the app has its own section).
+const SERVICE_COMPONENTS: [ComponentId; 4] = [
+    ComponentId::SimpleNvidiaUndervolt,
+    ComponentId::PresentMonService,
+    ComponentId::PawnIoDriver,
+    ComponentId::PawnIoModules,
+];
+
+fn purpose(id: ComponentId) -> &'static str {
+    match id {
+        ComponentId::SimpleNvidiaUndervolt => "Applies undervolt curves to your graphics card.",
+        ComponentId::PresentMonService => {
+            "Intel's frame-time service behind FPS and the frame graph."
+        }
+        ComponentId::PawnIoDriver => {
+            "Optional signed driver for CPU temperature and power. Some anti-cheats are wary of any \
+             third-party driver."
+        }
+        ComponentId::PawnIoModules => "Signed CPU sensor modules the PawnIO driver loads.",
+        ComponentId::MillivoltApp => "This app, the service, overlay and command-line tool.",
+        ComponentId::StreamDeckPlugin => "Keys and dials for Elgato Stream Deck.",
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 10.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+fn phase_text(a: &ComponentActivity) -> String {
+    match a.phase {
+        InstallPhase::FetchingManifest => "Checking for updates…".into(),
+        InstallPhase::Downloading => match a.bytes_total {
+            Some(total) if total > 0 => format!(
+                "Downloading {}%",
+                (a.bytes_done.saturating_mul(100) / total).min(100)
+            ),
+            _ => "Downloading…".into(),
+        },
+        InstallPhase::Verifying => "Verifying…".into(),
+        InstallPhase::StoppingDependants => "Pausing sensors…".into(),
+        InstallPhase::Installing => "Installing…".into(),
+        InstallPhase::SmokeTest => "Testing…".into(),
+        InstallPhase::RollingBack => "Rolling back…".into(),
+        InstallPhase::Finalizing => "Finishing…".into(),
+    }
+}
+
+/// Status pill for a row.
+fn state_badge(status: &ComponentStatus) -> Div {
+    match &status.state {
+        ComponentState::UpToDate => badge("Up to date", MINT),
+        ComponentState::UpdateAvailable => badge("Update available", CYAN),
+        ComponentState::NotInstalled => badge("Not installed", SLATE),
+        ComponentState::NewerThanVetted => badge("Newer than vetted", AMBER),
+        ComponentState::NotInManifest => badge("Not vetted yet", SLATE),
+        ComponentState::RequiresNewerMillivolt { .. } => badge("Needs newer Millivolt", AMBER),
+        ComponentState::Unhealthy { .. } => badge("Needs attention", CORAL),
+        ComponentState::ManagedByDesktop => badge("Desktop app", SLATE),
+    }
+}
+
+fn version_line(status: &ComponentStatus) -> String {
+    let installed = status.installed_version.as_deref();
+    let vetted = status.vetted_version.as_deref();
+    let mut line = match (&status.state, installed, vetted) {
+        (ComponentState::Unhealthy { reason }, _, _) => reason.clone(),
+        (ComponentState::RequiresNewerMillivolt { min_version }, _, Some(v)) => {
+            format!("{v} needs Millivolt {min_version} or newer")
+        }
+        (_, Some(i), Some(v)) if i != v => format!("Installed {i} · vetted {v}"),
+        (_, Some(i), _) => format!("Version {i}"),
+        (_, None, Some(v)) => format!("Vetted version {v}"),
+        (_, None, None) => "No vetted version yet".into(),
+    };
+    if let Some(prev) = &status.rollback_version {
+        line.push_str(&format!(" · {prev} kept for rollback"));
+    }
+    line
+}
+
+impl MainView {
+    /// Fetch the overview when the page opens (off the UI thread; no busy state), and check for
+    /// a newer signed list if the last check is over an hour old. The result arrives as a
+    /// `ComponentsChanged` event.
+    pub fn load_components(&mut self, _cx: &mut Context<Self>) {
+        self.core.refresh_manifest_if_due_in_background();
+    }
+
+    fn set_auto_update(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.run_action("component", None, cx, move |core| {
+            core.set_auto_update(enabled)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    fn component_action(&mut self, id: ComponentId, rollback: bool, cx: &mut Context<Self>) {
+        self.run_action("component", None, cx, move |core| {
+            let r = if rollback {
+                core.rollback_component(id)
+            } else {
+                core.install_component(id)
+            };
+            r.map(|_| ()).map_err(|e| e.to_string())
+        });
+    }
+
+    fn install_downloaded_app(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("app-installer");
+        self.toast_error = None;
+        cx.notify();
+        let core = std::sync::Arc::clone(&self.core);
+        let task = cx.background_spawn(async move { core.launch_staged_app_installer() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(AppInstallerLaunch::Started) => {
+                        // The installer replaces our files; leave the tray so it can.
+                        this.core.shutdown();
+                        cx.quit();
+                    }
+                    Ok(AppInstallerLaunch::Simulated) => {
+                        this.show_notice("Demo mode: the installer was not started", cx);
+                    }
+                    Err(err) => this.toast_error = Some(err),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn render_components(&mut self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(page_header("Components & Updates"));
+
+        if !s.service_connected {
+            let (_, title, body) = crate::widgets::service_unavailable_text(s);
+            let body = if s.service_protocol_mismatch.is_some() {
+                body
+            } else {
+                "Updates are installed by the Millivolt service. Start it (or reinstall \
+                 Millivolt) and come back to this page."
+                    .into()
+            };
+            return page.child(
+                banner(CORAL)
+                    .mt(px(16.))
+                    .child(banner_text(title, body, CORAL_SOFT)),
+            );
+        }
+        let Some(ov) = s.components.clone() else {
+            let text = s
+                .components_error
+                .clone()
+                .unwrap_or_else(|| "Loading…".into());
+            return page.child(div().mt(px(16.)).text_color(c(MUTED)).child(text));
+        };
+
+        page = page.children(self.render_component_banners(&ov, cx));
+        page.child(section_label("Verified versions"))
+            .child(self.render_manifest(&ov, cx))
+            .child(section_label("Millivolt"))
+            .child(self.render_app_row(&ov, cx))
+            .child(section_label_with(
+                "Components",
+                "Only versions Millivolt has vetted are installed",
+            ))
+            .child(grouped(
+                SERVICE_COMPONENTS
+                    .iter()
+                    .filter_map(|id| ov.status(*id))
+                    .map(|st| self.render_component_row(st, &ov, cx))
+                    .collect(),
+            ))
+            .child(section_label("Stream Deck"))
+            .child(grouped(vec![
+                row(
+                    "Stream Deck plugin",
+                    Some(purpose(ComponentId::StreamDeckPlugin).into()),
+                    milestone("M7"),
+                )
+                .into_any_element(),
+            ]))
+            .child(
+                div()
+                    .mt(px(18.))
+                    .mx(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(c(FAINT))
+                    .child(
+                        "Downloads come from GitHub over HTTPS. Each file is checked against the \
+                         SHA-256 in Millivolt's signed list (and the publisher's signature where \
+                         it has one) before anything runs.",
+                    ),
+            )
+    }
+
+    fn render_component_banners(
+        &mut self,
+        ov: &ComponentsOverview,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if ov.pending_reboot {
+            out.push(
+                banner(AMBER)
+                    .mt(px(16.))
+                    .child(banner_text(
+                        "Restart Windows to finish",
+                        "A component was installed and needs a restart before it is used.",
+                        AMBER_TEXT,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(app) = &ov.staged_app_installer {
+            let can = self.busy.is_none() && ov.activity.is_none();
+            out.push(
+                banner(CYAN)
+                    .mt(px(16.))
+                    .child(banner_text(
+                        format!("Millivolt {} is ready to install", app.version),
+                        "Downloaded and verified. Windows asks for permission, then Millivolt \
+                         closes while the installer runs.",
+                        0xE4F4FD,
+                    ))
+                    .child(button_sm(
+                        "app-install-now",
+                        "Install now",
+                        Btn::Primary,
+                        can,
+                        cx.listener(|this, _, _, cx| this.install_downloaded_app(cx)),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        // A failed check for updates is shown on the list row instead (`render_manifest`):
+        // nothing was installed or changed, so it isn't an update that "didn't finish".
+        if let Some(out_msg) = ov
+            .last_outcome
+            .as_ref()
+            .filter(|o| !o.success && o.operation != ComponentOperation::RefreshManifest)
+        {
+            out.push(
+                banner(CORAL)
+                    .mt(px(16.))
+                    .child(banner_text(
+                        "The last update didn’t finish",
+                        out_msg.message.clone(),
+                        CORAL_SOFT,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn render_manifest(&mut self, ov: &ComponentsOverview, cx: &mut Context<Self>) -> Div {
+        let checking = ov
+            .activity
+            .as_ref()
+            .is_some_and(|a| a.operation == ComponentOperation::RefreshManifest);
+        let can = self.busy.is_none() && ov.activity.is_none();
+        let check = button_sm(
+            "manifest-refresh",
+            if checking {
+                "Checking…"
+            } else {
+                "Check for updates"
+            },
+            Btn::Secondary,
+            can,
+            cx.listener(|this, _, _, cx| {
+                this.run_action("component", None, cx, |core| {
+                    core.refresh_component_manifest()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            }),
+        );
+        let (title, subtitle, chips): (SharedString, SharedString, Div) = match &ov.manifest {
+            Some(m) => {
+                let source = match m.source {
+                    ManifestSource::Bundled => "came with this install",
+                    ManifestSource::Downloaded => "from Millivolt's GitHub Releases",
+                };
+                let date = m.published_at.split('T').next().unwrap_or(&m.published_at);
+                let mut chips = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(badge("Signature verified", MINT));
+                if m.signing_key_is_dev {
+                    chips = chips.child(badge("Dev key", AMBER));
+                }
+                let mut subtitle = format!("Published {date}, {source}");
+                if let Some(failed) = failed_refresh(ov) {
+                    subtitle.push_str(&format!(". Couldn’t check for a newer list: {failed}"));
+                }
+                (
+                    format!("Vetted list v{}", m.manifest_version).into(),
+                    subtitle.into(),
+                    chips,
+                )
+            }
+            None => (
+                "No verified list yet".into(),
+                ov.manifest_error
+                    .clone()
+                    .or_else(|| failed_refresh(ov).map(str::to_string))
+                    .unwrap_or_else(|| "Check for updates to download it.".into())
+                    .into(),
+                div().child(badge("Not verified", CORAL)),
+            ),
+        };
+        let auto = ov.auto_update;
+        grouped(vec![
+            row(
+                title,
+                Some(subtitle),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(chips)
+                    .child(check),
+            )
+            .into_any_element(),
+            row(
+                "Install vetted updates automatically",
+                Some(
+                    "Undervolt tool and CPU sensor module updates install by themselves, and a \
+                     new Millivolt version is downloaded for you. Millivolt checks when Windows \
+                     starts, when you sign in and when the PC wakes, at most once an hour. \
+                     PresentMon and the PawnIO driver always wait for your click."
+                        .into(),
+                ),
+                switch(
+                    "auto-update",
+                    auto,
+                    self.busy.is_none(),
+                    cx.listener(move |this, _, _, cx| this.set_auto_update(!auto, cx)),
+                ),
+            )
+            .into_any_element(),
+        ])
+    }
+
+    fn render_app_row(&mut self, ov: &ComponentsOverview, cx: &mut Context<Self>) -> Div {
+        let Some(st) = ov.status(ComponentId::MillivoltApp) else {
+            return grouped(vec![
+                row(
+                    "Millivolt",
+                    Some(format!("Version {}", ov.service_version).into()),
+                    badge("Up to date", MINT),
+                )
+                .into_any_element(),
+            ]);
+        };
+        let staged = ov.staged_app_installer.is_some();
+        let control: AnyElement = if let Some(a) = ov
+            .activity
+            .as_ref()
+            .filter(|a| a.component == Some(ComponentId::MillivoltApp))
+        {
+            progress(a).into_any_element()
+        } else if st.state == ComponentState::UpdateAvailable && !staged {
+            let label = match st.download_bytes {
+                Some(b) => format!(
+                    "Download {} ({})",
+                    st.vetted_version.clone().unwrap_or_default(),
+                    megabytes(b)
+                ),
+                None => "Download update".into(),
+            };
+            button_sm(
+                "app-download",
+                label,
+                Btn::Primary,
+                self.busy.is_none() && ov.activity.is_none(),
+                cx.listener(|this, _, _, cx| {
+                    this.component_action(ComponentId::MillivoltApp, false, cx)
+                }),
+            )
+            .into_any_element()
+        } else if staged {
+            badge("Ready to install", CYAN).into_any_element()
+        } else {
+            state_badge(st).into_any_element()
+        };
+        grouped(vec![
+            row("Millivolt", Some(version_line(st).into()), control).into_any_element(),
+        ])
+    }
+
+    fn render_component_row(
+        &mut self,
+        st: &ComponentStatus,
+        ov: &ComponentsOverview,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = st.id;
+        let idle = self.busy.is_none() && ov.activity.is_none();
+        let mut controls = div().flex().items_center().gap(px(8.));
+        if let Some(a) = ov.activity.as_ref().filter(|a| a.component == Some(id)) {
+            controls = controls.child(progress(a));
+        } else {
+            controls = controls.child(state_badge(st));
+            // When the kept copy *is* the vetted update, "Update" alone says it.
+            let rollback = st.rollback_version.clone().filter(|prev| {
+                !(st.state == ComponentState::UpdateAvailable
+                    && st.vetted_version.as_deref() == Some(prev.as_str()))
+            });
+            if let Some(prev) = rollback {
+                controls = controls.child(button_sm(
+                    ("component-rollback", id as usize),
+                    format!("Roll back to {prev}"),
+                    Btn::Secondary,
+                    idle,
+                    cx.listener(move |this, _, _, cx| this.component_action(id, true, cx)),
+                ));
+            }
+            let install_label = match &st.state {
+                ComponentState::NotInstalled => Some("Install"),
+                ComponentState::UpdateAvailable => Some("Update"),
+                ComponentState::Unhealthy { .. } if st.vetted_version.is_some() => Some("Repair"),
+                _ => None,
+            };
+            if let Some(label) = install_label {
+                let blocked_by_driver = id == ComponentId::PawnIoModules
+                    && ov
+                        .status(ComponentId::PawnIoDriver)
+                        .is_some_and(|d| d.installed_version.is_none());
+                let label = match st.download_bytes {
+                    Some(b) => format!("{label} · {}", megabytes(b)),
+                    None => label.to_string(),
+                };
+                controls = controls.child(button_sm(
+                    ("component-install", id as usize),
+                    label,
+                    Btn::Primary,
+                    idle && !blocked_by_driver,
+                    cx.listener(move |this, _, _, cx| this.component_action(id, false, cx)),
+                ));
+            }
+        }
+        let subtitle = format!("{} {}", purpose(id), version_line(st));
+        row(id.display_name(), Some(subtitle.into()), controls).into_any_element()
+    }
+}
+
+fn progress(a: &ComponentActivity) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(c(MUTED))
+        .child(div().size(px(7.)).rounded_full().bg(c(CYAN)))
+        .child(phase_text(a))
+}
+
+/// Message of the most recent check for updates, if that check failed.
+/// Why the last check for a newer list failed (kept by the service until a check succeeds, so a
+/// later automatic install doesn't hide it).
+fn failed_refresh(ov: &ComponentsOverview) -> Option<&str> {
+    ov.manifest.as_ref()?;
+    ov.manifest_error.as_deref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(
+        state: ComponentState,
+        installed: Option<&str>,
+        vetted: Option<&str>,
+    ) -> ComponentStatus {
+        ComponentStatus {
+            id: ComponentId::PresentMonService,
+            installed_version: installed.map(Into::into),
+            vetted_version: vetted.map(Into::into),
+            state,
+            rollback_version: None,
+            download_bytes: None,
+        }
+    }
+
+    #[test]
+    fn version_line_describes_each_state() {
+        assert_eq!(
+            version_line(&status(
+                ComponentState::UpdateAvailable,
+                Some("2.6.0"),
+                Some("2.6.1")
+            )),
+            "Installed 2.6.0 · vetted 2.6.1"
+        );
+        assert_eq!(
+            version_line(&status(ComponentState::NotInstalled, None, Some("2.2.0"))),
+            "Vetted version 2.2.0"
+        );
+        let mut s = status(ComponentState::UpToDate, Some("1.0.11"), Some("1.0.11"));
+        s.rollback_version = Some("1.0.10".into());
+        assert_eq!(
+            version_line(&s),
+            "Version 1.0.11 · 1.0.10 kept for rollback"
+        );
+    }
+
+    #[test]
+    fn download_progress_is_a_percentage() {
+        let a = ComponentActivity {
+            operation: ComponentOperation::Install,
+            component: Some(ComponentId::PresentMonService),
+            phase: InstallPhase::Downloading,
+            bytes_done: 50,
+            bytes_total: Some(200),
+            started_at_unix_s: 0,
+        };
+        assert_eq!(phase_text(&a), "Downloading 25%");
+        assert_eq!(megabytes(169_701_376), "170 MB");
+        assert_eq!(megabytes(3_410_960), "3.4 MB");
+    }
+}

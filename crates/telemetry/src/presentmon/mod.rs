@@ -38,6 +38,10 @@ pub struct DynamicPollSample {
 pub trait PresentMonBackend: Send {
     fn connect(&mut self) -> Result<String, PresentMonError>;
     fn disconnect(&mut self);
+    /// Disconnect and release the middleware DLL so an installer can replace it.
+    fn unload(&mut self) {
+        self.disconnect();
+    }
     fn start_tracking(&mut self, pid: u32) -> Result<(), PresentMonError>;
     fn stop_tracking(&mut self, pid: u32) -> Result<(), PresentMonError>;
     fn poll_dynamic(&mut self, pid: u32) -> Result<Option<DynamicPollSample>, PresentMonError>;
@@ -69,6 +73,8 @@ pub struct PresentMonClient<B: PresentMonBackend, C: Clock> {
     active_swapchain: Option<u64>,
     backoff_step: usize,
     next_connect_attempt_ms: u64,
+    /// Set while a PresentMon Service update runs (§7.B): no session, DLL unloaded.
+    paused: bool,
 }
 
 impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
@@ -85,7 +91,38 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             active_swapchain: None,
             backoff_step: 0,
             next_connect_attempt_ms: 0,
+            paused: false,
         }
+    }
+
+    /// Pause (release the session and unload the DLL) or resume (reconnect on the next poll).
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused == self.paused {
+            return;
+        }
+        self.paused = paused;
+        if paused {
+            info!("pausing PresentMon client for a PresentMon Service update");
+            self.backend.unload();
+            self.connected = false;
+            self.tracked_pid = None;
+            self.probed_pid = None;
+            self.active_swapchain = None;
+            self.status = PresentMonStatus::Unavailable {
+                reason: "paused while the PresentMon Service is updated".into(),
+            };
+        } else {
+            info!("resuming PresentMon client");
+            self.backoff_step = 0;
+            self.next_connect_attempt_ms = 0;
+            self.status = PresentMonStatus::Unavailable {
+                reason: "connecting".into(),
+            };
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     pub fn status(&self) -> PresentMonStatus {
@@ -97,6 +134,9 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
     }
 
     fn ensure_connected(&mut self) -> bool {
+        if self.paused {
+            return false;
+        }
         if self.connected {
             return true;
         }
@@ -372,6 +412,42 @@ mod tests {
         ) -> Result<Vec<FrameSample>, PresentMonError> {
             self.frame_results.pop_front().unwrap_or(Ok(Vec::new()))
         }
+    }
+
+    #[test]
+    fn paused_client_never_connects_and_resumes_immediately() {
+        let clock = Arc::new(MockClock::new(10));
+        let mut backend = MockPmBackend::default();
+        backend.connect_results.push_back(Ok("3.4.0".into()));
+        backend.connect_results.push_back(Ok("3.4.0".into()));
+        let mut client = PresentMonClient::new(backend, Arc::clone(&clock));
+        let _ = client.poll(Some(7));
+        assert!(matches!(
+            client.status(),
+            PresentMonStatus::Connected { .. }
+        ));
+
+        client.set_paused(true);
+        assert!(client.is_paused());
+        clock.advance_ms(60_000);
+        assert!(client.poll(Some(7)).frames.is_none());
+        assert!(client.consume_frames_only().is_none());
+        assert!(matches!(
+            client.status(),
+            PresentMonStatus::Unavailable { .. }
+        ));
+        assert_eq!(
+            client.backend.connect_results.len(),
+            1,
+            "no reconnect while paused"
+        );
+
+        client.set_paused(false);
+        let _ = client.poll(Some(7));
+        assert!(matches!(
+            client.status(),
+            PresentMonStatus::Connected { .. }
+        ));
     }
 
     #[test]

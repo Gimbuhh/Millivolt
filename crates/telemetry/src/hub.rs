@@ -225,6 +225,14 @@ where
         self.safety = safety;
     }
 
+    /// Pause/resume the PresentMon client while the PresentMon Service is being updated.
+    pub fn set_presentmon_paused(&mut self, paused: bool) {
+        self.presentmon.set_paused(paused);
+        if paused {
+            self.probe_candidate = None;
+        }
+    }
+
     /// Fast-path frame drain for up-to-60 Hz frametime graph streaming without polling NVML/CPU.
     pub fn poll_frames_only(&mut self) -> Option<FrameBatch> {
         let batch = self.presentmon.consume_frames_only()?;

@@ -1,0 +1,3 @@
+# The signed components manifest must stay byte-identical (minisign covers every byte).
+components-manifest.json -text
+components-manifest.json.minisig -text

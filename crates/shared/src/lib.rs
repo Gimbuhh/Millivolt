@@ -4,7 +4,9 @@
 //! traits, and deterministic mocks for Millivolt.
 
 pub mod bounds;
+pub mod components;
 pub mod desktop;
+pub mod manifest_key;
 pub mod mocks;
 pub mod overlay;
 pub mod presets;
@@ -15,7 +17,9 @@ pub mod traits;
 pub mod types;
 
 pub use bounds::*;
+pub use components::*;
 pub use desktop::*;
+pub use manifest_key::*;
 pub use mocks::*;
 pub use overlay::*;
 pub use presets::*;

@@ -2,10 +2,12 @@
 
 //! Pinned, SHA-256-verified wrapper around `simple-nvidia-undervolt.exe` (AGENTS.md §5.A, H5, H6).
 
+pub mod active;
 pub mod argv;
 pub mod runner;
 pub mod verify;
 
+pub use active::*;
 pub use argv::*;
 pub use runner::*;
 pub use verify::*;
