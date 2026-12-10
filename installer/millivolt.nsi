@@ -360,6 +360,8 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
+  ; The service's volatile "started this boot" marker lives under this key.
+  DeleteRegKey HKLM "Software\Millivolt"
 
   ; Per-user settings and layouts are kept unless chosen on the options page (default: keep).
   SetShellVarContext current

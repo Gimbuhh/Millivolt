@@ -39,15 +39,18 @@ pub const SAFE_MODE_TRIP_THRESHOLD: u32 = 2;
 /// a console logon (lets the network come up; §7.B).
 pub const UPDATE_CHECK_DELAY_AFTER_START_S: u64 = 60;
 
-/// A service start this soon after boot, with a user already signed in, means the service missed
-/// that user's `WTS_SESSION_LOGON` (e.g. a fast automatic sign-in), so it is handled as the first
-/// console logon (§5.B; same delay and skip window). Later starts are service restarts (an update,
-/// failure recovery), which must not re-apply anything.
+/// The service's first start since boot, this soon after boot and with a user already signed in,
+/// means the service missed that user's `WTS_SESSION_LOGON` (e.g. a fast automatic sign-in), so
+/// it is handled as the first console logon (§5.B; same delay and skip window). Any later start
+/// is a service restart (an update, a reinstall, failure recovery), which must not re-apply
+/// anything, however soon after boot it happens.
 pub const MISSED_LOGON_MAX_UPTIME_S: u64 = 10 * 60;
 
 /// Whether a service start should be treated as the first console logon after boot.
-pub fn missed_boot_logon(user_signed_in: bool, uptime_s: u64) -> bool {
-    user_signed_in && uptime_s <= MISSED_LOGON_MAX_UPTIME_S
+/// `first_start_this_boot` comes from the volatile registry marker
+/// (`millivolt_win32::registry::mark_service_started_this_boot`).
+pub fn missed_boot_logon(first_start_this_boot: bool, user_signed_in: bool, uptime_s: u64) -> bool {
+    first_start_this_boot && user_signed_in && uptime_s <= MISSED_LOGON_MAX_UPTIME_S
 }
 
 /// Delay before the components manifest check after resume from sleep/hibernate (§7.B).
@@ -1470,12 +1473,19 @@ mod tests {
 
     #[test]
     fn service_start_soon_after_boot_with_a_signed_in_user_counts_as_the_logon() {
-        assert!(missed_boot_logon(true, 45));
-        assert!(missed_boot_logon(true, MISSED_LOGON_MAX_UPTIME_S));
-        // A restart later (update, failure recovery) must not re-apply anything.
-        assert!(!missed_boot_logon(true, MISSED_LOGON_MAX_UPTIME_S + 1));
+        assert!(missed_boot_logon(true, true, 45));
+        assert!(missed_boot_logon(true, true, MISSED_LOGON_MAX_UPTIME_S));
+        // Too long after boot: not a missed boot logon.
+        assert!(!missed_boot_logon(
+            true,
+            true,
+            MISSED_LOGON_MAX_UPTIME_S + 1
+        ));
+        // A second start this boot (update, reinstall, failure recovery) must never re-apply
+        // anything, even within the window (seen live 2026-12-10: reinstalls 4 and 9 min after boot).
+        assert!(!missed_boot_logon(false, true, 45));
         // Nobody signed in yet: the real WTS_SESSION_LOGON will come.
-        assert!(!missed_boot_logon(false, 45));
+        assert!(!missed_boot_logon(true, false, 45));
     }
 
     #[test]

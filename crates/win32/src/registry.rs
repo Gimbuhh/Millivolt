@@ -1,4 +1,5 @@
-//! Read-only HKLM helpers for detecting installed components (AGENTS.md §7.B, §9 O-3/O-4).
+//! HKLM helpers: read-only detection of installed components (AGENTS.md §7.B, §9 O-3/O-4), and
+//! the service's volatile "already started this boot" marker (§5.B).
 //!
 //! Installed versions of PawnIO and the PresentMon Service come from their Windows "Uninstall"
 //! entries (64-bit registry view): `HKLM\...\Uninstall\PawnIO` (`DisplayVersion` `2.2.0.0`) and
@@ -7,12 +8,18 @@
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-    RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_CREATE_KEY_DISPOSITION,
+    REG_CREATED_NEW_KEY, REG_OPTION_VOLATILE, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::to_wide_str;
+use crate::{Win32Error, to_wide_str};
+
+/// Volatile key the service creates at every start. Windows never writes volatile keys to disk,
+/// so it exists only until the next reboot (`REG_OPTION_VOLATILE`). The installer deletes
+/// `HKLM\SOFTWARE\Millivolt` on uninstall.
+pub const SERVICE_BOOT_MARKER_KEY: &str = r"SOFTWARE\Millivolt\ServiceStartedThisBoot";
 
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -135,6 +142,38 @@ pub fn uninstall_entry_by_display_name(display_name: &str) -> Option<UninstallEn
     uninstall_entries()
         .into_iter()
         .find(|e| e.display_name.as_deref() == Some(display_name))
+}
+
+/// Creates the volatile [`SERVICE_BOOT_MARKER_KEY`] and returns whether this call created it, i.e.
+/// whether this is the service's first start since Windows booted. Needs write access to HKLM
+/// (the service runs as SYSTEM).
+pub fn mark_service_started_this_boot() -> Result<bool, Win32Error> {
+    let sub = to_wide_str(SERVICE_BOOT_MARKER_KEY);
+    let mut key = HKEY::default();
+    let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+    // SAFETY: `sub` is NUL-terminated; `key` and `disposition` are valid out-pointers, and the key
+    // is wrapped in `OwnedKey` so it is closed exactly once.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_VOLATILE,
+            KEY_READ | KEY_WOW64_64KEY,
+            None,
+            &mut key,
+            Some(&mut disposition),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(Win32Error::Api {
+            api: "RegCreateKeyExW",
+            message: format!("failed creating the service boot marker: {status:?}"),
+        });
+    }
+    let _key = OwnedKey(key);
+    Ok(disposition == REG_CREATED_NEW_KEY)
 }
 
 #[cfg(test)]

@@ -503,14 +503,30 @@ fn main() -> Result<()> {
                 let mut engine = engine
                     .with_cpu_reader(cpu_reader)
                     .with_component_manager(components);
+                // Marked at every start; only the first start since boot may stand in for a
+                // missed logon. If the marker fails, skip it: a missed auto-apply is the safe side.
+                let first_start = match millivolt_win32::registry::mark_service_started_this_boot()
+                {
+                    Ok(first) => first,
+                    Err(e) => {
+                        warn!(error = %e, "could not mark the service start; not treating it as a logon");
+                        false
+                    }
+                };
                 let signed_in = millivolt_win32::process::console_user_signed_in();
                 let uptime_s = millivolt_win32::process::system_uptime_s();
-                if millivolt_hw_service::engine::missed_boot_logon(signed_in, uptime_s) {
+                if millivolt_hw_service::engine::missed_boot_logon(first_start, signed_in, uptime_s)
+                {
                     info!(
                         uptime_s,
                         "a user signed in before the service started; handling it as the console logon"
                     );
                     engine.on_session_logon();
+                } else if signed_in && !first_start {
+                    info!(
+                        uptime_s,
+                        "service restarted this boot; not handling it as a logon"
+                    );
                 }
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);
