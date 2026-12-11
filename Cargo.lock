@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-bench-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "serde",
@@ -2897,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-bench-workload"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "pollster",
@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-desktop-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-hw-service"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-manifest-tool"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-overlay"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "millivolt-win32",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-shared"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "minisign",
  "minisign-verify",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-telemetry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "millivolt-win32",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-tuner"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "millivolt-win32",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-win32"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "millivolt-shared",
  "thiserror",

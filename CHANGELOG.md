@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-11
 
 The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, a benchmark and stress test to check your undervolt, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.
 
