@@ -181,9 +181,13 @@ try {
     }
 
     Write-Host ""
-    Write-Host "Done. Commit the signed pair so installers and the repository carry it:" -ForegroundColor Green
+    Write-Host "Done. Commit the signed pair through a pull request (main takes no direct pushes) so" -ForegroundColor Green
+    Write-Host "installers and the repository carry it:" -ForegroundColor Green
+    Write-Host "  git switch -c manifest/v$($local.manifest_version)"
     Write-Host "  git add components-manifest.json components-manifest.json.minisig"
     Write-Host "  git commit -m `"chore(manifest): sign v$($local.manifest_version)`""
+    Write-Host "  git push -u origin manifest/v$($local.manifest_version)"
+    Write-Host "  gh pr create --base main --fill"
 }
 finally {
     Pop-Location
