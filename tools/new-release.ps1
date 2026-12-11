@@ -83,7 +83,8 @@ try {
     $changelogPath = Join-Path $Root "CHANGELOG.md"
     if (Test-Path $changelogPath) {
         $changelog = [IO.File]::ReadAllText($changelogPath)
-        $unreleased = '(?m)^## ' + [regex]::Escape($Version) + ' - Unreleased[ \t]*$'
+        # The lookahead keeps a Windows line ending (\r) out of the match and in the file.
+        $unreleased = '(?m)^## ' + [regex]::Escape($Version) + ' - Unreleased(?=[ \t]*\r?$)'
         if ($changelog -match $unreleased) {
             $today = [DateTime]::Now.ToString("yyyy-MM-dd")
             $changelog = [regex]::new($unreleased).Replace($changelog, "## $Version - $today", 1)
