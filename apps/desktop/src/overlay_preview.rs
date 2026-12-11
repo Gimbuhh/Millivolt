@@ -11,10 +11,24 @@ use tracing::warn;
 
 use crate::theme::c;
 
-/// Room the page leaves for the preview screen: sidebar, page padding and the HUD margin.
-const PAGE_CHROME_WIDTH: f32 = 184.0 + 56.0 + 16.0;
+/// Room the page leaves for its content: sidebar and page padding.
+const PAGE_CHROME_WIDTH: f32 = 184.0 + 56.0;
 /// Widest the page content gets (see `MainView::render`).
 const PAGE_MAX_WIDTH: f32 = 760.0;
+/// Width of the controls column beside the preview screen, and the gap before it.
+pub const PREVIEW_SIDE_WIDTH: f32 = 200.0;
+pub const PREVIEW_GAP: f32 = 16.0;
+/// Smallest preview screen width (the window's minimum width leaves about 440).
+const PREVIEW_MIN_WIDTH: f32 = 320.0;
+/// Room the HUD keeps from the screen's edges when a wide Top Bar is shrunk to fit.
+const HUD_FIT_MARGIN: f32 = 16.0;
+
+/// Size of the 16:9 preview screen for a window width (logical pixels).
+pub fn preview_screen_size(viewport_width: f32) -> (f32, f32) {
+    let content = (viewport_width - PAGE_CHROME_WIDTH).min(PAGE_MAX_WIDTH);
+    let width = (content - PREVIEW_SIDE_WIDTH - PREVIEW_GAP).max(PREVIEW_MIN_WIDTH);
+    (width, width * 9.0 / 16.0)
+}
 /// Monitor width (DIP) the preview is laid out for; only matters for very wide Top Bars.
 const PREVIEW_MONITOR_WIDTH_DIP: f32 = 2560.0;
 
@@ -61,9 +75,9 @@ impl HudPreview {
             },
         };
         let scale = window.scale_factor();
-        // True size, like in a game; a Top Bar wider than the preview screen is shrunk to fit.
-        let room = (f32::from(window.viewport_size().width) - PAGE_CHROME_WIDTH)
-            .clamp(120.0, PAGE_MAX_WIDTH - 16.0);
+        // True size, like in a game; a HUD bigger than the preview screen is shrunk to fit.
+        let (screen_w, screen_h) = preview_screen_size(f32::from(window.viewport_size().width));
+        let room = (screen_w - HUD_FIT_MARGIN, screen_h - HUD_FIT_MARGIN);
         let mut render = |size: f32| {
             renderer.render(
                 layout,
@@ -74,12 +88,8 @@ impl HudPreview {
             )
         };
         let hud = render(1.0).and_then(|hud| {
-            let width = hud.width as f32 / scale;
-            if width > room {
-                render(room / width)
-            } else {
-                Ok(hud)
-            }
+            let fit = fit_scale((hud.width as f32 / scale, hud.height as f32 / scale), room);
+            if fit < 1.0 { render(fit) } else { Ok(hud) }
         });
         let hud = match hud {
             Ok(hud) => hud,
@@ -180,4 +190,35 @@ pub fn mountains() -> Canvas<()> {
             }
         },
     )
+}
+
+/// Scale (at most 1) that fits a HUD of `size` into `room`, both in logical pixels.
+fn fit_scale(size: (f32, f32), room: (f32, f32)) -> f32 {
+    let w = if size.0 > 0.0 { room.0 / size.0 } else { 1.0 };
+    let h = if size.1 > 0.0 { room.1 / size.1 } else { 1.0 };
+    w.min(h).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PREVIEW_MIN_WIDTH, fit_scale, preview_screen_size};
+
+    #[test]
+    fn the_preview_screen_is_16_by_9_and_leaves_room_for_the_side_column() {
+        // Widest page: 760 - 200 side - 16 gap.
+        let (w, h) = preview_screen_size(1600.0);
+        assert_eq!(w, 544.0);
+        assert!((w / h - 16.0 / 9.0).abs() < 1e-4);
+        // Minimum window width (900).
+        let (w, _) = preview_screen_size(900.0);
+        assert_eq!(w, 900.0 - 240.0 - 216.0);
+        assert_eq!(preview_screen_size(300.0).0, PREVIEW_MIN_WIDTH);
+    }
+
+    #[test]
+    fn a_hud_is_shrunk_only_when_it_does_not_fit() {
+        assert_eq!(fit_scale((260.0, 190.0), (528.0, 290.0)), 1.0);
+        assert_eq!(fit_scale((1056.0, 32.0), (528.0, 290.0)), 0.5);
+        assert_eq!(fit_scale((260.0, 580.0), (528.0, 290.0)), 0.5);
+    }
 }

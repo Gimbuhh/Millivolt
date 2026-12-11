@@ -20,6 +20,8 @@ pub const ID_QUIT: u32 = 7;
 pub const ID_FAVORITES_HEADING: u32 = 8;
 /// "Updates ready to install" (only while vetted updates wait for a click).
 pub const ID_UPDATES: u32 = 9;
+/// "Abort benchmark" / "Stop stress test" (only while one runs; restores the previous settings).
+pub const ID_ABORT_BENCH: u32 = 10;
 /// Favorite slot `n` (0-based) is menu id `ID_FAVORITE_BASE + n`.
 pub const ID_FAVORITE_BASE: u32 = 100;
 
@@ -43,7 +45,8 @@ pub fn tray_status_text(summary: &StateSyncSummary) -> String {
         SafetyState::AutoApplyPending { seconds_left } => {
             format!("Applying everyday profile in {seconds_left} s")
         }
-        SafetyState::Normal if summary.capture_active => "Benchmark capture running".into(),
+        SafetyState::Normal if summary.stress_active => "Stress test running".into(),
+        SafetyState::Normal if summary.capture_active => "Benchmark running".into(),
         SafetyState::Normal => match (&summary.active_profile, &summary.active_profile_label) {
             (Some(_), Some(label)) => format!("Undervolt on · {}", shorten(label)),
             (Some(_), None) => "Undervolt on".into(),
@@ -86,6 +89,15 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         item(ID_STATUS, tray_status_text(summary), false),
         TrayMenuEntry::Separator,
     ];
+    if summary.capture_active {
+        let label = if summary.stress_active {
+            "Stop stress test"
+        } else {
+            "Abort benchmark"
+        };
+        entries.push(item(ID_ABORT_BENCH, label.into(), true));
+        entries.push(TrayMenuEntry::Separator);
+    }
     if summary.updates_waiting > 0 {
         let label = match summary.updates_waiting {
             1 => "1 update ready to install…".to_string(),
@@ -129,6 +141,10 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
         }
         ID_SHOW => TrayShellAction::OpenWindow,
         ID_UPDATES => TrayShellAction::OpenUpdates,
+        ID_ABORT_BENCH => {
+            core.abort_benchmark();
+            TrayShellAction::None
+        }
         ID_RESET => {
             if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
                 warn!(error = %err, "tray Reset GPU to Stock failed");
@@ -168,6 +184,7 @@ mod tests {
             active_profile: profile.and_then(|(id, _)| ProfileId::new(id).ok()),
             active_profile_label: profile.map(|(_, label)| label.to_string()),
             capture_active: false,
+            stress_active: false,
             safety,
             tray_state: TrayVisualState::Stock,
             favorites: Vec::new(),
@@ -195,6 +212,20 @@ mod tests {
                 enabled: true,
             }
         );
+    }
+
+    #[test]
+    fn abort_item_only_while_a_benchmark_runs() {
+        let is_abort = |e: &TrayMenuEntry| matches!(e, TrayMenuEntry::Item { id, .. } if *id == ID_ABORT_BENCH);
+        assert!(
+            !tray_menu_entries(&summary(None, SafetyState::Normal))
+                .iter()
+                .any(is_abort)
+        );
+        let mut s = summary(None, SafetyState::Normal);
+        s.capture_active = true;
+        assert_eq!(tray_status_text(&s), "Benchmark running");
+        assert!(tray_menu_entries(&s).iter().any(is_abort));
     }
 
     #[test]

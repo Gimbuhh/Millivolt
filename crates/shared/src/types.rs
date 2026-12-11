@@ -223,6 +223,44 @@ pub struct ServiceState {
     /// UI needs no extra timer.
     #[serde(default)]
     pub component_activity: Option<crate::components::ComponentActivity>,
+    /// Event Log time of the last display-driver reset seen in **any** tuning mode (§9 O-5),
+    /// persisted across service restarts. The benchmark engine marks a profile Unstable when a
+    /// reset happened during its run (§8.B); it never feeds the Daily safety counters by itself.
+    #[serde(default)]
+    pub last_driver_reset_unix_s: Option<u64>,
+    /// Whether Windows shut down cleanly before this boot (`SERVICE_CONTROL_PRESHUTDOWN` /
+    /// `SHUTDOWN` reached the service). `None` when unknown (first install, missing record).
+    #[serde(default)]
+    pub previous_boot_clean: Option<bool>,
+    /// A reference curve for GPU 0 is stored in `state\` (§5.A). The benchmark captures one
+    /// before its queue only when none is stored (§8.B).
+    #[serde(default)]
+    pub reference_curve_stored: bool,
+    /// Crashes seen while the current Daily profile was active, since it became the Daily
+    /// profile with these exact settings (track record, §8.B Stability B). `None` when there is
+    /// no Daily profile or no record for it yet.
+    #[serde(default)]
+    pub daily_incidents: Option<DailyIncidentTotals>,
+}
+
+/// Running totals of what the safety system (§5.C) saw while one Daily profile was active.
+/// Unlike the 24 h counters behind Safe Mode, these are never reset by time or by leaving Safe
+/// Mode; they start again only when the profile's settings change (see [`tuning_fingerprint`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyIncidentTotals {
+    pub profile_id: ProfileId,
+    /// When this profile, with these settings, first became the Daily profile.
+    pub since_unix_s: u64,
+    pub unclean_stops: u32,
+    pub driver_resets: u32,
+    #[serde(default)]
+    pub last_incident_unix_s: Option<u64>,
+}
+
+/// Identifies a profile's actual settings (curve + memory), so a custom profile edited under
+/// the same id starts a fresh track record instead of inheriting the old one.
+pub fn tuning_fingerprint(profile: &TuningProfile) -> String {
+    serde_json::to_string(&(&profile.curve, &profile.memory)).unwrap_or_default()
 }
 
 /// Single tuned anchor in upstream `simple-nvidia-undervolt` tuning JSON (§9 O-2).

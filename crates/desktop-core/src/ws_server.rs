@@ -273,7 +273,11 @@ async fn handle_connection(
                             break;
                         }
                     }
-                    Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
+                    Ok(
+                        CoreEvent::PresentModeChanged(_)
+                        | CoreEvent::ComponentsChanged
+                        | CoreEvent::BenchChanged,
+                    ) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -285,7 +289,7 @@ async fn handle_connection(
 }
 
 fn dispatch_ws_text(
-    core: &AppCore,
+    core: &Arc<AppCore>,
     text: &str,
     subscribed_telemetry: &mut bool,
 ) -> WsServerMessage {
@@ -353,20 +357,14 @@ fn dispatch_ws_text(
                 ok: true,
             }
         }
-        WsClientMessage::StartBenchmarkCapture {} => {
-            core.set_capture_active(true);
-            WsServerMessage::Ack {
-                action: "start_benchmark_capture".into(),
-                ok: true,
-            }
-        }
-        WsClientMessage::StopBenchmarkCapture {} => {
-            core.set_capture_active(false);
-            WsServerMessage::Ack {
-                action: "stop_benchmark_capture".into(),
-                ok: true,
-            }
-        }
+        WsClientMessage::StartBenchmarkCapture {} => WsServerMessage::Ack {
+            action: "start_benchmark_capture".into(),
+            ok: core.start_benchmark_capture(),
+        },
+        WsClientMessage::StopBenchmarkCapture {} => WsServerMessage::Ack {
+            action: "stop_benchmark_capture".into(),
+            ok: core.stop_benchmark_capture(),
+        },
     }
 }
 

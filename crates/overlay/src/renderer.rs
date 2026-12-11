@@ -940,7 +940,8 @@ impl HudPainter {
             BadgeTone::Undervolt => (brushes.uv_white, brushes.uv_white),
             BadgeTone::Neutral => (brushes.secondary, brushes.stock_slate),
             BadgeTone::Pending => (brushes.amber, brushes.amber),
-            BadgeTone::SafeMode => (brushes.coral, brushes.coral),
+            BadgeTone::SafeMode | BadgeTone::Recording => (brushes.coral, brushes.coral),
+            BadgeTone::CaptureReady => (brushes.amber, brushes.amber),
         };
 
         let bar_w = 2.5;
@@ -1557,7 +1558,10 @@ impl HudPainter {
                             BadgeTone::Undervolt => (brushes.uv_white, brushes.uv_white),
                             BadgeTone::Neutral => (brushes.secondary, brushes.stock_slate),
                             BadgeTone::Pending => (brushes.amber, brushes.amber),
-                            BadgeTone::SafeMode => (brushes.coral, brushes.coral),
+                            BadgeTone::SafeMode | BadgeTone::Recording => {
+                                (brushes.coral, brushes.coral)
+                            }
+                            BadgeTone::CaptureReady => (brushes.amber, brushes.amber),
                         };
                         self.draw_bar_pip(x, cy, pip_brush);
                         x += 7.0;

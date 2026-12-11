@@ -2,8 +2,10 @@
 //! the desktop UI, system tray, Win32 `RegisterHotKey` hotkeys, overlay supervisor, and loopback
 //! WebSocket API (AGENTS.md §3.B, §3.C, §8.C).
 
+mod bench;
 mod components;
 
+pub use bench::BenchExportFormat;
 pub use components::AppInstallerLaunch;
 
 use std::collections::HashSet;
@@ -12,20 +14,22 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use millivolt_bench_engine::BenchEvent;
 use millivolt_shared::{
-    ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, ClientKind, ComponentsOverview,
-    CpuSensorBackendPreference, CurveSpec, FrameBatch, FrameRingBuffer, FrameSample, FrameStats,
-    GameWindowState, GpuSelector, HotkeyAction, HotkeyBindingStatus, HotkeyConfig, HotkeySpec,
-    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MemorySpec, MonitorInfo, OverlayLayout,
-    OverlayPresentModeStatus, OverlayVisibilityMode, PIPE_NAME, PRESET_CLASSIC_COMPACT_ID,
-    PRESET_TOP_BAR_ID, PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier,
-    ProfileId, ReferenceCurveDocument, SafetyState, ServiceError, ServiceRequest, ServiceResponse,
-    ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
-    UndervoltIndicator, built_in_overlay_presets, find_preset, list_presets, normalize_game_exe,
-    validate_auto_apply, validate_profile,
+    ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, BenchProgress, ClientKind,
+    ComponentsOverview, CpuSensorBackendPreference, CurveSpec, FrameBatch, FrameRingBuffer,
+    FrameSample, FrameStats, GameWindowState, GpuSelector, HotkeyAction, HotkeyBindingStatus,
+    HotkeyConfig, HotkeySpec, MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MemorySpec,
+    MonitorInfo, OverlayLayout, OverlayPresentModeStatus, OverlayVisibilityMode, PIPE_NAME,
+    PRESET_CLASSIC_COMPACT_ID, PRESET_TOP_BAR_ID, PresentModeMonitor, PresentMonStatus, PresetGoal,
+    PresetId, PresetRiskTier, ProfileId, ReferenceCurveDocument, SafetyState, ServiceError,
+    ServiceRequest, ServiceResponse, ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus,
+    TuningProfile, UndervoltIndicator, built_in_overlay_presets, find_preset, list_presets,
+    normalize_game_exe, validate_auto_apply, validate_profile,
 };
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 
+use crate::track_record::{GamingTracker, TRACK_RECORD_FILE, TrackRecordView};
 use crate::trend::GpuTrend;
 use millivolt_win32::autostart::{
     MILLIVOLT_RUN_VALUE, format_autostart_command, is_hkcu_autostart_enabled, set_hkcu_autostart,
@@ -124,7 +128,10 @@ pub struct DesktopStateSnapshot {
     pub hotkey_statuses: Vec<HotkeyBindingStatus>,
     /// Factory default shortcuts, so the UI can offer "Reset to default" per action.
     pub default_hotkeys: HotkeyConfig,
+    /// A benchmark job (queue or quick capture) is running (tray amber, §1).
     pub capture_active: bool,
+    /// Benchmark progress, or the paused queue's reason while idle (§8.B).
+    pub bench: BenchProgress,
     pub tray_state: TrayVisualState,
     pub ws_port: u16,
     pub ws_client_count: usize,
@@ -145,6 +152,9 @@ pub struct StateSyncSummary {
     #[serde(default)]
     pub active_profile_label: Option<String>,
     pub capture_active: bool,
+    /// The running job is a stress test (tray wording; `capture_active` is also set).
+    #[serde(default)]
+    pub stress_active: bool,
     pub safety: SafetyState,
     pub tray_state: TrayVisualState,
     /// Starred profiles that still resolve, in slot order (sidebar and tray menu).
@@ -173,6 +183,8 @@ pub enum CoreEvent {
     PresentModeChanged(OverlayPresentModeStatus),
     /// Component Manager overview or progress changed (UI only).
     ComponentsChanged,
+    /// Benchmark progress or saved results changed (UI only).
+    BenchChanged,
 }
 
 /// Control messages sent from `AppCore` to the dedicated hub/overlay worker thread.
@@ -211,7 +223,6 @@ struct MutableState {
     preview_frames: FrameRingBuffer,
     presentmon_status: PresentMonStatus,
     hotkey_statuses: Vec<HotkeyBindingStatus>,
-    capture_active: bool,
     hotkeys_suspended: bool,
     components: Option<ComponentsOverview>,
     components_error: Option<String>,
@@ -267,6 +278,11 @@ pub struct AppCore {
     workers: Mutex<Vec<thread::JoinHandle<()>>>,
     /// Set while a hotkey/tray favorite apply runs, so repeated presses don't queue applies.
     favorite_apply_running: AtomicBool,
+    bench: bench::BenchController,
+    /// Gaming hours per everyday profile (track record, §8.B Stability B).
+    gaming: Mutex<GamingTracker>,
+    /// Monotonic base for the gaming tracker's stretch timing.
+    gaming_epoch: Instant,
 }
 
 impl AppCore {
@@ -300,6 +316,8 @@ impl AppCore {
         };
 
         let (events_tx, _) = broadcast::channel(128);
+        let bench = bench::BenchController::new(&config.paths.root);
+        let gaming = GamingTracker::load(config.paths.data.join(TRACK_RECORD_FILE));
         let core = Arc::new(Self {
             mock_mode: config.mock_mode,
             paths: config.paths,
@@ -327,7 +345,6 @@ impl AppCore {
                 preview_frames: FrameRingBuffer::default(),
                 presentmon_status: PresentMonStatus::default(),
                 hotkey_statuses: Vec::new(),
-                capture_active: false,
                 hotkeys_suspended: false,
                 components: None,
                 components_error: None,
@@ -342,10 +359,14 @@ impl AppCore {
             stop_flag: Arc::new(AtomicBool::new(false)),
             workers: Mutex::new(Vec::new()),
             favorite_apply_running: AtomicBool::new(false),
+            bench,
+            gaming: Mutex::new(gaming),
+            gaming_epoch: Instant::now(),
         });
 
         // Initial synchronous service refresh so first UI render has state immediately.
         core.refresh_service_state(true);
+        core.recover_stress_if_needed();
 
         // Register global hotkeys (H2: RegisterHotKey only) if enabled.
         core.reapply_hotkeys();
@@ -407,7 +428,8 @@ impl AppCore {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let tray_state = compute_tray_state(g.service_state.as_ref(), g.capture_active);
+        let capture_active = self.bench.is_running();
+        let tray_state = compute_tray_state(g.service_state.as_ref(), capture_active);
         let active_cap_mv = resolve_active_cap_mv(
             g.service_state.as_ref(),
             g.tuner_status.as_ref(),
@@ -422,7 +444,10 @@ impl AppCore {
             service_state: g.service_state.clone(),
             tuner_status: g.tuner_status.clone(),
             active_cap_mv,
-            reference_curve_captured: g.reference_curve.is_some(),
+            reference_curve_captured: g.reference_curve.is_some()
+                || g.service_state
+                    .as_ref()
+                    .is_some_and(|st| st.reference_curve_stored),
             reference_curve: g.reference_curve.clone(),
             settings: g.settings.clone(),
             autostart_enabled: g.autostart_enabled,
@@ -440,7 +465,8 @@ impl AppCore {
             presentmon_status: g.presentmon_status.clone(),
             monitors,
             hotkey_statuses: g.hotkey_statuses.clone(),
-            capture_active: g.capture_active,
+            capture_active,
+            bench: self.bench.progress(),
             tray_state,
             ws_port: self.ws_port.load(Ordering::Relaxed),
             ws_client_count: self.ws_client_count.load(Ordering::Relaxed),
@@ -461,7 +487,8 @@ impl AppCore {
             .as_ref()
             .map(|s| s.safety.clone())
             .unwrap_or(SafetyState::Normal);
-        let tray_state = compute_tray_state(g.service_state.as_ref(), g.capture_active);
+        let capture_active = self.bench.is_running();
+        let tray_state = compute_tray_state(g.service_state.as_ref(), capture_active);
         let active_profile_label = active_profile
             .as_ref()
             .map(|id| profile_label(&g.settings.custom_profiles, id));
@@ -476,7 +503,9 @@ impl AppCore {
             active_overlay_preset_id: g.active_layout.preset_id.clone(),
             active_profile,
             active_profile_label,
-            capture_active: g.capture_active,
+            capture_active,
+            stress_active: capture_active
+                && self.bench.progress().kind == millivolt_shared::SessionKind::StressTest,
             safety,
             tray_state,
             favorites,
@@ -540,6 +569,25 @@ impl AppCore {
         profile: TuningProfile,
         mode: ApplyMode,
     ) -> Result<ServiceState, ServiceError> {
+        self.refuse_while_benchmarking()?;
+        self.apply_profile_unchecked(profile, mode)
+    }
+
+    /// While a benchmark runs it owns the tuning; other surfaces must abort it first.
+    fn refuse_while_benchmarking(&self) -> Result<(), ServiceError> {
+        if self.bench.is_running() {
+            return Err(ServiceError::Validation {
+                message: "A benchmark is running. Abort it first.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_profile_unchecked(
+        &self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+    ) -> Result<ServiceState, ServiceError> {
         validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
             message: e.to_string(),
         })?;
@@ -576,7 +624,32 @@ impl AppCore {
         self.apply_profile(profile, mode)
     }
 
+    /// Turns the everyday profile off for good: the card goes to stock and the service forgets
+    /// the profile, so it isn't applied again at the next sign-in. This is the service's
+    /// "apply Stock as Daily" (§5.B); "Reset GPU to Stock" keeps the profile for the next
+    /// sign-in and the sidebar switch.
+    pub fn clear_everyday_profile(&self) -> Result<ServiceState, ServiceError> {
+        let stock = TuningProfile {
+            id: ProfileId::new("stock").map_err(|e| ServiceError::Internal {
+                message: e.to_string(),
+            })?,
+            name: "Stock".into(),
+            description: "Factory stock curve and memory".into(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Stock,
+            memory: MemorySpec::Stock,
+        };
+        self.apply_profile(stock, ApplyMode::Daily)
+    }
+
+    /// "Reset GPU to Stock" always works (H8): a running benchmark is aborted first (it restores
+    /// the prior tuning), then the GPU goes to stock.
     pub fn reset_to_stock(&self, gpu: GpuSelector) -> Result<ServiceState, ServiceError> {
+        self.abort_benchmark_and_wait();
+        self.reset_to_stock_unchecked(gpu)
+    }
+
+    fn reset_to_stock_unchecked(&self, gpu: GpuSelector) -> Result<ServiceState, ServiceError> {
         match self.service.send(ServiceRequest::ResetToStock { gpu })? {
             ServiceResponse::Ok { state } => {
                 self.update_service_cache(*state.clone(), None);
@@ -592,6 +665,14 @@ impl AppCore {
     }
 
     pub fn capture_reference_curve(
+        &self,
+        gpu: GpuSelector,
+    ) -> Result<ReferenceCurveDocument, ServiceError> {
+        self.refuse_while_benchmarking()?;
+        self.capture_reference_curve_unchecked(gpu)
+    }
+
+    fn capture_reference_curve_unchecked(
         &self,
         gpu: GpuSelector,
     ) -> Result<ReferenceCurveDocument, ServiceError> {
@@ -978,31 +1059,6 @@ impl AppCore {
         next
     }
 
-    pub fn set_capture_active(&self, active: bool) -> bool {
-        {
-            let mut g = match self.state.write() {
-                Ok(guard) => guard,
-                Err(p) => p.into_inner(),
-            };
-            g.capture_active = active;
-        }
-        self.emit_state_changed();
-        active
-    }
-
-    pub fn toggle_capture_active(&self) -> bool {
-        let next = {
-            let mut g = match self.state.write() {
-                Ok(guard) => guard,
-                Err(p) => p.into_inner(),
-            };
-            g.capture_active = !g.capture_active;
-            g.capture_active
-        };
-        self.emit_state_changed();
-        next
-    }
-
     pub fn update_hotkeys(
         &self,
         hotkeys: HotkeyConfig,
@@ -1183,6 +1239,7 @@ impl AppCore {
                 let tuning_changed = prev_tuning.as_ref() != Some(&state.active_tuning);
                 let safety_changed = prev_safety.as_ref() != Some(&state.safety);
                 let activity = state.component_activity.clone();
+                self.recover_benchmark_if_needed(&state);
                 // Back after being unreachable, or silently reconnected to a restarted service:
                 // its component list may have changed (e.g. a newer bundled manifest).
                 let generation = self.service.connection_generation();
@@ -1395,6 +1452,7 @@ impl AppCore {
                         thread::sleep(Duration::from_millis(100));
                     }
                     core_svc.refresh_service_state(false);
+                    core_svc.recover_stress_if_needed();
                 }
             })
             && let Ok(mut w) = self.workers.lock()
@@ -1411,12 +1469,81 @@ impl AppCore {
         }
     }
 
+    fn gaming_now_ms(&self) -> u64 {
+        u64::try_from(self.gaming_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The everyday profile while it is active and nothing else (a benchmark or stress test)
+    /// holds the GPU.
+    fn active_daily_profile(&self) -> Option<TuningProfile> {
+        if self.bench_running() {
+            return None;
+        }
+        let g = self.state.read().ok()?;
+        let state = g.service_state.as_ref()?;
+        let ActiveTuningState::DailyActive { profile_id } = &state.active_tuning else {
+            return None;
+        };
+        state
+            .daily_profile
+            .as_ref()
+            .filter(|p| p.id == *profile_id)
+            .cloned()
+    }
+
+    /// Called with every telemetry snapshot; the tracker only acts on changes.
+    fn observe_gaming(&self, game_tracked: bool) {
+        let counting = if game_tracked {
+            self.active_daily_profile()
+        } else {
+            None
+        };
+        let now_ms = self.gaming_now_ms();
+        if let Ok(mut gaming) = self.gaming.lock() {
+            gaming.observe(now_ms, unix_now_s(), counting.as_ref());
+        }
+    }
+
+    /// The everyday profile's track record: gaming time recorded here plus the crashes and
+    /// driver resets `hw-service` saw while it was active. `None` without an active everyday
+    /// profile.
+    pub fn daily_track_record(&self) -> Option<TrackRecordView> {
+        let (profile, incidents) = {
+            let g = self.state.read().ok()?;
+            let state = g.service_state.as_ref()?;
+            let ActiveTuningState::DailyActive { profile_id } = &state.active_tuning else {
+                return None;
+            };
+            let profile = state
+                .daily_profile
+                .as_ref()
+                .filter(|p| p.id == *profile_id)?
+                .clone();
+            let incidents = state
+                .daily_incidents
+                .clone()
+                .filter(|i| i.profile_id == profile.id);
+            (profile, incidents)
+        };
+        let gaming = self
+            .gaming
+            .lock()
+            .ok()
+            .and_then(|t| t.totals(&profile, self.gaming_now_ms()));
+        Some(TrackRecordView::combine(profile, gaming, incidents))
+    }
+
     fn emit_state_changed(&self) {
         let summary = self.state_sync_summary();
         let _ = self.events_tx.send(CoreEvent::StateChanged(summary));
     }
 
     pub fn shutdown(&self) {
+        // Quitting during a benchmark aborts it and restores the prior tuning first.
+        self.abort_benchmark_and_wait();
+        if let Ok(mut gaming) = self.gaming.lock() {
+            gaming.close(self.gaming_now_ms());
+        }
         self.stop_flag.store(true, Ordering::SeqCst);
         self.send_hub_control(HubControl::Shutdown);
         if let Ok(mut guard) = self.hotkey_listener.lock() {
@@ -1430,6 +1557,12 @@ impl AppCore {
         self.paths.remove_api_file();
         info!("Millivolt AppCore shut down cleanly");
     }
+}
+
+fn unix_now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
@@ -1754,6 +1887,11 @@ fn run_hub_loop(
     let mut next_frame = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
+        // A running benchmark gets every snapshot (4 Hz) and every frame batch, whatever the
+        // overlay shows (§8.B).
+        let bench_tx = core.bench_sender();
+        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
+
         // 1. Process control updates from AppCore.
         let mut vis_dirty = false;
         while let Ok(ctrl) = rx.try_recv() {
@@ -1830,7 +1968,7 @@ fn run_hub_loop(
                     core.cycle_overlay_preset();
                 }
                 HotkeyAction::ToggleBenchmarkCapture => {
-                    core.toggle_capture_active();
+                    core.toggle_benchmark_capture();
                 }
                 HotkeyAction::ApplyFavorite1
                 | HotkeyAction::ApplyFavorite2
@@ -1869,13 +2007,24 @@ fn run_hub_loop(
                 hub.set_service_state(active_profile, indicator, safety);
                 let s = hub.poll_snapshot();
                 for batch in hub.drain_frame_batches() {
-                    if effective_visible && layout.sections.frametime_graph.enabled {
+                    if let Some(ref tx) = bench_tx {
+                        let _ = tx.send(BenchEvent::Frames(batch.clone()));
+                    }
+                    if graph_streaming {
                         overlay.send_frame_batch(batch);
                     }
                 }
                 (s, hub.presentmon_status())
             } else if let Some(ref mut m) = mock_src {
-                let s = m.poll_snapshot(cpu_backend, active_profile, indicator, safety);
+                let mut s = m.poll_snapshot(cpu_backend, active_profile, indicator, safety);
+                // The pretend card idles while a benchmark waits to save the reference curve.
+                if matches!(
+                    core.bench_progress().step,
+                    millivolt_shared::BenchStep::ReferenceCurve { .. }
+                ) {
+                    s.gpu.usage_pct = Some(3.0);
+                    s.gpu.power_w = Some(24.0);
+                }
                 (
                     s,
                     PresentMonStatus::Connected {
@@ -1885,6 +2034,12 @@ fn run_hub_loop(
             } else {
                 break;
             };
+            let mut snap = snap;
+            snap.capture = core.bench_capture_indicator();
+            if let Some(ref tx) = bench_tx {
+                let _ = tx.send(BenchEvent::Telemetry(Box::new(snap.clone())));
+            }
+            core.observe_gaming(snap.game.is_some());
 
             // "In Games" shows the overlay only while the tracked game is actually in view:
             // focused, or fullscreen on a monitor the focused window doesn't fill (see
@@ -1947,13 +2102,19 @@ fn run_hub_loop(
                     .send(CoreEvent::PresentModeChanged(pm_current));
             }
 
-            let snap_period =
-                Duration::from_millis((1_000 / u64::from(layout.text_hz.clamp(2, 4))).max(250));
+            let snap_hz = if bench_tx.is_some() {
+                4
+            } else {
+                u64::from(layout.text_hz.clamp(2, 4))
+            };
+            let snap_period = Duration::from_millis((1_000 / snap_hz).max(250));
             next_snapshot = now + snap_period;
         }
 
         // 5. Fast frametime batch streaming (up to graph_hz) while overlay & graph are visible.
-        if effective_visible && layout.sections.frametime_graph.enabled && now >= next_frame {
+        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
+        let frames_wanted = graph_streaming || bench_tx.is_some();
+        if frames_wanted && now >= next_frame {
             let batch_opt = if let Some(ref mut hub) = live_hub {
                 hub.poll_frames_only()
             } else {
@@ -1962,18 +2123,28 @@ fn run_hub_loop(
             if let Some(batch) = batch_opt
                 && !batch.samples.is_empty()
             {
-                if let Ok(mut g) = core.state.write() {
-                    g.preview_frames.push_slice(&batch.samples);
+                if let Some(ref tx) = bench_tx {
+                    let _ = tx.send(BenchEvent::Frames(batch.clone()));
                 }
-                overlay.send_frame_batch(batch);
+                if graph_streaming {
+                    if let Ok(mut g) = core.state.write() {
+                        g.preview_frames.push_slice(&batch.samples);
+                    }
+                    overlay.send_frame_batch(batch);
+                }
             }
-            let frame_period =
-                Duration::from_millis((1_000 / u64::from(layout.graph_hz.as_hz())).max(16));
+            let frame_hz = if graph_streaming {
+                u64::from(layout.graph_hz.as_hz())
+            } else {
+                // Benchmark only: PresentMon buffers frames, 15 Hz drains are plenty.
+                15
+            };
+            let frame_period = Duration::from_millis((1_000 / frame_hz).max(16));
             next_frame = now + frame_period;
         }
 
         let mut wake_at = next_snapshot;
-        if effective_visible && layout.sections.frametime_graph.enabled && next_frame < wake_at {
+        if frames_wanted && next_frame < wake_at {
             wake_at = next_frame;
         }
         let sleep_dur = wake_at
@@ -2000,6 +2171,78 @@ mod tests {
             mock_svc.clone(),
         );
         (core, mock_svc, dir)
+    }
+
+    #[test]
+    fn clearing_the_everyday_profile_forgets_it_and_goes_to_stock() {
+        let (core, _mock_svc, _dir) = temp_core("clear-daily");
+        let profile = TuningProfile {
+            id: ProfileId::new("my-daily").unwrap(),
+            name: "My daily".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        };
+        core.apply_profile(profile, ApplyMode::Daily).unwrap();
+        assert!(
+            core.snapshot()
+                .service_state
+                .unwrap()
+                .daily_profile
+                .is_some()
+        );
+        let st = core.clear_everyday_profile().unwrap();
+        assert!(st.daily_profile.is_none());
+        assert_eq!(st.active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn track_record_counts_gaming_on_the_everyday_profile_only() {
+        let (core, _mock_svc, dir) = temp_core("track");
+        let profile = TuningProfile {
+            id: ProfileId::new("my-daily").unwrap(),
+            name: "My daily".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        };
+        // Not counting before an everyday profile exists.
+        core.observe_gaming(true);
+        assert!(core.daily_track_record().is_none());
+
+        core.apply_profile(profile.clone(), ApplyMode::Session)
+            .unwrap();
+        core.observe_gaming(true);
+        assert!(
+            core.daily_track_record().is_none(),
+            "Session applies don't count"
+        );
+
+        core.apply_profile(profile.clone(), ApplyMode::Daily)
+            .unwrap();
+        let fresh = core.daily_track_record().unwrap();
+        assert_eq!(fresh.gaming_ms, 0);
+        assert_eq!(fresh.incidents(), Some(0), "service totals start at zero");
+        core.observe_gaming(true);
+        let playing = core.daily_track_record().unwrap();
+        assert!(playing.playing);
+        assert_eq!(playing.sessions, 1);
+        core.observe_gaming(false);
+        assert!(!core.daily_track_record().unwrap().playing);
+
+        // Quitting saves; a new backend reads the same record back.
+        core.shutdown();
+        let saved = GamingTracker::load(dir.join(TRACK_RECORD_FILE));
+        assert_eq!(saved.totals(&profile, 0).unwrap().sessions, 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2191,8 +2434,10 @@ mod tests {
         core.apply_profile(profile, ApplyMode::Session).unwrap();
         assert_eq!(core.snapshot().tray_state, TrayVisualState::Undervolt);
 
-        core.set_capture_active(true);
-        assert_eq!(core.snapshot().tray_state, TrayVisualState::Benchmark);
+        assert_eq!(
+            compute_tray_state(core.snapshot().service_state.as_ref(), true),
+            TrayVisualState::Benchmark
+        );
 
         mock_svc.set_safe_mode(SafeModeReason::Manual, Some(pid));
         core.refresh_service_state(false);

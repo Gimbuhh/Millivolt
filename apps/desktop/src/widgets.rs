@@ -18,6 +18,8 @@ pub mod icons {
     pub const OVERLAY: &[u8] = include_bytes!("../icons/ui/overlay.svg");
     pub const SETTINGS: &[u8] = include_bytes!("../icons/ui/settings.svg");
     pub const BENCHMARK: &[u8] = include_bytes!("../icons/ui/benchmark.svg");
+    pub const PULSE: &[u8] = include_bytes!("../icons/ui/pulse.svg");
+    pub const WAND: &[u8] = include_bytes!("../icons/ui/wand.svg");
     pub const UPDATES: &[u8] = include_bytes!("../icons/ui/updates.svg");
     pub const RESET: &[u8] = include_bytes!("../icons/ui/reset.svg");
     pub const LEAF: &[u8] = include_bytes!("../icons/ui/leaf.svg");
@@ -30,6 +32,7 @@ pub mod icons {
     pub const CHEVRON_DOWN: &[u8] = include_bytes!("../icons/ui/chevron-down.svg");
     pub const PLUS: &[u8] = include_bytes!("../icons/ui/plus.svg");
     pub const TRASH: &[u8] = include_bytes!("../icons/ui/trash.svg");
+    pub const PENCIL: &[u8] = include_bytes!("../icons/ui/pencil.svg");
     pub const X: &[u8] = include_bytes!("../icons/ui/x.svg");
     pub const CHECK: &[u8] = include_bytes!("../icons/ui/check.svg");
     pub const GRIP: &[u8] = include_bytes!("../icons/ui/grip.svg");

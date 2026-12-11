@@ -3,6 +3,7 @@
 //! Shared contracts, protocol framing, vetted preset catalog, sanity bounds,
 //! traits, and deterministic mocks for Millivolt.
 
+pub mod bench;
 pub mod bounds;
 pub mod components;
 pub mod desktop;
@@ -12,10 +13,12 @@ pub mod overlay;
 pub mod presets;
 pub mod protocol;
 pub mod ring_buffer;
+pub mod stress;
 pub mod telemetry;
 pub mod traits;
 pub mod types;
 
+pub use bench::*;
 pub use bounds::*;
 pub use components::*;
 pub use desktop::*;
@@ -25,6 +28,7 @@ pub use overlay::*;
 pub use presets::*;
 pub use protocol::*;
 pub use ring_buffer::*;
+pub use stress::*;
 pub use telemetry::*;
 pub use traits::*;
 pub use types::*;

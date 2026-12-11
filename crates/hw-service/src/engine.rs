@@ -5,17 +5,18 @@
 use std::sync::Arc;
 
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, GpuTuner,
-    MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState,
-    ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier, StorageHealth,
-    TdrEventSource, TuningDocument, TuningProfile, validate_auto_apply, validate_gpu_selector,
-    validate_profile,
+    ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, DailyIncidentTotals,
+    GpuTuner, MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId, SafeModeReason,
+    SafetyState, ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier,
+    StorageHealth, TdrEventSource, TuningDocument, TuningProfile, tuning_fingerprint,
+    validate_auto_apply, validate_gpu_selector, validate_profile,
 };
 use tracing::{error, info, warn};
 
 use crate::storage::{
     ActiveDailyRun, ActiveTuningRecord, ApplyingLock, DailyStore, IncidentKind, IncidentRecord,
-    PersistedSafeMode, RunJournal, STATE_SCHEMA_VERSION, StateStorage,
+    PersistedSafeMode, RunJournal, STATE_SCHEMA_VERSION, StateStorage, SystemEventsRecord,
+    TrackEntry,
 };
 
 /// Post-apply settle duration before deleting `applying.lock` (AGENTS.md §5.C).
@@ -69,6 +70,13 @@ struct PendingAutoApply {
     trigger_at_unix_s: u64,
 }
 
+fn storage_system_events_or_default(storage: &StateStorage) -> SystemEventsRecord {
+    storage.load_system_events().unwrap_or_default()
+}
+
+/// Track records kept for earlier Daily profiles (newest first).
+const MAX_TRACK_ENTRIES: usize = 16;
+
 /// Core hardware service state machine.
 pub struct ServiceEngine<T, C, A, E> {
     tuner: Arc<T>,
@@ -93,6 +101,10 @@ pub struct ServiceEngine<T, C, A, E> {
     /// When to ask the Component Manager for a (rate-limited) manifest check. Set only by
     /// events: service start, console logon, resume (§7.B).
     pending_update_check_at_unix_s: Option<u64>,
+    /// Benchmark crash signals (`system-events.json`, §8.B), reported in `ServiceState`.
+    system_events: SystemEventsRecord,
+    /// A reference curve for GPU 0 is stored (reported in `ServiceState`, §8.B).
+    reference_curve_stored: bool,
 }
 
 impl<T, C, A, E> ServiceEngine<T, C, A, E>
@@ -115,6 +127,10 @@ where
         let daily = storage.load_daily()?;
         let mut journal = storage.load_journal()?;
         let now = clock.now_unix_s();
+        // A Daily profile from before the track record existed starts its record now.
+        if let Some(profile) = daily.profile.as_ref() {
+            Self::ensure_track_entry(&mut journal, profile, now, false);
+        }
 
         // Check leftover applying.lock and unclean active_run without double-counting the same crash
         // (e.g., a crash during the 15 s settle window after read-back succeeded).
@@ -170,6 +186,7 @@ where
 
         // Prune expired incidents on startup so counts reflect the active 24 h window.
         Self::prune_expired_incidents(&mut journal);
+        let storage_for_events = storage.clone();
 
         Ok(Self {
             tuner,
@@ -191,6 +208,14 @@ where
             last_tdr_counted_unix_s: None,
             pending_update_check_at_unix_s: Some(
                 now.saturating_add(UPDATE_CHECK_DELAY_AFTER_START_S),
+            ),
+            system_events: SystemEventsRecord {
+                schema_version: STATE_SCHEMA_VERSION,
+                ..storage_system_events_or_default(&storage_for_events)
+            },
+            reference_curve_stored: matches!(
+                storage_for_events.load_reference_curve(millivolt_shared::GpuSelector::Index(0)),
+                Ok(Some(_))
             ),
         })
     }
@@ -241,6 +266,17 @@ where
             driver_resets_24h,
             pending_reboot: self.components.pending_reboot(),
             component_activity: self.components.activity(),
+            last_driver_reset_unix_s: self.system_events.last_driver_reset_unix_s,
+            previous_boot_clean: self.system_events.previous_boot_clean,
+            reference_curve_stored: self.reference_curve_stored,
+            daily_incidents: self.daily.profile.as_ref().and_then(|p| {
+                let fingerprint = tuning_fingerprint(p);
+                self.journal
+                    .track
+                    .iter()
+                    .find(|e| e.totals.profile_id == p.id && e.fingerprint == fingerprint)
+                    .map(|e| e.totals.clone())
+            }),
         }
     }
 
@@ -323,6 +359,35 @@ where
         );
     }
 
+    /// Updates `system-events.json` at service start: the first start this boot turns the last
+    /// recorded `shutdown_clean` into `previous_boot_clean`; every start then clears
+    /// `shutdown_clean` until the next Windows shutdown (§8.B).
+    fn record_service_start_events(&mut self, first_start_this_boot: bool) {
+        let loaded = self.storage.load_system_events();
+        let mut record = loaded.clone().unwrap_or_default();
+        record.schema_version = STATE_SCHEMA_VERSION;
+        if first_start_this_boot {
+            record.previous_boot_clean = loaded.map(|r| r.shutdown_clean);
+        }
+        record.shutdown_clean = false;
+        self.system_events = record;
+        if let Err(e) = self.storage.save_system_events(&self.system_events) {
+            warn!(error = %e, "failed to save system-events.json at service start");
+        }
+    }
+
+    /// Handle a Windows shutdown (`SERVICE_CONTROL_PRESHUTDOWN` / `SHUTDOWN`): everything
+    /// [`Self::on_clean_shutdown`] does, plus recording that this boot ended cleanly. A plain
+    /// service stop (an update, the uninstaller) is not a Windows shutdown.
+    pub fn on_system_shutdown(&mut self) {
+        self.on_clean_shutdown();
+        self.system_events.schema_version = STATE_SCHEMA_VERSION;
+        self.system_events.shutdown_clean = true;
+        if let Err(e) = self.storage.save_system_events(&self.system_events) {
+            error!(error = %e, "failed to record the clean Windows shutdown");
+        }
+    }
+
     /// Handle `SERVICE_CONTROL_PRESHUTDOWN` / `SERVICE_CONTROL_SHUTDOWN` (AGENTS.md §5.C).
     pub fn on_clean_shutdown(&mut self) {
         self.advance_daily_uptime();
@@ -366,11 +431,19 @@ where
             self.pending_lock_clear_at_unix_s = None;
         }
 
-        // 3. Drain TDR events (only count while DailyActive; benchmarks/Session never count, §5.C).
+        // 3. Drain TDR events. Every event updates the benchmark signal
+        //    `last_driver_reset_unix_s` (§8.B); only events while DailyActive count toward the
+        //    Daily safety counters (benchmarks/Session never count, §5.C rule 5).
         let events = self.tdr.drain_events();
         if !events.is_empty() {
+            self.record_last_driver_reset(&events, now);
             if let ActiveTuningState::DailyActive { ref profile_id } = self.active_tuning {
                 let active_profile_id = profile_id.clone();
+                let daily_since = self
+                    .journal
+                    .active_run
+                    .as_ref()
+                    .map(|run| run.active_since_unix_s);
                 let mut tripped = false;
                 for ev in events {
                     let event_ts = if ev.timestamp_unix_s > 0 {
@@ -378,6 +451,15 @@ where
                     } else {
                         now
                     };
+                    // An event from before this Daily activation (e.g. a reset during a
+                    // benchmark, read only after the benchmark restored the Daily profile)
+                    // belongs to the earlier Session run, not to the Daily profile.
+                    if let Some(since) = daily_since
+                        && event_ts < since
+                    {
+                        info!(kind = ?ev.kind, event_ts, since, "ignoring TDR event from before the Daily profile became active");
+                        continue;
+                    }
                     if let Some(last_ts) = self.last_tdr_counted_unix_s
                         && event_ts.saturating_sub(last_ts) < TDR_DEBOUNCE_S
                     {
@@ -431,6 +513,74 @@ where
                 info!("skipping the components manifest check because storage is not healthy");
             }
         }
+    }
+
+    /// Remember the newest driver-reset time for the benchmark engine (`GetState`, §8.B).
+    fn record_last_driver_reset(&mut self, events: &[millivolt_shared::TdrEvent], now: u64) {
+        let newest = events
+            .iter()
+            .map(|ev| {
+                if ev.timestamp_unix_s > 0 {
+                    ev.timestamp_unix_s
+                } else {
+                    now
+                }
+            })
+            .max();
+        if newest > self.system_events.last_driver_reset_unix_s {
+            self.system_events.schema_version = STATE_SCHEMA_VERSION;
+            self.system_events.last_driver_reset_unix_s = newest;
+            if let Err(e) = self.storage.save_system_events(&self.system_events) {
+                warn!(error = %e, "failed to save the last driver reset time");
+            }
+        }
+    }
+
+    /// `VerifyActiveTuning` (§8.B): read the live curve and compare it with what the service
+    /// applied for the current `active_tuning`. Stock expects a stock read-back.
+    fn handle_verify_active_tuning(
+        &mut self,
+        gpu: millivolt_shared::GpuSelector,
+    ) -> Result<ServiceResponse, ServiceError> {
+        validate_gpu_selector(gpu).map_err(validation_err)?;
+        self.require_healthy_storage()?;
+        let status = self.tuner.status(gpu)?;
+        let verdict: Result<(), String> = match (&self.active_tuning, &self.applied_tuning) {
+            (ActiveTuningState::Stock, _) => {
+                if status.is_stock {
+                    Ok(())
+                } else {
+                    Err("expected stock, but the GPU carries a tuned curve".into())
+                }
+            }
+            (ActiveTuningState::ApplyMismatch { detail, .. }, _) => Err(detail.clone()),
+            (_, Some(applied)) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+            (_, None) => Err("no applied tuning was recorded".into()),
+        };
+        let (matched, detail) = match verdict {
+            Ok(()) => (true, None),
+            Err(detail) => {
+                if let ActiveTuningState::SessionActive { profile_id }
+                | ActiveTuningState::DailyActive { profile_id } = &self.active_tuning
+                {
+                    warn!(profile_id = %profile_id, detail = %detail, "read-back no longer matches the applied tuning");
+                    let profile_id = profile_id.clone();
+                    self.set_active_tuning(
+                        ActiveTuningState::ApplyMismatch {
+                            profile_id,
+                            detail: detail.clone(),
+                        },
+                        None,
+                    );
+                }
+                (false, Some(detail))
+            }
+        };
+        Ok(ServiceResponse::TuningVerified {
+            matched,
+            detail,
+            state: Box::new(self.state()),
+        })
     }
 
     /// Process a single typed [`ServiceRequest`] after the pipe handshake.
@@ -503,6 +653,9 @@ where
                 }
                 let curve = self.tuner.capture_reference_curve(gpu)?;
                 self.storage.save_reference_curve(gpu, &curve)?;
+                if gpu == millivolt_shared::GpuSelector::Index(0) {
+                    self.reference_curve_stored = true;
+                }
                 Ok(ServiceResponse::ReferenceCurve {
                     curve: Box::new(curve),
                 })
@@ -607,6 +760,7 @@ where
                     overview: Box::new(self.components.overview()),
                 })
             }
+            ServiceRequest::VerifyActiveTuning { gpu } => self.handle_verify_active_tuning(gpu),
         }
     }
 
@@ -756,6 +910,7 @@ where
             last_accounted_unix_s: after_now,
             clean_shutdown: false,
         });
+        Self::ensure_track_entry(&mut self.journal, profile, after_now, true);
         self.storage.save_journal(&self.journal)?;
 
         self.set_active_tuning(
@@ -796,6 +951,7 @@ where
     /// carries it. Nothing is applied here. A restored Daily profile is tracked by the safety
     /// journal again, so crashes after the restart still count (§5.C).
     pub fn on_service_start(&mut self, first_start_this_boot: bool) {
+        self.record_service_start_events(first_start_this_boot);
         if first_start_this_boot {
             self.persist_active_tuning();
             return;
@@ -963,6 +1119,40 @@ where
         (unclean, resets)
     }
 
+    /// Starts (or keeps) the track record of `profile`. An entry with different settings under
+    /// the same id starts over; `touch` moves the entry to the front (newest Daily profile).
+    fn ensure_track_entry(
+        journal: &mut RunJournal,
+        profile: &TuningProfile,
+        now: u64,
+        touch: bool,
+    ) {
+        let fingerprint = tuning_fingerprint(profile);
+        let pos = journal
+            .track
+            .iter()
+            .position(|e| e.totals.profile_id == profile.id);
+        let entry = match pos.map(|i| journal.track.remove(i)) {
+            Some(e) if e.fingerprint == fingerprint => e,
+            _ => TrackEntry {
+                fingerprint,
+                totals: DailyIncidentTotals {
+                    profile_id: profile.id.clone(),
+                    since_unix_s: now,
+                    unclean_stops: 0,
+                    driver_resets: 0,
+                    last_incident_unix_s: None,
+                },
+            },
+        };
+        if touch || pos.is_none() {
+            journal.track.insert(0, entry);
+        } else if let Some(i) = pos {
+            journal.track.insert(i, entry);
+        }
+        journal.track.truncate(MAX_TRACK_ENTRIES);
+    }
+
     fn prune_expired_incidents(journal: &mut RunJournal) {
         let now_uptime = journal.total_daily_uptime_s;
         journal.incidents.retain(|inc| {
@@ -983,6 +1173,18 @@ where
             recorded_at_unix_s,
             daily_uptime_s_at_event: journal.total_daily_uptime_s,
         });
+        if let Some(id) = profile.as_ref()
+            && let Some(entry) = journal
+                .track
+                .iter_mut()
+                .find(|e| e.totals.profile_id == *id)
+        {
+            match kind {
+                IncidentKind::UncleanStop => entry.totals.unclean_stops += 1,
+                IncidentKind::DriverReset => entry.totals.driver_resets += 1,
+            }
+            entry.totals.last_incident_unix_s = Some(recorded_at_unix_s);
+        }
         journal.clean_streak_daily_s = 0;
 
         let unclean_stops = journal
@@ -1470,6 +1672,65 @@ mod tests {
     }
 
     #[test]
+    fn track_record_totals_outlive_the_24h_window_and_restart_when_settings_change() {
+        let mut h = TestHarness::new();
+        let profile = daily_uv_profile();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: profile.clone(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        let fresh = h
+            .engine
+            .state()
+            .daily_incidents
+            .expect("track record started");
+        assert_eq!(fresh.profile_id, profile.id);
+        assert_eq!((fresh.unclean_stops, fresh.driver_resets), (0, 0));
+
+        let t0 = h.clock.now_unix_s();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: t0,
+            kind: TdrEventKind::Nvlddmkm153,
+        });
+        h.engine.tick();
+        // 8 crash-free hours clear the Safe Mode counters, not the track record.
+        h.clock.advance_secs(CLEAN_RESET_DAILY_UPTIME_S);
+        h.engine.tick();
+        assert_eq!(h.engine.state().driver_resets_24h, 0);
+        let totals = h.engine.state().daily_incidents.unwrap();
+        assert_eq!(totals.driver_resets, 1);
+        assert_eq!(totals.last_incident_unix_s, Some(t0));
+        assert_eq!(totals.since_unix_s, fresh.since_unix_s);
+
+        // Re-applying the same settings keeps the record; changed settings start over.
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: profile.clone(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        assert_eq!(h.engine.state().daily_incidents.unwrap().driver_resets, 1);
+        let mut edited = profile.clone();
+        edited.curve = millivolt_shared::CurveSpec::Custom {
+            max_mv: 905,
+            mhz_at_max: None,
+        };
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: edited,
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        let restarted = h.engine.state().daily_incidents.unwrap();
+        assert_eq!(restarted.driver_resets, 0);
+    }
+
+    #[test]
     fn tdr_during_session_benchmark_mode_does_not_count_toward_daily() {
         let mut h = TestHarness::new();
         h.engine.handle_request(
@@ -1492,6 +1753,150 @@ mod tests {
         h.engine.tick();
         assert_eq!(h.engine.state().driver_resets_24h, 0);
         assert_eq!(h.engine.state().safety, SafetyState::Normal);
+    }
+
+    #[test]
+    fn session_driver_reset_is_reported_for_benchmarks_but_never_counted_for_daily() {
+        let mut h = TestHarness::new();
+        // A Daily profile was active before the benchmark (Session) run started.
+        h.apply_daily_and_settle();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        let reset_at = h.clock.now_unix_s();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: reset_at,
+            kind: TdrEventKind::Display4101,
+        });
+        h.clock.advance_secs(2);
+        h.engine.tick();
+        let state = h.engine.state();
+        assert_eq!(state.last_driver_reset_unix_s, Some(reset_at));
+        assert_eq!(state.driver_resets_24h, 0);
+        assert_eq!(state.unclean_stops_24h, 0);
+        // Survives a service restart.
+        h.restart_service(false);
+        assert_eq!(h.engine.state().last_driver_reset_unix_s, Some(reset_at));
+    }
+
+    #[test]
+    fn driver_reset_from_before_the_daily_restore_is_not_counted() {
+        let mut h = TestHarness::new();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        // The reset happens during the benchmark run...
+        let during_benchmark = h.clock.now_unix_s();
+        h.clock.advance_secs(5);
+        // ...but the benchmark restores the Daily profile before the service drains the event.
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: during_benchmark,
+            kind: TdrEventKind::Nvlddmkm153,
+        });
+        h.clock.advance_secs(1);
+        h.engine.tick();
+        let state = h.engine.state();
+        assert_eq!(state.driver_resets_24h, 0);
+        assert_eq!(state.last_driver_reset_unix_s, Some(during_benchmark));
+        // A reset after the Daily activation still counts.
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: h.clock.now_unix_s(),
+            kind: TdrEventKind::Display4101,
+        });
+        h.engine.tick();
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+    }
+
+    #[test]
+    fn verify_active_tuning_reports_match_and_marks_a_silent_revert() {
+        let mut h = TestHarness::new();
+        let verify = |h: &mut TestHarness| {
+            h.engine.handle_request(
+                ServiceRequest::VerifyActiveTuning {
+                    gpu: GpuSelector::Index(0),
+                },
+                true,
+            )
+        };
+        // Stock expects stock.
+        assert!(matches!(
+            verify(&mut h),
+            ServiceResponse::TuningVerified { matched: true, .. }
+        ));
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(
+            verify(&mut h),
+            ServiceResponse::TuningVerified { matched: true, .. }
+        ));
+        // A driver reload puts the GPU back to stock without any event (§9 V-5, O-6).
+        h.tuner.reset_to_stock(GpuSelector::Index(0)).unwrap();
+        match verify(&mut h) {
+            ServiceResponse::TuningVerified {
+                matched: false,
+                detail: Some(_),
+                state,
+            } => assert!(matches!(
+                state.active_tuning,
+                ActiveTuningState::ApplyMismatch { .. }
+            )),
+            other => panic!("unexpected {other:?}"),
+        }
+        // Mutating: only the console session may ask.
+        assert!(matches!(
+            h.engine.handle_request(
+                ServiceRequest::VerifyActiveTuning {
+                    gpu: GpuSelector::Index(0)
+                },
+                false
+            ),
+            ServiceResponse::Error {
+                error: ServiceError::UnauthorizedSession
+            }
+        ));
+    }
+
+    #[test]
+    fn previous_boot_clean_follows_windows_shutdowns_not_service_stops() {
+        let mut h = TestHarness::new();
+        // First install: unknown.
+        h.restart_service(true);
+        assert_eq!(h.engine.state().previous_boot_clean, None);
+        // Clean Windows shutdown, then the first start of the next boot.
+        h.engine.on_system_shutdown();
+        h.restart_service(true);
+        assert_eq!(h.engine.state().previous_boot_clean, Some(true));
+        // A service restart within the boot keeps the boot's answer.
+        h.engine.on_clean_shutdown();
+        h.restart_service(false);
+        assert_eq!(h.engine.state().previous_boot_clean, Some(true));
+        // A crash (no shutdown notification) is unclean at the next boot.
+        h.restart_service(true);
+        assert_eq!(h.engine.state().previous_boot_clean, Some(false));
+        // A plain service stop is not a Windows shutdown.
+        h.engine.on_clean_shutdown();
+        h.restart_service(true);
+        assert_eq!(h.engine.state().previous_boot_clean, Some(false));
     }
 
     #[test]

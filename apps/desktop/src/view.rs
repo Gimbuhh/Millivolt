@@ -33,6 +33,8 @@ pub enum NavTab {
     Tuning,
     Overlay,
     Settings,
+    Benchmark,
+    StressTest,
     Components,
 }
 
@@ -92,6 +94,11 @@ pub struct MainView {
     pub overlay_advanced: bool,
     pub display_menu_open: bool,
     pub hud_preview: HudPreview,
+
+    // Benchmark page
+    pub bench: crate::benchmark::BenchForm,
+    // Stress test page
+    pub stress: crate::stress::StressForm,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -159,6 +166,7 @@ impl MainView {
         let preset = current
             .as_ref()
             .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
+        let stress_records = core.stress_results();
 
         Self {
             core,
@@ -191,6 +199,8 @@ impl MainView {
             overlay_advanced: false,
             display_menu_open: false,
             hud_preview: HudPreview::default(),
+            bench: crate::benchmark::BenchForm::default(),
+            stress: crate::stress::StressForm::new(stress_records),
             snapshot,
             _subscriptions: vec![visibility, appearance, pid_submit],
         }
@@ -312,6 +322,12 @@ impl MainView {
         if tab == NavTab::Components {
             self.load_components(cx);
         }
+        if tab == NavTab::Benchmark {
+            self.load_bench_sessions();
+        }
+        if tab == NavTab::StressTest {
+            self.load_stress_records();
+        }
         cx.notify();
     }
 
@@ -426,8 +442,12 @@ impl Render for MainView {
         }
         let page = match self.tab {
             NavTab::Tuning => self.render_tuning(cx).into_any_element(),
-            NavTab::Overlay => self.render_overlay_page(cx).into_any_element(),
+            NavTab::Overlay => self
+                .render_overlay_page(f32::from(window.viewport_size().width), cx)
+                .into_any_element(),
             NavTab::Settings => self.render_settings(cx).into_any_element(),
+            NavTab::Benchmark => self.render_benchmark(cx).into_any_element(),
+            NavTab::StressTest => self.render_stress(cx).into_any_element(),
             NavTab::Components => self.render_components(cx).into_any_element(),
         };
         let bg = if self.mica {

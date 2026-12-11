@@ -1,0 +1,400 @@
+//! Averages, Perf-vs-Stock and heuristic regression flags (§8.B).
+//!
+//! Effective clock is unavailable on NVIDIA (§9 O-8), so clock stretching cannot be measured
+//! directly: [`RegressionFlag::PossibleClockStretching`] is inferred from FPS dropping while the
+//! *reported* clock holds. Memory error-replay is only evaluated between profiles that share a
+//! curve and differ in memory offset.
+
+use millivolt_shared::{
+    BenchSession, CurveSpec, MemorySpec, ProfileResult, ProfileSummary, RegressionFlag, RunMetrics,
+    SessionAnalysis, TuningProfile,
+};
+
+use crate::metrics::{mean, stddev};
+
+/// Floor of the noise threshold, in percent.
+pub const MIN_NOISE_PCT: f64 = 1.5;
+/// Noise threshold when no profile has two runs (low confidence).
+pub const SINGLE_RUN_NOISE_PCT: f64 = 3.0;
+/// "Same reported clock" tolerance for the clock-stretching heuristic, in percent.
+pub const CLOCK_HOLD_TOLERANCE_PCT: f64 = 1.0;
+
+/// Recomputes every summary, the noise threshold and all regression flags.
+pub fn analyze_session(session: &mut BenchSession) {
+    for result in &mut session.results {
+        result.summary = summarize(result);
+        result.flags.clear();
+    }
+
+    // Noise threshold from the run-to-run variation of profiles with two or more runs.
+    let cvs: Vec<f64> = session
+        .results
+        .iter()
+        .filter_map(|r| {
+            let s = r.summary.as_ref()?;
+            let sd = s.fps_stddev?;
+            (s.mean.avg_fps > 0.0).then(|| sd / s.mean.avg_fps)
+        })
+        .collect();
+    let (noise, low_confidence) = if cvs.is_empty() {
+        (SINGLE_RUN_NOISE_PCT, true)
+    } else {
+        let pooled = (cvs.iter().map(|c| c * c).sum::<f64>() / cvs.len() as f64).sqrt();
+        ((2.0 * pooled * 100.0).max(MIN_NOISE_PCT), false)
+    };
+
+    let stock = session
+        .results
+        .iter()
+        .find(|r| r.profile.is_stock() && r.unstable.is_none())
+        .and_then(|r| r.summary.as_ref())
+        .map(|s| s.mean.clone());
+
+    for result in &mut session.results {
+        let is_stock = result.profile.is_stock();
+        let Some(summary) = result.summary.as_mut() else {
+            continue;
+        };
+        if let Some(stock) = stock.as_ref() {
+            if stock.avg_fps > 0.0 {
+                let perf = (summary.mean.avg_fps / stock.avg_fps - 1.0) * 100.0;
+                summary.perf_vs_stock_pct = Some(perf);
+                summary.within_noise = perf.abs() < noise;
+            }
+            summary.power_delta_w = match (summary.mean.avg_gpu_w, stock.avg_gpu_w) {
+                (Some(a), Some(b)) => Some(a - b),
+                _ => None,
+            };
+        }
+        if is_stock || result.unstable.is_some() {
+            continue;
+        }
+        // Clock stretching (heuristic): the reported clock holds but FPS drops beyond noise.
+        if let (Some(stock), Some(perf)) = (stock.as_ref(), summary.perf_vs_stock_pct)
+            && let (Some(clk), Some(stock_clk)) =
+                (summary.mean.avg_gpu_clock_mhz, stock.avg_gpu_clock_mhz)
+            && stock_clk > 0.0
+        {
+            let clock_delta_pct = (clk / stock_clk - 1.0) * 100.0;
+            if clock_delta_pct >= -CLOCK_HOLD_TOLERANCE_PCT && perf < -noise {
+                result.flags.push(RegressionFlag::PossibleClockStretching {
+                    fps_delta_pct: perf,
+                    clock_delta_pct,
+                });
+            }
+        }
+    }
+
+    // Memory error-replay: same curve, higher memory offset, lower FPS beyond noise.
+    let mut memory_check_evaluated = false;
+    let candidates: Vec<(usize, String, MemoryKey, f64)> = session
+        .results
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.unstable.is_none())
+        .filter_map(|(i, r)| {
+            let fps = r.summary.as_ref()?.mean.avg_fps;
+            (fps > 0.0).then(|| (i, curve_key(&r.profile), memory_key(&r.profile), fps))
+        })
+        .collect();
+    for (lo_idx, lo_curve, lo_mem, lo_fps) in &candidates {
+        for (hi_idx, hi_curve, hi_mem, hi_fps) in &candidates {
+            if lo_idx == hi_idx || lo_curve != hi_curve {
+                continue;
+            }
+            let Some(higher) = hi_mem.is_higher_than(lo_mem) else {
+                continue;
+            };
+            memory_check_evaluated = true;
+            if !higher {
+                continue;
+            }
+            let delta = (hi_fps / lo_fps - 1.0) * 100.0;
+            if delta < -noise {
+                let compared_to = session.results[*lo_idx].profile.id.clone();
+                session.results[*hi_idx].flags.push(
+                    RegressionFlag::PossibleMemoryErrorCorrection {
+                        compared_to,
+                        fps_delta_pct: delta,
+                    },
+                );
+            }
+        }
+    }
+
+    session.analysis = SessionAnalysis {
+        noise_threshold_pct: noise,
+        low_confidence,
+        memory_check_evaluated,
+    };
+}
+
+fn summarize(result: &ProfileResult) -> Option<ProfileSummary> {
+    if result.runs.is_empty() {
+        return None;
+    }
+    let runs: Vec<&RunMetrics> = result.runs.iter().map(|r| &r.metrics).collect();
+    let fps: Vec<f64> = runs.iter().map(|m| m.avg_fps).collect();
+    let avg = |f: fn(&RunMetrics) -> Option<f64>| mean(runs.iter().map(|m| f(m)));
+    let mean_metrics = RunMetrics {
+        duration_s: runs.iter().map(|m| m.duration_s).sum::<f64>() / runs.len() as f64,
+        frames: runs.iter().map(|m| m.frames).sum::<u64>() / runs.len() as u64,
+        avg_fps: fps.iter().sum::<f64>() / fps.len() as f64,
+        one_pct_low_fps: avg(|m| m.one_pct_low_fps),
+        avg_frametime_ms: runs.iter().map(|m| m.avg_frametime_ms).sum::<f64>() / runs.len() as f64,
+        avg_gpu_w: avg(|m| m.avg_gpu_w),
+        peak_gpu_w: crate::metrics::max(runs.iter().map(|m| m.peak_gpu_w)),
+        fps_per_w: avg(|m| m.fps_per_w),
+        avg_gpu_clock_mhz: avg(|m| m.avg_gpu_clock_mhz),
+        peak_gpu_clock_mhz: crate::metrics::max(runs.iter().map(|m| m.peak_gpu_clock_mhz)),
+        avg_effective_clock_mhz: avg(|m| m.avg_effective_clock_mhz),
+        avg_gpu_temp_c: avg(|m| m.avg_gpu_temp_c),
+        max_gpu_temp_c: crate::metrics::max(runs.iter().map(|m| m.max_gpu_temp_c)),
+        avg_fan_pct: avg(|m| m.avg_fan_pct),
+        avg_fan_rpm: avg(|m| m.avg_fan_rpm),
+        avg_cpu_w: avg(|m| m.avg_cpu_w),
+        avg_cpu_temp_c: avg(|m| m.avg_cpu_temp_c),
+    };
+    Some(ProfileSummary {
+        runs: runs.len() as u32,
+        mean: mean_metrics,
+        fps_stddev: stddev(&fps),
+        perf_vs_stock_pct: None,
+        power_delta_w: None,
+        within_noise: false,
+    })
+}
+
+/// Profiles compare for memory only when their core curve is identical.
+fn curve_key(profile: &TuningProfile) -> String {
+    match &profile.curve {
+        CurveSpec::Stock => "stock".into(),
+        CurveSpec::Preset { preset_id } => {
+            let def = preset_id.definition();
+            format!("v{}-p{:?}-k{:?}", def.max_mv, def.mhz_pct, def.peak_mv)
+        }
+        CurveSpec::Custom { max_mv, mhz_at_max } => format!("c{max_mv}-{mhz_at_max:?}"),
+    }
+}
+
+/// Effective memory setting: a preset's own memory applies when the profile keeps it at stock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MemoryKey {
+    Stock,
+    Mhz(i32),
+    Pct(f32),
+}
+
+impl MemoryKey {
+    /// `Some(true)` if `self` is a higher offset than `other`, `Some(false)` if lower or equal,
+    /// `None` if the two can't be compared (MHz vs %).
+    fn is_higher_than(&self, other: &Self) -> Option<bool> {
+        let (a, b) = match (self, other) {
+            (Self::Stock, Self::Stock) => (0.0, 0.0),
+            (Self::Mhz(a), Self::Mhz(b)) => (f64::from(*a), f64::from(*b)),
+            (Self::Pct(a), Self::Pct(b)) => (f64::from(*a), f64::from(*b)),
+            (Self::Mhz(a), Self::Stock) => (f64::from(*a), 0.0),
+            (Self::Stock, Self::Mhz(b)) => (0.0, f64::from(*b)),
+            (Self::Pct(a), Self::Stock) => (f64::from(*a), 0.0),
+            (Self::Stock, Self::Pct(b)) => (0.0, f64::from(*b)),
+            _ => return None,
+        };
+        if a == b {
+            // Same memory and same curve: nothing to learn about memory.
+            return None;
+        }
+        Some(a > b)
+    }
+}
+
+fn memory_key(profile: &TuningProfile) -> MemoryKey {
+    let mem = match (&profile.memory, &profile.curve) {
+        (MemorySpec::Stock, CurveSpec::Preset { preset_id }) => preset_id.definition().memory,
+        (m, _) => *m,
+    };
+    match mem {
+        MemorySpec::Stock => MemoryKey::Stock,
+        MemorySpec::OffsetMhz(0) => MemoryKey::Stock,
+        MemorySpec::OffsetMhz(m) => MemoryKey::Mhz(m),
+        MemorySpec::OffsetPct(0.0) => MemoryKey::Stock,
+        MemorySpec::OffsetPct(p) => MemoryKey::Pct(p),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use millivolt_shared::{
+        BENCH_SCHEMA_VERSION, BenchMode, BenchQueueDefinition, GpuSelector, ProfileId, RunRecord,
+        SessionKind, SessionStatus, UnstableReason, WorkloadPreset,
+    };
+
+    fn profile(id: &str, curve: CurveSpec, memory: MemorySpec) -> TuningProfile {
+        TuningProfile {
+            id: ProfileId::new(id).unwrap(),
+            name: id.into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve,
+            memory,
+        }
+    }
+
+    fn run(fps: f64, w: f64, clock: f64) -> RunRecord {
+        RunRecord {
+            run_id: "r".into(),
+            run_number: 1,
+            started_unix_s: 0,
+            start_gpu_temp_c: None,
+            thermally_settled: true,
+            game_exe: None,
+            metrics: RunMetrics {
+                avg_fps: fps,
+                avg_gpu_w: Some(w),
+                avg_gpu_clock_mhz: Some(clock),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn session(results: Vec<ProfileResult>) -> BenchSession {
+        BenchSession {
+            schema_version: BENCH_SCHEMA_VERSION,
+            id: "t".into(),
+            kind: SessionKind::Queue,
+            created_unix_s: 0,
+            finished_unix_s: None,
+            status: SessionStatus::Completed,
+            definition: BenchQueueDefinition {
+                mode: BenchMode::Workload,
+                profiles: Vec::new(),
+                runs_per_profile: 2,
+                capture_s: None,
+                workload: WorkloadPreset::Standard,
+            },
+            gpu_name: None,
+            workload_adapter: None,
+            results,
+            analysis: SessionAnalysis::default(),
+        }
+    }
+
+    fn custom(mv: u32) -> CurveSpec {
+        CurveSpec::Custom {
+            max_mv: mv,
+            mhz_at_max: Some(2600),
+        }
+    }
+
+    fn with_runs(p: TuningProfile, runs: Vec<RunRecord>) -> ProfileResult {
+        let mut r = ProfileResult::new(p);
+        r.runs = runs;
+        r
+    }
+
+    #[test]
+    fn averages_runs_and_compares_with_stock() {
+        let mut s = session(vec![
+            with_runs(
+                profile("stock", CurveSpec::Stock, MemorySpec::Stock),
+                vec![run(100.0, 250.0, 2800.0), run(102.0, 252.0, 2800.0)],
+            ),
+            with_runs(
+                profile("uv-900", custom(900), MemorySpec::Stock),
+                vec![run(99.0, 200.0, 2650.0), run(101.0, 202.0, 2650.0)],
+            ),
+        ]);
+        analyze_session(&mut s);
+        let uv = s.results[1].summary.as_ref().unwrap();
+        assert_eq!(uv.runs, 2);
+        assert!((uv.mean.avg_fps - 100.0).abs() < 1e-9);
+        assert!((uv.perf_vs_stock_pct.unwrap() - (100.0 / 101.0 - 1.0) * 100.0).abs() < 1e-9);
+        assert!((uv.power_delta_w.unwrap() - (201.0 - 251.0)).abs() < 1e-9);
+        assert!(uv.within_noise, "a 1% difference is below the 1.5% floor");
+        assert!(uv.fps_stddev.is_some());
+        assert!(!s.analysis.low_confidence);
+        assert!(
+            s.results[1].flags.is_empty(),
+            "the clock dropped, so no stretching flag"
+        );
+    }
+
+    #[test]
+    fn flags_possible_clock_stretching_from_fps_at_same_reported_clock() {
+        let mut s = session(vec![
+            with_runs(
+                profile("stock", CurveSpec::Stock, MemorySpec::Stock),
+                vec![run(100.0, 250.0, 2700.0), run(100.4, 250.0, 2700.0)],
+            ),
+            with_runs(
+                profile("uv-850", custom(850), MemorySpec::Stock),
+                vec![run(92.0, 210.0, 2705.0), run(92.4, 210.0, 2705.0)],
+            ),
+        ]);
+        analyze_session(&mut s);
+        assert!(matches!(
+            s.results[1].flags.as_slice(),
+            [RegressionFlag::PossibleClockStretching { .. }]
+        ));
+    }
+
+    #[test]
+    fn flags_memory_error_correction_only_between_profiles_on_the_same_curve() {
+        let mut s = session(vec![
+            with_runs(
+                profile("stock", CurveSpec::Stock, MemorySpec::Stock),
+                vec![run(100.0, 250.0, 2700.0), run(100.2, 250.0, 2700.0)],
+            ),
+            with_runs(
+                profile("uv-mem-500", custom(900), MemorySpec::OffsetMhz(500)),
+                vec![run(104.0, 215.0, 2600.0), run(104.2, 215.0, 2600.0)],
+            ),
+            with_runs(
+                profile("uv-mem-1500", custom(900), MemorySpec::OffsetMhz(1500)),
+                vec![run(98.0, 216.0, 2600.0), run(98.2, 216.0, 2600.0)],
+            ),
+            // Different curve: never compared for memory.
+            with_runs(
+                profile("uv-850-mem-2000", custom(850), MemorySpec::OffsetMhz(2000)),
+                vec![run(90.0, 200.0, 2500.0), run(90.2, 200.0, 2500.0)],
+            ),
+        ]);
+        analyze_session(&mut s);
+        assert!(s.analysis.memory_check_evaluated);
+        assert!(s.results[1].flags.is_empty());
+        assert!(matches!(
+            s.results[2].flags.as_slice(),
+            [RegressionFlag::PossibleMemoryErrorCorrection { compared_to, .. }]
+                if compared_to.as_str() == "uv-mem-500"
+        ));
+        assert!(
+            !s.results[3]
+                .flags
+                .iter()
+                .any(|f| matches!(f, RegressionFlag::PossibleMemoryErrorCorrection { .. }))
+        );
+    }
+
+    #[test]
+    fn single_runs_use_a_fixed_low_confidence_threshold_and_skip_unstable_profiles() {
+        let mut unstable = with_runs(
+            profile("uv-800", custom(800), MemorySpec::Stock),
+            vec![run(50.0, 150.0, 2800.0)],
+        );
+        unstable.unstable = Some(UnstableReason::DeviceLost);
+        let mut s = session(vec![
+            with_runs(
+                profile("stock", CurveSpec::Stock, MemorySpec::Stock),
+                vec![run(100.0, 250.0, 2800.0)],
+            ),
+            unstable,
+        ]);
+        analyze_session(&mut s);
+        assert!(s.analysis.low_confidence);
+        assert_eq!(s.analysis.noise_threshold_pct, SINGLE_RUN_NOISE_PCT);
+        assert!(!s.analysis.memory_check_evaluated);
+        // Its earlier committed run is still summarized, but no regression flags are raised.
+        assert!(s.results[1].summary.is_some());
+        assert!(s.results[1].flags.is_empty());
+    }
+}

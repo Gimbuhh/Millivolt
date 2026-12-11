@@ -1,0 +1,1595 @@
+//! Benchmark page (AGENTS.md §8.B): queue builder, live progress, results with Unstable and
+//! Regression badges, charts, "Set as everyday profile", and JSON/CSV export.
+//!
+//! The page only renders `AppCore` state and forwards actions; the orchestrator runs in the
+//! desktop backend and keeps going while the window is closed.
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px, relative,
+};
+use millivolt_desktop_core::core::BenchExportFormat;
+use millivolt_shared::{
+    ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession, BenchStep,
+    CAPTURE_LENGTHS_S, DEFAULT_CAPTURE_S, DEFAULT_RUNS_PER_PROFILE, FrameSample,
+    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetGoal, PresetRiskTier,
+    ProfileId, ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile,
+    WorkloadPreset,
+};
+
+use crate::theme::{
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MINT, MUTED, SECTION, TEXT,
+    TEXT_STRONG, c, ca, line, white,
+};
+use crate::tuning::{
+    GOALS, STRENGTHS, find_preset, goal_copy, goal_icon, preset_for_id, risk_copy,
+};
+use crate::view::MainView;
+use crate::widgets::{
+    Btn, badge, banner, banner_text, button, button_sm, chip, group, grouped, ico, icon_button,
+    icons, keycaps, page_header, row, section_label, section_label_with, segmented,
+};
+
+/// Columns of the frame-time chart (min/max envelope per column, like the overlay graph).
+const FRAME_CHART_COLUMNS: usize = 150;
+const FRAME_CHART_HEIGHT: f32 = 96.;
+
+/// Queue builder and results selection (lives in `MainView`, reset when the window is rebuilt).
+pub struct BenchForm {
+    pub mode: BenchMode,
+    /// Profiles to compare with Stock, in queue order.
+    pub selected: Vec<ProfileId>,
+    pub runs: u32,
+    /// Mode A capture length; `None` = until stopped.
+    pub capture_s: Option<u32>,
+    pub preset: WorkloadPreset,
+    /// Session shown in Results (`None` = newest).
+    pub viewing: Option<String>,
+    /// Profile index whose first run the frame-time chart shows.
+    pub chart_profile: usize,
+    pub sessions: Vec<BenchSession>,
+    /// `(session id, run id, frames)` of the chart, loaded on demand.
+    chart_cache: Option<(String, String, Vec<FrameSample>)>,
+    last_completed: usize,
+    /// Notice the user closed (shown again only when a different one arrives).
+    dismissed_notice: Option<String>,
+}
+
+impl Default for BenchForm {
+    fn default() -> Self {
+        Self {
+            mode: BenchMode::GameCapture,
+            selected: Vec::new(),
+            runs: DEFAULT_RUNS_PER_PROFILE,
+            capture_s: Some(DEFAULT_CAPTURE_S),
+            preset: WorkloadPreset::Standard,
+            viewing: None,
+            chart_profile: 0,
+            sessions: Vec::new(),
+            chart_cache: None,
+            last_completed: usize::MAX,
+            dismissed_notice: None,
+        }
+    }
+}
+
+fn mins(seconds: u64) -> String {
+    let m = seconds.div_ceil(60).max(1);
+    if m == 1 {
+        "about 1 minute".into()
+    } else {
+        format!("about {m} minutes")
+    }
+}
+
+pub(crate) fn clock(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn opt(v: Option<f64>, digits: usize, unit: &str) -> String {
+    v.map_or_else(|| "n/a".into(), |v| format!("{v:.digits$}{unit}"))
+}
+
+fn signed_pct(v: Option<f64>) -> String {
+    v.map_or_else(|| "n/a".into(), |v| format!("{v:+.1}%"))
+}
+
+pub(crate) fn step_text(p: &BenchProgress) -> String {
+    match &p.step {
+        BenchStep::Idle => "Idle".into(),
+        BenchStep::Preparing => "Preparing…".into(),
+        BenchStep::ReferenceCurve {
+            waited_s,
+            waiting_for,
+        } => {
+            let what = match waiting_for {
+                ReferenceWait::Checking => "Checking that the card is idle",
+                ReferenceWait::Busy => "Waiting for games and other GPU-heavy apps to close",
+                ReferenceWait::Cooling => "Letting the card cool down",
+            };
+            format!(
+                "{what} before saving its stock curve (one time only) · {}",
+                clock(*waited_s)
+            )
+        }
+        BenchStep::Applying => "Applying the profile…".into(),
+        BenchStep::WarmingUp { elapsed_s, max_s } => format!(
+            "Warming up until the temperature settles ({} of at most {})",
+            clock(*elapsed_s),
+            clock(*max_s)
+        ),
+        BenchStep::WaitingForCapture => "Start your scene, then start the capture".into(),
+        BenchStep::Capturing { elapsed_s, total_s } => match total_s {
+            Some(t) => format!("Capturing {} / {}", clock(*elapsed_s), clock(*t)),
+            None => format!("Capturing {} (until you stop it)", clock(*elapsed_s)),
+        },
+        BenchStep::Measuring {
+            phase,
+            elapsed_s,
+            total_s,
+        } => format!(
+            "Phase {phase} of 2: {} · {} / {}",
+            if *phase == 1 {
+                "peak boost with load steps"
+            } else {
+                "sustained heavy load"
+            },
+            clock(*elapsed_s),
+            clock(*total_s)
+        ),
+        BenchStep::Stressing {
+            elapsed_s,
+            total_s,
+            load,
+            ..
+        } => format!(
+            "{} · {} / {}",
+            load.label(),
+            clock(*elapsed_s),
+            clock(*total_s)
+        ),
+        BenchStep::Checking => "Checking the result and the applied settings…".into(),
+        BenchStep::AskGameCrashed => "The game closed during the capture".into(),
+        BenchStep::Restoring => "Restoring your previous settings…".into(),
+    }
+}
+
+fn session_title(s: &BenchSession) -> String {
+    let when = millivolt_bench_time(s.created_unix_s);
+    let what = match (s.kind, s.definition.mode) {
+        (SessionKind::QuickCapture, _) => "Quick capture".to_string(),
+        (_, BenchMode::GameCapture) => format!("In-game · {} profiles", s.results.len()),
+        (_, BenchMode::Workload) => format!("Workload · {} profiles", s.results.len()),
+    };
+    let status = match &s.status {
+        SessionStatus::Running => " · running",
+        SessionStatus::Paused { .. } => " · paused",
+        SessionStatus::Aborted => " · stopped early",
+        SessionStatus::Completed => "",
+    };
+    format!("{when} · {what}{status}")
+}
+
+/// `YYYY-MM-DD HH:MM` (UTC) without pulling a time zone database into the UI.
+pub(crate) fn millivolt_bench_time(unix_s: u64) -> String {
+    let days = unix_s / 86_400;
+    let secs = unix_s % 86_400;
+    // Howard Hinnant's civil-from-days.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        secs / 3_600,
+        (secs % 3_600) / 60
+    )
+}
+
+/// Min/max frame time per column.
+fn frame_envelope(frames: &[FrameSample], columns: usize) -> Vec<(f32, f32)> {
+    if frames.is_empty() || columns == 0 {
+        return Vec::new();
+    }
+    let per = frames.len().div_ceil(columns).max(1);
+    frames
+        .chunks(per)
+        .map(|chunk| {
+            chunk.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), f| {
+                (lo.min(f.frametime_ms), hi.max(f.frametime_ms))
+            })
+        })
+        .collect()
+}
+
+/// Icon tile, title and one-line description at the top of a benchmark pick row.
+pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(28.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(white(0.06))
+                .child(ico(icon, 15.).text_color(c(0xB9C1CC))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_STRONG))
+                        .child(title),
+                )
+                .child(div().text_size(px(11.5)).text_color(c(MUTED)).child(body)),
+        )
+}
+
+impl MainView {
+    /// Benchmark progress or results changed.
+    pub fn refresh_bench(&mut self, cx: &mut Context<Self>) {
+        let progress = self.core.bench_progress();
+        // Reload results when a run was committed or the job ended (not on every 4 Hz tick).
+        let reload = !progress.running || progress.completed_runs != self.bench.last_completed;
+        // A routine ending ("Benchmark finished.") is a brief toast; problems stay on the page.
+        if self.snapshot.bench.running
+            && !progress.running
+            && !progress.notice_warning
+            && let Some(n) = progress.notice.clone()
+        {
+            self.show_notice(n, cx);
+        }
+        self.snapshot.bench = progress;
+        if reload {
+            self.load_bench_sessions();
+            self.load_stress_records();
+        }
+        cx.notify();
+    }
+
+    pub fn load_bench_sessions(&mut self) {
+        self.bench.sessions = self.core.benchmark_sessions();
+        self.bench.last_completed = self.snapshot.bench.completed_runs;
+        if let Some(v) = &self.bench.viewing
+            && !self.bench.sessions.iter().any(|s| &s.id == v)
+        {
+            self.bench.viewing = None;
+        }
+    }
+
+    /// Your own profiles to compare (the everyday profile and custom profiles that aren't vetted
+    /// presets, which have their own rows). `true` marks the everyday profile.
+    fn bench_own_profiles(&self) -> Vec<(TuningProfile, bool)> {
+        let s = &self.snapshot;
+        let is_preset =
+            |p: &TuningProfile| preset_for_id(&s.vetted_presets, p.id.as_str()).is_some();
+        let mut out: Vec<(TuningProfile, bool)> = Vec::new();
+        if let Some(daily) = s
+            .service_state
+            .as_ref()
+            .and_then(|v| v.daily_profile.clone())
+            .filter(|d| !d.is_stock() && !is_preset(d))
+        {
+            out.push((daily, true));
+        }
+        for p in &s.settings.custom_profiles {
+            if !p.is_stock() && !is_preset(p) && !out.iter().any(|(o, _)| o.id == p.id) {
+                out.push((p.clone(), false));
+            }
+        }
+        out
+    }
+
+    fn toggle_bench_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if let Some(pos) = self.bench.selected.iter().position(|p| *p == id) {
+            self.bench.selected.remove(pos);
+        } else if self.bench.selected.len() + 1 < MAX_BENCH_PROFILES {
+            self.bench.selected.push(id);
+        } else {
+            self.show_notice(
+                format!("Up to {} profiles besides Stock", MAX_BENCH_PROFILES - 1),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn start_bench_queue(&mut self, cx: &mut Context<Self>) {
+        let profiles: Vec<TuningProfile> = self
+            .bench
+            .selected
+            .iter()
+            .filter_map(|id| self.core.resolve_profile(id))
+            .collect();
+        let def = BenchQueueDefinition {
+            mode: self.bench.mode,
+            profiles,
+            runs_per_profile: self.bench.runs,
+            capture_s: self.bench.capture_s,
+            workload: self.bench.preset,
+        };
+        let result = self.core.start_benchmark(def);
+        self.bench.viewing = None;
+        self.local_result(result, cx);
+    }
+
+    fn bench_job(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&std::sync::Arc<millivolt_desktop_core::core::AppCore>) -> Result<(), String>,
+    ) {
+        let result = job(&self.core);
+        self.local_result(result, cx);
+        self.refresh_bench(cx);
+    }
+
+    fn export_bench(&mut self, id: String, format: BenchExportFormat, cx: &mut Context<Self>) {
+        let suggested = self.core.default_benchmark_export_path(&id, format);
+        let dir = suggested
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let _ = std::fs::create_dir_all(&dir);
+        let name = suggested
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = prompt.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match this.core.export_benchmark_session(&id, format, &path) {
+                    Ok(_) => this.show_notice("Benchmark exported", cx),
+                    Err(e) => this.toast_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_daily_from_bench(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
+        self.run_action(
+            "bench-daily",
+            Some("Saved as your everyday profile"),
+            cx,
+            move |core| {
+                core.apply_profile(profile, ApplyMode::Daily)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Render
+    // -----------------------------------------------------------------------------------------
+
+    pub fn render_benchmark(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.snapshot.bench.clone();
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(page_header("Benchmark"))
+            .child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(12.5))
+                    .text_color(c(MUTED))
+                    .child(
+                        "An efficiency & screening benchmark: how your profiles compare with \
+                         Stock. Not proof of long-term stability.",
+                    ),
+            );
+
+        if !self.snapshot.service_connected {
+            let (_, title, body) = crate::widgets::service_unavailable_text(&self.snapshot);
+            page = page.child(
+                banner(CORAL)
+                    .mt(px(16.))
+                    .child(banner_text(title, body, CORAL_SOFT)),
+            );
+        }
+        if p.running && p.kind == SessionKind::StressTest {
+            // The stress test has its own page; the benchmark shares its job slot.
+            return page
+                .child(
+                    banner(AMBER)
+                        .mt(px(16.))
+                        .child(ico(icons::PULSE, 16.).text_color(c(AMBER)))
+                        .child(banner_text(
+                            "A stress test is running",
+                            "Benchmarks wait until it has finished, so the two can't disturb \
+                             each other's results.",
+                            AMBER_TEXT,
+                        ))
+                        .child(button_sm(
+                            "bench-open-stress",
+                            "Show stress test",
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.switch_tab(crate::view::NavTab::StressTest, cx)
+                            }),
+                        )),
+                )
+                .child(self.render_bench_results(cx));
+        }
+        page = page.children(self.render_bench_banners(&p, cx));
+        if p.running {
+            page = page
+                .child(section_label("Running"))
+                .child(self.render_bench_progress(&p, cx));
+        } else if p.paused.is_none() {
+            page = page.child(self.render_bench_builder(cx));
+        }
+        page.child(self.render_bench_results(cx))
+    }
+
+    fn render_bench_banners(
+        &mut self,
+        p: &BenchProgress,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if p.running && p.step == BenchStep::AskGameCrashed {
+            out.push(
+                banner(AMBER)
+                    .mt(px(16.))
+                    .child(banner_text(
+                        "Did the game crash?",
+                        "The game closed during the capture. If it crashed, this profile is \
+                         marked Unstable; if you closed it, the run is discarded and runs again.",
+                        AMBER_TEXT,
+                    ))
+                    .child(button_sm(
+                        "bench-crashed",
+                        "It crashed",
+                        Btn::Danger,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.core.answer_benchmark_game_crash(true);
+                            this.refresh_bench(cx);
+                        }),
+                    ))
+                    .child(button_sm(
+                        "bench-closed",
+                        "I closed it",
+                        Btn::Secondary,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.core.answer_benchmark_game_crash(false);
+                            this.refresh_bench(cx);
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if !p.running
+            && let Some(reason) = p.paused.clone()
+        {
+            out.push(
+                banner(AMBER)
+                    .mt(px(16.))
+                    .child(banner_text(
+                        "Benchmark paused",
+                        format!("{reason} Completed results are kept."),
+                        AMBER_TEXT,
+                    ))
+                    .child(button_sm(
+                        "bench-resume",
+                        "Resume",
+                        Btn::Primary,
+                        self.snapshot.service_connected,
+                        cx.listener(|this, _, _, cx| {
+                            this.bench_job(cx, |core| core.resume_benchmark());
+                        }),
+                    ))
+                    .child(button_sm(
+                        "bench-discard",
+                        "Finish here",
+                        Btn::Secondary,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.bench_job(cx, |core| core.discard_paused_benchmark());
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        // Notes during a run ("Profile X marked Unstable…") and problems after it; a routine
+        // ending was a toast (`refresh_bench`).
+        if let Some(notice) = p.notice.clone()
+            && p.kind != SessionKind::StressTest
+            && (p.running || p.notice_warning)
+            && self.bench.dismissed_notice.as_ref() != Some(&notice)
+        {
+            let accent = if p.running { CYAN } else { AMBER };
+            let dismissed = notice.clone();
+            out.push(
+                div()
+                    .mt(px(12.))
+                    .pl(px(14.))
+                    .pr(px(6.))
+                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(ca(accent, 0.3))
+                    .bg(ca(accent, 0.06))
+                    .text_size(px(12.))
+                    .text_color(c(TEXT))
+                    .child(div().flex_1().min_w_0().py(px(4.)).child(notice))
+                    .child(icon_button(
+                        "bench-notice-close",
+                        icons::X,
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            this.bench.dismissed_notice = Some(dismissed.clone());
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn render_bench_progress(&mut self, p: &BenchProgress, cx: &mut Context<Self>) -> Div {
+        let fraction = if p.total_runs > 0 {
+            p.completed_runs as f32 / p.total_runs as f32
+        } else {
+            0.0
+        };
+        let headline = match (&p.profile_name, p.kind) {
+            (Some(name), SessionKind::QuickCapture) => format!("Quick capture · {name}"),
+            (Some(name), SessionKind::StressTest) => format!("Stress test · {name}"),
+            (Some(name), SessionKind::Queue) => format!(
+                "{name} · profile {}/{} · run {}/{}",
+                p.profile_index, p.profile_count, p.run_number, p.runs_per_profile
+            ),
+            (None, _) => "Getting ready".into(),
+        };
+        let hotkey = self
+            .snapshot
+            .settings
+            .hotkeys
+            .toggle_benchmark_capture
+            .clone();
+        let readings = format!(
+            "GPU {} · {}{}{}",
+            p.gpu_temp_c
+                .map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C")),
+            p.gpu_w
+                .map_or_else(|| "n/a".into(), |w| format!("{w:.0} W")),
+            p.fps.map(|f| format!(" · {f:.0} FPS")).unwrap_or_default(),
+            if p.temperature_settled {
+                " · temperature settled"
+            } else {
+                ""
+            }
+        );
+        let mut card = group()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(badge(
+                        if p.capturing() { "REC" } else { "Running" },
+                        if p.capturing() { CORAL } else { AMBER },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_STRONG))
+                            .child(headline),
+                    )
+                    .child(button_sm(
+                        "bench-abort",
+                        "Abort",
+                        Btn::Danger,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.core.abort_benchmark();
+                            this.refresh_bench(cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(c(TEXT))
+                    .child(step_text(p)),
+            )
+            .when(p.total_runs > 0, |d| {
+                d.child(
+                    div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(c(AMBER))
+                            .w(gpui::relative(fraction.clamp(0.0, 1.0))),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(11.5))
+                    .text_color(c(MUTED))
+                    .child(readings)
+                    .when(p.total_runs > 0, |d| {
+                        d.child(format!(
+                            "{} of {} runs done",
+                            p.completed_runs, p.total_runs
+                        ))
+                    }),
+            );
+
+        if p.mode == Some(BenchMode::GameCapture) {
+            let waiting = p.step == BenchStep::WaitingForCapture;
+            let open_ended = matches!(p.step, BenchStep::Capturing { total_s: None, .. });
+            if waiting || open_ended {
+                let mut hint = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c(MUTED));
+                if let Some(combo) = hotkey {
+                    hint = hint
+                        .child("Press")
+                        .child(keycaps(&combo))
+                        .child("in game, or");
+                }
+                hint = hint.child(button_sm(
+                    "bench-capture",
+                    if waiting {
+                        "Start capture"
+                    } else {
+                        "Stop capture"
+                    },
+                    Btn::Primary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.core.toggle_benchmark_capture();
+                        this.refresh_bench(cx);
+                    }),
+                ));
+                card = card.child(hint);
+            }
+        }
+        card
+    }
+
+    fn render_bench_builder(&mut self, cx: &mut Context<Self>) -> Div {
+        let entity = cx.entity();
+        let f = &self.bench;
+
+        // ---- What to compare: your own profiles, then one strength track per goal (the same
+        // track as the Tuning page); tap the stops to test.
+        let selected = f.selected.clone();
+        let mut rows = self.profile_picker_rows(
+            "bench",
+            &|id| selected.contains(id),
+            MainView::toggle_bench_profile,
+            cx,
+        );
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(9.))
+                .text_size(px(11.5))
+                .text_color(c(MUTED))
+                .child(ico(icons::STOCK, 13.).text_color(c(MUTED)))
+                .child("Stock is always measured first, as the baseline.")
+                .into_any_element(),
+        );
+
+        // ---- How to test
+        let mode_options = [
+            (BenchMode::GameCapture, SharedString::from("In your game")),
+            (BenchMode::Workload, SharedString::from("Built-in test")),
+        ];
+        let e_mode = entity.clone();
+        let mode_row = row(
+            "Mode",
+            Some(match f.mode {
+                BenchMode::GameCapture => "Play the same scene for every run.".into(),
+                BenchMode::Workload => "Hands-free GPU load. Close games first.".into(),
+            }),
+            segmented(
+                "bench-mode",
+                &mode_options,
+                f.mode,
+                true,
+                move |m, _, cx| {
+                    e_mode.update(cx, |this, cx| {
+                        this.bench.mode = m;
+                        cx.notify();
+                    });
+                },
+            ),
+        )
+        .into_any_element();
+
+        let runs_options: Vec<(u32, SharedString)> = (MIN_RUNS_PER_PROFILE..=MAX_RUNS_PER_PROFILE)
+            .map(|n| (n, SharedString::from(n.to_string())))
+            .collect();
+        let e_runs = entity.clone();
+        let mut options = vec![
+            mode_row,
+            row(
+                "Runs per profile",
+                Some("Averaged. Two or more give a steadier result.".into()),
+                segmented(
+                    "bench-runs",
+                    &runs_options,
+                    f.runs,
+                    true,
+                    move |n, _, cx| {
+                        e_runs.update(cx, |this, cx| {
+                            this.bench.runs = n;
+                            cx.notify();
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
+        ];
+        options.push(match f.mode {
+            BenchMode::GameCapture => {
+                let mut length_options: Vec<(Option<u32>, SharedString)> = CAPTURE_LENGTHS_S
+                    .iter()
+                    .map(|s| (Some(*s), SharedString::from(format!("{s} s"))))
+                    .collect();
+                length_options.push((None, "Until I stop".into()));
+                let e_len = entity.clone();
+                row(
+                    "Capture length",
+                    None,
+                    segmented(
+                        "bench-length",
+                        &length_options,
+                        f.capture_s,
+                        true,
+                        move |s, _, cx| {
+                            e_len.update(cx, |this, cx| {
+                                this.bench.capture_s = s;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                )
+                .into_any_element()
+            }
+            BenchMode::Workload => {
+                let preset_options = [
+                    (WorkloadPreset::Standard, SharedString::from("Standard")),
+                    (WorkloadPreset::Quick, SharedString::from("Quick")),
+                ];
+                let (p1, p2) = f.preset.phase_durations_ms();
+                let e_preset = entity;
+                row(
+                    "Test length",
+                    Some(format!("{} s per run, after a warm-up", (p1 + p2) / 1_000).into()),
+                    segmented(
+                        "bench-preset",
+                        &preset_options,
+                        f.preset,
+                        true,
+                        move |p, _, cx| {
+                            e_preset.update(cx, |this, cx| {
+                                this.bench.preset = p;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                )
+                .into_any_element()
+            }
+        });
+
+        // ---- Start: the run order and the estimate next to the button.
+        let picked = f.selected.len();
+        let total_runs = (1 + picked as u64) * u64::from(f.runs);
+        let estimate = match f.mode {
+            BenchMode::Workload => {
+                let (p1, p2) = f.preset.phase_durations_ms();
+                // Warm-up until settled (typically 1–2 minutes) plus the two phases and checks.
+                let per_run = 90 + u64::from(p1 + p2) / 1_000 + 10;
+                format!(
+                    "{total_runs} runs · {}, hands-free",
+                    mins(total_runs * per_run)
+                )
+            }
+            BenchMode::GameCapture => match f.capture_s {
+                Some(s) => format!(
+                    "{total_runs} runs · {} of play",
+                    mins(total_runs * u64::from(s))
+                ),
+                None => format!("{total_runs} runs, each as long as you play"),
+            },
+        };
+        let pill = |text: SharedString, stock: bool| {
+            div()
+                .px(px(9.))
+                .py(px(2.))
+                .rounded_full()
+                .border_1()
+                .text_size(px(12.))
+                .when(stock, |d| {
+                    d.border_color(white(0.14))
+                        .bg(white(0.05))
+                        .text_color(c(TEXT))
+                })
+                .when(!stock, |d| {
+                    d.border_color(ca(CYAN, 0.35))
+                        .bg(ca(CYAN, 0.1))
+                        .text_color(c(0xE4F4FD))
+                })
+                .child(text)
+        };
+        let mut lineup = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(pill("Stock".into(), true));
+        for id in &f.selected {
+            lineup = lineup
+                .child(div().text_color(c(FAINT)).child("›"))
+                .child(pill(self.bench_short_name(id).into(), false));
+        }
+        if picked == 0 {
+            lineup = lineup.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child("Tap a stop above to add a profile"),
+            );
+        }
+        let can_start = self.snapshot.service_connected && picked > 0;
+
+        div()
+            .flex()
+            .flex_col()
+            .child(section_label_with(
+                "Compare with Stock",
+                format!("{picked} of {} picked", MAX_BENCH_PROFILES - 1),
+            ))
+            .child(grouped(rows))
+            .child(section_label("How to test"))
+            .child(grouped(options))
+            .child(
+                group()
+                    .mt(px(16.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .child(lineup)
+                            .when(picked > 0, |d| {
+                                d.child(div().text_size(px(11.5)).text_color(c(MUTED)).child(
+                                    format!("{estimate} · your settings come back afterwards"),
+                                ))
+                            }),
+                    )
+                    .child(button(
+                        "bench-start",
+                        "Start benchmark",
+                        Btn::Primary,
+                        can_start,
+                        cx.listener(|this, _, _, cx| this.start_bench_queue(cx)),
+                    )),
+            )
+    }
+
+    /// "Your profiles" chips and one strength track per goal (the Tuning page's track), shared
+    /// by the benchmark builder (several picks) and the stress test (one pick).
+    pub(crate) fn profile_picker_rows(
+        &self,
+        prefix: &'static str,
+        is_on: &dyn Fn(&ProfileId) -> bool,
+        on_pick: fn(&mut MainView, ProfileId, &mut Context<MainView>),
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let family = self.active_family();
+        let own = self.bench_own_profiles();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if !own.is_empty() {
+            let mut chips = div().flex().flex_wrap().gap(px(6.)).mt(px(10.));
+            for (i, (p, daily)) in own.iter().enumerate() {
+                let id = p.id.clone();
+                let label = if *daily {
+                    format!("{} (everyday)", p.name)
+                } else {
+                    p.name.clone()
+                };
+                chips = chips.child(chip(
+                    SharedString::from(format!("{prefix}-own-{i}")),
+                    label,
+                    is_on(&p.id),
+                    cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
+                ));
+            }
+            rows.push(
+                div()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(goal_header(
+                        icons::STAR,
+                        "Your profiles",
+                        "Your everyday and custom profiles",
+                    ))
+                    .child(chips)
+                    .into_any_element(),
+            );
+        }
+        let pos = |i: usize| relative(i as f32 / 3.0);
+        for goal in GOALS {
+            let stops: Vec<(usize, PresetRiskTier, ProfileId)> = STRENGTHS
+                .iter()
+                .enumerate()
+                .filter_map(|(i, risk)| {
+                    let p = find_preset(&self.snapshot.vetted_presets, &family, goal, *risk)?;
+                    Some((i, *risk, ProfileId::new(&p.id).ok()?))
+                })
+                .collect();
+            if stops.is_empty() {
+                continue;
+            }
+            let (title, body) = goal_copy(goal);
+            let mut track = div().relative().h(px(28.)).mx(px(40.)).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(12.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(c(0x262D37)),
+            );
+            let mut labels = div().relative().h(px(18.)).mt(px(3.)).mx(px(40.));
+            for (i, risk, id) in stops {
+                let on = is_on(&id);
+                let key = id.as_str().to_string();
+                let id_label = id.clone();
+                track = track.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-stop-{key}")))
+                        .absolute()
+                        .left(pos(i))
+                        .top(px(2.))
+                        .ml(px(-12.))
+                        .size(px(24.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .when(on, |d| {
+                            d.bg(c(CYAN))
+                                .child(ico(icons::CHECK, 12.).text_color(c(0x06222F)))
+                        })
+                        .when(!on, |d| {
+                            d.border_2()
+                                .border_color(c(0x3A4350))
+                                .bg(c(0x1A2029))
+                                .hover(|s| s.border_color(c(0x5D6672)))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx))),
+                );
+                labels = labels.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-stop-label-{key}")))
+                        .absolute()
+                        .left(pos(i))
+                        .ml(px(-44.))
+                        .w(px(88.))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .when(on, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_STRONG))
+                        })
+                        .when(!on, |d| d.text_color(c(MUTED)))
+                        .child(div().size(px(6.)).rounded_full().bg(c(risk_copy(risk).0)))
+                        .child(risk.strength_label())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| on_pick(this, id_label.clone(), cx)),
+                        ),
+                );
+            }
+            rows.push(
+                div()
+                    .px(px(14.))
+                    .pt(px(12.))
+                    .pb(px(10.))
+                    .child(goal_header(goal_icon(goal), title, body))
+                    .child(div().mt(px(8.)).child(track).child(labels))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Short name for the run-order pills: "Same speed Balanced", or a custom profile's name.
+    fn bench_short_name(&self, id: &ProfileId) -> String {
+        if let Some(p) = preset_for_id(&self.snapshot.vetted_presets, id.as_str()) {
+            let goal = match p.goal {
+                PresetGoal::PowerCutSamePerf => "Same speed",
+                PresetGoal::DeepPowerCut => "Coolest",
+                PresetGoal::PerfBoost => "More speed",
+            };
+            return format!("{goal} {}", p.risk.strength_label());
+        }
+        self.core
+            .resolve_profile(id)
+            .map_or_else(|| id.as_str().to_string(), |p| p.name)
+    }
+
+    fn render_bench_results(&mut self, cx: &mut Context<Self>) -> Div {
+        let sessions = self.bench.sessions.clone();
+        let mut out = div().flex().flex_col();
+        if sessions.is_empty() {
+            return out.child(section_label("Results")).child(
+                div()
+                    .mx(px(4.))
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child("No benchmarks yet."),
+            );
+        }
+        let viewing_id = self
+            .bench
+            .viewing
+            .clone()
+            .unwrap_or_else(|| sessions[0].id.clone());
+        let Some(session) = sessions.iter().find(|s| s.id == viewing_id).cloned() else {
+            return out;
+        };
+        let running_this = self.snapshot.bench.running
+            && self.snapshot.bench.session_id.as_deref() == Some(&session.id);
+        let paused_this = matches!(session.status, SessionStatus::Paused { .. });
+
+        // History
+        let mut history = div().flex().flex_wrap().gap(px(6.)).p(px(12.));
+        for (i, s) in sessions.iter().take(12).enumerate() {
+            let id = s.id.clone();
+            history = history.child(chip(
+                ("bench-history", i),
+                session_title(s),
+                s.id == viewing_id,
+                cx.listener(move |this, _, _, cx| {
+                    this.bench.viewing = Some(id.clone());
+                    this.bench.chart_profile = 0;
+                    cx.notify();
+                }),
+            ));
+        }
+        out = out
+            .child(section_label("Results"))
+            .child(group().child(history));
+
+        // Summary line
+        let mut facts = vec![session_title(&session)];
+        if let Some(gpu) = &session.gpu_name {
+            facts.push(gpu.clone());
+        }
+        if let Some(adapter) = &session.workload_adapter {
+            facts.push(format!("workload on {adapter}"));
+        }
+        if session.kind == SessionKind::Queue {
+            facts.push(format!(
+                "differences under {:.1}% count as noise{}",
+                session.analysis.noise_threshold_pct,
+                if session.analysis.low_confidence {
+                    " (one run per profile, so this is a rough guess)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        out = out.child(
+            div()
+                .mt(px(10.))
+                .mx(px(4.))
+                .text_size(px(11.5))
+                .text_color(c(MUTED))
+                .child(facts.join(" · ")),
+        );
+
+        out = out
+            .child(self.render_bench_table(&session, running_this, cx))
+            .children(self.render_bench_flags(&session))
+            .child(self.render_bench_bars(&session))
+            .child(self.render_frame_chart(&session, cx));
+
+        let export_id = session.id.clone();
+        let csv_id = session.id.clone();
+        let delete_id = session.id.clone();
+        out.child(
+            div()
+                .mt(px(14.))
+                .flex()
+                .gap(px(8.))
+                .child(button_sm(
+                    "bench-export-json",
+                    "Export JSON",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        this.export_bench(export_id.clone(), BenchExportFormat::Json, cx);
+                    }),
+                ))
+                .child(button_sm(
+                    "bench-export-csv",
+                    "Export CSV",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        this.export_bench(csv_id.clone(), BenchExportFormat::Csv, cx);
+                    }),
+                ))
+                .child(div().flex_1())
+                .child(button_sm(
+                    "bench-delete",
+                    "Delete",
+                    Btn::Danger,
+                    !running_this && !paused_this,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.delete_benchmark_session(&delete_id);
+                        this.bench.viewing = None;
+                        this.local_result(r, cx);
+                        this.load_bench_sessions();
+                    }),
+                )),
+        )
+    }
+
+    fn render_bench_table(
+        &mut self,
+        session: &BenchSession,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let header = |text: &'static str, w: f32| {
+            div()
+                .w(px(w))
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(c(FAINT))
+                .child(text)
+        };
+        let mut table = group().mt(px(10.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(line())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .text_color(c(FAINT))
+                        .child("Profile"),
+                )
+                .child(header("vs Stock", 62.))
+                .child(header("Avg FPS", 56.))
+                .child(header("1% low", 52.))
+                .child(header("GPU W", 70.))
+                .child(header("FPS/W", 48.))
+                .child(header("Temp", 44.))
+                .child(header("", 112.)),
+        );
+        let can_set = !running
+            && session.kind == SessionKind::Queue
+            && self.snapshot.service_connected
+            && self.busy.is_none();
+        for (i, r) in session.results.iter().enumerate() {
+            table = table.child(self.render_bench_row(i, r, can_set, cx));
+        }
+        table
+    }
+
+    fn render_bench_row(
+        &mut self,
+        i: usize,
+        r: &ProfileResult,
+        can_set: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let cell = |text: String, w: f32, color: Hsla| {
+            div()
+                .w(px(w))
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(color)
+                .child(text)
+        };
+        let m = r.summary.as_ref().map(|s| &s.mean);
+        let perf = r.summary.as_ref().and_then(|s| s.perf_vs_stock_pct);
+        let perf_color = match (perf, r.summary.as_ref().is_some_and(|s| s.within_noise)) {
+            (Some(_), true) | (None, _) => c(MUTED),
+            (Some(v), false) if v >= 0.0 => c(MINT),
+            (Some(_), false) => c(CORAL_SOFT),
+        };
+        let power = match (
+            m.and_then(|m| m.avg_gpu_w),
+            r.summary.as_ref().and_then(|s| s.power_delta_w),
+        ) {
+            (Some(w), Some(d)) if !r.profile.is_stock() => format!("{w:.0} ({d:+.0})"),
+            (Some(w), _) => format!("{w:.0}"),
+            _ => "n/a".into(),
+        };
+        let runs = r.summary.as_ref().map_or(0, |s| s.runs);
+        let mut name = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(c(TEXT))
+                    .child(r.profile.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(FAINT))
+                    .child(match runs {
+                        0 => "no completed runs".to_string(),
+                        1 => "1 run".to_string(),
+                        n => format!(
+                            "{n} runs{}",
+                            r.summary
+                                .as_ref()
+                                .and_then(|s| s.fps_stddev)
+                                .map(|sd| format!(" · ±{sd:.1} FPS"))
+                                .unwrap_or_default()
+                        ),
+                    }),
+            );
+        let mut badges = div().flex().flex_wrap().gap(px(4.)).mt(px(3.));
+        let mut any_badge = false;
+        if let Some(reason) = &r.unstable {
+            badges =
+                badges.child(badge("Unstable", CORAL).child(format!(" · {}", reason.describe())));
+            any_badge = true;
+        }
+        if !r.flags.is_empty() {
+            badges = badges.child(badge("Regression?", AMBER));
+            any_badge = true;
+        }
+        if any_badge {
+            name = name.child(badges);
+        }
+
+        let profile = r.profile.clone();
+        let settable = can_set && !r.profile.is_stock() && r.unstable.is_none() && runs > 0;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(9.))
+            .when(i > 0, |d| d.border_t_1().border_color(line()))
+            .child(name)
+            .child(cell(
+                if r.profile.is_stock() {
+                    "baseline".into()
+                } else {
+                    signed_pct(perf)
+                },
+                62.,
+                perf_color,
+            ))
+            .child(cell(opt(m.map(|m| m.avg_fps), 1, ""), 56., c(TEXT)))
+            .child(cell(
+                opt(m.and_then(|m| m.one_pct_low_fps), 1, ""),
+                52.,
+                c(TEXT),
+            ))
+            .child(cell(power, 70., c(TEXT)))
+            .child(cell(opt(m.and_then(|m| m.fps_per_w), 2, ""), 48., c(TEXT)))
+            .child(cell(
+                opt(m.and_then(|m| m.avg_gpu_temp_c), 0, " °C"),
+                44.,
+                c(TEXT),
+            ))
+            .child(
+                div()
+                    .w(px(112.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(button_sm(
+                        ("bench-daily", i),
+                        "Set as everyday",
+                        Btn::Secondary,
+                        settable,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_daily_from_bench(profile.clone(), cx)
+                        }),
+                    )),
+            )
+    }
+
+    fn render_bench_flags(&self, session: &BenchSession) -> Option<Div> {
+        let lines: Vec<String> = session
+            .results
+            .iter()
+            .flat_map(|r| {
+                r.flags
+                    .iter()
+                    .map(move |f| format!("{}: {}", r.profile.name, f.describe()))
+            })
+            .collect();
+        let mut notes = div()
+            .mt(px(10.))
+            .mx(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(11.5));
+        for l in &lines {
+            notes = notes.child(div().text_color(c(AMBER_TEXT)).child(l.clone()));
+        }
+        if session.kind == SessionKind::Queue {
+            notes = notes.child(div().text_color(c(FAINT)).child(
+                "NVIDIA cards don't report an effective clock, so clock stretching is estimated \
+                 from FPS against the reported clock. Treat flags as hints to re-test, not proof.",
+            ));
+        }
+        Some(notes)
+    }
+
+    /// Horizontal bars: average FPS, GPU power and FPS per watt per profile.
+    fn render_bench_bars(&self, session: &BenchSession) -> Div {
+        let metric = |title: &'static str,
+                      unit: &'static str,
+                      digits: usize,
+                      get: &dyn Fn(&ProfileResult) -> Option<f64>,
+                      color: u32| {
+            let values: Vec<(String, Option<f64>)> = session
+                .results
+                .iter()
+                .map(|r| (r.profile.name.clone(), get(r)))
+                .collect();
+            let max = values.iter().filter_map(|(_, v)| *v).fold(0.0f64, f64::max);
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(SECTION))
+                        .child(title),
+                );
+            for (name, v) in values {
+                let frac = match v {
+                    Some(v) if max > 0.0 => (v / max) as f32,
+                    _ => 0.0,
+                };
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .text_size(px(10.5))
+                                .text_color(c(MUTED))
+                                .child(div().truncate().child(name))
+                                .child(opt(v, digits, unit)),
+                        )
+                        .child(
+                            div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(ca(color, 0.85))
+                                    .w(gpui::relative(frac.clamp(0.0, 1.0))),
+                            ),
+                        ),
+                );
+            }
+            col
+        };
+        group()
+            .mt(px(12.))
+            .p(px(14.))
+            .flex_row()
+            .gap(px(18.))
+            .child(metric(
+                "Average FPS",
+                "",
+                1,
+                &|r| r.summary.as_ref().map(|s| s.mean.avg_fps),
+                CYAN,
+            ))
+            .child(metric(
+                "GPU power",
+                " W",
+                0,
+                &|r| r.summary.as_ref().and_then(|s| s.mean.avg_gpu_w),
+                AMBER,
+            ))
+            .child(metric(
+                "FPS per watt",
+                "",
+                2,
+                &|r| r.summary.as_ref().and_then(|s| s.mean.fps_per_w),
+                MINT,
+            ))
+    }
+
+    fn render_frame_chart(&mut self, session: &BenchSession, cx: &mut Context<Self>) -> Div {
+        let with_runs: Vec<(usize, &ProfileResult)> = session
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.runs.is_empty())
+            .collect();
+        let mut out = div().flex().flex_col();
+        if with_runs.is_empty() {
+            return out;
+        }
+        let pick = with_runs
+            .iter()
+            .find(|(i, _)| *i == self.bench.chart_profile)
+            .copied()
+            .unwrap_or(with_runs[0]);
+        let run_id = pick.1.runs[0].run_id.clone();
+        let cached =
+            matches!(&self.bench.chart_cache, Some((s, r, _)) if *s == session.id && *r == run_id);
+        if !cached {
+            let frames = self
+                .core
+                .benchmark_run_samples(&session.id, &run_id)
+                .map(|s| s.frames)
+                .unwrap_or_default();
+            self.bench.chart_cache = Some((session.id.clone(), run_id, frames));
+        }
+        let frames = self
+            .bench
+            .chart_cache
+            .as_ref()
+            .map(|(_, _, f)| f.as_slice())
+            .unwrap_or_default();
+        let env = frame_envelope(frames, FRAME_CHART_COLUMNS);
+        let top = env
+            .iter()
+            .map(|(_, hi)| *hi)
+            .fold(0.0f32, f32::max)
+            .max(1.0)
+            * 1.1;
+
+        let mut picker = div().flex().flex_wrap().gap(px(6.));
+        for (i, r) in &with_runs {
+            let i = *i;
+            picker = picker.child(chip(
+                ("bench-chart", i),
+                r.profile.name.clone(),
+                i == pick.0,
+                cx.listener(move |this, _, _, cx| {
+                    this.bench.chart_profile = i;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut bars = div()
+            .flex()
+            .items_end()
+            .gap(px(1.))
+            .h(px(FRAME_CHART_HEIGHT))
+            .px(px(2.));
+        for (lo, hi) in &env {
+            let h_hi = (hi / top * FRAME_CHART_HEIGHT).max(1.0);
+            let h_lo = (lo / top * FRAME_CHART_HEIGHT).clamp(0.0, h_hi);
+            bars = bars.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(div().h(px(h_hi - h_lo)).bg(ca(CYAN, 0.9)).rounded(px(1.)))
+                    .child(div().h(px(h_lo))),
+            );
+        }
+        out = out
+            .child(section_label_with(
+                "Frame times",
+                format!("Run 1 · {} frames · peak {:.1} ms", frames.len(), top / 1.1),
+            ))
+            .child(
+                group()
+                    .p(px(12.))
+                    .gap(px(10.))
+                    .child(picker)
+                    .child(bars)
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(FAINT))
+                            .child("Each column shows the fastest and slowest frame in its slice, so single spikes stay visible."),
+                    ),
+            );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_keeps_single_spikes() {
+        let mut frames: Vec<FrameSample> = (0..1_000)
+            .map(|i| FrameSample {
+                t_ms: f64::from(i) * 4.0,
+                frametime_ms: 4.0,
+            })
+            .collect();
+        frames[517].frametime_ms = 40.0;
+        let env = frame_envelope(&frames, 100);
+        assert_eq!(env.len(), 100);
+        assert!(env.iter().any(|(_, hi)| (*hi - 40.0).abs() < f32::EPSILON));
+        assert!(env.iter().all(|(lo, _)| (*lo - 4.0).abs() < f32::EPSILON));
+    }
+
+    #[test]
+    fn session_time_is_utc() {
+        assert_eq!(millivolt_bench_time(1_796_906_096), "2026-12-10 12:34 UTC");
+    }
+}

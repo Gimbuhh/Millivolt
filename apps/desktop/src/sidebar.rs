@@ -19,7 +19,7 @@ use crate::theme::{
 use crate::titlebar::profile_short;
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab, short_gpu_name};
-use crate::widgets::{ico, icons, milestone, switch};
+use crate::widgets::{ico, icons, switch};
 
 /// Below this window height the graph is left out so the sidebar doesn't feel crowded.
 const TREND_MIN_WINDOW_HEIGHT: f32 = 700.;
@@ -150,6 +150,7 @@ fn undervolt_row(s: &DesktopStateSnapshot) -> UndervoltRow {
 impl MainView {
     pub fn render_sidebar(&mut self, window_height: Pixels, cx: &mut Context<Self>) -> Div {
         let show_trend = f32::from(window_height) >= TREND_MIN_WINDOW_HEIGHT;
+        let compact = !show_trend;
         div()
             .flex()
             .flex_col()
@@ -162,11 +163,16 @@ impl MainView {
             .border_color(line())
             .bg(white(0.012))
             .child(brand())
+            // Grouped by task (concept 2, chosen 2026-12-11). Short windows swap the group
+            // headers for thin lines so the quick controls and GPU card still fit.
+            .child(nav_header("Undervolt", true, compact))
             .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, cx))
+            .child(soon_nav("Auto-tune", icons::WAND))
+            .child(nav_header("Test", false, compact))
+            .child(self.nav_item(NavTab::Benchmark, "Benchmark", icons::BENCHMARK, 0, cx))
+            .child(self.nav_item(NavTab::StressTest, "Stress test", icons::PULSE, 0, cx))
+            .child(nav_header("App", false, compact))
             .child(self.nav_item(NavTab::Overlay, "Overlay", icons::OVERLAY, 0, cx))
-            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, 0, cx))
-            .child(div().h(px(1.)).mx(px(8.)).my(px(10.)).bg(line()))
-            .child(future_nav("Benchmark", icons::BENCHMARK, "M6"))
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -179,6 +185,7 @@ impl MainView {
                     cx,
                 ),
             )
+            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, 0, cx))
             .child(div().flex_1().min_h(px(12.)))
             .child(self.render_quick_controls(cx))
             .child(self.render_gpu_card(show_trend, cx))
@@ -281,7 +288,9 @@ impl MainView {
                         .pl(px(13.))
                         .text_size(px(11.))
                         .text_color(c(MUTED))
-                        .truncate()
+                        // Two lines, so "Trying <custom profile name>" fits the narrow sidebar.
+                        .text_ellipsis()
+                        .line_clamp(2)
                         .child(sub),
                 )
         };
@@ -742,6 +751,52 @@ fn logo() -> Arc<Image> {
 }
 
 /// Logo and name; doubles as a drag handle, level with the title bar.
+/// Small uppercase group label above sidebar items, or a thin line in a short window.
+fn nav_header(label: &'static str, first: bool, compact: bool) -> Div {
+    if compact {
+        return if first {
+            div()
+        } else {
+            div().h(px(1.)).mx(px(8.)).my(px(8.)).bg(line())
+        };
+    }
+    div()
+        .px(px(10.))
+        .pt(px(if first { 0. } else { 10. }))
+        .pb(px(5.))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(FAINT))
+        .child(label.to_uppercase())
+}
+
+/// A page that isn't built yet: greyed out, not clickable, with a "Soon" pill.
+fn soon_nav(label: &'static str, icon: &'static [u8]) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(32.))
+        .px(px(10.))
+        .mb(px(2.))
+        .text_size(px(13.))
+        .text_color(c(0x6B7480))
+        .child(ico(icon, 16.).text_color(c(0x5D6672)))
+        .child(div().flex_1().child(label))
+        .child(
+            div()
+                .flex_none()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded_full()
+                .bg(white(0.06))
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(MUTED))
+                .child("SOON"),
+        )
+}
+
 fn brand() -> Div {
     div()
         .h(px(62.))
@@ -759,22 +814,6 @@ fn brand() -> Div {
                 .text_color(c(TEXT_STRONG))
                 .child("Millivolt"),
         )
-}
-
-/// Sidebar entry for a feature that arrives in a later milestone.
-fn future_nav(label: &'static str, icon: &'static [u8], milestone_tag: &'static str) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(32.))
-        .px(px(10.))
-        .mb(px(2.))
-        .text_size(px(13.))
-        .text_color(c(FAINT))
-        .child(ico(icon, 16.).text_color(c(FAINT)))
-        .child(div().flex_1().child(label))
-        .child(milestone(milestone_tag))
 }
 
 #[cfg(test)]

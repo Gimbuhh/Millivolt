@@ -889,6 +889,94 @@ fn modules_smoke_failure_restores_previous_files() {
     );
 }
 
+fn module_set(version: &str, content: &[u8]) -> ModuleSet {
+    let mut files = BTreeMap::new();
+    files.insert("AMDFamily17.bin".to_string(), sha(content));
+    ModuleSet {
+        version: version.into(),
+        files,
+    }
+}
+
+#[test]
+fn reinstalling_the_active_module_version_keeps_the_real_previous_version() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    // 0.2.13 is active (damaged copy, so a repair reinstalls it); 0.2.12 is kept for rollback.
+    let dir = h.root.join("pawnio-modules");
+    let prev = h.root.join("pawnio-modules-previous");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&prev).unwrap();
+    std::fs::write(dir.join("AMDFamily17.bin"), b"damaged-0.2.13").unwrap();
+    std::fs::write(prev.join("AMDFamily17.bin"), b"module-0.2.12").unwrap();
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    records::save_modules_record(
+        &h.root,
+        &ModulesRecord {
+            schema_version: 1,
+            active: module_set("0.2.13", b"damaged-0.2.13"),
+            previous: Some(module_set("0.2.12", b"module-0.2.12")),
+        },
+    )
+    .unwrap();
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    assert_eq!(
+        std::fs::read(dir.join("AMDFamily17.bin")).unwrap(),
+        p.module_bin
+    );
+    assert_eq!(
+        std::fs::read(prev.join("AMDFamily17.bin")).unwrap(),
+        b"module-0.2.12"
+    );
+    assert!(!h.root.join("pawnio-modules-reinstall").exists());
+    let ov = m.overview();
+    assert_eq!(
+        ov.status(ComponentId::PawnIoModules)
+            .unwrap()
+            .rollback_version
+            .as_deref(),
+        Some("0.2.12")
+    );
+}
+
+#[test]
+fn a_record_naming_the_active_module_version_as_previous_offers_no_rollback() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    let dir = h.root.join("pawnio-modules");
+    let prev = h.root.join("pawnio-modules-previous");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&prev).unwrap();
+    std::fs::write(dir.join("AMDFamily17.bin"), b"module-0.2.12").unwrap();
+    std::fs::write(prev.join("AMDFamily17.bin"), b"module-0.2.12").unwrap();
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    // Written by earlier builds when 0.2.12 was installed over the 0.2.12 files from setup.
+    records::save_modules_record(
+        &h.root,
+        &ModulesRecord {
+            schema_version: 1,
+            active: module_set("0.2.12", b"module-0.2.12"),
+            previous: Some(module_set("0.2.12", b"module-0.2.12")),
+        },
+    )
+    .unwrap();
+    let m = h.refreshed(1, &p);
+    assert!(
+        m.overview()
+            .status(ComponentId::PawnIoModules)
+            .unwrap()
+            .rollback_version
+            .is_none()
+    );
+    m.start_rollback(ComponentId::PawnIoModules).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("no previous"), "{msg}");
+}
+
 #[test]
 fn modules_require_the_driver() {
     let h = H::new();

@@ -1,13 +1,21 @@
-//! Single-line text field. GPUI 0.3.0 ships no input widget, so this one handles key events
-//! directly: typing, Backspace/Delete, arrows, Home/End, Ctrl+A/C/V and Enter to submit.
+//! Single-line text field. GPUI 0.3.0 ships no input widget, so this one handles key and
+//! mouse events directly: typing, Backspace/Delete (Ctrl for whole words), arrows and
+//! Home/End (Shift extends the selection, Ctrl jumps by word), Ctrl+A/C/X/V, mouse click to
+//! place the caret, drag or Shift+click to select, double-click for a word, triple-click for
+//! everything, Tab / Shift+Tab to move between fields (selecting the value), and Enter to submit.
 //!
 //! It is meant for the short ASCII-ish values Millivolt asks for (profile names and IDs,
 //! voltages, a PID, a layout name). It does not use the platform IME, so composed input
 //! (CJK, dead-key accents) is not supported.
 
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
 use gpui::{
-    ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    Render, SharedString, Window, div, prelude::*, px,
+    ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ShapedLine,
+    SharedString, Window, canvas, div, prelude::*, px,
 };
 
 use crate::theme::{CYAN, FAINT, INSET, TEXT, c, ca, white};
@@ -21,10 +29,14 @@ pub struct EditBuffer {
     text: String,
     /// Byte offset of the caret, always on a char boundary.
     cursor: usize,
-    /// Ctrl+A state: the next edit replaces the whole value.
-    all_selected: bool,
+    /// Byte offset of the other end of the selection; equal to `cursor` when nothing is selected.
+    anchor: usize,
     max_chars: usize,
     accept: fn(char) -> bool,
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 impl EditBuffer {
@@ -32,7 +44,7 @@ impl EditBuffer {
         Self {
             text: initial.to_string(),
             cursor: initial.len(),
-            all_selected: false,
+            anchor: initial.len(),
             max_chars: 64,
             accept: |ch| !ch.is_control(),
         }
@@ -45,26 +57,82 @@ impl EditBuffer {
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.cursor = self.text.len();
-        self.all_selected = false;
+        self.anchor = self.cursor;
+    }
+
+    /// The selected byte range (start ≤ end); empty when nothing is selected.
+    pub fn selection(&self) -> Range<usize> {
+        self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.cursor != self.anchor
+    }
+
+    pub fn selected_text(&self) -> &str {
+        &self.text[self.selection()]
     }
 
     pub fn select_all(&mut self) {
-        self.all_selected = !self.text.is_empty();
+        self.anchor = 0;
+        self.cursor = self.text.len();
     }
 
-    fn take_selection(&mut self) -> bool {
-        if self.all_selected {
-            self.text.clear();
-            self.cursor = 0;
-            self.all_selected = false;
-            true
-        } else {
-            false
+    /// Select the word (or the run of spaces/punctuation) around a byte offset.
+    pub fn select_word_at(&mut self, index: usize) {
+        let index = self.clamp_to_boundary(index);
+        let class_at = |i: usize| self.text[i..].chars().next().map(is_word_char);
+        // Prefer the character after the click; at the end of the text use the one before it.
+        let class =
+            class_at(index).or_else(|| self.text[..index].chars().next_back().map(is_word_char));
+        let Some(class) = class else {
+            return;
+        };
+        let start = self.text[..index]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, ch)| is_word_char(ch) == class)
+            .last()
+            .map_or(index, |(i, _)| i);
+        let end = self.text[index..]
+            .char_indices()
+            .take_while(|&(_, ch)| is_word_char(ch) == class)
+            .last()
+            .map_or(index, |(i, ch)| index + i + ch.len_utf8());
+        self.anchor = start;
+        self.cursor = end;
+    }
+
+    /// Put the caret at a byte offset (from a mouse click); `extend` keeps the anchor.
+    pub fn set_cursor(&mut self, index: usize, extend: bool) {
+        self.cursor = self.clamp_to_boundary(index);
+        if !extend {
+            self.anchor = self.cursor;
         }
     }
 
+    fn clamp_to_boundary(&self, index: usize) -> usize {
+        let mut i = index.min(self.text.len());
+        while !self.text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+
+    /// Remove the selection, if any. Returns whether something was removed.
+    fn delete_selection(&mut self) -> bool {
+        if !self.has_selection() {
+            return false;
+        }
+        let range = self.selection();
+        self.text.replace_range(range.clone(), "");
+        self.cursor = range.start;
+        self.anchor = range.start;
+        true
+    }
+
     pub fn insert(&mut self, input: &str) {
-        self.take_selection();
+        self.delete_selection();
         for ch in input.chars().filter(|&ch| (self.accept)(ch)) {
             if self.text.chars().count() >= self.max_chars {
                 break;
@@ -72,56 +140,123 @@ impl EditBuffer {
             self.text.insert(self.cursor, ch);
             self.cursor += ch.len_utf8();
         }
+        self.anchor = self.cursor;
     }
 
-    pub fn backspace(&mut self) {
-        if !self.take_selection() && self.cursor > 0 {
-            let start = self.prev_boundary();
-            self.text.replace_range(start..self.cursor, "");
-            self.cursor = start;
+    /// Cut: return the selected text and remove it.
+    pub fn cut(&mut self) -> Option<String> {
+        if !self.has_selection() {
+            return None;
         }
+        let taken = self.selected_text().to_string();
+        self.delete_selection();
+        Some(taken)
     }
 
-    pub fn delete(&mut self) {
-        if !self.take_selection() && self.cursor < self.text.len() {
-            let end = self.next_boundary();
-            self.text.replace_range(self.cursor..end, "");
+    pub fn backspace(&mut self, word: bool) {
+        if self.delete_selection() || self.cursor == 0 {
+            return;
         }
+        let start = if word {
+            self.word_start_before(self.cursor)
+        } else {
+            self.prev_boundary(self.cursor)
+        };
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        self.anchor = start;
     }
 
-    pub fn move_left(&mut self) {
-        self.all_selected = false;
-        self.cursor = self.prev_boundary();
+    pub fn delete(&mut self, word: bool) {
+        if self.delete_selection() || self.cursor == self.text.len() {
+            return;
+        }
+        let end = if word {
+            self.word_end_after(self.cursor)
+        } else {
+            self.next_boundary(self.cursor)
+        };
+        self.text.replace_range(self.cursor..end, "");
+        self.anchor = self.cursor;
     }
 
-    pub fn move_right(&mut self) {
-        self.all_selected = false;
-        self.cursor = self.next_boundary();
+    pub fn move_left(&mut self, extend: bool, word: bool) {
+        if !extend && !word && self.has_selection() {
+            self.set_cursor(self.selection().start, false);
+            return;
+        }
+        let to = if word {
+            self.word_start_before(self.cursor)
+        } else {
+            self.prev_boundary(self.cursor)
+        };
+        self.set_cursor(to, extend);
     }
 
-    pub fn move_home(&mut self) {
-        self.all_selected = false;
-        self.cursor = 0;
+    pub fn move_right(&mut self, extend: bool, word: bool) {
+        if !extend && !word && self.has_selection() {
+            self.set_cursor(self.selection().end, false);
+            return;
+        }
+        let to = if word {
+            self.word_end_after(self.cursor)
+        } else {
+            self.next_boundary(self.cursor)
+        };
+        self.set_cursor(to, extend);
     }
 
-    pub fn move_end(&mut self) {
-        self.all_selected = false;
-        self.cursor = self.text.len();
+    pub fn move_home(&mut self, extend: bool) {
+        self.set_cursor(0, extend);
     }
 
-    fn prev_boundary(&self) -> usize {
-        self.text[..self.cursor]
+    pub fn move_end(&mut self, extend: bool) {
+        self.set_cursor(self.text.len(), extend);
+    }
+
+    fn prev_boundary(&self, from: usize) -> usize {
+        self.text[..from]
             .char_indices()
             .next_back()
             .map_or(0, |(i, _)| i)
     }
 
-    fn next_boundary(&self) -> usize {
-        self.text[self.cursor..]
+    fn next_boundary(&self, from: usize) -> usize {
+        self.text[from..]
             .chars()
             .next()
-            .map_or(self.cursor, |ch| self.cursor + ch.len_utf8())
+            .map_or(from, |ch| from + ch.len_utf8())
     }
+
+    /// Ctrl+Left: skip spaces/punctuation backwards, then the word before them.
+    fn word_start_before(&self, from: usize) -> usize {
+        let mut chars = self.text[..from].char_indices().rev().peekable();
+        while chars.next_if(|&(_, ch)| !is_word_char(ch)).is_some() {}
+        let mut start = chars.peek().map_or(0, |&(i, ch)| i + ch.len_utf8());
+        for (i, ch) in chars {
+            if !is_word_char(ch) {
+                break;
+            }
+            start = i;
+        }
+        start
+    }
+
+    /// Ctrl+Right: skip the rest of the current word, then the spaces after it (Windows style:
+    /// the caret lands at the start of the next word).
+    fn word_end_after(&self, from: usize) -> usize {
+        let rest = &self.text[from..];
+        let mut chars = rest.char_indices().peekable();
+        while chars.next_if(|&(_, ch)| is_word_char(ch)).is_some() {}
+        while chars.next_if(|&(_, ch)| !is_word_char(ch)).is_some() {}
+        from + chars.peek().map_or(rest.len(), |&(i, _)| i)
+    }
+}
+
+/// Where the text was laid out in the last frame, so a mouse position maps to a caret offset.
+struct TextLayout {
+    origin_x: Pixels,
+    line: ShapedLine,
 }
 
 pub struct TextField {
@@ -129,6 +264,15 @@ pub struct TextField {
     buf: EditBuffer,
     placeholder: SharedString,
     monospace: bool,
+    /// A unit shown faintly at the right end of the field ("mV", "MHz").
+    suffix: Option<SharedString>,
+    layout: Rc<RefCell<Option<TextLayout>>>,
+    /// The left button went down in the field and is still held: moving the mouse selects.
+    selecting: bool,
+    /// Focus state at the last render, to notice focus arriving by Tab.
+    was_focused: bool,
+    /// The focus came from a click (which places the caret), not from Tab (which selects all).
+    focused_by_mouse: bool,
 }
 
 impl EventEmitter<Submit> for TextField {}
@@ -142,10 +286,16 @@ impl Focusable for TextField {
 impl TextField {
     pub fn new(cx: &mut Context<Self>, initial: &str, placeholder: &'static str) -> Self {
         Self {
-            focus: cx.focus_handle(),
             buf: EditBuffer::new(initial),
             placeholder: placeholder.into(),
             monospace: false,
+            suffix: None,
+            // A tab stop, so Tab / Shift+Tab move between the fields of a form.
+            focus: cx.focus_handle().tab_stop(true),
+            layout: Rc::new(RefCell::new(None)),
+            selecting: false,
+            was_focused: false,
+            focused_by_mouse: false,
         }
     }
 
@@ -173,6 +323,16 @@ impl TextField {
         self
     }
 
+    pub fn suffix(mut self, unit: &'static str) -> Self {
+        self.suffix = Some(unit.into());
+        self
+    }
+
+    pub fn set_suffix(&mut self, unit: &'static str, cx: &mut Context<Self>) {
+        self.suffix = Some(unit.into());
+        cx.notify();
+    }
+
     pub fn text(&self) -> &str {
         self.buf.text()
     }
@@ -182,16 +342,81 @@ impl TextField {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    /// The caret offset closest to a window x coordinate, from the last frame's layout.
+    fn index_at(&self, x: Pixels) -> usize {
+        let layout = self.layout.borrow();
+        let Some(layout) = layout.as_ref() else {
+            return self.buf.text.len();
+        };
+        let local = x - layout.origin_x;
+        let text = &self.buf.text;
+        text.char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .min_by(|&a, &b| {
+                let da = (layout.line.x_for_index(a) - local).abs();
+                let db = (layout.line.x_for_index(b) - local).abs();
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(0)
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        let index = self.index_at(event.position.x);
+        match event.click_count {
+            2 => self.buf.select_word_at(index),
+            n if n >= 3 => self.buf.select_all(),
+            _ => self.buf.set_cursor(index, event.modifiers.shift),
+        }
+        self.selecting = event.click_count <= 1;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
+        let index = self.index_at(event.position.x);
+        if index != self.buf.cursor {
+            self.buf.set_cursor(index, true);
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let ctrl = ks.modifiers.control && !ks.modifiers.alt; // Ctrl+Alt is AltGr on Windows
+        let shift = ks.modifiers.shift;
         let handled = match ks.key.as_str() {
             "a" if ctrl => {
                 self.buf.select_all();
                 true
             }
             "c" if ctrl => {
-                cx.write_to_clipboard(ClipboardItem::new_string(self.buf.text().to_string()));
+                // Nothing selected copies the whole value.
+                let copied = if self.buf.has_selection() {
+                    self.buf.selected_text()
+                } else {
+                    self.buf.text()
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
+                true
+            }
+            "x" if ctrl => {
+                if let Some(cut) = self.buf.cut() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cut));
+                }
                 true
             }
             "v" if ctrl => {
@@ -201,31 +426,39 @@ impl TextField {
                 true
             }
             "backspace" => {
-                self.buf.backspace();
+                self.buf.backspace(ctrl);
                 true
             }
             "delete" => {
-                self.buf.delete();
+                self.buf.delete(ctrl);
                 true
             }
             "left" => {
-                self.buf.move_left();
+                self.buf.move_left(shift, ctrl);
                 true
             }
             "right" => {
-                self.buf.move_right();
+                self.buf.move_right(shift, ctrl);
                 true
             }
             "home" => {
-                self.buf.move_home();
+                self.buf.move_home(shift);
                 true
             }
             "end" => {
-                self.buf.move_end();
+                self.buf.move_end(shift);
                 true
             }
             "enter" => {
                 cx.emit(Submit);
+                true
+            }
+            "tab" if !ctrl => {
+                if shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
                 true
             }
             _ if !ctrl && !ks.modifiers.platform => match ks.key_char.as_deref() {
@@ -244,24 +477,35 @@ impl TextField {
     }
 }
 
+/// A zero-width caret, so showing it never shifts the text.
+fn caret() -> gpui::Div {
+    div().flex_none().relative().w(px(0.)).h(px(15.)).child(
+        div()
+            .absolute()
+            .top_0()
+            .left(px(-0.5))
+            .w(px(1.))
+            .h(px(15.))
+            .bg(c(TEXT)),
+    )
+}
+
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
-        let (before, after) = self.buf.text.split_at(self.buf.cursor);
+        // Arriving by Tab selects the whole value, like a native form field.
+        if focused && !self.was_focused && !self.focused_by_mouse {
+            self.buf.select_all();
+        }
+        self.was_focused = focused;
+        self.focused_by_mouse = false;
         let show_placeholder = self.buf.text.is_empty() && !focused;
 
         let mut field = div()
             .id(("text-field", cx.entity_id()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.buf.move_end();
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .flex()
             .items_center()
             .min_w(px(60.))
@@ -278,24 +522,102 @@ impl Render for TextField {
         if self.monospace {
             field = field.font_family("Consolas");
         }
+        let suffix = self.suffix.clone().map(|unit| {
+            div()
+                .flex_none()
+                .ml_auto()
+                .pl(px(6.))
+                .text_color(c(FAINT))
+                .child(unit)
+        });
 
         if show_placeholder {
-            return field.child(div().text_color(c(FAINT)).child(self.placeholder.clone()));
+            self.layout.replace(None);
+            return field
+                .child(div().text_color(c(FAINT)).child(self.placeholder.clone()))
+                .children(suffix);
         }
-        if self.buf.all_selected {
-            return field.child(
-                div()
-                    .rounded(px(2.))
-                    .bg(ca(CYAN, 0.3))
-                    .child(self.buf.text.clone()),
-            );
+
+        // Records where the text sits (and, while dragging, follows the mouse outside the field).
+        let measure = {
+            let cell = self.layout.clone();
+            let text = self.buf.text.clone();
+            let weak = cx.entity().downgrade();
+            let selecting = self.selecting;
+            canvas(
+                move |bounds, window, _cx| {
+                    let line = if text.is_empty() {
+                        ShapedLine::default()
+                    } else {
+                        let style = window.text_style();
+                        let font_size = style.font_size.to_pixels(window.rem_size());
+                        let run = style.to_run(text.len());
+                        window
+                            .text_system()
+                            .shape_line(text.into(), font_size, &[run], None)
+                    };
+                    cell.replace(Some(TextLayout {
+                        origin_x: bounds.left(),
+                        line,
+                    }));
+                },
+                move |_bounds, (), window, _cx| {
+                    if !selecting {
+                        return;
+                    }
+                    let on_move = weak.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = on_move.update(cx, |this, cx| this.drag_to(e, cx));
+                        }
+                    });
+                    let on_up = weak.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, cx| {
+                        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                            let _ = on_up.update(cx, |this, _| this.selecting = false);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
+
+        let text = &self.buf.text;
+        let sel = self.buf.selection();
+        let mut row = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_full()
+            .child(measure);
+        if !focused {
+            row = row.child(div().flex_none().child(text.clone()));
+        } else if sel.is_empty() {
+            let (before, after) = text.split_at(self.buf.cursor);
+            row = row
+                .child(div().flex_none().child(before.to_string()))
+                .child(caret())
+                .child(div().flex_none().child(after.to_string()));
+        } else {
+            let caret_at_start = self.buf.cursor == sel.start;
+            row = row
+                .child(div().flex_none().child(text[..sel.start].to_string()))
+                .when(caret_at_start, |d| d.child(caret()))
+                .child(
+                    div()
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(ca(CYAN, 0.3))
+                        .child(text[sel.clone()].to_string()),
+                )
+                .when(!caret_at_start, |d| d.child(caret()))
+                .child(div().flex_none().child(text[sel.end..].to_string()));
         }
-        field
-            .child(div().flex_none().child(before.to_string()))
-            .when(focused, |d| {
-                d.child(div().flex_none().w(px(1.)).h(px(15.)).bg(c(TEXT)))
-            })
-            .child(div().flex_none().child(after.to_string()))
+        field.child(row).children(suffix)
     }
 }
 
@@ -308,17 +630,17 @@ mod tests {
         let mut b = EditBuffer::new("ab");
         b.insert("c");
         assert_eq!(b.text(), "abc");
-        b.move_left();
-        b.move_left();
+        b.move_left(false, false);
+        b.move_left(false, false);
         b.insert("x");
         assert_eq!(b.text(), "axbc");
-        b.backspace();
+        b.backspace(false);
         assert_eq!(b.text(), "abc");
-        b.move_home();
-        b.delete();
+        b.move_home(false);
+        b.delete(false);
         assert_eq!(b.text(), "bc");
-        b.move_end();
-        b.backspace();
+        b.move_end(false);
+        b.backspace(false);
         assert_eq!(b.text(), "b");
     }
 
@@ -329,8 +651,69 @@ mod tests {
         b.insert("8");
         assert_eq!(b.text(), "8");
         b.select_all();
-        b.backspace();
+        b.backspace(false);
         assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn shift_arrows_select_and_typing_replaces_the_selection() {
+        let mut b = EditBuffer::new("quiet-925mv");
+        b.move_left(true, false);
+        b.move_left(true, false);
+        assert_eq!(b.selected_text(), "mv");
+        b.insert("x");
+        assert_eq!(b.text(), "quiet-925x");
+        b.move_home(true);
+        assert_eq!(b.selected_text(), "quiet-925x");
+        // A plain arrow collapses the selection to that side instead of moving.
+        b.move_right(false, false);
+        assert!(!b.has_selection());
+        assert_eq!(b.selection(), 10..10);
+        b.move_home(false);
+        b.move_end(true);
+        b.move_left(false, false);
+        assert_eq!(b.selection(), 0..0);
+    }
+
+    #[test]
+    fn mouse_style_selection_cut_and_extend() {
+        let mut b = EditBuffer::new("Quiet 925 mV");
+        b.set_cursor(2, false);
+        b.set_cursor(9, true); // drag
+        assert_eq!(b.selected_text(), "iet 925");
+        b.set_cursor(0, true); // drag back past the anchor
+        assert_eq!(b.selected_text(), "Qu");
+        assert_eq!(b.cut().as_deref(), Some("Qu"));
+        assert_eq!(b.text(), "iet 925 mV");
+        assert_eq!(b.cut(), None);
+        // Shift+click extends from the caret.
+        b.set_cursor(4, true);
+        assert_eq!(b.selected_text(), "iet ");
+    }
+
+    #[test]
+    fn double_click_selects_a_word_and_ctrl_moves_by_word() {
+        let mut b = EditBuffer::new("Quiet 925 mV");
+        b.select_word_at(7);
+        assert_eq!(b.selected_text(), "925");
+        b.select_word_at(5);
+        assert_eq!(b.selected_text(), " ");
+        b.select_word_at(12);
+        assert_eq!(b.selected_text(), "mV");
+
+        b.move_home(false);
+        b.move_right(false, true);
+        assert_eq!(b.selection(), 6..6);
+        b.move_right(true, true);
+        assert_eq!(b.selected_text(), "925 ");
+        b.move_end(false);
+        b.move_left(false, true);
+        assert_eq!(b.selection(), 10..10);
+        b.backspace(true);
+        assert_eq!(b.text(), "Quiet mV");
+        b.move_home(false);
+        b.delete(true);
+        assert_eq!(b.text(), "mV");
     }
 
     #[test]
@@ -345,12 +728,16 @@ mod tests {
     #[test]
     fn multibyte_characters_keep_the_cursor_on_char_boundaries() {
         let mut b = EditBuffer::new("añb");
-        b.move_left();
-        b.move_left();
-        b.backspace();
+        b.move_left(false, false);
+        b.move_left(false, false);
+        b.backspace(false);
         assert_eq!(b.text(), "ñb");
-        b.move_right();
+        b.move_right(false, false);
         b.insert("x");
         assert_eq!(b.text(), "ñxb");
+        b.set_cursor(1, false); // inside "ñ": clamps back to its start
+        assert_eq!(b.selection(), 0..0);
+        b.move_right(true, false);
+        assert_eq!(b.selected_text(), "ñ");
     }
 }

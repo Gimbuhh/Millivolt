@@ -120,6 +120,9 @@ struct MockServiceInner {
     state: ServiceState,
     tuner_status: TunerStatus,
     reference_curve: Option<ReferenceCurveDocument>,
+    /// Scripted: the next `VerifyActiveTuning` finds the GPU back at stock (a silent driver
+    /// reload, §9 V-5) — tests and the mock benchmark use it.
+    revert_on_next_verify: bool,
 }
 
 /// Deterministic stateful mock of `hw-service` for `--mock` mode & automated tests.
@@ -150,9 +153,14 @@ impl MockServiceBridge {
                     driver_resets_24h: 0,
                     pending_reboot: false,
                     component_activity: None,
+                    last_driver_reset_unix_s: None,
+                    previous_boot_clean: None,
+                    reference_curve_stored: false,
+                    daily_incidents: None,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
+                revert_on_next_verify: false,
             }),
             components: Arc::new(MockComponentManager::new()),
         }
@@ -167,6 +175,32 @@ impl MockServiceBridge {
         if let Ok(mut g) = self.inner.lock() {
             g.state.safety = SafetyState::AutoApplyPending { seconds_left };
         }
+    }
+
+    /// Simulate a display-driver reset seen by the service at `unix_s` (§8.B).
+    pub fn simulate_driver_reset(&self, unix_s: u64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.last_driver_reset_unix_s = Some(unix_s);
+        }
+    }
+
+    /// Simulate a silent revert to stock found by the next `VerifyActiveTuning`.
+    pub fn revert_on_next_verify(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.revert_on_next_verify = true;
+        }
+    }
+
+    /// Simulate what the service recorded about the previous Windows shutdown.
+    pub fn set_previous_boot_clean(&self, clean: Option<bool>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.previous_boot_clean = clean;
+        }
+    }
+
+    /// Current simulated service state (tests).
+    pub fn state(&self) -> Option<ServiceState> {
+        self.inner.lock().ok().map(|g| g.state.clone())
     }
 
     pub fn set_safe_mode(&self, reason: SafeModeReason, profile: Option<ProfileId>) {
@@ -222,6 +256,7 @@ impl ServiceBackend for MockServiceBridge {
                     g.state.active_tuning = ActiveTuningState::Stock;
                     if mode == ApplyMode::Daily {
                         g.state.daily_profile = None;
+                        g.state.daily_incidents = None;
                     }
                 } else {
                     g.state.active_tuning = match mode {
@@ -229,6 +264,26 @@ impl ServiceBackend for MockServiceBridge {
                             profile_id: profile.id.clone(),
                         },
                         ApplyMode::Daily => {
+                            // Like hw-service: a new profile (or changed settings) starts a
+                            // fresh track record (§8.B Stability B).
+                            let same = g.state.daily_profile.as_ref().is_some_and(|d| {
+                                d.id == profile.id
+                                    && millivolt_shared::tuning_fingerprint(d)
+                                        == millivolt_shared::tuning_fingerprint(&profile)
+                            });
+                            if !same || g.state.daily_incidents.is_none() {
+                                g.state.daily_incidents =
+                                    Some(millivolt_shared::DailyIncidentTotals {
+                                        profile_id: profile.id.clone(),
+                                        since_unix_s: std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .map(|d| d.as_secs())
+                                            .unwrap_or(0),
+                                        unclean_stops: 0,
+                                        driver_resets: 0,
+                                        last_incident_unix_s: None,
+                                    });
+                            }
                             g.state.daily_profile = Some(profile.clone());
                             ActiveTuningState::DailyActive {
                                 profile_id: profile.id.clone(),
@@ -279,6 +334,7 @@ impl ServiceBackend for MockServiceBridge {
                     ],
                 };
                 g.reference_curve = Some(curve.clone());
+                g.state.reference_curve_stored = true;
                 Ok(ServiceResponse::ReferenceCurve {
                     curve: Box::new(curve),
                 })
@@ -373,6 +429,36 @@ impl ServiceBackend for MockServiceBridge {
                 self.components.set_auto_update(enabled)?;
                 Ok(ServiceResponse::ComponentStatuses {
                     overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::VerifyActiveTuning { gpu } => {
+                if std::mem::take(&mut g.revert_on_next_verify) {
+                    g.tuner_status = TunerStatus::from_document(gpu, mock_stock_doc());
+                    if let ActiveTuningState::SessionActive { profile_id }
+                    | ActiveTuningState::DailyActive { profile_id } =
+                        g.state.active_tuning.clone()
+                    {
+                        g.state.active_tuning = ActiveTuningState::ApplyMismatch {
+                            profile_id,
+                            detail: "applied core curve reverted to stock on read-back".into(),
+                        };
+                        return Ok(ServiceResponse::TuningVerified {
+                            matched: false,
+                            detail: Some(
+                                "applied core curve reverted to stock on read-back".into(),
+                            ),
+                            state: Box::new(g.state.clone()),
+                        });
+                    }
+                }
+                let matched = !matches!(
+                    g.state.active_tuning,
+                    ActiveTuningState::ApplyMismatch { .. }
+                );
+                Ok(ServiceResponse::TuningVerified {
+                    matched,
+                    detail: (!matched).then(|| "read-back mismatch".to_string()),
+                    state: Box::new(g.state.clone()),
                 })
             }
         }

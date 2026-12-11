@@ -49,6 +49,10 @@ pub struct KillOnCloseJob {
     handle: HANDLE,
 }
 
+// SAFETY: A job object handle is a kernel handle owned exclusively by this value; Win32 job
+// APIs may be called on it from any thread, and it is closed exactly once in `Drop`.
+unsafe impl Send for KillOnCloseJob {}
+
 impl KillOnCloseJob {
     pub fn new() -> Result<Self, Win32Error> {
         // SAFETY: Creating an anonymous Job Object with default security attributes.

@@ -29,7 +29,7 @@ pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
     (
         HotkeyAction::ToggleBenchmarkCapture,
         "Start or stop benchmark capture",
-        "Used by Benchmark (M6).",
+        "Starts a capture of the current settings, or the next run of an in-game benchmark.",
     ),
     (HotkeyAction::ApplyFavorite1, "Use favorite 1", ""),
     (HotkeyAction::ApplyFavorite2, "Use favorite 2", ""),
@@ -745,7 +745,7 @@ impl MainView {
         let s = &self.snapshot;
         let entity = cx.entity();
         let options: Vec<(ApplyMode, SharedString)> = vec![
-            (ApplyMode::Session, "Until restart".into()),
+            (ApplyMode::Session, "Until reboot".into()),
             (ApplyMode::Daily, "Every day".into()),
         ];
         let status: AnyElement = if s.ws_client_count > 0 {

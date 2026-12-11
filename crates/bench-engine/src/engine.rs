@@ -1,0 +1,1519 @@
+//! Benchmark orchestrator (§8.B), written as straight-line code over three seams:
+//!
+//! * [`BenchService`] — `hw-service` over the pipe. Measured runs are always applied as
+//!   `Session` (H8); only the final restore re-applies a Daily profile as Daily.
+//! * [`BenchEnv`] — clock, boot time, progress publishing and one ordered event stream
+//!   (telemetry, frames, capture triggers, workload messages, abort).
+//! * [`WorkloadHost`] — the separate, unelevated `millivolt-bench.exe` process (Mode B).
+//!
+//! Flow per queue: preflight → reference curve (only if none is stored, at stock + idle + cool)
+//! → round-robin runs (apply Session → persist in-flight marker → equalize → measure → post-run
+//! checks → commit) → restore the prior tuning. A run's data stays in memory until it commits,
+//! so an interruption can never leave partial data as a result.
+
+use std::collections::VecDeque;
+
+use millivolt_shared::{
+    ActiveTuningState, ApplyMode, BENCH_SCHEMA_VERSION, BenchMode, BenchProgress,
+    BenchQueueDefinition, BenchSession, BenchStep, BenchTelemetrySample, CurveSpec, FrameBatch,
+    FrameSample, GpuSelector, MemorySpec, PriorTuning, ProfileId, ProfileResult, ReferenceWait,
+    RunRecord, RunSamples, SafetyState, ServiceError, ServiceState, SessionAnalysis, SessionKind,
+    SessionStatus, StorageHealth, TelemetrySnapshot, TuningProfile, UnstableReason,
+    WorkloadCommand, WorkloadEvent, WorkloadPreset,
+};
+use tracing::{info, warn};
+
+use crate::analysis::analyze_session;
+use crate::metrics::compute_run_metrics;
+use crate::store::{BenchStore, InFlightRun, PlannedRun, QueueFile};
+use crate::time::compact_unix_utc;
+
+/// Temperature settling window (§8.B thermal equalization): ≤ 1 °C change over 60 s…
+pub const SETTLE_WINDOW_MS: u64 = 60_000;
+/// …measured for at least 45 s.
+pub const SETTLE_MIN_MS: u64 = 45_000;
+pub const SETTLE_RANGE_C: f32 = 1.0;
+/// Mode B warm-up limit; a run that hits it is flagged "not settled".
+pub const WARMUP_MAX_MS: u64 = 240_000;
+/// Reference curve (§5.A "stock, idle and cool"): the card counts as idle when its median GPU
+/// usage over the last 10 s is at most 15 % (a desktop with a few open windows, not a game)…
+pub const REFERENCE_IDLE_WINDOW_MS: u64 = 10_000;
+pub const REFERENCE_IDLE_USAGE_PCT: f32 = 15.0;
+/// …and cool when it is at most 60 °C, or once its temperature has stopped falling
+/// (≤ 1 °C over 30 s, at least 20 s of data).
+pub const REFERENCE_COOL_C: f32 = 60.0;
+pub const REFERENCE_SETTLE_WINDOW_MS: u64 = 30_000;
+pub const REFERENCE_SETTLE_MIN_MS: u64 = 20_000;
+/// After this long an idle card is captured even if still warm; a card that never went idle
+/// pauses the queue.
+pub const REFERENCE_MAX_WAIT_MS: u64 = 180_000;
+/// The workload must report `Ready` within this time.
+pub const WORKLOAD_READY_TIMEOUT_MS: u64 = 30_000;
+/// Extra time after the planned phases before the workload counts as hung.
+pub const WORKLOAD_GRACE_MS: u64 = 30_000;
+/// Pause after a measurement so a driver-reset event reaches the service before the checks.
+pub const POST_RUN_SETTLE_MS: u64 = 3_000;
+/// Mode B preflight: GPU usage above this (median over 5 s) means something else is running.
+pub const BUSY_CHECK_MS: u64 = 5_000;
+pub const BUSY_USAGE_PCT: f32 = 30.0;
+/// Boot times derived from uptime jitter by about a second.
+pub const SAME_BOOT_TOLERANCE_S: u64 = 10;
+/// Quick captures stop by themselves after 10 minutes.
+pub const QUICK_CAPTURE_MAX_S: u32 = 600;
+/// A quick capture waits this long for the first telemetry with a tracked game.
+pub const QUICK_CAPTURE_TELEMETRY_WAIT_MS: u64 = 3_000;
+
+/// `hw-service` operations the engine needs (implemented over the pipe by the desktop backend).
+pub trait BenchService: Send {
+    fn state(&self) -> Result<ServiceState, ServiceError>;
+    /// Applies a profile; a read-back mismatch is `Err(ServiceError::ApplyMismatch)`.
+    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError>;
+    fn reset_to_stock(&self) -> Result<(), ServiceError>;
+    fn capture_reference_curve(&self) -> Result<(), ServiceError>;
+    /// `VerifyActiveTuning`: `(matched, detail)`.
+    fn verify(&self) -> Result<(bool, Option<String>), ServiceError>;
+}
+
+/// Clock, boot time, progress sink and the single ordered event stream.
+pub trait BenchEnv: Send {
+    fn now_ms(&self) -> u64;
+    /// UNIX time this Windows boot started (now − uptime).
+    fn boot_time_unix_s(&self) -> u64;
+    /// Next event, or `None` once `deadline_ms` has passed.
+    fn next_event(&mut self, deadline_ms: u64) -> Option<BenchEvent>;
+    fn publish(&mut self, progress: &BenchProgress);
+}
+
+/// The Mode B workload process.
+pub trait WorkloadHost: Send {
+    fn start(&mut self) -> Result<(), String>;
+    fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String>;
+    /// Ends the process (idempotent).
+    fn kill(&mut self);
+}
+
+/// Inputs to the engine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BenchEvent {
+    Telemetry(Box<TelemetrySnapshot>),
+    /// PresentMon frames of the tracked game (Mode A).
+    Frames(FrameBatch),
+    /// Hotkey / WS `start_benchmark_capture`.
+    CaptureStart,
+    /// Hotkey / WS `stop_benchmark_capture`.
+    CaptureStop,
+    Abort,
+    /// Answer to "Did the game crash?".
+    GameCrashAnswer {
+        crashed: bool,
+    },
+    Workload(WorkloadEvent),
+    /// The workload process ended (pipe closed).
+    WorkloadExited,
+}
+
+/// How a job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BenchOutcome {
+    Completed {
+        session_id: String,
+    },
+    Aborted {
+        session_id: String,
+    },
+    Paused {
+        session_id: String,
+        reason: String,
+    },
+    /// Nothing was started (preflight, validation, nothing to resume…).
+    Refused(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    /// Refuse Mode B while another app keeps the GPU busy (off in mock mode).
+    pub gpu_busy_check: bool,
+    /// Longest Mode B warm-up (shortened in mock mode, whose temperature never settles).
+    pub warmup_max_ms: u64,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            gpu_busy_check: true,
+            warmup_max_ms: WARMUP_MAX_MS,
+        }
+    }
+}
+
+/// Why the run loop stopped early.
+enum Stop {
+    Abort,
+    Pause(String),
+}
+
+/// Result of one measurement attempt.
+enum Measure {
+    Done(Measured),
+    Unstable(UnstableReason),
+    /// No data and no proof of instability; a second one marks the profile Unstable.
+    Failed(String),
+    /// Discard and retry without counting (user stopped early, game closed normally).
+    Discard(String),
+}
+
+struct Measured {
+    frames: Vec<FrameSample>,
+    /// Telemetry for the averages (Mode B: Phase 2 only).
+    avg_telemetry: Vec<BenchTelemetrySample>,
+    /// Everything recorded during the measurement.
+    all_telemetry: Vec<BenchTelemetrySample>,
+    settled: bool,
+    start_temp_c: Option<f32>,
+    game_exe: Option<String>,
+}
+
+enum RunOutcome {
+    Committed,
+    Unstable(UnstableReason),
+    Reverted,
+    Failed(String),
+    Discard(String),
+}
+
+struct Run {
+    session: BenchSession,
+    queue: QueueFile,
+    /// Read-back retries used for the plan entry at `queue.cursor`.
+    retries_at_cursor: u32,
+}
+
+/// The orchestrator; one instance per job (start, resume, discard, quick capture).
+pub struct BenchEngine {
+    service: Box<dyn BenchService>,
+    env: Box<dyn BenchEnv>,
+    workload: Box<dyn WorkloadHost>,
+    store: BenchStore,
+    config: EngineConfig,
+    progress: BenchProgress,
+    last: Option<TelemetrySnapshot>,
+    temps: VecDeque<(u64, f32)>,
+}
+
+impl BenchEngine {
+    pub fn new(
+        service: Box<dyn BenchService>,
+        env: Box<dyn BenchEnv>,
+        workload: Box<dyn WorkloadHost>,
+        store: BenchStore,
+        config: EngineConfig,
+    ) -> Self {
+        Self {
+            service,
+            env,
+            workload,
+            store,
+            config,
+            progress: BenchProgress::default(),
+            last: None,
+            temps: VecDeque::new(),
+        }
+    }
+
+    pub fn progress(&self) -> &BenchProgress {
+        &self.progress
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Jobs
+    // -----------------------------------------------------------------------------------------
+
+    /// Starts a new queue. `prior` is the tuning to restore afterwards.
+    pub fn start_queue(&mut self, def: BenchQueueDefinition, prior: PriorTuning) -> BenchOutcome {
+        if let Err(e) = def.validate() {
+            return self.refuse(e.to_string());
+        }
+        match self.store.load_queue() {
+            Ok(Some(_)) => {
+                return self
+                    .refuse("A paused benchmark is waiting. Resume or discard it first.".into());
+            }
+            Ok(None) => {}
+            Err(e) => warn!(error = %e, "ignoring unreadable queue.json"),
+        }
+        self.progress = BenchProgress {
+            mode: Some(def.mode),
+            step: BenchStep::Preparing,
+            running: true,
+            ..Default::default()
+        };
+        self.publish();
+        if let Err(msg) = self.preflight(def.mode) {
+            return self.refuse(msg);
+        }
+
+        let (session, queue) = self.build(def, prior);
+        if let Err(e) = self
+            .store
+            .save_session(&session)
+            .and_then(|()| self.store.save_queue(&queue))
+        {
+            return self.refuse(format!("Couldn't save the benchmark queue: {e}"));
+        }
+        info!(session = %session.id, runs = queue.plan.len(), "benchmark queue started");
+        self.run_plan(Run {
+            session,
+            queue,
+            retries_at_cursor: 0,
+        })
+    }
+
+    /// Resumes a paused queue from where it stopped.
+    pub fn resume(&mut self) -> BenchOutcome {
+        let (session, queue) = match self.load_paused() {
+            Ok(v) => v,
+            Err(msg) => return self.refuse(msg),
+        };
+        self.progress = BenchProgress {
+            session_id: Some(session.id.clone()),
+            mode: Some(session.definition.mode),
+            step: BenchStep::Preparing,
+            running: true,
+            ..Default::default()
+        };
+        self.publish();
+        if let Err(msg) = self.preflight(session.definition.mode) {
+            return self.refuse_keep_paused(msg);
+        }
+        self.run_plan(Run {
+            session,
+            queue,
+            retries_at_cursor: 0,
+        })
+    }
+
+    /// Ends a paused queue: restores the prior tuning and keeps the completed results.
+    pub fn discard_paused(&mut self) -> BenchOutcome {
+        let (mut session, queue) = match self.load_paused() {
+            Ok(v) => v,
+            Err(msg) => return self.refuse(msg),
+        };
+        self.progress.running = true;
+        let notice = self.restore(&queue.prior, queue.prior_boot_time_unix_s);
+        session.status = SessionStatus::Aborted;
+        session.finished_unix_s = Some(self.now_s());
+        analyze_session(&mut session);
+        let _ = self.store.save_session(&session);
+        let _ = self.store.clear_queue();
+        self.finish_progress(notice);
+        BenchOutcome::Aborted {
+            session_id: session.id,
+        }
+    }
+
+    /// A single capture of the current settings (hotkey / WS without a queue). Runs until
+    /// `CaptureStop` (at least 10 s) or 10 minutes.
+    pub fn quick_capture(&mut self, profile: TuningProfile) -> BenchOutcome {
+        let now_s = self.now_s();
+        let mut session = BenchSession {
+            schema_version: BENCH_SCHEMA_VERSION,
+            id: self.new_session_id("quick", now_s),
+            kind: SessionKind::QuickCapture,
+            created_unix_s: now_s,
+            finished_unix_s: None,
+            status: SessionStatus::Running,
+            definition: BenchQueueDefinition {
+                mode: BenchMode::GameCapture,
+                profiles: vec![profile.clone()],
+                runs_per_profile: 1,
+                capture_s: None,
+                workload: WorkloadPreset::Standard,
+            },
+            gpu_name: None,
+            workload_adapter: None,
+            results: vec![ProfileResult::new(profile.clone())],
+            analysis: SessionAnalysis::default(),
+        };
+        self.progress = BenchProgress {
+            session_id: Some(session.id.clone()),
+            kind: SessionKind::QuickCapture,
+            mode: Some(BenchMode::GameCapture),
+            step: BenchStep::Preparing,
+            running: true,
+            profile_name: Some(profile.name.clone()),
+            profile_index: 1,
+            profile_count: 1,
+            run_number: 1,
+            runs_per_profile: 1,
+            total_runs: 1,
+            ..Default::default()
+        };
+        self.publish();
+        let started = now_s;
+        let measured = match self.measure_capture(None, Some(QUICK_CAPTURE_MAX_S), started, true) {
+            Ok(m) => m,
+            Err(Stop::Abort) => {
+                self.finish_routine("Capture cancelled.");
+                return BenchOutcome::Aborted {
+                    session_id: session.id,
+                };
+            }
+            Err(Stop::Pause(msg)) => return self.refuse(msg),
+        };
+        match measured {
+            Measure::Done(m) => {
+                if self.driver_reset_since(started).unwrap_or(false) {
+                    session.results[0].unstable = Some(UnstableReason::DriverReset);
+                } else {
+                    session.gpu_name = self.last.as_ref().map(|s| s.gpu.name.clone());
+                    let run_id = format!("p0-r1-{started}");
+                    if let Err(e) = self.commit(&mut session, 0, 1, &run_id, started, m) {
+                        return self.refuse(e);
+                    }
+                }
+            }
+            Measure::Unstable(reason) => session.results[0].unstable = Some(reason),
+            Measure::Failed(msg) | Measure::Discard(msg) => return self.refuse(msg),
+        }
+        session.status = SessionStatus::Completed;
+        session.finished_unix_s = Some(self.now_s());
+        analyze_session(&mut session);
+        if let Err(e) = self.store.save_session(&session) {
+            return self.refuse(format!("Couldn't save the capture: {e}"));
+        }
+        self.finish_routine("Capture saved.");
+        BenchOutcome::Completed {
+            session_id: session.id,
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Queue
+    // -----------------------------------------------------------------------------------------
+
+    fn build(&self, def: BenchQueueDefinition, prior: PriorTuning) -> (BenchSession, QueueFile) {
+        let now_s = self.now_s();
+        let stock = def
+            .profiles
+            .iter()
+            .find(|p| p.is_stock())
+            .cloned()
+            .unwrap_or_else(stock_profile);
+        let mut profiles = vec![stock];
+        profiles.extend(def.profiles.iter().filter(|p| !p.is_stock()).cloned());
+        let plan = (1..=def.runs_per_profile)
+            .flat_map(|run_number| {
+                (0..profiles.len()).map(move |profile_index| PlannedRun {
+                    profile_index,
+                    run_number,
+                })
+            })
+            .collect();
+        let id = self.new_session_id("bench", now_s);
+        let session = BenchSession {
+            schema_version: BENCH_SCHEMA_VERSION,
+            id: id.clone(),
+            kind: SessionKind::Queue,
+            created_unix_s: now_s,
+            finished_unix_s: None,
+            status: SessionStatus::Running,
+            gpu_name: self.last.as_ref().map(|s| s.gpu.name.clone()),
+            workload_adapter: None,
+            results: profiles.iter().cloned().map(ProfileResult::new).collect(),
+            definition: BenchQueueDefinition { profiles, ..def },
+            analysis: SessionAnalysis::default(),
+        };
+        let queue = QueueFile {
+            schema_version: BENCH_SCHEMA_VERSION,
+            session_id: id,
+            plan,
+            cursor: 0,
+            prior,
+            prior_boot_time_unix_s: self.env.boot_time_unix_s(),
+            in_flight: None,
+        };
+        (session, queue)
+    }
+
+    fn new_session_id(&self, prefix: &str, now_s: u64) -> String {
+        let base = format!("{prefix}-{}", compact_unix_utc(now_s));
+        if self.store.load_session(&base).is_err() {
+            return base;
+        }
+        (2..100)
+            .map(|n| format!("{base}-{n}"))
+            .find(|id| self.store.load_session(id).is_err())
+            .unwrap_or_else(|| format!("{base}-x"))
+    }
+
+    fn load_paused(&self) -> Result<(BenchSession, QueueFile), String> {
+        let queue = match self.store.load_queue() {
+            Ok(Some(q)) => q,
+            Ok(None) => return Err("There is no paused benchmark.".into()),
+            Err(e) => return Err(format!("The paused benchmark can't be read: {e}")),
+        };
+        let session = self
+            .store
+            .load_session(&queue.session_id)
+            .map_err(|e| format!("The paused benchmark's results can't be read: {e}"))?;
+        Ok((session, queue))
+    }
+
+    fn run_plan(&mut self, mut run: Run) -> BenchOutcome {
+        run.session.status = SessionStatus::Running;
+        self.progress.session_id = Some(run.session.id.clone());
+        self.progress.mode = Some(run.session.definition.mode);
+        self.progress.running = true;
+        self.progress.paused = None;
+        let _ = self.store.save_session(&run.session);
+
+        let result = self.run_entries(&mut run);
+        self.workload.kill();
+        run.queue.in_flight = None;
+        let id = run.session.id.clone();
+        match result {
+            Ok(()) => {
+                let notice = self.restore(&run.queue.prior, run.queue.prior_boot_time_unix_s);
+                run.session.status = SessionStatus::Completed;
+                run.session.finished_unix_s = Some(self.now_s());
+                analyze_session(&mut run.session);
+                let _ = self.store.save_session(&run.session);
+                let _ = self.store.clear_queue();
+                info!(session = %id, "benchmark queue completed");
+                match notice {
+                    Some(n) => self.finish_progress(Some(n)),
+                    None => self.finish_routine("Benchmark finished."),
+                }
+                BenchOutcome::Completed { session_id: id }
+            }
+            Err(Stop::Abort) => {
+                let notice = self.restore(&run.queue.prior, run.queue.prior_boot_time_unix_s);
+                run.session.status = SessionStatus::Aborted;
+                run.session.finished_unix_s = Some(self.now_s());
+                analyze_session(&mut run.session);
+                let _ = self.store.save_session(&run.session);
+                let _ = self.store.clear_queue();
+                info!(session = %id, "benchmark queue aborted");
+                match notice {
+                    Some(n) => self.finish_progress(Some(n)),
+                    None => self.finish_routine("Benchmark aborted."),
+                }
+                BenchOutcome::Aborted { session_id: id }
+            }
+            Err(Stop::Pause(reason)) => {
+                warn!(session = %id, %reason, "benchmark queue paused");
+                // Never leave a profile under test on the card while nobody watches.
+                let notice = self.restore(&run.queue.prior, run.queue.prior_boot_time_unix_s);
+                run.session.status = SessionStatus::Paused {
+                    reason: reason.clone(),
+                };
+                analyze_session(&mut run.session);
+                let _ = self.store.save_session(&run.session);
+                let _ = self.store.save_queue(&run.queue);
+                self.finish_progress(notice);
+                self.progress.paused = Some(reason.clone());
+                self.publish();
+                BenchOutcome::Paused {
+                    session_id: id,
+                    reason,
+                }
+            }
+        }
+    }
+
+    fn run_entries(&mut self, run: &mut Run) -> Result<(), Stop> {
+        self.ensure_reference_curve()?;
+        while run.queue.cursor < run.queue.plan.len() {
+            let idx = run.queue.cursor;
+            let planned = run.queue.plan[idx];
+            let pi = planned.profile_index;
+            if run.session.results[pi].unstable.is_some() {
+                advance(run);
+                self.save_queue(run)?;
+                continue;
+            }
+            let outcome = self.execute_run(run, idx)?;
+            run.queue.in_flight = None;
+            let name = run.session.results[pi].profile.name.clone();
+            match outcome {
+                RunOutcome::Committed => advance(run),
+                RunOutcome::Unstable(reason) => {
+                    self.mark_unstable(run, pi, reason);
+                    advance(run);
+                }
+                RunOutcome::Reverted => {
+                    if run.retries_at_cursor == 0 {
+                        run.retries_at_cursor = 1;
+                        self.notice(format!(
+                            "{name}: the settings were gone after the run, so it was discarded and will run again."
+                        ));
+                    } else {
+                        self.mark_unstable(run, pi, UnstableReason::SettingsReverted);
+                        advance(run);
+                    }
+                }
+                RunOutcome::Failed(msg) => {
+                    let result = &mut run.session.results[pi];
+                    result.failed_attempts += 1;
+                    if result.failed_attempts >= 2 {
+                        self.mark_unstable(run, pi, UnstableReason::WorkloadFailed);
+                        advance(run);
+                    } else {
+                        self.notice(format!(
+                            "{name}: {msg} The run was discarded and will run again."
+                        ));
+                    }
+                }
+                RunOutcome::Discard(msg) => self.notice(msg),
+            }
+            analyze_session(&mut run.session);
+            self.store
+                .save_session(&run.session)
+                .map_err(|e| Stop::Pause(format!("Couldn't save the benchmark results: {e}")))?;
+            self.save_queue(run)?;
+        }
+        Ok(())
+    }
+
+    fn execute_run(&mut self, run: &mut Run, idx: usize) -> Result<RunOutcome, Stop> {
+        let planned = run.queue.plan[idx];
+        let pi = planned.profile_index;
+        let profile = run.session.results[pi].profile.clone();
+        let def = run.session.definition.clone();
+        self.progress.profile_name = Some(profile.name.clone());
+        self.progress.profile_index = pi + 1;
+        self.progress.profile_count = run.session.results.len();
+        self.progress.run_number = planned.run_number;
+        self.progress.runs_per_profile = def.runs_per_profile;
+        self.progress.completed_runs = idx;
+        self.progress.total_runs = run.queue.plan.len();
+        self.progress.step = BenchStep::Applying;
+        self.publish();
+
+        match self.service.apply(&profile, ApplyMode::Session) {
+            Ok(()) => {}
+            Err(ServiceError::ApplyMismatch { .. }) => return Ok(RunOutcome::Reverted),
+            Err(ServiceError::SafeModeActive) => {
+                return Err(Stop::Pause(
+                    "Safe mode was turned on. Leave safe mode, then resume.".into(),
+                ));
+            }
+            Err(e) => {
+                return Err(Stop::Pause(format!("Couldn't apply {}: {e}", profile.name)));
+            }
+        }
+        let started = self.now_s();
+        let run_id = format!("p{pi}-r{}-{started}", planned.run_number);
+        run.queue.in_flight = Some(InFlightRun {
+            plan_index: idx,
+            run_id: run_id.clone(),
+            started_unix_s: started,
+            boot_time_unix_s: self.env.boot_time_unix_s(),
+        });
+        self.save_queue(run)?;
+
+        let measured = match def.mode {
+            BenchMode::GameCapture => self.measure_capture(def.capture_s, None, started, false)?,
+            BenchMode::Workload => {
+                let m = self.measure_workload(&mut run.session, def.workload);
+                self.workload.kill();
+                m?
+            }
+        };
+        let measured = match measured {
+            Measure::Done(m) => m,
+            Measure::Unstable(reason) => return Ok(RunOutcome::Unstable(reason)),
+            Measure::Failed(msg) => {
+                // A driver reset explains a workload that died.
+                if self.driver_reset_since(started)? {
+                    return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+                }
+                return Ok(RunOutcome::Failed(msg));
+            }
+            Measure::Discard(msg) => return Ok(RunOutcome::Discard(msg)),
+        };
+
+        // Post-run checks (§8.B): driver reset, then the read-back.
+        self.progress.step = BenchStep::Checking;
+        self.publish();
+        self.wait_quietly(POST_RUN_SETTLE_MS)?;
+        if self.driver_reset_since(started)? {
+            return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+        }
+        match self.service.verify() {
+            Ok((true, _)) => {}
+            Ok((false, detail)) => {
+                warn!(profile = %profile.id, ?detail, "read-back mismatch after the run; discarding it");
+                return Ok(RunOutcome::Reverted);
+            }
+            Err(e) => {
+                return Err(Stop::Pause(format!(
+                    "Couldn't read the card's settings back after the run: {e}"
+                )));
+            }
+        }
+        if run.session.gpu_name.is_none() {
+            run.session.gpu_name = self.last.as_ref().map(|s| s.gpu.name.clone());
+        }
+        self.commit(
+            &mut run.session,
+            pi,
+            planned.run_number,
+            &run_id,
+            started,
+            measured,
+        )
+        .map_err(Stop::Pause)?;
+        Ok(RunOutcome::Committed)
+    }
+
+    fn commit(
+        &mut self,
+        session: &mut BenchSession,
+        pi: usize,
+        run_number: u32,
+        run_id: &str,
+        started: u64,
+        m: Measured,
+    ) -> Result<(), String> {
+        let metrics = compute_run_metrics(&m.frames, &m.avg_telemetry, &m.all_telemetry);
+        let samples = RunSamples {
+            schema_version: BENCH_SCHEMA_VERSION,
+            run_id: run_id.to_string(),
+            frames: m.frames,
+            telemetry: m.all_telemetry,
+        };
+        self.store
+            .save_run_samples(&session.id, &samples)
+            .map_err(|e| format!("Couldn't save the run data: {e}"))?;
+        session.results[pi].runs.push(RunRecord {
+            run_id: run_id.to_string(),
+            run_number,
+            started_unix_s: started,
+            start_gpu_temp_c: m.start_temp_c,
+            thermally_settled: m.settled,
+            game_exe: m.game_exe,
+            metrics,
+        });
+        analyze_session(session);
+        self.store
+            .save_session(session)
+            .map_err(|e| format!("Couldn't save the benchmark results: {e}"))
+    }
+
+    fn mark_unstable(&mut self, run: &mut Run, pi: usize, reason: UnstableReason) {
+        let name = run.session.results[pi].profile.name.clone();
+        warn!(profile = %run.session.results[pi].profile.id, ?reason, "profile marked Unstable");
+        self.notice(format!("{name} marked Unstable: {}.", reason.describe()));
+        run.session.results[pi].unstable = Some(reason);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Preflight, reference curve, restore
+    // -----------------------------------------------------------------------------------------
+
+    fn preflight(&mut self, mode: BenchMode) -> Result<(), String> {
+        let st = self
+            .service
+            .state()
+            .map_err(|e| format!("Millivolt's service isn't reachable: {e}"))?;
+        match st.safety {
+            SafetyState::SafeMode { .. } => {
+                return Err("Safe mode is on. Leave safe mode before benchmarking.".into());
+            }
+            SafetyState::AutoApplyPending { .. } => {
+                return Err("Your everyday profile is about to be applied. Wait for it or choose Skip this time, then start again.".into());
+            }
+            SafetyState::Normal => {}
+        }
+        if let StorageHealth::Insecure { reason } = st.storage {
+            return Err(format!(
+                "Millivolt's protected storage is insecure: {reason}"
+            ));
+        }
+        if st.component_activity.is_some() {
+            return Err(
+                "A component update is running. Start the benchmark when it has finished.".into(),
+            );
+        }
+        if mode == BenchMode::Workload && self.config.gpu_busy_check {
+            let until = self.env.now_ms() + BUSY_CHECK_MS;
+            let mut usage = Vec::new();
+            loop {
+                match self.next(until) {
+                    Ok(Some(BenchEvent::Telemetry(s))) => {
+                        if let Some(u) = s.gpu.usage_pct {
+                            usage.push(u);
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => return Err("Benchmark cancelled.".into()),
+                }
+            }
+            usage.sort_by(f32::total_cmp);
+            if let Some(median) = usage.get(usage.len() / 2)
+                && *median > BUSY_USAGE_PCT
+            {
+                return Err(format!(
+                    "The graphics card is busy ({median:.0}% used). Close games and other GPU-heavy apps, then start again."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Captures the stock reference curve once, only when none is stored, at stock + idle + cool (§5.A).
+    fn ensure_reference_curve(&mut self) -> Result<(), Stop> {
+        let st = self.service_state()?;
+        if st.reference_curve_stored {
+            return Ok(());
+        }
+        self.progress.step = BenchStep::ReferenceCurve {
+            waited_s: 0,
+            waiting_for: ReferenceWait::Checking,
+        };
+        self.publish();
+        self.service.reset_to_stock().map_err(|e| {
+            Stop::Pause(format!(
+                "Couldn't return the card to stock for the reference curve: {e}"
+            ))
+        })?;
+        let t0 = self.env.now_ms();
+        let mut usage: VecDeque<(u64, f32)> = VecDeque::new();
+        let mut fresh = true;
+        loop {
+            let now = self.env.now_ms();
+            if fresh && let Some(u) = self.last.as_ref().and_then(|s| s.gpu.usage_pct) {
+                usage.push_back((now, u));
+            }
+            while usage
+                .front()
+                .is_some_and(|(ts, _)| now.saturating_sub(*ts) > REFERENCE_IDLE_WINDOW_MS)
+            {
+                usage.pop_front();
+            }
+            let waited = now.saturating_sub(t0);
+            let idle = waited >= REFERENCE_IDLE_WINDOW_MS && {
+                let mut window: Vec<f32> = usage.iter().map(|(_, u)| *u).collect();
+                window.sort_by(f32::total_cmp);
+                window
+                    .get(window.len() / 2)
+                    .is_none_or(|m| *m <= REFERENCE_IDLE_USAGE_PCT)
+            };
+            let cool = match self.last.as_ref().and_then(|s| s.gpu.temp_c) {
+                None => true,
+                Some(t) if t <= REFERENCE_COOL_C => true,
+                Some(_) => {
+                    self.settled_over(now, t0, REFERENCE_SETTLE_WINDOW_MS, REFERENCE_SETTLE_MIN_MS)
+                }
+            };
+            if idle && (cool || waited >= REFERENCE_MAX_WAIT_MS) {
+                if !cool {
+                    info!(
+                        "card idle but still warm after 3 minutes; capturing the reference curve"
+                    );
+                }
+                break;
+            }
+            if waited >= REFERENCE_MAX_WAIT_MS {
+                return Err(Stop::Pause("The graphics card stayed busy for 3 minutes, so the stock reference curve wasn't saved. Close games and other GPU-heavy apps, then resume.".into()));
+            }
+            self.progress.step = BenchStep::ReferenceCurve {
+                waited_s: (waited / 1_000) as u32,
+                waiting_for: if waited < REFERENCE_IDLE_WINDOW_MS {
+                    ReferenceWait::Checking
+                } else if idle {
+                    ReferenceWait::Cooling
+                } else {
+                    ReferenceWait::Busy
+                },
+            };
+            fresh = matches!(self.next(now + 1_000)?, Some(BenchEvent::Telemetry(_)));
+            if fresh {
+                self.publish();
+            }
+        }
+        self.service
+            .capture_reference_curve()
+            .map_err(|e| Stop::Pause(format!("Couldn't capture the stock reference curve: {e}")))?;
+        info!("stock reference curve captured before the benchmark queue");
+        Ok(())
+    }
+
+    /// Puts back the tuning from before the queue (§8.B). Returns a notice on failure.
+    fn restore(&mut self, prior: &PriorTuning, prior_boot_time_unix_s: u64) -> Option<String> {
+        self.progress.step = BenchStep::Restoring;
+        self.publish();
+        let st = match self.service.state() {
+            Ok(st) => st,
+            Err(e) => {
+                return Some(format!(
+                    "Couldn't restore your previous settings: the service isn't reachable ({e})."
+                ));
+            }
+        };
+        if matches!(st.safety, SafetyState::SafeMode { .. }) {
+            // Safe mode keeps the card at stock.
+            return None;
+        }
+        let res = match prior {
+            PriorTuning::Daily { .. } => match st.daily_profile {
+                Some(daily) => {
+                    let already = matches!(&st.active_tuning,
+                        ActiveTuningState::DailyActive { profile_id } if *profile_id == daily.id);
+                    if already {
+                        Ok(())
+                    } else {
+                        self.service.apply(&daily, ApplyMode::Daily)
+                    }
+                }
+                None => self.service.reset_to_stock(),
+            },
+            PriorTuning::Session { profile } => {
+                if same_boot(self.env.boot_time_unix_s(), prior_boot_time_unix_s) {
+                    self.service.apply(profile, ApplyMode::Session)
+                } else {
+                    // "Try until reboot" ended with the restart.
+                    self.service.reset_to_stock()
+                }
+            }
+            PriorTuning::Stock => self.service.reset_to_stock(),
+        };
+        match res {
+            Ok(()) => None,
+            Err(e) => {
+                warn!(error = %e, "restoring the prior tuning failed; resetting to stock");
+                let _ = self.service.reset_to_stock();
+                Some(format!(
+                    "Couldn't restore your previous settings ({e}); the card was set to stock."
+                ))
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Measurements
+    // -----------------------------------------------------------------------------------------
+
+    /// Mode A: wait for the user's trigger, then record the tracked game's frames + telemetry.
+    fn measure_capture(
+        &mut self,
+        capture_s: Option<u32>,
+        max_s: Option<u32>,
+        started: u64,
+        quick: bool,
+    ) -> Result<Measure, Stop> {
+        let wait_since = self.env.now_ms();
+        if !quick {
+            self.progress.step = BenchStep::WaitingForCapture;
+            self.progress.notice = None;
+            self.publish();
+            loop {
+                let now = self.env.now_ms();
+                match self.next(now + 1_000)? {
+                    Some(BenchEvent::CaptureStart) => {
+                        if self.tracked_game().is_some() {
+                            break;
+                        }
+                        self.notice(
+                            "Start a game first: no game with frame data is being tracked yet."
+                                .into(),
+                        );
+                    }
+                    Some(BenchEvent::Telemetry(_)) => {
+                        self.progress.temperature_settled = self.settled(now, wait_since);
+                        self.publish();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if quick && self.tracked_game().is_none() {
+            // A quick capture starts right away: wait briefly for the first telemetry.
+            let until = self.env.now_ms() + QUICK_CAPTURE_TELEMETRY_WAIT_MS;
+            while self.tracked_game().is_none() && self.next(until)?.is_some() {}
+        }
+        let Some((pid, exe)) = self.tracked_game() else {
+            return Ok(Measure::Discard(
+                "No game with frame data is being tracked, so nothing was captured.".into(),
+            ));
+        };
+        let settled = self.settled(self.env.now_ms(), wait_since);
+        let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
+        let t0 = self.env.now_ms();
+        let limit_s = capture_s.or(max_s);
+        let deadline = limit_s.map(|s| t0 + u64::from(s) * 1_000);
+        let mut frames = Vec::new();
+        let mut telemetry = Vec::new();
+        let mut game_closed = false;
+        self.progress.step = BenchStep::Capturing {
+            elapsed_s: 0,
+            total_s: capture_s,
+        };
+        self.progress.notice = None;
+        self.publish();
+        loop {
+            let now = self.env.now_ms();
+            if deadline.is_some_and(|d| now >= d) {
+                break;
+            }
+            let wake = deadline.unwrap_or(u64::MAX).min(now + 1_000);
+            match self.next(wake)? {
+                Some(BenchEvent::Frames(batch)) if batch.pid == pid => {
+                    frames.extend(batch.samples);
+                }
+                Some(BenchEvent::Telemetry(snap)) => {
+                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    telemetry.push(sample_from(&snap, elapsed, None));
+                    if snap.game.as_ref().map(|g| g.pid) != Some(pid) {
+                        game_closed = true;
+                        break;
+                    }
+                    self.progress.step = BenchStep::Capturing {
+                        elapsed_s: (elapsed / 1_000) as u32,
+                        total_s: capture_s,
+                    };
+                    self.publish();
+                }
+                Some(BenchEvent::CaptureStop) => {
+                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    if capture_s.is_some() {
+                        return Ok(Measure::Discard(
+                            "The capture was stopped early and was discarded. Start it again when you're ready.".into(),
+                        ));
+                    }
+                    if elapsed < u64::from(millivolt_shared::MIN_CAPTURE_S) * 1_000 {
+                        return Ok(Measure::Discard(
+                            "The capture was shorter than 10 seconds and was discarded.".into(),
+                        ));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if game_closed {
+            if self.driver_reset_since(started)? {
+                return Ok(Measure::Unstable(UnstableReason::DriverReset));
+            }
+            self.progress.step = BenchStep::AskGameCrashed;
+            self.publish();
+            loop {
+                let now = self.env.now_ms();
+                if let Some(BenchEvent::GameCrashAnswer { crashed }) = self.next(now + 1_000)? {
+                    return Ok(if crashed {
+                        Measure::Unstable(UnstableReason::GameCrashed)
+                    } else {
+                        Measure::Discard(
+                            "The game closed during the capture, so that run was discarded.".into(),
+                        )
+                    });
+                }
+            }
+        }
+        if frames.len() < 2 {
+            return Ok(Measure::Discard(
+                "No frames were captured (is the PresentMon service running?), so that run was discarded.".into(),
+            ));
+        }
+        Ok(Measure::Done(Measured {
+            frames,
+            avg_telemetry: telemetry.clone(),
+            all_telemetry: telemetry,
+            settled,
+            start_temp_c,
+            game_exe: Some(exe),
+        }))
+    }
+
+    /// Mode B: start the workload, warm up until the temperature settles, measure both phases.
+    fn measure_workload(
+        &mut self,
+        session: &mut BenchSession,
+        preset: WorkloadPreset,
+    ) -> Result<Measure, Stop> {
+        let (p1, p2) = preset.phase_durations_ms();
+        self.progress.step = BenchStep::WarmingUp {
+            elapsed_s: 0,
+            max_s: (self.config.warmup_max_ms / 1_000) as u32,
+        };
+        self.publish();
+        match self.launch_workload()? {
+            Ok(adapter) => session.workload_adapter = Some(adapter),
+            Err(reason) => return Ok(Measure::Unstable(reason)),
+        }
+
+        // Warm-up (thermal equalization)
+        if let Err(e) = self.workload.send(&WorkloadCommand::WarmUp) {
+            return Ok(Measure::Failed(format!(
+                "The benchmark workload stopped responding ({e})."
+            )));
+        }
+        let t0 = self.env.now_ms();
+        let mut settled = false;
+        loop {
+            let now = self.env.now_ms();
+            let elapsed = now.saturating_sub(t0);
+            if self.settled(now, t0) {
+                settled = true;
+                break;
+            }
+            let has_temp = self.last.as_ref().is_some_and(|s| s.gpu.temp_c.is_some());
+            if elapsed >= self.config.warmup_max_ms || (!has_temp && elapsed >= SETTLE_MIN_MS) {
+                break;
+            }
+            match self.next((now + 1_000).min(t0 + self.config.warmup_max_ms))? {
+                Some(BenchEvent::Workload(ev)) => {
+                    if let Some(m) = workload_failure(ev) {
+                        return Ok(m);
+                    }
+                }
+                Some(BenchEvent::WorkloadExited) => {
+                    return Ok(Measure::Failed(
+                        "The benchmark workload closed unexpectedly.".into(),
+                    ));
+                }
+                Some(BenchEvent::Telemetry(_)) => {
+                    self.progress.step = BenchStep::WarmingUp {
+                        elapsed_s: (elapsed / 1_000) as u32,
+                        max_s: (self.config.warmup_max_ms / 1_000) as u32,
+                    };
+                    self.progress.temperature_settled = false;
+                    self.publish();
+                }
+                _ => {}
+            }
+        }
+        let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
+
+        // Measure
+        if let Err(e) = self.workload.send(&WorkloadCommand::Measure {
+            phase1_ms: p1,
+            phase2_ms: p2,
+        }) {
+            return Ok(Measure::Failed(format!(
+                "The benchmark workload stopped responding ({e})."
+            )));
+        }
+        let t0 = self.env.now_ms();
+        let total_ms = u64::from(p1) + u64::from(p2);
+        let deadline = t0 + total_ms + WORKLOAD_GRACE_MS;
+        let mut phase: u8 = 1;
+        let mut frames = Vec::new();
+        let mut all_telemetry = Vec::new();
+        let mut avg_telemetry = Vec::new();
+        let mut checksums_ok = 0u8;
+        self.progress.step = BenchStep::Measuring {
+            phase: 1,
+            elapsed_s: 0,
+            total_s: (total_ms / 1_000) as u32,
+        };
+        self.publish();
+        loop {
+            let now = self.env.now_ms();
+            if now >= deadline {
+                return Ok(Measure::Failed(
+                    "The benchmark workload stopped responding.".into(),
+                ));
+            }
+            match self.next((now + 1_000).min(deadline))? {
+                Some(BenchEvent::Workload(WorkloadEvent::Phase { phase: p })) => phase = p,
+                Some(BenchEvent::Workload(WorkloadEvent::Frames { phase: p, samples })) => {
+                    if !samples.is_empty() {
+                        let ms: f32 = samples.iter().map(|s| s.frametime_ms).sum();
+                        if ms > 0.0 {
+                            self.progress.fps = Some(samples.len() as f32 * 1_000.0 / ms);
+                        }
+                    }
+                    if p == 2 {
+                        frames.extend(samples);
+                    }
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Checksum { ok: true, .. })) => {
+                    checksums_ok += 1;
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Finished)) => break,
+                Some(BenchEvent::Workload(ev)) => {
+                    if let Some(m) = workload_failure(ev) {
+                        return Ok(m);
+                    }
+                }
+                Some(BenchEvent::WorkloadExited) => {
+                    return Ok(Measure::Failed(
+                        "The benchmark workload closed unexpectedly.".into(),
+                    ));
+                }
+                Some(BenchEvent::Telemetry(snap)) => {
+                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    let sample = sample_from(&snap, elapsed, Some(phase));
+                    if phase == 2 {
+                        avg_telemetry.push(sample.clone());
+                    }
+                    all_telemetry.push(sample);
+                    self.progress.step = BenchStep::Measuring {
+                        phase,
+                        elapsed_s: (elapsed / 1_000) as u32,
+                        total_s: (total_ms / 1_000) as u32,
+                    };
+                    self.publish();
+                }
+                _ => {}
+            }
+        }
+        if checksums_ok < 2 {
+            return Ok(Measure::Failed(
+                "The benchmark workload finished without its calculation checks.".into(),
+            ));
+        }
+        if frames.is_empty() {
+            return Ok(Measure::Failed("No frames were measured.".into()));
+        }
+        Ok(Measure::Done(Measured {
+            frames,
+            avg_telemetry,
+            all_telemetry,
+            settled,
+            start_temp_c,
+            game_exe: None,
+        }))
+    }
+
+    /// Starts `millivolt-bench.exe` and waits for `Ready`: `Ok(adapter)`, or the instability
+    /// that stopped it (a lost device).
+    fn launch_workload(&mut self) -> Result<Result<String, UnstableReason>, Stop> {
+        // Events of an earlier workload process (e.g. its exit) may still be queued.
+        self.drain_pending()?;
+        if let Err(e) = self.workload.start() {
+            return Err(Stop::Pause(format!(
+                "The benchmark workload couldn't start: {e}"
+            )));
+        }
+        let ready_deadline = self.env.now_ms() + WORKLOAD_READY_TIMEOUT_MS;
+        loop {
+            match self.next(ready_deadline)? {
+                None => {
+                    return Err(Stop::Pause(
+                        "The benchmark workload didn't start within 30 seconds.".into(),
+                    ));
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Ready { adapter, backend })) => {
+                    return Ok(Ok(format!("{adapter} ({backend})")));
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Error { message })) => {
+                    return Err(Stop::Pause(format!(
+                        "The benchmark workload can't run: {message}"
+                    )));
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::DeviceLost { .. })) => {
+                    return Ok(Err(UnstableReason::DeviceLost));
+                }
+                Some(BenchEvent::WorkloadExited) => {
+                    return Err(Stop::Pause(
+                        "The benchmark workload closed before it was ready.".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------------------------
+
+    /// Next event; handles telemetry bookkeeping and turns `Abort` into `Stop::Abort`.
+    fn next(&mut self, deadline_ms: u64) -> Result<Option<BenchEvent>, Stop> {
+        match self.env.next_event(deadline_ms) {
+            Some(BenchEvent::Abort) => Err(Stop::Abort),
+            Some(BenchEvent::Telemetry(snap)) => {
+                self.on_telemetry(&snap);
+                Ok(Some(BenchEvent::Telemetry(snap)))
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn on_telemetry(&mut self, snap: &TelemetrySnapshot) {
+        let now = self.env.now_ms();
+        if let Some(t) = snap.gpu.temp_c {
+            self.temps.push_back((now, t));
+        }
+        while self
+            .temps
+            .front()
+            .is_some_and(|(ts, _)| now.saturating_sub(*ts) > SETTLE_WINDOW_MS * 2)
+        {
+            self.temps.pop_front();
+        }
+        self.progress.gpu_temp_c = snap.gpu.temp_c;
+        self.progress.gpu_w = snap.gpu.power_w;
+        if self.progress.mode == Some(BenchMode::GameCapture) {
+            self.progress.fps = snap.frames.as_ref().map(|f| f.fps);
+        }
+        self.last = Some(snap.clone());
+    }
+
+    /// Temperature moved ≤ 1 °C over the last 60 s (at least 45 s of data since `since_ms`).
+    fn settled(&self, now: u64, since_ms: u64) -> bool {
+        self.settled_over(now, since_ms, SETTLE_WINDOW_MS, SETTLE_MIN_MS)
+    }
+
+    /// Temperature moved ≤ 1 °C over the last `window_ms` (at least `min_ms` of data since `since_ms`).
+    fn settled_over(&self, now: u64, since_ms: u64, window_ms: u64, min_ms: u64) -> bool {
+        if now.saturating_sub(since_ms) < min_ms {
+            return false;
+        }
+        let from = now.saturating_sub(window_ms).max(since_ms);
+        let temps: Vec<f32> = self
+            .temps
+            .iter()
+            .filter(|(ts, _)| *ts >= from)
+            .map(|(_, t)| *t)
+            .collect();
+        if temps.len() < 4 {
+            return false;
+        }
+        let min = temps.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = temps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        max - min <= SETTLE_RANGE_C
+    }
+
+    /// Tracked game with frame data, from the latest telemetry.
+    fn tracked_game(&self) -> Option<(u32, String)> {
+        let snap = self.last.as_ref()?;
+        snap.frames.as_ref()?;
+        snap.game.as_ref().map(|g| (g.pid, g.exe_name.clone()))
+    }
+
+    /// Handles everything already queued without waiting (telemetry is kept, the rest dropped).
+    fn drain_pending(&mut self) -> Result<(), Stop> {
+        let now = self.env.now_ms();
+        while self.next(now)?.is_some() {}
+        Ok(())
+    }
+
+    fn wait_quietly(&mut self, ms: u64) -> Result<(), Stop> {
+        let until = self.env.now_ms() + ms;
+        while self.next(until)?.is_some() {}
+        Ok(())
+    }
+
+    fn service_state(&self) -> Result<ServiceState, Stop> {
+        self.service
+            .state()
+            .map_err(|e| Stop::Pause(format!("Millivolt's service isn't reachable: {e}")))
+    }
+
+    /// The service saw a display-driver reset at or after `started` (any mode, §8.B).
+    fn driver_reset_since(&self, started: u64) -> Result<bool, Stop> {
+        Ok(self
+            .service_state()?
+            .last_driver_reset_unix_s
+            .is_some_and(|ts| ts >= started))
+    }
+
+    fn save_queue(&self, run: &Run) -> Result<(), Stop> {
+        self.store
+            .save_queue(&run.queue)
+            .map_err(|e| Stop::Pause(format!("Couldn't save the benchmark queue: {e}")))
+    }
+
+    fn now_s(&self) -> u64 {
+        self.env.now_ms() / 1_000
+    }
+
+    fn notice(&mut self, msg: String) {
+        info!(notice = %msg, "benchmark");
+        self.progress.notice = Some(msg);
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        self.env.publish(&self.progress);
+    }
+
+    fn refuse(&mut self, msg: String) -> BenchOutcome {
+        self.finish_progress(Some(msg.clone()));
+        BenchOutcome::Refused(msg)
+    }
+
+    /// A refused resume keeps the queue paused.
+    fn refuse_keep_paused(&mut self, msg: String) -> BenchOutcome {
+        let paused = self
+            .store
+            .load_queue()
+            .ok()
+            .flatten()
+            .and_then(|q| self.store.load_session(&q.session_id).ok())
+            .and_then(|s| match s.status {
+                SessionStatus::Paused { reason } => Some(reason),
+                _ => None,
+            });
+        self.finish_progress(Some(msg.clone()));
+        self.progress.paused = paused;
+        self.publish();
+        BenchOutcome::Refused(msg)
+    }
+
+    /// Ends the job with a routine notice (shown briefly, no attention needed).
+    fn finish_routine(&mut self, msg: &str) {
+        self.finish_with(Some(msg.into()), false);
+    }
+
+    /// Ends the job; a notice here needs the user's attention.
+    fn finish_progress(&mut self, notice: Option<String>) {
+        let warning = notice.is_some();
+        self.finish_with(notice, warning);
+    }
+
+    fn finish_with(&mut self, notice: Option<String>, notice_warning: bool) {
+        let session_id = self.progress.session_id.clone();
+        let kind = self.progress.kind;
+        let mode = self.progress.mode;
+        self.progress = BenchProgress {
+            session_id,
+            kind,
+            mode,
+            notice,
+            notice_warning,
+            ..Default::default()
+        };
+        self.publish();
+    }
+}
+
+fn advance(run: &mut Run) {
+    run.queue.cursor += 1;
+    run.retries_at_cursor = 0;
+}
+
+fn workload_failure(ev: WorkloadEvent) -> Option<Measure> {
+    match ev {
+        WorkloadEvent::DeviceLost { .. } => Some(Measure::Unstable(UnstableReason::DeviceLost)),
+        WorkloadEvent::Checksum { ok: false, .. } => {
+            Some(Measure::Unstable(UnstableReason::CalculationErrors))
+        }
+        WorkloadEvent::Error { message } => Some(Measure::Failed(format!(
+            "The benchmark workload reported an error: {message}."
+        ))),
+        _ => None,
+    }
+}
+
+fn same_boot(a: u64, b: u64) -> bool {
+    a.abs_diff(b) <= SAME_BOOT_TOLERANCE_S
+}
+
+fn sample_from(snap: &TelemetrySnapshot, t_ms: u64, phase: Option<u8>) -> BenchTelemetrySample {
+    BenchTelemetrySample {
+        t_ms,
+        phase,
+        gpu_w: snap.gpu.power_w,
+        gpu_temp_c: snap.gpu.temp_c,
+        gpu_clock_mhz: snap.gpu.clock_mhz,
+        gpu_usage_pct: snap.gpu.usage_pct,
+        fan_pct: snap.gpu.fan_pct,
+        fan_rpm: snap.gpu.fan_rpm,
+        cpu_w: snap.cpu.package_w,
+        cpu_temp_c: snap.cpu.temp_c,
+    }
+}
+
+/// The Stock baseline every queue starts with.
+pub fn stock_profile() -> TuningProfile {
+    TuningProfile {
+        id: ProfileId::new("stock").expect("\"stock\" is a valid profile id"),
+        name: "Stock".into(),
+        description: "Factory stock curve and memory".into(),
+        gpu: GpuSelector::Index(0),
+        curve: CurveSpec::Stock,
+        memory: MemorySpec::Stock,
+    }
+}
+
+/// Called once when the desktop backend starts: turns a queue that was interrupted (app closed
+/// or crashed, Windows restarted) into a paused session (§8.B). Returns the pause reason.
+///
+/// * Same boot: a driver reset since the run started marks the profile Unstable; otherwise the
+///   run is discarded and will run again.
+/// * After a reboot: a clean Windows shutdown discards the run; an unclean or unknown one marks
+///   the profile Unstable (`UnexpectedRestart`).
+pub fn recover_interrupted(
+    store: &BenchStore,
+    state: Option<&ServiceState>,
+    boot_time_unix_s: u64,
+) -> Result<Option<String>, crate::store::StoreError> {
+    let Some(mut queue) = store.load_queue()? else {
+        return Ok(None);
+    };
+    let mut session = match store.load_session(&queue.session_id) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(error = %e, "queue.json points to a missing session; clearing it");
+            store.clear_queue()?;
+            return Ok(None);
+        }
+    };
+    if queue.in_flight.is_none()
+        && let SessionStatus::Paused { reason } = &session.status
+    {
+        return Ok(Some(reason.clone()));
+    }
+    let reason = match queue.in_flight.take() {
+        Some(run) => {
+            let pi = queue
+                .plan
+                .get(run.plan_index)
+                .map(|p| p.profile_index)
+                .unwrap_or(0);
+            let name = session
+                .results
+                .get(pi)
+                .map(|r| r.profile.name.clone())
+                .unwrap_or_default();
+            let mut unstable = |reason: UnstableReason, session: &mut BenchSession| {
+                if let Some(r) = session.results.get_mut(pi) {
+                    r.unstable = Some(reason);
+                }
+                queue.cursor = run.plan_index + 1;
+            };
+            if same_boot(boot_time_unix_s, run.boot_time_unix_s) {
+                let reset = state
+                    .and_then(|s| s.last_driver_reset_unix_s)
+                    .is_some_and(|ts| ts >= run.started_unix_s);
+                if reset {
+                    unstable(UnstableReason::DriverReset, &mut session);
+                    format!(
+                        "Millivolt closed during a run and the graphics driver reset, so {name} was marked Unstable."
+                    )
+                } else {
+                    "Millivolt closed during a run, so that run was discarded.".to_string()
+                }
+            } else if state.and_then(|s| s.previous_boot_clean) == Some(true) {
+                "Windows restarted during a run, so that run was discarded.".to_string()
+            } else {
+                unstable(UnstableReason::UnexpectedRestart, &mut session);
+                format!(
+                    "Windows restarted unexpectedly during a run, so {name} was marked Unstable."
+                )
+            }
+        }
+        None => "Millivolt was closed during the benchmark.".to_string(),
+    };
+    session.status = SessionStatus::Paused {
+        reason: reason.clone(),
+    };
+    analyze_session(&mut session);
+    store.save_session(&session)?;
+    store.save_queue(&queue)?;
+    info!(%reason, "interrupted benchmark queue paused");
+    Ok(Some(reason))
+}
+
+#[path = "stress.rs"]
+mod stress;
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

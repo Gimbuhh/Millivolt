@@ -49,7 +49,7 @@ Push-Location $Root
 try {
     if (-not $SkipBuild) {
         Write-Host "[1/5] cargo build --release"
-        & cargo build --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli
+        & cargo build --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli -p millivolt-bench-workload
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     }
 
@@ -73,7 +73,7 @@ try {
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
     $release = Join-Path $Root "target\release"
-    foreach ($exe in "millivolt.exe", "millivolt-hw-service.exe", "millivolt-overlay.exe", "millivolt-cli.exe") {
+    foreach ($exe in "millivolt.exe", "millivolt-hw-service.exe", "millivolt-overlay.exe", "millivolt-bench.exe", "millivolt-cli.exe") {
         $src = Join-Path $release $exe
         if (-not (Test-Path $src)) { throw "missing $src (build first or drop -SkipBuild)" }
         Copy-Item $src $Stage

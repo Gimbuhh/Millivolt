@@ -69,6 +69,18 @@ pub struct RunJournal {
     /// Continuous crash-free Daily-profile uptime in seconds (resets counters at 8 h).
     pub clean_streak_daily_s: u64,
     pub safe_mode: Option<PersistedSafeMode>,
+    /// Track record (§8.B Stability B): crash totals per Daily profile, kept across Safe Mode
+    /// and the 24 h window. Added 2026-12-11; older journals load with an empty list.
+    #[serde(default)]
+    pub track: Vec<TrackEntry>,
+}
+
+/// One Daily profile's crash totals, tied to its exact settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackEntry {
+    /// `millivolt_shared::tuning_fingerprint` of the profile when the entry started.
+    pub fingerprint: String,
+    pub totals: millivolt_shared::DailyIncidentTotals,
 }
 
 impl Default for RunJournal {
@@ -80,6 +92,7 @@ impl Default for RunJournal {
             total_daily_uptime_s: 0,
             clean_streak_daily_s: 0,
             safe_mode: None,
+            track: Vec::new(),
         }
     }
 }
@@ -101,6 +114,20 @@ pub struct ActiveTuningRecord {
     pub active_tuning: ActiveTuningState,
     /// What the tuner applied (its `--out-tuning-file` export), used to confirm the read-back.
     pub applied_tuning: Option<TuningDocument>,
+}
+
+/// Signals the benchmark engine reads through `GetState` (`system-events.json`, §8.B): whether
+/// Windows shut down cleanly before this boot and when the last display-driver reset happened.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemEventsRecord {
+    pub schema_version: u32,
+    /// Set to `false` at every service start and to `true` only on a Windows shutdown
+    /// (`SERVICE_CONTROL_PRESHUTDOWN` / `SHUTDOWN`), never on a plain service stop.
+    pub shutdown_clean: bool,
+    /// `shutdown_clean` as read at the first service start of this boot.
+    pub previous_boot_clean: Option<bool>,
+    /// Event Log time of the last display-driver reset, in any tuning mode.
+    pub last_driver_reset_unix_s: Option<u64>,
 }
 
 /// Manages files inside `<storage_root>\state\`.
@@ -130,6 +157,22 @@ impl StateStorage {
 
     pub fn active_tuning_path(&self) -> PathBuf {
         self.state_dir.join("active-tuning.json")
+    }
+
+    pub fn system_events_path(&self) -> PathBuf {
+        self.state_dir.join("system-events.json")
+    }
+
+    /// `system-events.json`; a missing, unreadable or newer-schema file reads as `None`
+    /// (the signals are then unknown, which the benchmark engine treats conservatively).
+    pub fn load_system_events(&self) -> Option<SystemEventsRecord> {
+        let raw = std::fs::read_to_string(self.system_events_path()).ok()?;
+        let record: SystemEventsRecord = serde_json::from_str(&raw).ok()?;
+        (record.schema_version == STATE_SCHEMA_VERSION).then_some(record)
+    }
+
+    pub fn save_system_events(&self, record: &SystemEventsRecord) -> Result<(), ServiceError> {
+        self.write_json_atomic(&self.system_events_path(), record)
     }
 
     pub fn applying_lock_path(&self) -> PathBuf {

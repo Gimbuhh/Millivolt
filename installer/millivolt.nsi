@@ -10,11 +10,12 @@
 ;            Start-menu shortcut. "Reset GPU to Stock" (H8) is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
 ; Uninstall: an "Uninstall options" page asks every question up front (remove PawnIO, delete
-;            logs, delete per-user settings; all off by default, also with /S) -> quit app -> stop
+;            logs, delete per-user settings, delete benchmark results; all off by default, also
+;            with /S) -> quit app -> stop
 ;            service -> `setup pre-uninstall` (reset GPU to stock, remove any upstream logon task) ->
 ;            delete service -> remove autostart value -> PawnIO removal if chosen -> remove
 ;            ProgramData (logs kept unless chosen) -> remove files and shortcuts -> per-user
-;            settings if chosen.
+;            settings and benchmark results if chosen (each kept unless ticked).
 
 Unicode true
 ManifestDPIAware true
@@ -58,7 +59,7 @@ VIAddVersionKey "LegalCopyright" "Millivolt contributors (MIT)"
 !define MUI_ABORTWARNING
 !define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
 !define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
-!define MUI_COMPONENTSPAGE_SMALLDESC
+!define MUI_COMPONENTSPAGE_SMALLDESC ; the box below the list fits two lines (~50 characters each)
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start Millivolt"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
@@ -83,6 +84,9 @@ Var UnHasUserData       ; "1" when %LOCALAPPDATA%\Millivolt exists
 Var UnRemovePawnIo
 Var UnDeleteLogs
 Var UnDeleteUserData
+Var UnHasBenchData      ; "1" when %LOCALAPPDATA%\Millivolt\benchmarks exists
+Var UnDeleteBench
+Var UnChkBench
 Var UnChkPawnIo
 Var UnChkLogs
 Var UnChkUserData
@@ -123,11 +127,16 @@ Function un.onInit
   StrCpy $UnRemovePawnIo "0"
   StrCpy $UnDeleteLogs "0"
   StrCpy $UnDeleteUserData "0"
+  StrCpy $UnDeleteBench "0"
   ReadRegStr $UnPawnIoUninstall HKLM "${PAWNIO_UNINSTALL_KEY}" "QuietUninstallString"
   SetShellVarContext current
   StrCpy $UnHasUserData "0"
   ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\*.*"
     StrCpy $UnHasUserData "1"
+  ${EndIf}
+  StrCpy $UnHasBenchData "0"
+  ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\benchmarks\*.*"
+    StrCpy $UnHasBenchData "1"
   ${EndIf}
 FunctionEnd
 
@@ -185,6 +194,16 @@ Function un.OptionsShow
     IntOp $2 $1 + 13
     ${NSD_CreateLabel} 12u $2u -12u 12u "$LOCALAPPDATA\Millivolt"
     Pop $0
+    IntOp $1 $1 + 32
+  ${EndIf}
+
+  ${If} $UnHasBenchData == "1"
+    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete my benchmark results"
+    Pop $UnChkBench
+    !insertmacro UnRestoreCheck $UnDeleteBench $UnChkBench
+    IntOp $2 $1 + 13
+    ${NSD_CreateLabel} 12u $2u -12u 12u "$LOCALAPPDATA\Millivolt\benchmarks"
+    Pop $0
   ${EndIf}
 
   nsDialogs::Show
@@ -197,6 +216,9 @@ Function un.OptionsLeave
   !insertmacro UnReadCheck $UnChkLogs $UnDeleteLogs
   ${If} $UnHasUserData == "1"
     !insertmacro UnReadCheck $UnChkUserData $UnDeleteUserData
+  ${EndIf}
+  ${If} $UnHasBenchData == "1"
+    !insertmacro UnReadCheck $UnChkBench $UnDeleteBench
   ${EndIf}
 FunctionEnd
 
@@ -217,6 +239,7 @@ Section "Millivolt (required)" SecCore
   File "${STAGE_DIR}\millivolt.exe"
   File "${STAGE_DIR}\millivolt-hw-service.exe"
   File "${STAGE_DIR}\millivolt-overlay.exe"
+  File "${STAGE_DIR}\millivolt-bench.exe"
   File "${STAGE_DIR}\millivolt-cli.exe"
   ; Pinned fallback tuner; `setup storage` copies it into protected storage after a hash check.
   File "${STAGE_DIR}\simple-nvidia-undervolt.exe"
@@ -298,8 +321,8 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "The app, the hardware service, the overlay and the command-line tool."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPresentMon} "Intel PresentMon Service, needed for FPS, frame times and the frame graph. Downloaded from GitHub and verified before it runs."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPawnIo} "Signed kernel driver for CPU temperature and power. Off by default: some anti-cheats are wary of any third-party driver."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPresentMon} "Intel's service behind FPS, frame times and the frame graph. Downloaded and checked first."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPawnIo} "Signed driver for CPU temperature and power. Some anti-cheats are wary of third-party drivers."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
@@ -352,6 +375,7 @@ Section "Uninstall"
   Delete "$INSTDIR\millivolt.exe"
   Delete "$INSTDIR\millivolt-hw-service.exe"
   Delete "$INSTDIR\millivolt-overlay.exe"
+  Delete "$INSTDIR\millivolt-bench.exe"
   Delete "$INSTDIR\millivolt-cli.exe"
   Delete "$INSTDIR\simple-nvidia-undervolt.exe"
   Delete "$INSTDIR\components-manifest.json"
@@ -363,10 +387,30 @@ Section "Uninstall"
   ; The service's volatile "started this boot" marker lives under this key.
   DeleteRegKey HKLM "Software\Millivolt"
 
-  ; Per-user settings and layouts are kept unless chosen on the options page (default: keep).
+  ; Per-user settings and benchmark results are kept unless chosen on the options page
+  ; (default: keep both). Deleting settings leaves `benchmarks\` alone, and the other way round.
   SetShellVarContext current
+  ${If} $UnDeleteBench == "1"
+    DetailPrint "Deleting your benchmark results..."
+    RMDir /r "$LOCALAPPDATA\Millivolt\benchmarks"
+  ${EndIf}
   ${If} $UnDeleteUserData == "1"
     DetailPrint "Deleting your Millivolt settings..."
-    RMDir /r "$LOCALAPPDATA\Millivolt"
+    FindFirst $0 $1 "$LOCALAPPDATA\Millivolt\*.*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "."
+      ${AndIf} $1 != ".."
+      ${AndIf} $1 != "benchmarks"
+        ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\$1\*.*"
+          RMDir /r "$LOCALAPPDATA\Millivolt\$1"
+        ${Else}
+          Delete "$LOCALAPPDATA\Millivolt\$1"
+        ${EndIf}
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
   ${EndIf}
+  ; Removed only when nothing is left in it.
+  RMDir "$LOCALAPPDATA\Millivolt"
 SectionEnd

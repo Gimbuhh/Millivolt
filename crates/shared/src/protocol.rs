@@ -15,7 +15,9 @@ use crate::types::{
 /// v2 (M5): asynchronous Component Manager requests (`InstallComponent` returns
 /// `ComponentOperationStarted`), `RollbackComponent`, `RefreshComponentManifest`, and
 /// `ServiceState::component_activity`.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// v3 (M6): `VerifyActiveTuning` (→ `TuningVerified`), `ServiceState::last_driver_reset_unix_s`
+/// and `ServiceState::previous_boot_clean` for the benchmark engine's crash detection (§8.B).
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -72,6 +74,12 @@ pub enum ServiceRequest {
     SetAutoUpdate {
         enabled: bool,
     },
+    // Milestone 6: benchmark engine (§8.B).
+    /// Reads the live curve (`status`) and compares it with what the service applied for the
+    /// current `active_tuning` (→ `TuningVerified`). A mismatch sets `ApplyMismatch`.
+    VerifyActiveTuning {
+        gpu: GpuSelector,
+    },
 }
 
 impl ServiceRequest {
@@ -91,6 +99,7 @@ impl ServiceRequest {
                 | Self::RollbackComponent { .. }
                 | Self::RefreshComponentManifest
                 | Self::SetAutoUpdate { .. }
+                | Self::VerifyActiveTuning { .. }
         )
     }
 }
@@ -124,6 +133,12 @@ pub enum ServiceResponse {
     },
     ComponentOperationStarted {
         overview: Box<ComponentsOverview>,
+    },
+    /// Result of `VerifyActiveTuning`: whether the GPU still carries the recorded tuning.
+    TuningVerified {
+        matched: bool,
+        detail: Option<String>,
+        state: Box<ServiceState>,
     },
     Ok {
         state: Box<ServiceState>,

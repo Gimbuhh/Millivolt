@@ -6,6 +6,8 @@ members = [
     "crates/tuner",
     "crates/hw-service",
     "crates/telemetry",
+    "crates/bench-engine",
+    "crates/bench-workload",
     "crates/overlay",
     "crates/millivolt-cli",
     "crates/desktop-core",
@@ -36,6 +38,7 @@ millivolt-win32 = { path = "crates/win32" }
 millivolt-tuner = { path = "crates/tuner" }
 millivolt-telemetry = { path = "crates/telemetry" }
 millivolt-desktop-core = { path = "crates/desktop-core" }
+millivolt-bench-engine = { path = "crates/bench-engine" }
 millivolt-overlay = { path = "crates/overlay" }
 
 # SLH-DSA (post-quantum manifest signatures, AGENTS.md §7.B) is very slow unoptimised; tests sign

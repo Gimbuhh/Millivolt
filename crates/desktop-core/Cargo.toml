@@ -9,6 +9,7 @@ description = "UI-agnostic Millivolt desktop backend: telemetry hub, overlay sup
 anyhow = { workspace = true }
 futures-util = "0.3"
 getrandom = "0.3"
+millivolt-bench-engine = { workspace = true }
 millivolt-shared = { workspace = true }
 millivolt-telemetry = { workspace = true }
 millivolt-win32 = { workspace = true }

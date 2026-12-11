@@ -366,7 +366,7 @@ fn run_engine_loop<T, C, A, E>(
             ServiceControlEvent::PreShutdown | ServiceControlEvent::Shutdown => {
                 info!(?ev, "SCM event: system shutdown; recording clean_shutdown");
                 if let Ok(mut guard) = engine.lock() {
-                    guard.on_clean_shutdown();
+                    guard.on_system_shutdown();
                 }
                 shutdown.store(true, Ordering::SeqCst);
                 break;

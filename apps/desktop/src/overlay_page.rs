@@ -13,7 +13,7 @@ use millivolt_shared::{
     OverlayVisibilityMode, PresentMode, PresentMonStatus, default_section_order,
 };
 
-use crate::overlay_preview::mountains;
+use crate::overlay_preview::{PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_screen_size};
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
@@ -147,35 +147,23 @@ impl Render for DragGhost {
 }
 
 impl MainView {
-    pub fn render_overlay_page(&mut self, cx: &mut Context<Self>) -> Div {
-        let mode = self.snapshot.overlay_visibility_mode;
-        let entity = cx.entity();
-        let modes: Vec<(OverlayVisibilityMode, SharedString)> = vec![
-            (OverlayVisibilityMode::InGamesOnly, "In games".into()),
-            (OverlayVisibilityMode::AlwaysOn, "Always".into()),
-            (OverlayVisibilityMode::Off, "Off".into()),
-        ];
+    pub fn render_overlay_page(&mut self, viewport_width: f32, cx: &mut Context<Self>) -> Div {
+        // A 16:9 stand-in screen with the main controls in a column beside it.
+        let (screen_w, screen_h) = preview_screen_size(viewport_width);
         div()
             .flex()
             .flex_col()
             .child(page_header("Overlay"))
             .child(
-                grouped(vec![
-                    row(
-                        "Show overlay",
-                        None,
-                        segmented("overlay-mode", &modes, mode, true, move |m, _, cx| {
-                            entity.update(cx, |this, cx| this.set_overlay_mode(m, cx));
-                        }),
-                    )
-                    .into_any_element(),
-                ])
-                .mt(px(16.)),
+                div()
+                    .mt(px(16.))
+                    .flex()
+                    .items_start()
+                    .gap(px(PREVIEW_GAP))
+                    .child(self.render_screen(screen_w, screen_h, cx))
+                    .child(self.render_preview_side(cx)),
             )
-            .child(self.render_screen(cx))
             .child(self.render_present_status(cx))
-            .child(section_label("Layouts"))
-            .child(self.render_layouts(cx))
             .child(section_label("Style"))
             .child(self.render_style(cx))
             .child(section_label_with(
@@ -202,7 +190,143 @@ impl MainView {
 
     // ------------------------------------------------------------------ preview screen
 
-    fn render_screen(&self, cx: &mut Context<Self>) -> Div {
+    /// The column beside the preview: when to show the overlay, what it is doing, and layouts.
+    fn render_preview_side(&self, cx: &mut Context<Self>) -> Div {
+        let mode = self.snapshot.overlay_visibility_mode;
+        let entity = cx.entity();
+        let modes: Vec<(OverlayVisibilityMode, SharedString)> = vec![
+            (OverlayVisibilityMode::InGamesOnly, "In games".into()),
+            (OverlayVisibilityMode::AlwaysOn, "Always".into()),
+            (OverlayVisibilityMode::Off, "Off".into()),
+        ];
+        let label = |title: &'static str| {
+            div()
+                .mx(px(4.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(SECTION))
+                .child(title)
+        };
+        let (dot, text, showing, ignore_exe) = self.present_summary();
+        div()
+            .flex_none()
+            .w(px(PREVIEW_SIDE_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(label("Show overlay"))
+            .child(segmented(
+                "overlay-mode",
+                &modes,
+                mode,
+                true,
+                move |m, _, cx| {
+                    entity.update(cx, |this, cx| this.set_overlay_mode(m, cx));
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .mx(px(4.))
+                    .mb(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .mt(px(5.))
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(c(dot)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .line_clamp(3)
+                                    .child(text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .pl(px(15.))
+                            .child(div().text_color(c(FAINT)).child(showing))
+                            .when_some(ignore_exe, |d, exe| {
+                                d.child(
+                                    div()
+                                        .id("not-a-game")
+                                        .text_color(c(CYAN))
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(c(0x7DD3FC)))
+                                        .child("Not a game?")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let r = this.core.ignore_game_exe(&exe);
+                                            this.local_result(r, cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .child(label("Layout"))
+            .child(self.render_layouts(cx))
+            .child(
+                div()
+                    .mx(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(c(FAINT))
+                    .child("Click a corner or edge of the screen to move the overlay there."),
+            )
+    }
+
+    /// Status dot, what the game watcher sees, whether the overlay shows, and the game's exe
+    /// for "Not a game?" (only while it was picked automatically).
+    fn present_summary(&self) -> (u32, String, &'static str, Option<String>) {
+        let s = &self.snapshot;
+        let pm = &s.present_mode;
+        let pm_down = matches!(s.presentmon_status, PresentMonStatus::Unavailable { .. });
+        let dot = if pm_down {
+            CORAL
+        } else if pm.fallback_detected {
+            AMBER
+        } else if pm.mpo_active {
+            MINT
+        } else {
+            SLATE
+        };
+        let text: String = match &pm.game_exe {
+            _ if pm_down => {
+                "FPS needs Intel’s PresentMon service, which isn’t running. See Settings › Sensors."
+                    .into()
+            }
+            Some(exe) if pm.present_mode != PresentMode::Unknown => {
+                format!("{exe} · {}", pm.present_mode)
+            }
+            Some(exe) => format!("{exe} · checking how Windows shows it…"),
+            None => "No game running".into(),
+        };
+        let showing = if s.overlay_showing_now {
+            "Showing now"
+        } else {
+            "Not showing"
+        };
+        let ignore_exe = pm
+            .game_exe
+            .clone()
+            .filter(|_| s.settings.manual_pid.is_none());
+        (dot, text, showing, ignore_exe)
+    }
+
+    fn render_screen(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
         let off = self.snapshot.overlay_visibility_mode == OverlayVisibilityMode::Off;
         let flush = layout.orientation == OverlayOrientation::Horizontal
@@ -276,10 +400,10 @@ impl MainView {
         }
 
         div()
-            .mt(px(12.))
+            .flex_none()
             .relative()
-            .w_full()
-            .h(px(300.))
+            .w(px(width))
+            .h(px(height))
             .rounded(px(12.))
             .border_1()
             .border_color(line_strong())
@@ -338,40 +462,11 @@ impl MainView {
             .child(zone_grid)
     }
 
+    /// Notes and warnings about how Windows shows the game, under the preview.
     fn render_present_status(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let pm = &s.present_mode;
         let fallback = pm.fallback_detected;
-        let pm_down = matches!(s.presentmon_status, PresentMonStatus::Unavailable { .. });
-        let dot = if pm_down {
-            CORAL
-        } else if fallback {
-            AMBER
-        } else if pm.mpo_active {
-            MINT
-        } else {
-            SLATE
-        };
-        let text: String = match &pm.game_exe {
-            _ if pm_down => {
-                "FPS needs Intel’s PresentMon service, which isn’t running. See Settings › Sensors."
-                    .into()
-            }
-            Some(exe) if pm.present_mode != PresentMode::Unknown => {
-                format!("{exe} · {}", pm.present_mode)
-            }
-            Some(exe) => format!("{exe} · checking how Windows shows it…"),
-            None => "No game running".into(),
-        };
-        let showing = if s.overlay_showing_now {
-            "Showing now"
-        } else {
-            "Not showing"
-        };
-        let ignore_exe = pm
-            .game_exe
-            .clone()
-            .filter(|_| s.settings.manual_pid.is_none());
         let note = match (pm.game_window, pm.game_exe.as_deref()) {
             (GameWindowState::Windowed, Some(exe))
                 if !fallback && !pm.mpo_active && pm.present_mode != PresentMode::Unknown =>
@@ -398,33 +493,7 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .mt(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(4.))
-                    .text_size(px(12.))
-                    .text_color(c(MUTED))
-                    .child(div().size(px(7.)).rounded_full().bg(c(dot)))
-                    .child(div().flex_1().min_w_0().truncate().child(text))
-                    .when_some(ignore_exe, |d, exe| {
-                        d.child(
-                            div()
-                                .id("not-a-game")
-                                .text_color(c(CYAN))
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(c(0x7DD3FC)))
-                                .child("Not a game?")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let r = this.core.ignore_game_exe(&exe);
-                                    this.local_result(r, cx);
-                                })),
-                        )
-                    })
-                    .child(div().text_color(c(FAINT)).child(showing)),
-            )
+            .mt(px(10.))
             .when_some(note, |d, note| {
                 d.child(
                     div()

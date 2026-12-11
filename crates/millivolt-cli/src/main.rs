@@ -467,6 +467,21 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 state.unclean_stops_24h, state.driver_resets_24h
             );
             println!("Storage ACLs  : {:?}", state.storage);
+            if let Some(ts) = state.last_driver_reset_unix_s {
+                println!("Driver reset  : last at unix {ts}");
+            }
+        }
+        ServiceResponse::TuningVerified {
+            matched, detail, ..
+        } => {
+            if *matched {
+                println!("Read-back     : matches the applied tuning");
+            } else {
+                println!(
+                    "Read-back     : MISMATCH ({})",
+                    detail.as_deref().unwrap_or("no detail")
+                );
+            }
         }
         ServiceResponse::TunerStatus { status } => {
             println!(
@@ -887,6 +902,10 @@ mod tests {
                 driver_resets_24h: 0,
                 pending_reboot: false,
                 component_activity: None,
+                last_driver_reset_unix_s: None,
+                previous_boot_clean: None,
+                reference_curve_stored: false,
+                daily_incidents: None,
             }),
         }));
 
@@ -961,6 +980,10 @@ mod tests {
             driver_resets_24h: 0,
             pending_reboot: false,
             component_activity: None,
+            last_driver_reset_unix_s: None,
+            previous_boot_clean: None,
+            reference_curve_stored: false,
+            daily_incidents: None,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

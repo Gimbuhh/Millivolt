@@ -749,13 +749,48 @@ impl Inner {
                 .collect(),
         };
         let current_set = self.current_module_set();
+        // Reinstalling the version that is already active (a repair, or the first install over the
+        // files staged at setup) must not keep it as its own rollback target: back it up aside
+        // and leave the real previous version, if any, in `pawnio-modules-previous\`.
+        let same_version = current_set
+            .as_ref()
+            .is_some_and(|c| c.version == new_set.version);
+        let (backup, kept_previous) = if same_version {
+            (
+                self.root().join("pawnio-modules-reinstall"),
+                load_modules_record(&root)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.previous)
+                    .filter(|p| p.version != new_set.version),
+            )
+        } else {
+            (self.previous_modules_dir(), current_set.clone())
+        };
+        // What the record keeps as `previous` if the new files have to be taken out again.
+        let previous_after_restore = if same_version {
+            kept_previous.clone()
+        } else {
+            None
+        };
 
         self.set_phase(InstallPhase::StoppingDependants, None);
         self.deps.dependants.suspend_pawnio();
         self.set_phase(InstallPhase::Installing, None);
-        let swapped = self.replace_modules(&extract_dir, &new_set, current_set.as_ref());
+        let swapped = self.replace_modules(
+            &extract_dir,
+            &new_set,
+            current_set.as_ref(),
+            &backup,
+            kept_previous,
+        );
         if let Err(e) = swapped {
-            let _ = self.restore_modules(current_set.as_ref(), &new_set);
+            let _ = self.restore_modules(
+                current_set.as_ref(),
+                &new_set,
+                &backup,
+                previous_after_restore,
+            );
             self.deps.dependants.resume_pawnio();
             return Err(e);
         }
@@ -765,7 +800,12 @@ impl Inner {
         if let Err(e) = self.deps.dependants.pawnio_sensor_smoke() {
             self.set_phase(InstallPhase::RollingBack, None);
             self.deps.dependants.suspend_pawnio();
-            let restored = self.restore_modules(current_set.as_ref(), &new_set);
+            let restored = self.restore_modules(
+                current_set.as_ref(),
+                &new_set,
+                &backup,
+                previous_after_restore,
+            );
             self.deps.dependants.resume_pawnio();
             return Err(match restored {
                 Ok(()) => format!(
@@ -779,6 +819,9 @@ impl Inner {
             });
         }
         let _ = std::fs::remove_dir_all(&extract_dir);
+        if same_version {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
         Ok(format!("Installed PawnIO modules {}", entry.version))
     }
 
@@ -810,16 +853,19 @@ impl Inner {
         })
     }
 
-    /// Move the current files to `pawnio-modules-previous\`, copy the new ones in, record both.
+    /// Move the current files to `backup` (normally `pawnio-modules-previous\`), copy the new
+    /// ones in, and record the new set with `previous` as its rollback target.
     fn replace_modules(
         &self,
         extract_dir: &Path,
         new_set: &ModuleSet,
         current: Option<&ModuleSet>,
+        backup: &Path,
+        previous: Option<ModuleSet>,
     ) -> Result<(), String> {
         let root = self.root().to_path_buf();
         let active = self.modules_dir();
-        let prev = self.previous_modules_dir();
+        let prev = backup.to_path_buf();
         let _ = std::fs::remove_dir_all(&prev);
         self.deps.fs.create_dir_all(&root, &prev)?;
         self.deps.fs.create_dir_all(&root, &active)?;
@@ -845,20 +891,23 @@ impl Inner {
             &ModulesRecord {
                 schema_version: RECORDS_SCHEMA_VERSION,
                 active: new_set.clone(),
-                previous: current.cloned(),
+                previous,
             },
         )
     }
 
-    /// Undo [`Self::replace_modules`]: drop the new files and move the previous ones back.
+    /// Undo [`Self::replace_modules`]: drop the new files, move the ones from `backup` back, and
+    /// record them with `kept_previous` as the rollback target.
     fn restore_modules(
         &self,
         previous: Option<&ModuleSet>,
         failed_set: &ModuleSet,
+        backup: &Path,
+        kept_previous: Option<ModuleSet>,
     ) -> Result<(), String> {
         let root = self.root().to_path_buf();
         let active = self.modules_dir();
-        let prev = self.previous_modules_dir();
+        let prev = backup.to_path_buf();
         for name in failed_set.files.keys() {
             let _ = std::fs::remove_file(active.join(name));
         }
@@ -876,7 +925,7 @@ impl Inner {
                     &ModulesRecord {
                         schema_version: RECORDS_SCHEMA_VERSION,
                         active: set.clone(),
-                        previous: None,
+                        previous: kept_previous,
                     },
                 )
             }
@@ -1166,6 +1215,7 @@ impl Inner {
         let previous = record
             .previous
             .clone()
+            .filter(|p| p.version != record.active.version)
             .ok_or_else(|| "no previous PawnIO modules are kept".to_string())?;
         let active = self.modules_dir();
         let prev = self.previous_modules_dir();
@@ -1351,10 +1401,12 @@ impl Inner {
                 .and_then(|r| r.previous)
                 .filter(|p| tuner_exe_path(root, &p.version).is_file())
                 .map(|p| p.version),
+            // A record written before same-version reinstalls were handled can name the active
+            // version as its own previous one; that is not a rollback.
             ComponentId::PawnIoModules => load_modules_record(root)
                 .ok()
                 .flatten()
-                .and_then(|r| r.previous)
+                .and_then(|r| r.previous.filter(|p| p.version != r.active.version))
                 .map(|p| p.version),
             ComponentId::PawnIoDriver => load_installers_record(root)
                 .ok()

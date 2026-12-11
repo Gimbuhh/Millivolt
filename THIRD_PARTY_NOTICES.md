@@ -107,6 +107,14 @@ SOFTWARE.
 - **License:** MIT
 - **Usage in Millivolt:** `hw-service` extracts the vetted PawnIO module files from the pinned, hash-checked `PawnIO.Modules` release archive (only the listed `.bin` members, each size- and hash-checked).
 
+## wgpu and naga (v31.0.1), pollster (v0.4.0)
+
+- **Repositories:** https://github.com/gfx-rs/wgpu (crates `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga` and their `wgpu-*`/`naga-*` sub-crates, all `31.0.1`), https://github.com/zesterer/pollster
+- **License:** MIT OR Apache-2.0 (wgpu, naga, pollster)
+- **Copyright:** The gfx-rs developers; Joshua Barretto (pollster)
+- **Usage in Millivolt:** The headless Mode B benchmark workload (`crates/bench-workload`, `millivolt-bench.exe`) renders and computes on the GPU through wgpu's DX12 (Vulkan fallback) backend, with shaders compiled from WGSL by naga and FXC (`d3dcompiler_47.dll`, part of Windows). No wgpu source is copied into this repository; the shaders and workload are original.
+- **Transitive dependencies of the workload** (all permissive, linked as Cargo dependencies): `ash`, `gpu-allocator`, `renderdoc-sys`, `range-alloc`, `presser`, `profiling`, `half`, `bytemuck`, `arrayvec`, `bit-set`, `bit-vec`, `indexmap`, `hashbrown`, `parking_lot`, `smallvec`, `ordered-float` (MIT), `libm` (MIT), `zmij` (MIT) and the Microsoft `windows` crates are MIT and/or Apache-2.0; `spirv` and `codespan-reporting` are Apache-2.0; `libloading` is ISC; `foldhash` is Zlib; `zerocopy` is BSD-2-Clause OR Apache-2.0 OR MIT. Versions are pinned in `Cargo.lock`.
+
 ## NSIS (v3.10) — build tool only
 
 - **Website:** https://nsis.sourceforge.io/

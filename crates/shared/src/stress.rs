@@ -1,0 +1,356 @@
+//! Stress test contracts (AGENTS.md §8.B Stability A).
+//!
+//! A stress test runs one profile, applied as `Session`, under a repeating one-minute load mix
+//! in `millivolt-bench.exe` and fails on the first sign of instability. Passing is evidence, not
+//! proof: the UI says "passed a 30-minute stress test", never "stable".
+//!
+//! Results are stored by the desktop backend as
+//! `%LOCALAPPDATA%\Millivolt\benchmarks\stress\<id>.json` (§4.C), next to benchmark sessions.
+
+use serde::{Deserialize, Serialize};
+
+use crate::bench::{BenchTelemetrySample, PriorTuning};
+use crate::types::{GpuSelector, TuningProfile};
+
+/// Test lengths offered in the UI (minutes).
+pub const STRESS_LENGTHS_MIN: [u32; 3] = [10, 30, 60];
+pub const DEFAULT_STRESS_MIN: u32 = 30;
+/// The calculation check is read back this often (instead of once per phase as in Mode B).
+pub const STRESS_CHECK_INTERVAL_MS: u32 = 5_000;
+
+/// One part of the repeating load mix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StressLoad {
+    /// Sustained heavy load: power, heat and the clock the card holds under them.
+    #[default]
+    Sustained,
+    /// Seeded transient load steps (100–800 ms heavy/light), like Mode B's Phase 1.
+    Steps,
+    /// Light work with no frame cap: low power, so the card runs at the top of its curve.
+    /// Undervolts often fail here (menus, light games), which a heavy load barely touches.
+    LightBoost,
+}
+
+/// The load mix, repeated every minute so the minutes are comparable: `(load, ms)`.
+pub const STRESS_CYCLE: [(StressLoad, u32); 3] = [
+    (StressLoad::Sustained, 30_000),
+    (StressLoad::Steps, 15_000),
+    (StressLoad::LightBoost, 15_000),
+];
+
+impl StressLoad {
+    /// Phase number on the workload pipe (`WorkloadEvent::Phase`, `Frames`, `Checksum`).
+    pub fn phase(self) -> u8 {
+        match self {
+            Self::Steps => 1,
+            Self::Sustained => 2,
+            Self::LightBoost => 3,
+        }
+    }
+
+    pub fn from_phase(phase: u8) -> Option<Self> {
+        match phase {
+            1 => Some(Self::Steps),
+            2 => Some(Self::Sustained),
+            3 => Some(Self::LightBoost),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sustained => "Sustained load",
+            Self::Steps => "Load steps",
+            Self::LightBoost => "Light load at full boost",
+        }
+    }
+
+    /// One line for the UI: what this part of the mix looks for.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::Sustained => "Full power and heat, like a demanding game",
+            Self::Steps => "Sudden jumps between light and heavy work",
+            Self::LightBoost => "Top boost clock at low power, like menus and light games",
+        }
+    }
+}
+
+/// What the user asked to stress.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StressDefinition {
+    pub profile: TuningProfile,
+    pub minutes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StressDefinitionError {
+    #[error("the stress test lasts 10, 30 or 60 minutes")]
+    LengthOutOfRange,
+    #[error("profile '{0}' is not for GPU 0")]
+    UnsupportedGpu(String),
+}
+
+impl StressDefinition {
+    /// Validates bounds; the profile itself is validated again by `hw-service` (H5).
+    pub fn validate(&self) -> Result<(), StressDefinitionError> {
+        if !STRESS_LENGTHS_MIN.contains(&self.minutes) {
+            return Err(StressDefinitionError::LengthOutOfRange);
+        }
+        if self.profile.gpu != GpuSelector::Index(0) {
+            return Err(StressDefinitionError::UnsupportedGpu(
+                self.profile.id.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn duration_ms(&self) -> u32 {
+        self.minutes * 60_000
+    }
+}
+
+/// Why a stress test failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StressFailure {
+    /// The workload's graphics device was lost.
+    DeviceLost,
+    /// Windows reported a display-driver reset during the test (§9 O-5).
+    DriverReset,
+    /// The calculation check gave a wrong result.
+    CalculationErrors,
+    /// The card was back at stock after the test (silent revert, §9 V-5/O-6).
+    SettingsReverted,
+    /// The test program crashed or stopped responding.
+    WorkloadCrashed,
+    /// Windows restarted unexpectedly during the test.
+    UnexpectedRestart,
+}
+
+impl StressFailure {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::DeviceLost => "The graphics device was lost",
+            Self::DriverReset => "The graphics driver reset",
+            Self::CalculationErrors => "The GPU calculated wrong results",
+            Self::SettingsReverted => "The settings didn't stick (the card went back to stock)",
+            Self::WorkloadCrashed => "The test program crashed or stopped responding",
+            Self::UnexpectedRestart => "Windows restarted unexpectedly",
+        }
+    }
+}
+
+/// Where a stress test stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum StressStatus {
+    Running,
+    /// Ran the full length with every check passing and the settings still applied.
+    Passed,
+    Failed {
+        reason: StressFailure,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    /// The user stopped it.
+    Stopped,
+    /// Millivolt closed (or couldn't continue) without any sign of instability.
+    Interrupted {
+        #[serde(default)]
+        detail: Option<String>,
+    },
+}
+
+/// Readings of one minute of the test. Every sensor value is `Option` (H9).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StressMinute {
+    /// 1-based.
+    pub minute: u32,
+    /// Frame rate during this minute's sustained-load part.
+    pub sustained_fps: Option<f64>,
+    pub avg_gpu_w: Option<f64>,
+    /// Reported (not effective) graphics clock (§9 O-8).
+    pub avg_clock_mhz: Option<f64>,
+    pub max_clock_mhz: Option<f64>,
+    pub max_temp_c: Option<f64>,
+    pub avg_fan_pct: Option<f64>,
+}
+
+impl StressMinute {
+    /// Summarises one minute of telemetry and its sustained-load frames.
+    pub fn from_samples(
+        minute: u32,
+        telemetry: &[BenchTelemetrySample],
+        sustained_frames: u64,
+        sustained_ms: f64,
+    ) -> Self {
+        fn avg(v: impl Iterator<Item = f64>) -> Option<f64> {
+            let (sum, n) = v.fold((0.0, 0u32), |(s, n), x| (s + x, n + 1));
+            (n > 0).then(|| sum / f64::from(n))
+        }
+        fn max(v: impl Iterator<Item = f64>) -> Option<f64> {
+            v.fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
+        }
+        Self {
+            minute,
+            sustained_fps: (sustained_frames > 0 && sustained_ms > 0.0)
+                .then(|| sustained_frames as f64 * 1_000.0 / sustained_ms),
+            avg_gpu_w: avg(telemetry.iter().filter_map(|s| s.gpu_w.map(f64::from))),
+            avg_clock_mhz: avg(telemetry
+                .iter()
+                .filter_map(|s| s.gpu_clock_mhz.map(f64::from))),
+            max_clock_mhz: max(telemetry
+                .iter()
+                .filter_map(|s| s.gpu_clock_mhz.map(f64::from))),
+            max_temp_c: max(telemetry.iter().filter_map(|s| s.gpu_temp_c.map(f64::from))),
+            avg_fan_pct: avg(telemetry.iter().filter_map(|s| s.fan_pct.map(f64::from))),
+        }
+    }
+}
+
+/// A stress test (`benchmarks\stress\<id>.json`). Written when it starts (status `Running`),
+/// every minute, and when it ends, so an interrupted test is found at the next start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StressRecord {
+    pub schema_version: u32,
+    pub id: String,
+    pub created_unix_s: u64,
+    #[serde(default)]
+    pub finished_unix_s: Option<u64>,
+    pub profile: TuningProfile,
+    pub minutes: u32,
+    pub status: StressStatus,
+    /// Seconds of load completed.
+    #[serde(default)]
+    pub elapsed_s: u32,
+    /// Calculation checks that matched the CPU reference.
+    #[serde(default)]
+    pub checks_passed: u32,
+    #[serde(default)]
+    pub gpu_name: Option<String>,
+    #[serde(default)]
+    pub workload_adapter: Option<String>,
+    #[serde(default)]
+    pub minutes_log: Vec<StressMinute>,
+    /// The tuning to restore afterwards (also after an interruption).
+    pub prior: PriorTuning,
+    /// Boot time of the Windows session that ran the test (detects a reboot).
+    pub boot_time_unix_s: u64,
+    /// When the profile was applied (driver resets at or after it count).
+    pub started_unix_s: u64,
+}
+
+impl StressRecord {
+    /// Worst full minute's sustained-load frame rate as a percentage of the best one
+    /// (100 % = perfectly even). `None` with fewer than two minutes.
+    pub fn fps_consistency_pct(&self) -> Option<f64> {
+        let fps: Vec<f64> = self
+            .minutes_log
+            .iter()
+            .filter_map(|m| m.sustained_fps)
+            .collect();
+        if fps.len() < 2 {
+            return None;
+        }
+        let best = fps.iter().copied().fold(f64::MIN, f64::max);
+        let worst = fps.iter().copied().fold(f64::MAX, f64::min);
+        (best > 0.0).then(|| worst / best * 100.0)
+    }
+
+    pub fn avg_clock_mhz(&self) -> Option<f64> {
+        mean(self.minutes_log.iter().filter_map(|m| m.avg_clock_mhz))
+    }
+
+    pub fn avg_gpu_w(&self) -> Option<f64> {
+        mean(self.minutes_log.iter().filter_map(|m| m.avg_gpu_w))
+    }
+
+    pub fn max_temp_c(&self) -> Option<f64> {
+        self.minutes_log
+            .iter()
+            .filter_map(|m| m.max_temp_c)
+            .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
+    }
+}
+
+fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, n) = v.fold((0.0, 0u32), |(s, n), x| (s + x, n + 1));
+    (n > 0).then(|| sum / f64::from(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{CurveSpec, MemorySpec, ProfileId};
+
+    fn profile() -> TuningProfile {
+        TuningProfile {
+            id: ProfileId::new("p").unwrap(),
+            name: "P".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        }
+    }
+
+    #[test]
+    fn cycle_is_one_minute_with_distinct_phases() {
+        assert_eq!(STRESS_CYCLE.iter().map(|(_, ms)| ms).sum::<u32>(), 60_000);
+        for (load, _) in STRESS_CYCLE {
+            assert_eq!(StressLoad::from_phase(load.phase()), Some(load));
+        }
+    }
+
+    #[test]
+    fn definition_bounds() {
+        let mut d = StressDefinition {
+            profile: profile(),
+            minutes: 30,
+        };
+        assert!(d.validate().is_ok());
+        d.minutes = 5;
+        assert_eq!(d.validate(), Err(StressDefinitionError::LengthOutOfRange));
+    }
+
+    #[test]
+    fn consistency_compares_worst_and_best_minute() {
+        let minute = |n, fps| StressMinute {
+            minute: n,
+            sustained_fps: Some(fps),
+            ..Default::default()
+        };
+        let mut r = StressRecord {
+            schema_version: 1,
+            id: "s".into(),
+            created_unix_s: 0,
+            finished_unix_s: None,
+            profile: profile(),
+            minutes: 10,
+            status: StressStatus::Passed,
+            elapsed_s: 0,
+            checks_passed: 0,
+            gpu_name: None,
+            workload_adapter: None,
+            minutes_log: vec![minute(1, 200.0)],
+            prior: PriorTuning::Stock,
+            boot_time_unix_s: 0,
+            started_unix_s: 0,
+        };
+        assert_eq!(r.fps_consistency_pct(), None);
+        r.minutes_log.push(minute(2, 190.0));
+        assert!((r.fps_consistency_pct().unwrap() - 95.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn minute_without_sensors_stays_none() {
+        let m = StressMinute::from_samples(1, &[BenchTelemetrySample::default()], 0, 0.0);
+        assert_eq!(m.sustained_fps, None);
+        assert_eq!(m.avg_gpu_w, None);
+        assert_eq!(m.max_temp_c, None);
+    }
+}

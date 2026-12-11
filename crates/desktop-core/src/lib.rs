@@ -12,6 +12,7 @@ pub mod core;
 pub mod overlay_supervisor;
 pub mod service_bridge;
 pub mod storage;
+pub mod track_record;
 pub mod tray_model;
 pub mod trend;
 pub mod ws_server;

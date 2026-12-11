@@ -265,6 +265,9 @@ pub struct TelemetrySnapshot {
     #[serde(default)]
     pub undervolt_indicator: Option<UndervoltIndicator>,
     pub safety: SafetyState,
+    /// Mode A benchmark capture state for the overlay's REC chip (§8.B); `None` otherwise.
+    #[serde(default)]
+    pub capture: Option<crate::bench::CaptureIndicator>,
 }
 
 /// Single per-frame frametime sample from PresentMon frame query (AGENTS.md §6).

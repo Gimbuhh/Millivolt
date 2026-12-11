@@ -159,7 +159,7 @@ fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
     match svc.map(|v| &v.active_tuning) {
         Some(ActiveTuningState::SessionActive { profile_id }) => (
             format!(
-                "Undervolt on · {} (until restart)",
+                "Undervolt on · {} (until reboot)",
                 profile_short(s, profile_id.as_str())
             )
             .into(),

@@ -206,6 +206,7 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
                     CoreEvent::StateChanged(_)
                     | CoreEvent::PresentModeChanged(_)
                     | CoreEvent::ComponentsChanged => view.refresh(cx),
+                    CoreEvent::BenchChanged => view.refresh_bench(cx),
                 });
             }
         }
@@ -333,7 +334,8 @@ fn spawn_core_event_forwarder(
         .spawn(move || {
             loop {
                 match rx.blocking_recv() {
-                    Ok(CoreEvent::Telemetry(_)) if !window_open.load(Ordering::SeqCst) => {}
+                    Ok(CoreEvent::Telemetry(_) | CoreEvent::BenchChanged)
+                        if !window_open.load(Ordering::SeqCst) => {}
                     Ok(event) => {
                         if tx.unbounded_send(UiEvent::Core(event)).is_err() {
                             break;

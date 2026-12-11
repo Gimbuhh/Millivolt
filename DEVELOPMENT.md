@@ -124,3 +124,22 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 4. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -PublishRelease`: it signs, uploads the list to the draft and publishes it as latest. Users' services download the installer and the app offers "Install now".
 
 One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Code signing is not wired in yet (§10.C); `release.yml` marks where it goes.
+
+## 7. Benchmark (Milestone 6)
+
+The orchestrator (`crates/bench-engine`) runs inside the desktop backend; the Mode B workload is a separate headless process, `millivolt-bench.exe` (`crates/bench-workload`), that the app finds next to `millivolt.exe` (dev fallback: `target\release` or `target\debug`).
+
+```powershell
+cargo build --release -p millivolt-desktop -p millivolt-bench-workload
+.\target\release\millivolt.exe --mock      # Benchmark page with simulated telemetry and a simulated workload
+```
+
+In mock mode the workload never touches the GPU, the warm-up is capped at 20 s (the animated mock temperature never settles), and results go to `%LOCALAPPDATA%\Millivolt\mock\benchmarks\`. A mock in-game capture works too: the mock telemetry always "tracks" a game.
+
+Live checks on a real NVIDIA card (manual, `#[ignore]`):
+
+```powershell
+cargo test --release -p millivolt-bench-workload -- --ignored --nocapture   # 3 s of heavy frames + calculation check
+```
+
+Real results live in `%LOCALAPPDATA%\Millivolt\benchmarks\`: `queue.json` exists only while a queue is unfinished (deleting it while the app is closed abandons the queue; the session stays as it was), `sessions\<id>\session.json` holds the results, `runs\<run>.json` the raw frames and 4 Hz telemetry of each run. Every apply during a benchmark is a `Session` apply through `hw-service`; the previous tuning comes back when the queue ends, is aborted, or is finished from the paused state.

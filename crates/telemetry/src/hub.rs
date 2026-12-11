@@ -394,6 +394,7 @@ where
             active_profile: self.active_profile.clone(),
             undervolt_indicator: self.undervolt_indicator.clone(),
             safety: self.safety.clone(),
+            capture: None,
         }
     }
 

@@ -2,6 +2,8 @@
 //! vetted preset risk tiers, Try/Every-day apply buttons, and an Advanced section for the card
 //! family, the stock reference curve and custom profiles.
 
+use std::collections::HashSet;
+
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, SharedString,
     Subscription, deferred, div, prelude::*, px, relative,
@@ -32,10 +34,11 @@ pub enum MemMode {
     OffsetPct,
 }
 
-/// Open "New profile" form. Fields are entities so they keep caret/focus state.
+/// Open "New profile" / "Edit profile" form. Fields are entities so they keep caret/focus state.
 pub struct CustomForm {
+    /// The custom profile being edited (its ID stays); `None` = a new profile.
+    pub editing: Option<ProfileId>,
     pub name: Entity<TextField>,
-    pub id: Entity<TextField>,
     pub mv: Entity<TextField>,
     pub mhz: Entity<TextField>,
     pub mem_val: Entity<TextField>,
@@ -44,12 +47,12 @@ pub struct CustomForm {
     _submit: Vec<Subscription>,
 }
 
-const GOALS: [PresetGoal; 3] = [
+pub(crate) const GOALS: [PresetGoal; 3] = [
     PresetGoal::PowerCutSamePerf,
     PresetGoal::DeepPowerCut,
     PresetGoal::PerfBoost,
 ];
-const STRENGTHS: [PresetRiskTier; 4] = [
+pub(crate) const STRENGTHS: [PresetRiskTier; 4] = [
     PresetRiskTier::Low,
     PresetRiskTier::Moderate,
     PresetRiskTier::High,
@@ -57,27 +60,37 @@ const STRENGTHS: [PresetRiskTier; 4] = [
 ];
 
 impl MainView {
-    fn open_custom_form(&mut self, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextField::new(cx, "Quiet 925 mV", "").max_chars(48));
-        let id = cx.new(|cx| {
-            TextField::new(cx, "quiet-925mv", "")
-                .max_chars(48)
-                .monospace()
+    /// Opens the form for a new profile (`None`) or prefilled with an existing custom profile.
+    pub(crate) fn open_custom_form(
+        &mut self,
+        existing: Option<&TuningProfile>,
+        cx: &mut Context<Self>,
+    ) {
+        let f = existing.map_or_else(CustomFields::example, CustomFields::from_profile);
+        let name = cx.new(|cx| TextField::new(cx, &f.name, "").max_chars(48));
+        let mv = cx.new(|cx| TextField::new(cx, &f.mv, "").digits(4).suffix("mV"));
+        let mhz = cx.new(|cx| {
+            TextField::new(cx, &f.mhz, "Automatic")
+                .digits(4)
+                .suffix("MHz")
         });
-        let mv = cx.new(|cx| TextField::new(cx, "925", "").digits(4));
-        let mhz = cx.new(|cx| TextField::new(cx, "", "Automatic").digits(4));
-        let mem_val = cx.new(|cx| TextField::new(cx, "0", "").signed_number());
-        let submit = [&name, &id, &mv, &mhz, &mem_val]
+        let mem_unit = mem_unit(f.mem_mode);
+        let mem_val = cx.new(|cx| {
+            TextField::new(cx, &f.mem_val, "")
+                .signed_number()
+                .suffix(mem_unit)
+        });
+        let submit = [&name, &mv, &mhz, &mem_val]
             .into_iter()
             .map(|f| cx.subscribe(f, |this, _, _: &Submit, cx| this.submit_custom_form(cx)))
             .collect();
         self.custom_form = Some(CustomForm {
+            editing: existing.map(|p| p.id.clone()),
             name,
-            id,
             mv,
             mhz,
             mem_val,
-            mem_mode: MemMode::Stock,
+            mem_mode: f.mem_mode,
             error: None,
             _submit: submit,
         });
@@ -88,8 +101,18 @@ impl MainView {
         let Some(form) = self.custom_form.as_mut() else {
             return;
         };
+        let editing = form.editing.clone();
+        // A new profile gets an ID made from its name; an edited one keeps its ID, which links
+        // favorites, results and the everyday profile.
+        let id_text = editing.as_ref().map_or_else(
+            || {
+                let taken = taken_profile_ids(&self.snapshot);
+                profile_id_from_name(form.name.read(cx).text(), |id| taken.contains(id))
+            },
+            |id| id.as_str().to_string(),
+        );
         let built = build_custom_profile(
-            form.id.read(cx).text(),
+            &id_text,
             form.name.read(cx).text(),
             form.mv.read(cx).text(),
             form.mhz.read(cx).text(),
@@ -104,11 +127,20 @@ impl MainView {
                 return;
             }
         };
-        match self.core.save_custom_profile(profile) {
+        // Editing a profile that is in use (or the everyday one) applies the new settings the
+        // same way, so the card and the service's copy never keep the old ones (H8: the save
+        // button says so, an explicit apply).
+        let reapply = editing
+            .as_ref()
+            .and_then(|id| edit_apply_mode(&self.snapshot, id));
+        match self.core.save_custom_profile(profile.clone()) {
             Ok(_) => {
                 self.custom_form = None;
-                self.show_notice("Profile saved", cx);
                 self.refresh(cx);
+                match reapply {
+                    Some(mode) => self.apply(profile, mode, cx),
+                    None => self.show_notice("Profile saved", cx),
+                }
             }
             Err(err) => {
                 if let Some(form) = self.custom_form.as_mut() {
@@ -121,7 +153,7 @@ impl MainView {
 
     fn apply(&mut self, profile: TuningProfile, mode: ApplyMode, cx: &mut Context<Self>) {
         let ok = match mode {
-            ApplyMode::Session => "Applied until you restart",
+            ApplyMode::Session => "Applied until you reboot",
             ApplyMode::Daily => "Applied, and will be used every day",
         };
         self.run_action("apply", Some(ok), cx, move |core| {
@@ -131,7 +163,7 @@ impl MainView {
         });
     }
 
-    fn active_family(&self) -> String {
+    pub(crate) fn active_family(&self) -> String {
         let s = &self.snapshot;
         let families = preset_families(&s.vetted_presets);
         let detected = s
@@ -152,6 +184,7 @@ impl MainView {
             .child(page_header("Tuning"))
             .children(self.render_tuning_banners(cx))
             .child(self.render_status_card(cx))
+            .children(self.render_track_record(cx))
             .child(section_label("What do you want?"))
             .child(self.render_goals(cx))
             .child(section_label("How far to push it"))
@@ -238,6 +271,42 @@ impl MainView {
                                     .map(|_| ())
                                     .map_err(|e| e.to_string())
                             });
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out.extend(self.render_failed_everyday_banner(cx));
+        // A Strong or Max everyday profile that hasn't passed a stress test yet (§8.B).
+        if let Some(daily) = self.stress_offer() {
+            let id = daily.id.clone();
+            let dismiss_id = daily.id.clone();
+            out.push(
+                banner(CYAN)
+                    .mt(px(16.))
+                    .child(ico(icons::PULSE, 16.).text_color(c(CYAN)))
+                    .child(banner_text(
+                        format!("Check {} with a stress test", daily.name),
+                        "Strong undervolts can crash in some games. A 30-minute stress test \
+                         runs it under heavy, changing and light loads and stops at the first \
+                         sign of trouble.",
+                        TEXT_STRONG,
+                    ))
+                    .child(button_sm(
+                        "stress-offer",
+                        "Set up test",
+                        Btn::Primary,
+                        true,
+                        cx.listener(move |this, _, _, cx| this.open_stress_for(id.clone(), cx)),
+                    ))
+                    .child(button_sm(
+                        "stress-offer-later",
+                        "Not now",
+                        Btn::Secondary,
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            this.stress.offer_dismissed_for = Some(dismiss_id.clone());
+                            cx.notify();
                         }),
                     ))
                     .into_any_element(),
@@ -366,7 +435,7 @@ impl MainView {
                 let mut sub = vec![if daily {
                     "Every day".to_string()
                 } else {
-                    "Until restart".to_string()
+                    "Until reboot".to_string()
                 }];
                 if let Some(mv) = s.active_cap_mv {
                     sub.push(format!("capped at {mv} mV"));
@@ -703,7 +772,7 @@ impl MainView {
                 } else if applying {
                     "Applying…"
                 } else {
-                    "Try until restart"
+                    "Try until reboot"
                 },
                 Btn::Secondary,
                 can_apply && !try_done,
@@ -808,6 +877,8 @@ impl MainView {
         };
         let capturing = self.busy == Some("capture-ref");
 
+        let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
+        let new_open = new_form.is_some();
         let mut rows: Vec<AnyElement> = vec![
             row("Card family", None, picker).into_any_element(),
             row(
@@ -842,35 +913,18 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .child(
-                            ico(
-                                if self.custom_form.is_some() {
-                                    icons::X
-                                } else {
-                                    icons::PLUS
-                                },
-                                12.,
-                            )
-                            .text_color(c(TEXT_SOFT)),
-                        )
-                        .child(if self.custom_form.is_some() {
-                            "Cancel"
-                        } else {
-                            "New profile"
-                        }),
+                        .child(ico(icons::PLUS, 12.).text_color(c(TEXT_SOFT)))
+                        .child("New profile"),
                     Btn::Secondary,
-                    true,
-                    cx.listener(|this, _, _, cx| {
-                        if this.custom_form.take().is_none() {
-                            this.open_custom_form(cx);
-                        }
-                        cx.notify();
-                    }),
+                    // Greyed out while the blank form is open right under it (its own Cancel
+                    // closes it). While a profile is being edited it switches to a blank form.
+                    !new_open,
+                    cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
                 ),
             )
             .into_any_element(),
         ];
-        if let Some(form) = &self.custom_form {
+        if let Some(form) = new_form {
             rows.push(self.render_custom_form(form, cx).into_any_element());
         }
 
@@ -879,24 +933,38 @@ impl MainView {
         let can_apply = self.busy.is_none() && s.service_connected && !in_safe_mode;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
             let is_active = active_id.as_ref() == Some(&profile.id);
-            let (p_try, p_daily) = (profile.clone(), profile.clone());
+            let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
+            let p_daily_now = profile.clone();
             let delete_id = profile.id.clone();
             let star_id = profile.id.clone();
             let (starred, favorites_full) = favorite_state(s, profile.id.as_str());
+            let editing_this = self
+                .custom_form
+                .as_ref()
+                .is_some_and(|f| f.editing.as_ref() == Some(&profile.id));
             let control = div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(if is_active {
-                    badge(
-                        if active_daily {
-                            "In use · every day"
-                        } else {
-                            "In use · until restart"
-                        },
-                        MINT,
-                    )
-                    .into_any_element()
+                .child(if is_active && active_daily {
+                    badge("In use · every day", MINT).into_any_element()
+                } else if is_active {
+                    // Trying it now: one click makes it the everyday profile.
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(badge("In use · until reboot", MINT))
+                        .child(button_sm(
+                            ("c-daily-now", idx),
+                            "Every day",
+                            Btn::Secondary,
+                            can_apply,
+                            cx.listener(move |this, _, _, cx| {
+                                this.apply(p_daily_now.clone(), ApplyMode::Daily, cx)
+                            }),
+                        ))
+                        .into_any_element()
                 } else {
                     div()
                         .flex()
@@ -931,6 +999,23 @@ impl MainView {
                         this.local_result(r, cx);
                     }),
                 ))
+                .child(
+                    // The pencil toggles this profile's edit form (tinted while it is open).
+                    icon_button(
+                        ("c-edit", idx),
+                        icons::PENCIL,
+                        !s.bench.running,
+                        cx.listener(move |this, _, _, cx| {
+                            if editing_this {
+                                this.custom_form = None;
+                                cx.notify();
+                            } else {
+                                this.open_custom_form(Some(&p_edit), cx);
+                            }
+                        }),
+                    )
+                    .when(editing_this, |d| d.bg(ca(CYAN, 0.16))),
+                )
                 .child(icon_button(
                     ("c-delete", idx),
                     icons::TRASH,
@@ -949,21 +1034,52 @@ impl MainView {
                 .pl(px(28.))
                 .into_any_element(),
             );
+            if let Some(form) = self
+                .custom_form
+                .as_ref()
+                .filter(|f| f.editing.as_ref() == Some(&profile.id))
+            {
+                rows.push(self.render_custom_form(form, cx).into_any_element());
+            }
         }
         grouped(rows)
     }
 
     fn render_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
-        let field = |label: &'static str, input: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .flex_1()
-                .min_w(px(150.))
-                .child(div().text_size(px(11.5)).text_color(c(MUTED)).child(label))
-                .child(input)
-        };
+        let save_note = form
+            .editing
+            .as_ref()
+            .and_then(|id| edit_apply_mode(&self.snapshot, id))
+            .map(|mode| match mode {
+                ApplyMode::Session => (
+                    "Save and apply",
+                    "This profile is in use, so saving applies the new settings until reboot.",
+                ),
+                ApplyMode::Daily => (
+                    "Save and use every day",
+                    "This is your everyday profile, so saving applies the new settings and uses \
+                     them every day.",
+                ),
+            });
+        // A label (with an optional faint hint) over an input of a width that suits its value.
+        let field =
+            |label: &'static str, hint: Option<&'static str>, width: f32, input: AnyElement| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(5.))
+                    .w(px(width))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .text_size(px(11.5))
+                            .child(div().text_color(c(MUTED)).child(label))
+                            .children(hint.map(|h| div().text_color(c(FAINT)).child(h))),
+                    )
+                    .child(input)
+            };
         let entity = cx.entity();
         let mem_options: Vec<(MemMode, SharedString)> = vec![
             (MemMode::Stock, "Unchanged".into()),
@@ -979,6 +1095,8 @@ impl MainView {
                 entity.update(cx, |this, cx| {
                     if let Some(f) = this.custom_form.as_mut() {
                         f.mem_mode = mode;
+                        f.mem_val
+                            .update(cx, |field, cx| field.set_suffix(mem_unit(mode), cx));
                     }
                     cx.notify();
                 });
@@ -1000,54 +1118,90 @@ impl MainView {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(12.))
-                    .child(field("Name", form.name.clone().into_any_element()))
+                    .gap_x(px(16.))
+                    .gap_y(px(12.))
                     .child(field(
-                        "Short ID (a–z, 0–9, -)",
-                        form.id.clone().into_any_element(),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(px(12.))
+                        "Name",
+                        None,
+                        240.,
+                        form.name.clone().into_any_element(),
+                    ))
                     .child(field(
-                        "Voltage cap (400–1200 mV)",
+                        "Voltage cap",
+                        Some("400–1200"),
+                        120.,
                         form.mv.clone().into_any_element(),
                     ))
                     .child(field(
-                        "Clock at the cap (MHz)",
+                        "Clock at the cap",
+                        Some("optional"),
+                        140.,
                         form.mhz.clone().into_any_element(),
                     )),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(px(12.))
-                    .child(field("Memory", mem_picker.into_any_element()))
-                    .when(form.mem_mode != MemMode::Stock, |d| {
-                        d.child(field(
-                            if form.mem_mode == MemMode::OffsetMhz {
-                                "Memory offset (MHz)"
-                            } else {
-                                "Memory offset (%)"
-                            },
-                            form.mem_val.clone().into_any_element(),
-                        ))
-                    }),
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(c(MUTED))
+                            .child("Memory"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(mem_picker)
+                            .when(form.mem_mode != MemMode::Stock, |d| {
+                                d.child(div().flex_none().w(px(110.)).child(form.mem_val.clone()))
+                            }),
+                    ),
             )
             .when_some(form.error.clone(), |d, err| d.child(error_line(err)))
-            .child(div().flex().justify_end().child(button_sm(
-                "custom-save",
-                "Save profile",
-                Btn::Primary,
-                true,
-                cx.listener(|this, _, _, cx| this.submit_custom_form(cx)),
-            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(c(FAINT))
+                            .children(save_note.map(|(_, note)| note)),
+                    )
+                    .child(button_sm(
+                        "custom-cancel",
+                        "Cancel",
+                        Btn::Secondary,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.custom_form = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button_sm(
+                        "custom-save",
+                        save_note.map_or("Save profile", |(label, _)| label),
+                        Btn::Primary,
+                        save_note.is_none() || self.busy.is_none(),
+                        cx.listener(|this, _, _, cx| this.submit_custom_form(cx)),
+                    )),
+            )
+    }
+}
+
+/// The unit shown in the memory offset field.
+fn mem_unit(mode: MemMode) -> &'static str {
+    match mode {
+        MemMode::OffsetPct => "%",
+        MemMode::Stock | MemMode::OffsetMhz => "MHz",
     }
 }
 
@@ -1057,6 +1211,80 @@ pub fn applied_profile(s: &DesktopStateSnapshot) -> (Option<ProfileId>, bool) {
         Some(ActiveTuningState::SessionActive { profile_id }) => (Some(profile_id.clone()), false),
         Some(ActiveTuningState::DailyActive { profile_id }) => (Some(profile_id.clone()), true),
         _ => (None, false),
+    }
+}
+
+/// How saving an edited custom profile must apply it: the way it is applied now, or as the
+/// everyday profile when it is the stored one (else the service would keep applying the old
+/// settings at sign-in). `None`: it isn't in use, so saving only stores it.
+pub fn edit_apply_mode(s: &DesktopStateSnapshot, id: &ProfileId) -> Option<ApplyMode> {
+    let svc = s.service_state.as_ref();
+    edit_apply_mode_for(
+        svc.map(|v| &v.active_tuning),
+        svc.and_then(|v| v.daily_profile.as_ref()).map(|p| &p.id),
+        id,
+    )
+}
+
+fn edit_apply_mode_for(
+    active: Option<&ActiveTuningState>,
+    daily: Option<&ProfileId>,
+    id: &ProfileId,
+) -> Option<ApplyMode> {
+    match active {
+        Some(ActiveTuningState::DailyActive { profile_id }) if profile_id == id => {
+            Some(ApplyMode::Daily)
+        }
+        Some(ActiveTuningState::SessionActive { profile_id }) if profile_id == id => {
+            Some(ApplyMode::Session)
+        }
+        _ => (daily == Some(id)).then_some(ApplyMode::Daily),
+    }
+}
+
+/// Text for the custom profile form's fields.
+#[derive(Debug, PartialEq)]
+pub struct CustomFields {
+    pub name: String,
+    pub mv: String,
+    pub mhz: String,
+    pub mem_mode: MemMode,
+    pub mem_val: String,
+}
+
+impl CustomFields {
+    /// The example a new profile starts from.
+    fn example() -> Self {
+        Self {
+            name: "Quiet 925 mV".into(),
+            mv: "925".into(),
+            mhz: String::new(),
+            mem_mode: MemMode::Stock,
+            mem_val: "0".into(),
+        }
+    }
+
+    /// The fields of a saved custom profile, so saving them unchanged gives the same profile.
+    pub fn from_profile(p: &TuningProfile) -> Self {
+        let (mv, mhz) = match p.curve {
+            CurveSpec::Custom { max_mv, mhz_at_max } => (
+                max_mv.to_string(),
+                mhz_at_max.map(|m| m.to_string()).unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let (mem_mode, mem_val) = match p.memory {
+            MemorySpec::Stock => (MemMode::Stock, "0".to_string()),
+            MemorySpec::OffsetMhz(v) => (MemMode::OffsetMhz, v.to_string()),
+            MemorySpec::OffsetPct(v) => (MemMode::OffsetPct, v.to_string()),
+        };
+        Self {
+            name: p.name.clone(),
+            mv,
+            mhz,
+            mem_mode,
+            mem_val,
+        }
     }
 }
 
@@ -1077,7 +1305,7 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     }
 }
 
-fn goal_icon(goal: PresetGoal) -> &'static [u8] {
+pub(crate) fn goal_icon(goal: PresetGoal) -> &'static [u8] {
     match goal {
         PresetGoal::PowerCutSamePerf => icons::LEAF,
         PresetGoal::DeepPowerCut => icons::SNOW,
@@ -1267,6 +1495,73 @@ pub fn preset_to_profile(preset: &VettedPresetDto) -> Option<TuningProfile> {
     })
 }
 
+/// Every profile ID in use or remembered anywhere (custom profiles, vetted presets, favorites,
+/// the service's everyday and applied profiles), so a new profile never takes over another
+/// profile's favorites, results or everyday slot.
+fn taken_profile_ids(s: &DesktopStateSnapshot) -> HashSet<String> {
+    let mut taken: HashSet<String> = s
+        .settings
+        .custom_profiles
+        .iter()
+        .map(|p| p.id.as_str().to_string())
+        .chain(s.vetted_presets.iter().map(|p| p.id.clone()))
+        .chain(
+            s.settings
+                .favorite_profiles
+                .iter()
+                .flatten()
+                .map(|id| id.as_str().to_string()),
+        )
+        .collect();
+    taken.insert("stock".into());
+    if let Some(svc) = &s.service_state {
+        if let Some(daily) = &svc.daily_profile {
+            taken.insert(daily.id.as_str().to_string());
+        }
+        match &svc.active_tuning {
+            ActiveTuningState::Stock => {}
+            ActiveTuningState::SessionActive { profile_id }
+            | ActiveTuningState::DailyActive { profile_id }
+            | ActiveTuningState::ApplyMismatch { profile_id, .. } => {
+                taken.insert(profile_id.as_str().to_string());
+            }
+        }
+    }
+    taken
+}
+
+/// The longest profile ID (`ProfileId`: `[a-z0-9-]{1,48}`).
+const PROFILE_ID_MAX: usize = 48;
+
+/// A new custom profile's ID, made from its name: ASCII letters (lowercased) and digits are
+/// kept, every other run of characters becomes one hyphen. `-2`, `-3`, … are added until
+/// `taken` says no, and a name with no usable characters gives `custom`.
+pub fn profile_id_from_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let base = if slug.is_empty() { "custom" } else { slug };
+    let fit = |suffix: &str| {
+        let room = PROFILE_ID_MAX - suffix.len();
+        let head = base[..base.len().min(room)].trim_end_matches('-');
+        format!("{head}{suffix}")
+    };
+    let first = fit("");
+    if !taken(&first) {
+        return first;
+    }
+    (2u32..)
+        .map(|n| fit(&format!("-{n}")))
+        .find(|id| !taken(id))
+        .unwrap_or(first)
+}
+
 /// Validate the custom-profile form (the backend and service validate again).
 pub fn build_custom_profile(
     id: &str,
@@ -1277,9 +1572,8 @@ pub fn build_custom_profile(
     mem_val: &str,
 ) -> Result<TuningProfile, String> {
     let id = id.trim().to_lowercase();
-    let profile_id = ProfileId::new(id).map_err(|_| {
-        "The short ID can use lowercase letters, digits and hyphens (1–48 characters).".to_string()
-    })?;
+    let profile_id =
+        ProfileId::new(id).map_err(|_| "Couldn't make an ID for this profile.".to_string())?;
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the profile a name.".into());
@@ -1343,6 +1637,65 @@ pub fn build_custom_profile(
 mod tests {
     use super::*;
 
+    #[test]
+    fn editing_a_custom_profile_round_trips_its_fields() {
+        for (mhz, mem_mode, mem_val) in [
+            ("2850", MemMode::Stock, "0"),
+            ("", MemMode::OffsetMhz, "-250"),
+            ("2600", MemMode::OffsetPct, "1.5"),
+        ] {
+            let p =
+                build_custom_profile("uv-900", "UV 900", "900", mhz, mem_mode, mem_val).unwrap();
+            let f = CustomFields::from_profile(&p);
+            let again = build_custom_profile(
+                p.id.as_str(),
+                &f.name,
+                &f.mv,
+                &f.mhz,
+                f.mem_mode,
+                &f.mem_val,
+            )
+            .unwrap();
+            assert_eq!(again, p);
+        }
+    }
+
+    #[test]
+    fn saving_an_edited_profile_applies_it_the_way_it_is_used() {
+        let id = ProfileId::new("uv-900").unwrap();
+        let other = ProfileId::new("other").unwrap();
+        let session = |p: &ProfileId| ActiveTuningState::SessionActive {
+            profile_id: p.clone(),
+        };
+        let daily = |p: &ProfileId| ActiveTuningState::DailyActive {
+            profile_id: p.clone(),
+        };
+        // Not in use: only saved.
+        assert_eq!(
+            edit_apply_mode_for(Some(&ActiveTuningState::Stock), None, &id),
+            None
+        );
+        assert_eq!(
+            edit_apply_mode_for(Some(&session(&other)), Some(&other), &id),
+            None
+        );
+        // Tried until reboot: applied the same way.
+        assert_eq!(
+            edit_apply_mode_for(Some(&session(&id)), Some(&other), &id),
+            Some(ApplyMode::Session)
+        );
+        // The everyday profile, applied or turned off for now: applied as everyday, so the
+        // service doesn't keep the old settings for the next sign-in.
+        assert_eq!(
+            edit_apply_mode_for(Some(&daily(&id)), Some(&id), &id),
+            Some(ApplyMode::Daily)
+        );
+        assert_eq!(
+            edit_apply_mode_for(Some(&ActiveTuningState::Stock), Some(&id), &id),
+            Some(ApplyMode::Daily)
+        );
+    }
+
     fn families() -> Vec<String> {
         preset_families(&VettedPresetDto::all())
     }
@@ -1396,6 +1749,38 @@ mod tests {
         let labels: Vec<_> = STRENGTHS.iter().map(|r| r.strength_label()).collect();
         assert_eq!(labels, ["Gentle", "Balanced", "Strong", "Max"]);
         assert_eq!(risk_copy(PresetRiskTier::VeryHigh).0, CORAL);
+    }
+
+    #[test]
+    fn a_new_profile_id_is_made_from_its_name_and_never_reuses_one() {
+        let none = |_: &str| false;
+        assert_eq!(profile_id_from_name("Quiet 925 mV", none), "quiet-925-mv");
+        assert_eq!(
+            profile_id_from_name("  Trying 2850MHz @ 840mV!  ", none),
+            "trying-2850mhz-840mv"
+        );
+        assert_eq!(profile_id_from_name("Låg ström", none), "l-g-str-m");
+        assert_eq!(profile_id_from_name("★★★", none), "custom");
+        assert_eq!(profile_id_from_name("", none), "custom");
+
+        let taken = ["uv-900", "uv-900-2", "custom"];
+        let is_taken = |id: &str| taken.contains(&id);
+        assert_eq!(profile_id_from_name("UV 900", is_taken), "uv-900-3");
+        assert_eq!(profile_id_from_name("?", is_taken), "custom-2");
+
+        let long = "a".repeat(60);
+        let id = profile_id_from_name(&long, none);
+        assert_eq!(id.len(), PROFILE_ID_MAX);
+        let next = profile_id_from_name(&long, |s| s == id);
+        assert_eq!(next, format!("{}-2", "a".repeat(PROFILE_ID_MAX - 2)));
+        // A cut that ends on a hyphen doesn't leave two in a row.
+        let hyphen_at_cut = format!("{} b", "a".repeat(45));
+        let id = profile_id_from_name(&hyphen_at_cut, none);
+        let next = profile_id_from_name(&hyphen_at_cut, |s| s == id);
+        assert_eq!(next, format!("{}-2", "a".repeat(45)));
+        for id in [&id, &next] {
+            assert!(ProfileId::new(id.clone()).is_ok(), "{id}");
+        }
     }
 
     #[test]

@@ -497,6 +497,7 @@ impl Default for MockTelemetry {
                 active_profile: None,
                 undervolt_indicator: Some(UndervoltIndicator::CappedMv { mv: 950 }),
                 safety: SafetyState::Normal,
+                capture: None,
             },
             pending_batches: VecDeque::from([FrameBatch {
                 pid: 4242,

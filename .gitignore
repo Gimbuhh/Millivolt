@@ -23,3 +23,8 @@ Thumbs.db
 *.swp
 .vscode/
 .idea/
+
+# Agent instructions and session prompts: local only, never in the public repository
+/AGENTS.md
+/CLAUDE.md
+/MILESTONE_PROMPTS.md

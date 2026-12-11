@@ -2885,6 +2885,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "millivolt-bench-engine"
+version = "0.1.0"
+dependencies = [
+ "millivolt-shared",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "millivolt-bench-workload"
+version = "0.1.0"
+dependencies = [
+ "millivolt-shared",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "millivolt-cli"
 version = "0.1.0"
 dependencies = [
@@ -2926,6 +2946,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "getrandom 0.3.4",
+ "millivolt-bench-engine",
  "millivolt-shared",
  "millivolt-telemetry",
  "millivolt-win32",

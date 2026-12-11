@@ -1,0 +1,331 @@
+//! Benchmark files under `%LOCALAPPDATA%\Millivolt\benchmarks\` (§4.C, owned by the desktop
+//! backend, §3.C). Every write is atomic (temp file + rename), so a crash or power loss never
+//! leaves a half-written file:
+//!
+//! * `queue.json` — the running/paused queue: plan, position, prior tuning, the run in flight.
+//! * `sessions\<id>\session.json` — results (only committed runs).
+//! * `sessions\<id>\runs\<run_id>.json` — raw frames + 4 Hz telemetry of a committed run.
+//! * `stress\<id>.json` — one stress test (§8.B Stability A), `Running` while it runs.
+
+use std::path::{Path, PathBuf};
+
+use millivolt_shared::{
+    BENCH_SCHEMA_VERSION, BenchSession, PriorTuning, RunSamples, StressRecord, StressStatus,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("i/o error on '{path}': {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("invalid benchmark file '{path}': {message}")]
+    Invalid { path: String, message: String },
+    #[error("invalid benchmark id '{0}'")]
+    InvalidId(String),
+}
+
+/// One entry of the run plan (round-robin passes, Stock first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedRun {
+    /// Index into `BenchSession::results`.
+    pub profile_index: usize,
+    /// 1-based run number of that profile.
+    pub run_number: u32,
+}
+
+/// The run being measured, written *before* measuring so an interruption is detected (§8.B).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlightRun {
+    pub plan_index: usize,
+    pub run_id: String,
+    /// When the profile was applied for this run.
+    pub started_unix_s: u64,
+    /// Boot time of the Windows session that measured it (detects a reboot).
+    pub boot_time_unix_s: u64,
+}
+
+/// `queue.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueueFile {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub plan: Vec<PlannedRun>,
+    /// Next plan entry to run.
+    pub cursor: usize,
+    pub prior: PriorTuning,
+    pub prior_boot_time_unix_s: u64,
+    #[serde(default)]
+    pub in_flight: Option<InFlightRun>,
+}
+
+/// File-backed benchmark storage.
+#[derive(Clone, Debug)]
+pub struct BenchStore {
+    root: PathBuf,
+}
+
+impl BenchStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn queue_path(&self) -> PathBuf {
+        self.root.join("queue.json")
+    }
+
+    fn sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
+    }
+
+    fn session_dir(&self, id: &str) -> Result<PathBuf, StoreError> {
+        validate_id(id)?;
+        Ok(self.sessions_dir().join(id))
+    }
+
+    pub fn load_queue(&self) -> Result<Option<QueueFile>, StoreError> {
+        let path = self.queue_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let queue: QueueFile = read_json(&path)?;
+        check_schema(&path, queue.schema_version)?;
+        validate_id(&queue.session_id)?;
+        Ok(Some(queue))
+    }
+
+    pub fn save_queue(&self, queue: &QueueFile) -> Result<(), StoreError> {
+        write_json_atomic(&self.queue_path(), queue)
+    }
+
+    pub fn clear_queue(&self) -> Result<(), StoreError> {
+        let path = self.queue_path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_err(&path, source)),
+        }
+    }
+
+    pub fn load_session(&self, id: &str) -> Result<BenchSession, StoreError> {
+        let path = self.session_dir(id)?.join("session.json");
+        let session: BenchSession = read_json(&path)?;
+        check_schema(&path, session.schema_version)?;
+        Ok(session)
+    }
+
+    pub fn save_session(&self, session: &BenchSession) -> Result<(), StoreError> {
+        let path = self.session_dir(&session.id)?.join("session.json");
+        write_json_atomic(&path, session)
+    }
+
+    pub fn save_run_samples(&self, session_id: &str, run: &RunSamples) -> Result<(), StoreError> {
+        validate_id(&run.run_id)?;
+        let path = self
+            .session_dir(session_id)?
+            .join("runs")
+            .join(format!("{}.json", run.run_id));
+        write_json_atomic(&path, run)
+    }
+
+    pub fn load_run_samples(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<RunSamples, StoreError> {
+        validate_id(run_id)?;
+        let path = self
+            .session_dir(session_id)?
+            .join("runs")
+            .join(format!("{run_id}.json"));
+        let run: RunSamples = read_json(&path)?;
+        check_schema(&path, run.schema_version)?;
+        Ok(run)
+    }
+
+    /// All readable sessions, newest first (unreadable ones are skipped).
+    pub fn list_sessions(&self) -> Vec<BenchSession> {
+        let Ok(entries) = std::fs::read_dir(self.sessions_dir()) else {
+            return Vec::new();
+        };
+        let mut sessions: Vec<BenchSession> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter_map(|id| self.load_session(&id).ok())
+            .collect();
+        sessions.sort_by(|a, b| {
+            b.created_unix_s
+                .cmp(&a.created_unix_s)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        sessions
+    }
+
+    fn stress_path(&self, id: &str) -> Result<PathBuf, StoreError> {
+        validate_id(id)?;
+        Ok(self.root.join("stress").join(format!("{id}.json")))
+    }
+
+    pub fn load_stress(&self, id: &str) -> Result<StressRecord, StoreError> {
+        let path = self.stress_path(id)?;
+        let record: StressRecord = read_json(&path)?;
+        check_schema(&path, record.schema_version)?;
+        Ok(record)
+    }
+
+    pub fn save_stress(&self, record: &StressRecord) -> Result<(), StoreError> {
+        write_json_atomic(&self.stress_path(&record.id)?, record)
+    }
+
+    pub fn delete_stress(&self, id: &str) -> Result<(), StoreError> {
+        let path = self.stress_path(id)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_err(&path, source)),
+        }
+    }
+
+    /// All readable stress tests, newest first (unreadable ones are skipped).
+    pub fn list_stress(&self) -> Vec<StressRecord> {
+        let Ok(entries) = std::fs::read_dir(self.root.join("stress")) else {
+            return Vec::new();
+        };
+        let mut records: Vec<StressRecord> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let id = name.strip_suffix(".json")?.to_string();
+                self.load_stress(&id).ok()
+            })
+            .collect();
+        records.sort_by(|a, b| {
+            b.created_unix_s
+                .cmp(&a.created_unix_s)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        records
+    }
+
+    /// A stress test still marked `Running` (Millivolt closed or Windows restarted during it).
+    pub fn running_stress(&self) -> Option<StressRecord> {
+        self.list_stress()
+            .into_iter()
+            .find(|r| r.status == StressStatus::Running)
+    }
+
+    /// Deletes a session and its raw data.
+    pub fn delete_session(&self, id: &str) -> Result<(), StoreError> {
+        let dir = self.session_dir(id)?;
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_err(&dir, source)),
+        }
+    }
+}
+
+/// Session and run ids are generated by the engine: `[a-z0-9-]{1,64}` (no path tricks).
+pub fn validate_id(id: &str) -> Result<(), StoreError> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidId(id.to_string()))
+    }
+}
+
+fn check_schema(path: &Path, version: u32) -> Result<(), StoreError> {
+    if version == BENCH_SCHEMA_VERSION {
+        Ok(())
+    } else {
+        Err(StoreError::Invalid {
+            path: path.display().to_string(),
+            message: format!(
+                "unsupported schema_version {version} (expected {BENCH_SCHEMA_VERSION})"
+            ),
+        })
+    }
+}
+
+fn io_err(path: &Path, source: std::io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError> {
+    let raw = std::fs::read(path).map_err(|e| io_err(path, e))?;
+    serde_json::from_slice(&raw).map_err(|e| StoreError::Invalid {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let dir = path.parent().ok_or_else(|| StoreError::Invalid {
+        path: path.display().to_string(),
+        message: "no parent directory".into(),
+    })?;
+    std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+    let data = serde_json::to_vec_pretty(value).map_err(|e| StoreError::Invalid {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
+    let tmp = dir.join(format!("{file_name}.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, data).map_err(|e| io_err(&tmp, e))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_err(path, e));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_cannot_escape_the_benchmarks_folder() {
+        assert!(validate_id("bench-20261210-120000").is_ok());
+        for bad in ["", "..", "a/b", "a\\b", "C:", "UPPER", &"x".repeat(65)] {
+            assert!(validate_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn queue_round_trips_and_clears() {
+        let dir = std::env::temp_dir().join(format!("mv-bench-store-{}", std::process::id()));
+        let store = BenchStore::new(&dir);
+        assert!(store.load_queue().unwrap().is_none());
+        let q = QueueFile {
+            schema_version: BENCH_SCHEMA_VERSION,
+            session_id: "bench-1".into(),
+            plan: vec![PlannedRun {
+                profile_index: 0,
+                run_number: 1,
+            }],
+            cursor: 0,
+            prior: PriorTuning::Stock,
+            prior_boot_time_unix_s: 42,
+            in_flight: None,
+        };
+        store.save_queue(&q).unwrap();
+        assert_eq!(store.load_queue().unwrap(), Some(q));
+        store.clear_queue().unwrap();
+        assert!(store.load_queue().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

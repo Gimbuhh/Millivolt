@@ -17,6 +17,10 @@ pub enum BadgeTone {
     Pending,
     /// Safe Mode active (coral).
     SafeMode,
+    /// Benchmark capture recording (coral, §8.B).
+    Recording,
+    /// Benchmark run waiting for the user to start the capture (amber).
+    CaptureReady,
 }
 
 /// Right-aligned vertical-spine undervolt status readout.
@@ -133,6 +137,11 @@ pub fn format_badge(
         SafetyState::Normal => {}
     }
 
+    // A benchmark capture (Mode A) takes the chip while it runs (§8.B).
+    if let Some(capture) = &snap.capture {
+        return Some(capture_badge(capture));
+    }
+
     match &snap.undervolt_indicator {
         Some(UndervoltIndicator::Stock) => Some(HeaderBadge {
             label: "Stock".into(),
@@ -163,6 +172,31 @@ pub fn format_badge(
                     tone: BadgeTone::Neutral,
                 })
             }
+        }
+    }
+}
+
+fn capture_badge(capture: &millivolt_shared::CaptureIndicator) -> HeaderBadge {
+    let clock = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+    let sublabel = if capture.step.is_empty() {
+        "BENCHMARK".to_string()
+    } else {
+        capture.step.to_uppercase()
+    };
+    if capture.recording {
+        HeaderBadge {
+            label: match capture.total_s {
+                Some(total) => format!("REC {}/{}", clock(capture.elapsed_s), clock(total)),
+                None => format!("REC {}", clock(capture.elapsed_s)),
+            },
+            sublabel,
+            tone: BadgeTone::Recording,
+        }
+    } else {
+        HeaderBadge {
+            label: "READY".into(),
+            sublabel,
+            tone: BadgeTone::CaptureReady,
         }
     }
 }
@@ -574,5 +608,37 @@ mod tests {
         assert_eq!(b_safe.label, "SAFE MODE");
         assert_eq!(b_safe.sublabel, "UV REVERTED");
         assert_eq!(b_safe.tone, BadgeTone::SafeMode);
+    }
+
+    #[test]
+    fn benchmark_capture_takes_the_chip() {
+        let layout = OverlayLayout::classic_compact();
+        let mut mock = MockTelemetry::default();
+        mock.snapshot.undervolt_indicator = Some(UndervoltIndicator::CappedMv { mv: 900 });
+        mock.snapshot.capture = Some(millivolt_shared::CaptureIndicator {
+            recording: false,
+            elapsed_s: 0,
+            total_s: None,
+            step: "2/4 · run 1/3".into(),
+        });
+        let ready = format_badge(&layout, Some(&mock.poll_snapshot())).unwrap();
+        assert_eq!(ready.label, "READY");
+        assert_eq!(ready.sublabel, "2/4 · RUN 1/3");
+        assert_eq!(ready.tone, BadgeTone::CaptureReady);
+
+        mock.snapshot.capture = Some(millivolt_shared::CaptureIndicator {
+            recording: true,
+            elapsed_s: 83,
+            total_s: Some(120),
+            step: String::new(),
+        });
+        let rec = format_badge(&layout, Some(&mock.poll_snapshot())).unwrap();
+        assert_eq!(rec.label, "REC 1:23/2:00");
+        assert_eq!(rec.sublabel, "BENCHMARK");
+        assert_eq!(rec.tone, BadgeTone::Recording);
+
+        mock.snapshot.capture = None;
+        let uv = format_badge(&layout, Some(&mock.poll_snapshot())).unwrap();
+        assert_eq!(uv.label, "900 mV");
     }
 }

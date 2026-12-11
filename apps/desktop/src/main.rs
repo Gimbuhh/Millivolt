@@ -16,6 +16,7 @@
 //! - `--mock` (or `MILLIVOLT_MOCK=1`): mock service and animated mock telemetry, with its own
 //!   settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`.
 
+mod benchmark;
 mod components;
 mod overlay_page;
 mod overlay_preview;
@@ -23,9 +24,11 @@ mod settings;
 mod shell;
 mod sidebar;
 mod slider;
+mod stress;
 mod text_field;
 mod theme;
 mod titlebar;
+mod track_record;
 mod tuning;
 mod view;
 mod widgets;
