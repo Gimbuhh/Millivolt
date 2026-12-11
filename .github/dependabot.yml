@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+
+# Rust crates get Dependabot security updates only. The components Millivolt installs
+# (simple-nvidia-undervolt, PawnIO, PresentMon) are updated through the signed components
+# manifest (tools/update-manifest.ps1), never by Dependabot.

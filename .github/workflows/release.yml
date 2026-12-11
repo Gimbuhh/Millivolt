@@ -1,7 +1,9 @@
 # Release build on a version tag (see DEVELOPMENT.md, "Keeping Components Up to Date & Releasing").
 #
-#   tools\new-release.ps1 -Version 1.0.0   (checks the notes, sets the version, commits, tags)
-#   git push origin main v1.0.0
+#   tools\new-release.ps1 -Version 1.1.0        (checks the notes, sets the version, commits on
+#                                                release/v1.1.0; merge its pull request)
+#   tools\new-release.ps1 -Version 1.1.0 -Tag   (on the merged main: checks and tags)
+#   git push origin v1.1.0
 #
 # 1. Checks the tag matches [workspace.package] version in Cargo.toml, and that
 #    release-notes/<version>.md and its CHANGELOG.md entry exist and match
