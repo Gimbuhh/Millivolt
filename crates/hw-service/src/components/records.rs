@@ -42,6 +42,26 @@ pub struct ComponentSettings {
     pub schema_version: u32,
     /// Install vetted tuner / PawnIO-module updates without a click (default on).
     pub auto_update: bool,
+    /// Versions the user rolled back from: automatic updates leave them alone until a newer
+    /// version is vetted or the user installs one by hand.
+    #[serde(default)]
+    pub declined: Vec<DeclinedVersion>,
+}
+
+/// A vetted version the user rolled back from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclinedVersion {
+    pub component: millivolt_shared::ComponentId,
+    pub version: String,
+}
+
+impl ComponentSettings {
+    pub fn is_declined(&self, component: millivolt_shared::ComponentId, version: &str) -> bool {
+        self.declined
+            .iter()
+            .any(|d| d.component == component && d.version == version)
+    }
 }
 
 impl Default for ComponentSettings {
@@ -49,6 +69,7 @@ impl Default for ComponentSettings {
         Self {
             schema_version: RECORDS_SCHEMA_VERSION,
             auto_update: true,
+            declined: Vec::new(),
         }
     }
 }

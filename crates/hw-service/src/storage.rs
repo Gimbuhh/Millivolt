@@ -108,12 +108,15 @@ pub struct ApplyingLock {
 /// restart within the same boot (an update, a reinstall, failure recovery) restores it after
 /// confirming it against a read-only `status` read-back; the first start after boot resets it to
 /// Stock, because every boot starts at stock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActiveTuningRecord {
     pub schema_version: u32,
     pub active_tuning: ActiveTuningState,
     /// What the tuner applied (its `--out-tuning-file` export), used to confirm the read-back.
     pub applied_tuning: Option<TuningDocument>,
+    /// The Session profile behind `SessionActive`, reported in `GetState`.
+    #[serde(default)]
+    pub session_profile: Option<TuningProfile>,
 }
 
 /// Signals the benchmark engine reads through `GetState` (`system-events.json`): whether

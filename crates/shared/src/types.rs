@@ -241,6 +241,11 @@ pub struct ServiceState {
     /// no Daily profile or no record for it yet.
     #[serde(default)]
     pub daily_incidents: Option<DailyIncidentTotals>,
+    /// The exact profile behind `ActiveTuningState::SessionActive` (curve, memory, GPU), so a
+    /// benchmark restores and labels what is really applied even if the saved profile with that
+    /// id was edited, deleted or never existed in the app (a CLI apply).
+    #[serde(default)]
+    pub session_profile: Option<TuningProfile>,
 }
 
 /// Running totals of what the safety system saw while one Daily profile was active.

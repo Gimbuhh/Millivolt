@@ -206,16 +206,17 @@ fn setup_storage(root: &Path) -> Result<()> {
 /// Returns `Ok(false)` when the GPU could not be confirmed at stock (uninstall continues).
 fn setup_pre_uninstall(root: &Path) -> Result<bool> {
     let tuner = SidecarTuner::new(build_tuner_config(root, false));
-    let reset_ok = match tuner.reset_to_stock(GpuSelector::Index(0)) {
-        Ok(_) => {
-            info!("GPU reset to stock");
-            true
-        }
-        Err(e) => {
-            warn!(error = %e, "could not reset the GPU to stock during uninstall");
-            false
-        }
-    };
+    let reset_ok =
+        match millivolt_hw_service::engine::reset_and_confirm(&tuner, GpuSelector::Index(0)) {
+            Ok(_) => {
+                info!("GPU reset to stock");
+                true
+            }
+            Err(e) => {
+                warn!(error = %e, "could not reset the GPU to stock during uninstall");
+                false
+            }
+        };
     match tuner.cleanup_legacy_logon_task() {
         Ok(true) => info!("removed upstream simple-nvidia-undervolt logon task"),
         Ok(false) => {}
@@ -351,8 +352,15 @@ fn run_engine_loop<T, C, A, E>(
 
     for ev in ctrl_rx {
         match ev {
-            ServiceControlEvent::SessionLogon => {
-                info!("SCM event: WTS_SESSION_LOGON");
+            ServiceControlEvent::SessionLogon { session_id } => {
+                let console = millivolt_win32::process::active_console_session_id();
+                info!(?session_id, ?console, "SCM event: WTS_SESSION_LOGON");
+                // Only the interactive console logon may auto-apply (not a remote session or
+                // another user's session started in the background).
+                if session_id.is_some() && session_id != console {
+                    info!("logon in a session other than the console; not auto-applying");
+                    continue;
+                }
                 if let Ok(mut guard) = engine.lock() {
                     guard.on_session_logon();
                 }
@@ -525,10 +533,13 @@ fn main() -> Result<()> {
                     );
                     engine.on_session_logon();
                 } else if signed_in && !first_start {
+                    // The console logon of this boot already happened under the earlier service
+                    // process; a later logon (user switch) must not apply the Daily profile.
                     info!(
                         uptime_s,
                         "service restarted this boot; not handling it as a logon"
                     );
+                    engine.mark_logon_handled();
                 }
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);

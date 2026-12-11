@@ -57,6 +57,9 @@ struct OpenStretch {
     fingerprint: String,
     /// Time up to which the stretch has been added to `gaming_ms`.
     accounted_ms: u64,
+    /// The game stopped delivering frames (hung, or minimized and not presenting): the
+    /// stretch stays open but doesn't grow until frames come back.
+    stalled: bool,
 }
 
 /// Gaming time of one profile, as the UI shows it.
@@ -160,14 +163,41 @@ impl GamingTracker {
     }
 
     /// Reports the current situation: `counting` is the everyday profile while it is active and a
-    /// game is tracked, otherwise `None`.
-    pub fn observe(&mut self, now_ms: u64, now_unix_s: u64, counting: Option<&TuningProfile>) {
+    /// game is tracked, otherwise `None`. `stalled`: the tracked game has stopped delivering
+    /// frames, so the time doesn't count (a hung game isn't gaming).
+    pub fn observe(
+        &mut self,
+        now_ms: u64,
+        now_unix_s: u64,
+        counting: Option<&TuningProfile>,
+        stalled: bool,
+    ) {
         let want = counting.map(|p| (p.id.clone(), tuning_fingerprint(p)));
         let same = match (&self.open, &want) {
             (Some(o), Some((id, fp))) => o.profile_id == *id && o.fingerprint == *fp,
             _ => false,
         };
         if same {
+            let was_stalled = self.open.as_ref().is_some_and(|o| o.stalled);
+            match (was_stalled, stalled) {
+                (false, true) => {
+                    // Count up to now (the stall shows 2 s after the last frame), then hold.
+                    self.account(now_ms);
+                    if let Some(o) = self.open.as_mut() {
+                        o.stalled = true;
+                    }
+                    self.save();
+                    return;
+                }
+                (true, _) => {
+                    if let Some(o) = self.open.as_mut() {
+                        o.accounted_ms = now_ms;
+                        o.stalled = stalled;
+                    }
+                    return;
+                }
+                (false, false) => {}
+            }
             if let Some(o) = self.open.as_ref()
                 && now_ms.saturating_sub(o.accounted_ms) >= CHECKPOINT_MS
             {
@@ -189,6 +219,7 @@ impl GamingTracker {
                 profile_id,
                 fingerprint,
                 accounted_ms: now_ms,
+                stalled,
             });
             dirty = true;
         }
@@ -220,7 +251,10 @@ impl GamingTracker {
             .filter(|o| o.profile_id == profile.id && o.fingerprint == fingerprint);
         Some(GamingTotals {
             since_unix_s: entry.since_unix_s,
-            gaming_ms: entry.gaming_ms + open.map_or(0, |o| now_ms.saturating_sub(o.accounted_ms)),
+            gaming_ms: entry.gaming_ms
+                + open
+                    .filter(|o| !o.stalled)
+                    .map_or(0, |o| now_ms.saturating_sub(o.accounted_ms)),
             sessions: entry.sessions,
             playing: open.is_some(),
         })
@@ -230,7 +264,11 @@ impl GamingTracker {
         let Some(o) = self.open.as_mut() else {
             return;
         };
-        let add = now_ms.saturating_sub(o.accounted_ms);
+        let add = if o.stalled {
+            0
+        } else {
+            now_ms.saturating_sub(o.accounted_ms)
+        };
         o.accounted_ms = now_ms;
         let (id, fp) = (o.profile_id.clone(), o.fingerprint.clone());
         if let Some(e) = self
@@ -318,21 +356,21 @@ mod tests {
     fn counts_only_while_a_game_runs_on_the_everyday_profile() {
         let mut t = GamingTracker::in_memory();
         let p = profile("daily", 900);
-        t.observe(0, 1_000, None);
+        t.observe(0, 1_000, None, false);
         assert!(t.totals(&p, 0).is_none());
-        t.observe(0, 1_000, Some(&p));
-        t.observe(30 * MIN, 1_000, Some(&p));
+        t.observe(0, 1_000, Some(&p), false);
+        t.observe(30 * MIN, 1_000, Some(&p), false);
         let live = t.totals(&p, 30 * MIN).unwrap();
         assert_eq!(live.gaming_ms, 30 * MIN);
         assert!(live.playing);
         // The game closes: time stops counting.
-        t.observe(30 * MIN, 1_000, None);
-        t.observe(90 * MIN, 1_000, None);
+        t.observe(30 * MIN, 1_000, None, false);
+        t.observe(90 * MIN, 1_000, None, false);
         let done = t.totals(&p, 90 * MIN).unwrap();
         assert_eq!(done.gaming_ms, 30 * MIN);
         assert!(!done.playing);
         // A second game adds to it.
-        t.observe(100 * MIN, 1_000, Some(&p));
+        t.observe(100 * MIN, 1_000, Some(&p), false);
         t.close(110 * MIN);
         let both = t.totals(&p, 120 * MIN).unwrap();
         assert_eq!(both.gaming_ms, 40 * MIN);
@@ -345,15 +383,15 @@ mod tests {
         let mut t = GamingTracker::in_memory();
         let a = profile("daily", 900);
         let b = profile("other", 875);
-        t.observe(0, 1, Some(&a));
-        t.observe(10 * MIN, 1, Some(&b)); // everyday profile switched mid-game
-        t.observe(15 * MIN, 1, None);
+        t.observe(0, 1, Some(&a), false);
+        t.observe(10 * MIN, 1, Some(&b), false); // everyday profile switched mid-game
+        t.observe(15 * MIN, 1, None, false);
         assert_eq!(t.totals(&a, 20 * MIN).unwrap().gaming_ms, 10 * MIN);
         assert_eq!(t.totals(&b, 20 * MIN).unwrap().gaming_ms, 5 * MIN);
         let edited = profile("daily", 880);
         assert!(t.totals(&edited, 20 * MIN).is_none());
-        t.observe(20 * MIN, 2, Some(&edited));
-        t.observe(21 * MIN, 2, None);
+        t.observe(20 * MIN, 2, Some(&edited), false);
+        t.observe(21 * MIN, 2, None, false);
         assert_eq!(t.totals(&edited, 30 * MIN).unwrap().gaming_ms, MIN);
         assert!(t.totals(&a, 30 * MIN).is_none(), "old settings replaced");
     }
@@ -365,12 +403,27 @@ mod tests {
         let p = profile("daily", 900);
         {
             let mut t = GamingTracker::load(path.clone());
-            t.observe(0, 1, Some(&p));
-            t.observe(CHECKPOINT_MS + 1_000, 1, Some(&p));
+            t.observe(0, 1, Some(&p), false);
+            t.observe(CHECKPOINT_MS + 1_000, 1, Some(&p), false);
             // Dropped without `close`: the app crashed.
         }
         let t = GamingTracker::load(path);
         assert_eq!(t.totals(&p, 0).unwrap().gaming_ms, CHECKPOINT_MS + 1_000);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hung_game_stops_the_clock_without_starting_a_new_session() {
+        let mut t = GamingTracker::in_memory();
+        let p = profile("daily", 900);
+        t.observe(0, 1_000, Some(&p), false);
+        t.observe(10 * MIN, 1_000, Some(&p), true); // frames stopped
+        t.observe(40 * MIN, 1_000, Some(&p), true); // still hung
+        assert_eq!(t.totals(&p, 40 * MIN).unwrap().gaming_ms, 10 * MIN);
+        t.observe(45 * MIN, 1_000, Some(&p), false); // frames are back
+        t.observe(50 * MIN, 1_000, None, false);
+        let totals = t.totals(&p, 50 * MIN).unwrap();
+        assert_eq!(totals.gaming_ms, 15 * MIN);
+        assert_eq!(totals.sessions, 1);
     }
 }

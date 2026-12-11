@@ -40,7 +40,7 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Screening, not a stability guarantee** — Results are labelled as an efficiency & screening benchmark. A crash, a graphics driver reset, wrong calculation results, a game crash or settings that don't stick mark a profile **Unstable**, and the benchmark moves on while keeping every finished result.
   - **Regression?** hints point out profiles that may be clock stretching or losing speed to a too-high memory offset.
   - Benchmark crashes never count toward safe mode.
-- **Your settings come back** — Every profile is applied only while the benchmark runs. When it finishes, or when you choose **Abort** (also in the tray menu), your previous profile returns, and **Reset GPU to Stock** stops a running benchmark first.
+- **Your settings come back** — Every profile is applied only while the benchmark runs. When it finishes, or when you choose **Abort** (also in the tray menu), your previous profile returns, unless the benchmark marked a profile with the same settings Unstable (then the card stays at stock). **Reset GPU to Stock** stops a running benchmark first, and a reset from the taskbar or the CLI during a run pauses the benchmark without undoing it.
 - **Survives restarts** — A benchmark interrupted by closing Millivolt or restarting Windows puts your earlier settings back at the next start and waits on the **Benchmark** page with **Resume** and **Finish here**.
 - **Results to keep** — Past results stay on the page with a frame time chart, **Set as everyday** turns the best stable profile into your everyday profile, and **Export JSON** and **Export CSV** save the numbers.
 - **Quick capture** — Pressing the capture shortcut with no benchmark running records your current settings in the game you are playing.
@@ -85,14 +85,14 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 ### Updates & Installer
 
 - **Components & Updates** — One page shows the installed and vetted versions of Millivolt, the undervolt tool, the PawnIO driver and its sensor modules, and Intel PresentMon.
-  - **Install vetted updates automatically** (on by default) keeps the undervolt tool and sensor modules up to date and restores the previous version if a new one fails its check.
+  - **Install vetted updates automatically** (on by default) keeps the undervolt tool and sensor modules up to date and restores the previous version if a new one fails its check. A version you roll back from isn't installed again automatically.
   - Driver and PresentMon updates wait for you to click **Install**, and a new Millivolt version is one click (**Install now**) away.
 - **Updates keep your undervolt** — Updating Millivolt keeps your current profile active instead of reapplying or dropping it.
 - **Installer and uninstaller** — The installer sets up Millivolt and Intel PresentMon, with PawnIO as an optional extra, and the uninstaller returns the card to stock and asks up front whether to remove PawnIO, logs, settings and benchmark results.
 
 ### Known Limitations
 
-- **Supported systems** — Windows 11 and Windows 10 22H2 (64-bit) with a desktop NVIDIA card supported by the undervolt tool; laptops with switchable graphics are best effort.
+- **Supported systems** — Windows 11 and Windows 10 22H2 (64-bit) with a desktop NVIDIA card supported by the undervolt tool; laptops with switchable graphics are best effort. Millivolt tunes the first NVIDIA card; PCs with several NVIDIA cards aren't supported yet.
 - **Exclusive fullscreen** — Games running in true exclusive fullscreen don't show the overlay; use borderless fullscreen instead.
 - **Graphics driver updates** — A driver update or reinstall returns the card to stock until your everyday profile is applied again at the next sign-in.
 - **Anti-cheat** — Millivolt is designed to avoid known anti-cheat triggers: no injection, no hooks, no vulnerable drivers. Some anti-cheat systems may still react to any third-party kernel driver, including the optional PawnIO driver.

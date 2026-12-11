@@ -41,10 +41,49 @@ pub fn parse_tdr_event_xml(xml: &str, now_unix_s: u64) -> Option<TdrEvent> {
         return None;
     };
 
+    // The time Windows logged the event, not when it reached us: a reset read late (after a
+    // benchmark restored the everyday profile) must still belong to the tuning that was active
+    // when it happened. A missing, unreadable or future time falls back to now.
+    let timestamp_unix_s = extract_system_time(xml)
+        .filter(|&t| t > 0 && t <= now_unix_s)
+        .unwrap_or(now_unix_s);
     Some(TdrEvent {
-        timestamp_unix_s: now_unix_s,
+        timestamp_unix_s,
         kind,
     })
+}
+
+/// `<TimeCreated SystemTime='2026-12-11T19:54:47.1234567Z'/>` as Unix seconds (UTC).
+fn extract_system_time(xml: &str) -> Option<u64> {
+    let tag = &xml[xml.find("<TimeCreated")?..];
+    let attr = &tag[tag.find("SystemTime=")? + "SystemTime=".len()..];
+    let quote = attr.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let value = &attr[1..];
+    let value = &value[..value.find(quote)?];
+    let (date, time) = value.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (d.next()??, d.next()??, d.next()??);
+    let time = time.trim_end_matches('Z');
+    let time = time.split('.').next()?;
+    let mut t = time.splitn(3, ':').map(|p| p.parse::<i64>().ok());
+    let (hour, minute, second) = (t.next()??, t.next()??, t.next()??);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..61).contains(&second)
+    {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
 }
 
 fn extract_event_id(xml: &str) -> Option<u32> {
@@ -214,6 +253,40 @@ impl Drop for WindowsTdrWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_the_time_windows_logged_the_event() {
+        let xml = "<Event><System><Provider Name='nvlddmkm'/><EventID Qualifiers='0'>153</EventID><TimeCreated SystemTime='2026-12-11T19:54:47.1234567Z'/></System></Event>";
+        // 2026-12-11T19:54:47Z
+        let logged = 1_797_018_887;
+        let ev = parse_tdr_event_xml(xml, logged + 30).expect("should match 153");
+        assert_eq!(ev.timestamp_unix_s, logged);
+        // A time in the future (clock change) or no time at all falls back to now.
+        assert_eq!(
+            parse_tdr_event_xml(xml, logged - 5)
+                .unwrap()
+                .timestamp_unix_s,
+            logged - 5
+        );
+        let no_time =
+            "<Event><System><Provider Name='nvlddmkm'/><EventID>153</EventID></System></Event>";
+        assert_eq!(
+            parse_tdr_event_xml(no_time, 42).unwrap().timestamp_unix_s,
+            42
+        );
+        assert_eq!(
+            extract_system_time("<TimeCreated SystemTime=\"1970-01-01T00:00:00Z\"/>"),
+            Some(0)
+        );
+        assert_eq!(
+            extract_system_time("<TimeCreated SystemTime='2024-02-29T23:59:59.5Z'/>"),
+            Some(1_709_251_199)
+        );
+        assert_eq!(
+            extract_system_time("<TimeCreated SystemTime='garbage'/>"),
+            None
+        );
+    }
 
     #[test]
     fn parses_live_nvlddmkm_153_and_13_xml() {

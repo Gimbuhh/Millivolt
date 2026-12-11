@@ -10,7 +10,7 @@
 
 use millivolt_shared::{
     STRESS_CYCLE, StressDefinition, StressFailure, StressLoad, StressMinute, StressRecord,
-    StressStatus, tuning_fingerprint,
+    StressStatus,
 };
 
 use super::*;
@@ -111,12 +111,21 @@ impl BenchEngine {
             Err(Some(msg)) => Err(Stop::Pause(msg)),
         };
 
+        // A change made from outside the test wins: nothing is restored over it.
+        let changed_elsewhere = matches!(result, Err(Stop::Changed));
         let (status, aborted, problem) = match result {
             Ok(StressEnd::Passed) => (StressStatus::Passed, false, None),
             Ok(StressEnd::Failed(reason, detail)) => {
                 (StressStatus::Failed { reason, detail }, false, None)
             }
             Err(Stop::Abort) => (StressStatus::Stopped, true, None),
+            Err(Stop::Changed) => (
+                StressStatus::Interrupted {
+                    detail: Some(CHANGED_ELSEWHERE.to_string()),
+                },
+                false,
+                Some(CHANGED_ELSEWHERE.to_string()),
+            ),
             Err(Stop::Pause(msg)) => (
                 StressStatus::Interrupted {
                     detail: Some(msg.clone()),
@@ -126,7 +135,11 @@ impl BenchEngine {
             ),
         };
         record.status = status.clone();
-        let (restore_notice, kept_stock) = self.restore_after_stress(&record);
+        let (restore_notice, kept_stock) = if changed_elsewhere {
+            (None, false)
+        } else {
+            self.restore_after_stress(&record)
+        };
         record.finished_unix_s = Some(self.now_s());
         if problem.is_some() && record.elapsed_s == 0 {
             // Nothing ran (the workload couldn't start, the service went away): no result.
@@ -244,43 +257,21 @@ impl BenchEngine {
         }
     }
 
-    /// Puts back the tuning from before the test, except settings that just failed it: when
-    /// the everyday profile (or the "until reboot" profile) has the same curve and memory as
-    /// the failed test, the card stays at stock. Returns the restore notice
-    /// and whether the card was kept at stock for that reason.
+    /// Puts back the tuning from before the test, except settings that just failed it (the
+    /// card stays at stock then). Returns the restore notice and whether the card was kept at
+    /// stock for that reason.
     fn restore_after_stress(&mut self, record: &StressRecord) -> (Option<String>, bool) {
-        if matches!(record.status, StressStatus::Failed { .. })
-            && let Ok(st) = self.service.state()
-        {
-            let tested = tuning_fingerprint(&record.profile);
-            let prior_failed = match &record.prior {
-                PriorTuning::Daily { .. } => st
-                    .daily_profile
-                    .as_ref()
-                    .is_some_and(|d| tuning_fingerprint(d) == tested),
-                PriorTuning::Session { profile } => tuning_fingerprint(profile) == tested,
-                PriorTuning::Stock => false,
-            };
-            if prior_failed {
-                self.progress.step = BenchStep::Restoring;
-                self.publish();
-                info!(
-                    "the settings from before the stress test failed it; the card stays at stock"
-                );
-                return match self.service.reset_to_stock() {
-                    Ok(()) => (None, true),
-                    Err(e) => (
-                        Some(format!(
-                            "{} failed the stress test, and setting the card to stock failed \
-                             ({e}). Use Reset GPU to Stock.",
-                            record.profile.name
-                        )),
-                        true,
-                    ),
-                };
-            }
-        }
-        (self.restore(&record.prior, record.boot_time_unix_s), false)
+        let failed: Vec<&TuningProfile> = if matches!(record.status, StressStatus::Failed { .. }) {
+            vec![&record.profile]
+        } else {
+            Vec::new()
+        };
+        self.restore_unless_failed(
+            &record.prior,
+            record.boot_time_unix_s,
+            &failed,
+            &format!("{} failed the stress test", record.profile.name),
+        )
     }
 
     fn new_stress_id(&self, now_s: u64) -> String {
@@ -391,12 +382,13 @@ impl BenchEngine {
         if record.checks_passed == 0 {
             return self.stress_crash(record, "It finished without its calculation checks.".into());
         }
-        match self.service.verify() {
-            Ok((true, _)) => Ok(StressEnd::Passed),
-            Ok((false, detail)) => {
+        match self.check_tuning(&record.profile) {
+            Ok(Readback::Same) => Ok(StressEnd::Passed),
+            Ok(Readback::Reverted(detail)) => {
                 warn!(?detail, "read-back mismatch after the stress test");
                 Ok(StressEnd::Failed(StressFailure::SettingsReverted, detail))
             }
+            Ok(Readback::ChangedElsewhere) => Err(Stop::Changed),
             Err(e) => Err(Stop::Pause(format!(
                 "Couldn't read the card's settings back after the test: {e}"
             ))),

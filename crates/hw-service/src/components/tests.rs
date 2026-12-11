@@ -1361,6 +1361,57 @@ fn auto_update_installs_tuner_and_modules_and_stages_app_after_a_check() {
 }
 
 #[test]
+fn auto_update_leaves_a_rolled_back_version_alone_until_installed_by_hand() {
+    let mut h = H::new();
+    h.auto_update = Some(true);
+    let p = payloads();
+    h.stage_pinned_tuner();
+    h.publish(1, &p);
+    let m = h.manager();
+    assert!(m.check_if_due());
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        "1.0.11"
+    );
+
+    m.start_rollback(ComponentId::SimpleNvidiaUndervolt)
+        .unwrap();
+    assert_outcome(&m, true);
+    let pinned = millivolt_tuner::PINNED_TUNER_VERSION;
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        pinned
+    );
+
+    // The next check (also after a service restart) keeps the user's choice.
+    m.start_refresh_manifest().unwrap();
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        pinned
+    );
+    h.auto_update = None;
+    let m = h.manager();
+    assert!(m.check_if_due());
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        pinned
+    );
+    assert_eq!(
+        m.overview()
+            .status(ComponentId::SimpleNvidiaUndervolt)
+            .unwrap()
+            .state,
+        ComponentState::UpdateAvailable,
+        "still offered for a click"
+    );
+
+    // Installing by hand takes the decline back.
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_outcome(&m, true);
+    assert!(records::load_settings(&h.root).declined.is_empty());
+}
+
+#[test]
 fn auto_update_skips_components_that_are_not_installed() {
     let mut h = H::new();
     h.auto_update = Some(true);

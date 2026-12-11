@@ -283,6 +283,8 @@ pub struct AppCore {
     gaming: Mutex<GamingTracker>,
     /// Monotonic base for the gaming tracker's stretch timing.
     gaming_epoch: Instant,
+    /// PID of the tracked game once it has delivered frame stats (a later `None` means stalled).
+    frames_seen_pid: Mutex<Option<u32>>,
 }
 
 impl AppCore {
@@ -362,6 +364,7 @@ impl AppCore {
             bench,
             gaming: Mutex::new(gaming),
             gaming_epoch: Instant::now(),
+            frames_seen_pid: Mutex::new(None),
         });
 
         // Initial synchronous service refresh so first UI render has state immediately.
@@ -515,11 +518,50 @@ impl AppCore {
     }
 
     /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog.
+    /// Saves `settings.json`. A failure is logged and returned as a message for the UI (the
+    /// change stays active until Millivolt closes). Callers may hold the state lock, so this
+    /// never touches it.
+    fn persist_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        self.paths.save_settings(settings).map_err(|e| {
+            warn!(error = %e, "couldn't save settings.json");
+            format!("The change works until Millivolt closes, but it couldn't be saved: {e}")
+        })
+    }
+
+    /// [`Self::persist_settings`] for actions that report no error (hotkeys, tray).
+    fn persist_settings_logged(&self, settings: &AppSettings) {
+        let _ = self.persist_settings(settings);
+    }
+
+    fn persist_layout(&self, layout: &OverlayLayout) -> Result<(), String> {
+        self.paths.save_layout(layout).map_err(|e| {
+            warn!(error = %e, preset = %layout.preset_id, "couldn't save the overlay layout");
+            format!("The layout works until Millivolt closes, but it couldn't be saved: {e}")
+        })
+    }
+
     pub fn resolve_profile(&self, profile_id: &ProfileId) -> Option<TuningProfile> {
         let g = match self.state.read() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        // What the service applied wins over a saved profile with the same id, which may have
+        // been edited or deleted since (or never existed: a CLI apply).
+        if let Some(applied) = g
+            .service_state
+            .as_ref()
+            .and_then(|s| match &s.active_tuning {
+                ActiveTuningState::SessionActive { profile_id: active } if active == profile_id => {
+                    s.session_profile
+                        .as_ref()
+                        .filter(|p| &p.id == profile_id)
+                        .cloned()
+                }
+                _ => None,
+            })
+        {
+            return Some(applied);
+        }
         if let Some(custom) = g
             .settings
             .custom_profiles
@@ -646,7 +688,7 @@ impl AppCore {
     /// "Reset GPU to Stock" always works: a running benchmark is aborted first (it restores
     /// the prior tuning), then the GPU goes to stock.
     pub fn reset_to_stock(&self, gpu: GpuSelector) -> Result<ServiceState, ServiceError> {
-        self.abort_benchmark_and_wait();
+        self.stop_benchmark_for_stock();
         self.reset_to_stock_unchecked(gpu)
     }
 
@@ -784,8 +826,8 @@ impl AppCore {
         let updated = g.settings.custom_profiles.clone();
         let settings_clone = g.settings.clone();
         drop(g);
-        let _ = self.paths.save_settings(&settings_clone);
         self.emit_state_changed();
+        self.persist_settings(&settings_clone)?;
         Ok(updated)
     }
 
@@ -806,8 +848,8 @@ impl AppCore {
         let updated = g.settings.custom_profiles.clone();
         let settings_clone = g.settings.clone();
         drop(g);
-        let _ = self.paths.save_settings(&settings_clone);
         self.emit_state_changed();
+        self.persist_settings(&settings_clone)?;
         Ok(updated)
     }
 
@@ -837,8 +879,8 @@ impl AppCore {
         let updated = g.settings.favorite_profiles.clone();
         let settings_clone = g.settings.clone();
         drop(g);
-        let _ = self.paths.save_settings(&settings_clone);
         self.emit_state_changed();
+        self.persist_settings(&settings_clone)?;
         Ok(updated)
     }
 
@@ -912,7 +954,7 @@ impl AppCore {
             g.overlay_visibility_mode = next;
             g.settings.overlay_visibility_mode = next;
             g.settings.overlay_visible_on_start = next != OverlayVisibilityMode::Off;
-            let _ = self.paths.save_settings(&g.settings);
+            self.persist_settings_logged(&g.settings);
             next
         };
         self.send_hub_control(HubControl::SetOverlayMode(next_mode));
@@ -935,7 +977,7 @@ impl AppCore {
             g.overlay_visibility_mode = mode;
             g.settings.overlay_visibility_mode = mode;
             g.settings.overlay_visible_on_start = mode != OverlayVisibilityMode::Off;
-            let _ = self.paths.save_settings(&g.settings);
+            self.persist_settings_logged(&g.settings);
         }
         self.send_hub_control(HubControl::SetOverlayMode(mode));
         self.emit_state_changed();
@@ -963,14 +1005,15 @@ impl AppCore {
             g.settings.clone()
         };
 
-        let _ = self.paths.save_layout(&layout);
-        let _ = self.paths.save_settings(&settings_clone);
         self.send_hub_control(HubControl::UpdateLayout(Box::new(layout.clone())));
         self.emit_state_changed();
+        self.persist_layout(&layout)?;
+        self.persist_settings(&settings_clone)?;
         Ok(layout)
     }
 
     pub fn select_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
+        let save_error;
         let chosen = {
             let mut g = self
                 .state
@@ -984,11 +1027,14 @@ impl AppCore {
                 .ok_or_else(|| format!("unknown overlay preset '{preset_id}'"))?;
             g.active_layout = found.clone();
             g.settings.active_overlay_preset_id = found.preset_id.clone();
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
             found
         };
         self.send_hub_control(HubControl::UpdateLayout(Box::new(chosen.clone())));
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(chosen)
     }
 
@@ -1002,6 +1048,7 @@ impl AppCore {
     }
 
     pub fn delete_overlay_layout(&self, preset_id: &str) -> Result<Vec<OverlayLayout>, String> {
+        let mut save_error = None;
         if preset_id == PRESET_CLASSIC_COMPACT_ID || preset_id == PRESET_TOP_BAR_ID {
             return Err("cannot delete built-in preset; use reset instead".into());
         }
@@ -1021,7 +1068,7 @@ impl AppCore {
                     .unwrap_or_else(OverlayLayout::classic_compact);
                 g.active_layout = fallback.clone();
                 g.settings.active_overlay_preset_id = fallback.preset_id.clone();
-                let _ = self.paths.save_settings(&g.settings);
+                save_error = self.persist_settings(&g.settings).err();
                 switched = Some(fallback);
             }
             (g.layouts.clone(), switched)
@@ -1030,6 +1077,9 @@ impl AppCore {
             self.send_hub_control(HubControl::UpdateLayout(Box::new(layout)));
         }
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(layouts)
     }
 
@@ -1052,7 +1102,7 @@ impl AppCore {
                 .unwrap_or_else(OverlayLayout::classic_compact);
             g.active_layout = chosen.clone();
             g.settings.active_overlay_preset_id = chosen.preset_id.clone();
-            let _ = self.paths.save_settings(&g.settings);
+            self.persist_settings_logged(&g.settings);
             chosen
         };
         self.send_hub_control(HubControl::UpdateLayout(Box::new(next.clone())));
@@ -1064,6 +1114,7 @@ impl AppCore {
         &self,
         hotkeys: HotkeyConfig,
     ) -> Result<Vec<HotkeyBindingStatus>, String> {
+        let save_error;
         // Validate every non-empty binding via `HotkeySpec::parse` and canonicalize display text.
         let mut canonical = HotkeyConfig::default();
         for action in HotkeyAction::ALL {
@@ -1076,10 +1127,13 @@ impl AppCore {
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.hotkeys = canonical;
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
         }
         let statuses = self.reapply_hotkeys();
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(statuses)
     }
 
@@ -1108,20 +1162,25 @@ impl AppCore {
         &self,
         backend: CpuSensorBackendPreference,
     ) -> Result<(), String> {
+        let save_error;
         {
             let mut g = self
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.cpu_sensor_backend = backend;
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
         }
         self.send_hub_control(HubControl::SetCpuBackend(backend));
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(())
     }
 
     pub fn set_manual_pid(&self, pid: Option<u32>) -> Result<(), String> {
+        let save_error;
         if let Some(0) = pid {
             return Err("PID must be greater than 0".into());
         }
@@ -1131,10 +1190,13 @@ impl AppCore {
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.manual_pid = pid;
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
         }
         self.send_hub_control(HubControl::SetManualPid(pid));
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(())
     }
 
@@ -1170,30 +1232,38 @@ impl AppCore {
         &self,
         edit: impl FnOnce(&mut Vec<String>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
+        let save_error;
         let updated = {
             let mut g = self
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             edit(&mut g.settings.ignored_game_exes)?;
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
             g.settings.ignored_game_exes.clone()
         };
         self.send_hub_control(HubControl::SetIgnoredGames(updated.clone()));
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(updated)
     }
 
     pub fn set_ws_apply_mode(&self, mode: ApplyMode) -> Result<(), String> {
+        let save_error;
         {
             let mut g = self
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.ws_apply_mode = mode;
-            let _ = self.paths.save_settings(&g.settings);
+            save_error = self.persist_settings(&g.settings).err();
         }
         self.emit_state_changed();
+        if let Some(e) = save_error {
+            return Err(e);
+        }
         Ok(())
     }
 
@@ -1493,8 +1563,27 @@ impl AppCore {
             .cloned()
     }
 
+    /// The tracked game delivered frame stats before and now has none: hung, or not presenting.
+    /// A game whose capture never delivers frame stats is never called stalled.
+    fn frames_stalled(&self, snap: &TelemetrySnapshot) -> bool {
+        let Ok(mut seen) = self.frames_seen_pid.lock() else {
+            return false;
+        };
+        match &snap.game {
+            None => {
+                *seen = None;
+                false
+            }
+            Some(game) if snap.frames.is_some() => {
+                *seen = Some(game.pid);
+                false
+            }
+            Some(game) => *seen == Some(game.pid),
+        }
+    }
+
     /// Called with every telemetry snapshot; the tracker only acts on changes.
-    fn observe_gaming(&self, game_tracked: bool) {
+    fn observe_gaming(&self, game_tracked: bool, frames_stalled: bool) {
         let counting = if game_tracked {
             self.active_daily_profile()
         } else {
@@ -1502,7 +1591,7 @@ impl AppCore {
         };
         let now_ms = self.gaming_now_ms();
         if let Ok(mut gaming) = self.gaming.lock() {
-            gaming.observe(now_ms, unix_now_s(), counting.as_ref());
+            gaming.observe(now_ms, unix_now_s(), counting.as_ref(), frames_stalled);
         }
     }
 
@@ -2041,7 +2130,8 @@ fn run_hub_loop(
             if let Some(ref tx) = bench_tx {
                 let _ = tx.send(BenchEvent::Telemetry(Box::new(snap.clone())));
             }
-            core.observe_gaming(snap.game.is_some());
+            let stalled = core.frames_stalled(&snap);
+            core.observe_gaming(snap.game.is_some(), stalled);
 
             // "In Games" shows the overlay only while the tracked game is actually in view:
             // focused, or fullscreen on a monitor the focused window doesn't fill (see
@@ -2217,12 +2307,12 @@ mod tests {
             memory: MemorySpec::Stock,
         };
         // Not counting before an everyday profile exists.
-        core.observe_gaming(true);
+        core.observe_gaming(true, false);
         assert!(core.daily_track_record().is_none());
 
         core.apply_profile(profile.clone(), ApplyMode::Session)
             .unwrap();
-        core.observe_gaming(true);
+        core.observe_gaming(true, false);
         assert!(
             core.daily_track_record().is_none(),
             "Session applies don't count"
@@ -2233,11 +2323,11 @@ mod tests {
         let fresh = core.daily_track_record().unwrap();
         assert_eq!(fresh.gaming_ms, 0);
         assert_eq!(fresh.incidents(), Some(0), "service totals start at zero");
-        core.observe_gaming(true);
+        core.observe_gaming(true, false);
         let playing = core.daily_track_record().unwrap();
         assert!(playing.playing);
         assert_eq!(playing.sessions, 1);
-        core.observe_gaming(false);
+        core.observe_gaming(false, false);
         assert!(!core.daily_track_record().unwrap().playing);
 
         // Quitting saves; a new backend reads the same record back.

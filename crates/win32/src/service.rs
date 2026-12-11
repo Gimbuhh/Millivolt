@@ -27,8 +27,18 @@ pub enum ServiceControlEvent {
     Stop,
     PreShutdown,
     Shutdown,
-    SessionLogon,
+    /// `WTS_SESSION_LOGON` with the session that signed in (`None` if Windows gave none).
+    SessionLogon {
+        session_id: Option<u32>,
+    },
     PowerResumeAutomatic,
+}
+
+/// Layout of `WTSSESSION_NOTIFICATION`, the event data of `SERVICE_CONTROL_SESSIONCHANGE`.
+#[repr(C)]
+struct SessionNotification {
+    cb_size: u32,
+    session_id: u32,
 }
 
 /// Handle allowing the service runner to report SCM state transitions.
@@ -98,7 +108,7 @@ static DISPATCH_STATE: OnceLock<DispatchState> = OnceLock::new();
 unsafe extern "system" fn ctrl_handler_ex(
     control: u32,
     event_type: u32,
-    _event_data: *mut c_void,
+    event_data: *mut c_void,
     _context: *mut c_void,
 ) -> u32 {
     let Some(state) = DISPATCH_STATE.get() else {
@@ -110,7 +120,18 @@ unsafe extern "system" fn ctrl_handler_ex(
         SERVICE_CONTROL_PRESHUTDOWN => Some(ServiceControlEvent::PreShutdown),
         SERVICE_CONTROL_SHUTDOWN => Some(ServiceControlEvent::Shutdown),
         SERVICE_CONTROL_SESSIONCHANGE if event_type == WTS_SESSION_LOGON => {
-            Some(ServiceControlEvent::SessionLogon)
+            let session_id = if event_data.is_null() {
+                None
+            } else {
+                // SAFETY: for SERVICE_CONTROL_SESSIONCHANGE the SCM passes a pointer to a
+                // WTSSESSION_NOTIFICATION that is valid for the duration of this call; it is
+                // read once, unaligned-safe, after checking its declared size.
+                let n =
+                    unsafe { std::ptr::read_unaligned(event_data as *const SessionNotification) };
+                (n.cb_size as usize >= std::mem::size_of::<SessionNotification>())
+                    .then_some(n.session_id)
+            };
+            Some(ServiceControlEvent::SessionLogon { session_id })
         }
         SERVICE_CONTROL_POWEREVENT if event_type == PBT_APMRESUMEAUTOMATIC => {
             Some(ServiceControlEvent::PowerResumeAutomatic)

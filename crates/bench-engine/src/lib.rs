@@ -16,8 +16,8 @@ pub mod time;
 
 pub use analysis::analyze_session;
 pub use engine::{
-    BenchEngine, BenchEnv, BenchEvent, BenchOutcome, BenchService, EngineConfig, RecoveredQueue,
-    WorkloadHost, recover_interrupted, stock_profile,
+    BenchEngine, BenchEnv, BenchEvent, BenchOutcome, BenchService, CHANGED_ELSEWHERE, EngineConfig,
+    RecoveredQueue, TuningCheck, WorkloadHost, recover_interrupted, stock_profile,
 };
 pub use export::{session_to_csv, session_to_json};
 pub use metrics::compute_run_metrics;

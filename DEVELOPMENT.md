@@ -46,6 +46,8 @@ cargo test --workspace
 cargo build --release --workspace
 ```
 
+`.github/workflows/ci.yml` runs the first three on every push to `main` and every pull request (Windows runner, no GPU).
+
 Run the desktop app without the service or hardware (mock service + animated mock telemetry):
 
 ```powershell

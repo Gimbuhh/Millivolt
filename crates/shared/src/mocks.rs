@@ -83,6 +83,7 @@ struct MockTunerInner {
     next_apply_error: Option<ServiceError>,
     next_apply_mismatch: Option<String>,
     next_reset_error: Option<ServiceError>,
+    next_reset_leaves_tuned: bool,
     legacy_task_present: bool,
 }
 
@@ -107,6 +108,7 @@ impl MockTuner {
                 next_apply_error: None,
                 next_apply_mismatch: None,
                 next_reset_error: None,
+                next_reset_leaves_tuned: false,
                 legacy_task_present: false,
             }),
         }
@@ -122,6 +124,11 @@ impl MockTuner {
 
     pub fn set_next_reset_error(&self, err: ServiceError) {
         self.inner.lock().unwrap().next_reset_error = Some(err);
+    }
+
+    /// The next reset exits cleanly, but the read-back still shows the tuned curve.
+    pub fn set_next_reset_leaves_tuned(&self) {
+        self.inner.lock().unwrap().next_reset_leaves_tuned = true;
     }
 
     pub fn set_legacy_task_present(&self, present: bool) {
@@ -218,7 +225,9 @@ impl GpuTuner for MockTuner {
         if let Some(err) = guard.next_reset_error.take() {
             return Err(err);
         }
-        guard.current_doc = stock_doc();
+        if !std::mem::take(&mut guard.next_reset_leaves_tuned) {
+            guard.current_doc = stock_doc();
+        }
         Ok(TunerStatus::from_document(gpu, guard.current_doc.clone()))
     }
 

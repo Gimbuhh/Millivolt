@@ -906,6 +906,7 @@ mod tests {
                 previous_boot_clean: None,
                 reference_curve_stored: false,
                 daily_incidents: None,
+                session_profile: None,
             }),
         }));
 
@@ -984,6 +985,7 @@ mod tests {
             previous_boot_clean: None,
             reference_curve_stored: false,
             daily_incidents: None,
+            session_profile: None,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

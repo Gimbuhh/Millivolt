@@ -157,6 +157,7 @@ impl MockServiceBridge {
                     previous_boot_clean: None,
                     reference_curve_stored: false,
                     daily_incidents: None,
+                    session_profile: None,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,

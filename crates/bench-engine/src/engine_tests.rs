@@ -85,6 +85,7 @@ impl World {
                 previous_boot_clean: Some(true),
                 reference_curve_stored: true,
                 daily_incidents: None,
+                session_profile: None,
             },
             applied: stock_profile(),
             calls: Vec::new(),
@@ -397,7 +398,7 @@ impl BenchService for MockService {
         Ok(())
     }
 
-    fn verify(&self) -> Result<(bool, Option<String>), ServiceError> {
+    fn verify(&self) -> Result<TuningCheck, ServiceError> {
         let mut w = self.0.lock().unwrap();
         w.calls.push("verify".into());
         let id = w.applied.id.to_string();
@@ -406,7 +407,18 @@ impl BenchService for MockService {
             .get_mut(&id)
             .and_then(|v| (!v.is_empty()).then(|| v.remove(0)))
             .unwrap_or(true);
-        Ok((matched, (!matched).then(|| "reverted to stock".into())))
+        if !matched && !w.applied.is_stock() {
+            // Like the service: a silent revert of the recorded tuning becomes ApplyMismatch.
+            w.state.active_tuning = ActiveTuningState::ApplyMismatch {
+                profile_id: w.applied.id.clone(),
+                detail: "reverted to stock".into(),
+            };
+        }
+        Ok(TuningCheck {
+            matched,
+            detail: (!matched).then(|| "reverted to stock".into()),
+            active: w.state.active_tuning.clone(),
+        })
     }
 }
 
@@ -736,6 +748,30 @@ fn device_lost_mid_queue_marks_unstable_keeps_completed_runs_and_continues() {
 }
 
 #[test]
+fn an_everyday_profile_marked_unstable_is_not_put_back() {
+    // The queue tests a copy of the everyday profile's settings under another name.
+    let h = Harness::new("unstable-daily");
+    let prior = daily_prior(&h);
+    h.w()
+        .workload_script
+        .insert(("same-as-daily".into(), 1), WorkloadFault::DeviceLost);
+    let out = h.engine().start_queue(
+        workload_def(1, vec![custom("same-as-daily", 900, 0)]),
+        prior,
+    );
+    let s = h.session(&out);
+    assert_eq!(
+        h.result(&s, "same-as-daily").unstable,
+        Some(UnstableReason::DeviceLost)
+    );
+    let w = h.w();
+    assert_eq!(w.calls.last().map(String::as_str), Some("reset"));
+    assert_eq!(w.state.active_tuning, ActiveTuningState::Stock);
+    let notice = w.published.last().unwrap().notice.clone().unwrap();
+    assert!(notice.contains("left at stock"), "{notice}");
+}
+
+#[test]
 fn driver_reset_during_a_run_marks_the_profile_unstable() {
     let h = Harness::new("tdr");
     h.w().driver_reset_on = Some(("uv-a".into(), 1));
@@ -820,6 +856,75 @@ fn readback_mismatch_discards_the_run_retries_once_then_marks_unstable() {
         b.runs.is_empty(),
         "data recorded after a revert is never kept"
     );
+}
+
+/// Reset GPU to Stock from the jump list or CLI: the service records Stock behind the job's back.
+fn reset_from_outside(w: &mut World) {
+    w.calls.push("outside-reset".into());
+    w.applied = stock_profile();
+    w.state.active_tuning = ActiveTuningState::Stock;
+}
+
+#[test]
+fn a_reset_from_outside_during_a_run_pauses_without_overriding_it() {
+    let h = Harness::new("outside-reset");
+    let prior = daily_prior(&h);
+    h.w().hooks.push(Box::new(|p, w| {
+        if matches!(p.step, BenchStep::Measuring { .. })
+            && p.profile_name.as_deref() == Some("UV-A")
+            && !w.calls.iter().any(|c| c == "outside-reset")
+        {
+            reset_from_outside(w);
+        }
+    }));
+    let out = h
+        .engine()
+        .start_queue(workload_def(1, vec![custom("uv-a", 925, 0)]), prior);
+    let BenchOutcome::Paused { reason, .. } = &out else {
+        panic!("{out:?}");
+    };
+    assert_eq!(reason, CHANGED_ELSEWHERE);
+    let s = h.session(&out);
+    let a = h.result(&s, "uv-a");
+    assert!(a.runs.is_empty(), "the run measured stock, not UV-A");
+    assert!(a.unstable.is_none());
+    let w = h.w();
+    assert_eq!(
+        w.calls.last().map(String::as_str),
+        Some("verify"),
+        "nothing is applied over the user's reset"
+    );
+    assert_eq!(w.state.active_tuning, ActiveTuningState::Stock);
+}
+
+#[test]
+fn a_reset_from_outside_during_a_stress_test_gives_no_result_and_no_restore() {
+    let h = Harness::new("stress-outside-reset");
+    let prior = daily_prior(&h);
+    h.w().hooks.push(Box::new(|p, w| {
+        if matches!(
+            p.step,
+            BenchStep::Stressing {
+                elapsed_s: 30..,
+                ..
+            }
+        ) && !w.calls.iter().any(|c| c == "outside-reset")
+        {
+            reset_from_outside(w);
+        }
+    }));
+    let outcome = h
+        .engine()
+        .start_stress(stress_def(custom("uv-875", 875, 0), 10), prior);
+    let r = stress_record(&h, &outcome);
+    assert!(
+        matches!(r.status, StressStatus::Interrupted { .. }),
+        "{:?}",
+        r.status
+    );
+    let w = h.w();
+    assert_eq!(w.calls.last().map(String::as_str), Some("verify"));
+    assert_eq!(w.state.active_tuning, ActiveTuningState::Stock);
 }
 
 #[test]
@@ -994,6 +1099,38 @@ fn unexpected_reboot_mid_run_marks_unstable_and_resume_finishes_the_queue() {
         h.result(&s, "uv-a").runs.is_empty(),
         "an Unstable profile is skipped"
     );
+}
+
+#[test]
+fn a_run_saved_just_before_a_crash_is_kept_once() {
+    // The app died after saving uv-a's run but before the queue moved on.
+    let h = Harness::new("commit-crash");
+    let id = interrupted_queue(&h, 1, 1);
+    let mut session = h.store.load_session(&id).unwrap();
+    let mut done = session.results[0].runs[0].clone();
+    done.run_id = "p1-r1-1".into();
+    session.results[1].runs.push(done);
+    h.store.save_session(&session).unwrap();
+
+    let state = h.w().state.clone();
+    let boot = h.w().boot_time;
+    let recovered = recover_interrupted(&h.store, Some(&state), boot + 1)
+        .unwrap()
+        .unwrap();
+    assert!(
+        recovered.reason.contains("its result was kept"),
+        "{}",
+        recovered.reason
+    );
+    let s = h.store.load_session(&id).unwrap();
+    assert!(h.result(&s, "uv-a").unstable.is_none());
+    assert_eq!(h.store.load_queue().unwrap().unwrap().cursor, 2);
+
+    let out = h.engine().resume();
+    assert!(matches!(out, BenchOutcome::Completed { .. }), "{out:?}");
+    let s = h.session(&out);
+    assert_eq!(h.result(&s, "uv-a").runs.len(), 1, "counted exactly once");
+    assert_eq!(h.result(&s, "uv-b").runs.len(), 1);
 }
 
 #[test]
@@ -1686,4 +1823,24 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
             Some("apply:daily-900:Daily")
         );
     }
+}
+
+#[test]
+fn a_capture_counts_only_when_its_frames_cover_it() {
+    let even = |n: usize, ms: f32| {
+        (0..n)
+            .map(|i| FrameSample {
+                t_ms: i as f64 * f64::from(ms),
+                frametime_ms: ms,
+            })
+            .collect::<Vec<_>>()
+    };
+    // 30 s at 4 ms per frame.
+    assert!(frames_cover_capture(&even(7_500, 4.0), 30_000.0));
+    // Frames stopped after 10 s (a hung game whose stats went stale).
+    assert!(!frames_cover_capture(&even(2_500, 4.0), 30_000.0));
+    // A 5 s hole in the middle.
+    let mut gap = even(6_250, 4.0);
+    gap[3_000].frametime_ms = 5_000.0;
+    assert!(!frames_cover_capture(&gap, 30_000.0));
 }

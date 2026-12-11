@@ -37,10 +37,10 @@ use crate::cpu_sensors::{
 use deps::{ComponentDeps, PAWNIO_SERVICE_NAME, PRESENTMON_SERVICE_NAME};
 use download::{download_to_memory, download_verified, sha256_file};
 use records::{
-    ComponentSettings, InstallerPair, InstallerRef, ManifestMeta, ModuleSet, ModulesRecord,
-    RECORDS_SCHEMA_VERSION, accepted_manifest_path, accepted_signature_path, components_state_dir,
-    load_installers_record, load_manifest_meta, load_modules_record, load_settings,
-    save_installers_record, save_manifest_meta, save_modules_record, save_settings,
+    ComponentSettings, DeclinedVersion, InstallerPair, InstallerRef, ManifestMeta, ModuleSet,
+    ModulesRecord, RECORDS_SCHEMA_VERSION, accepted_manifest_path, accepted_signature_path,
+    components_state_dir, load_installers_record, load_manifest_meta, load_modules_record,
+    load_settings, save_installers_record, save_manifest_meta, save_modules_record, save_settings,
     write_bytes_atomic, write_json_atomic,
 };
 
@@ -217,7 +217,7 @@ impl ComponentManager for RealComponentManager {
     fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError> {
         let settings = ComponentSettings {
             auto_update: enabled,
-            ..ComponentSettings::default()
+            ..lock(&self.inner.state).settings.clone()
         };
         save_settings(self.inner.root(), &settings).map_err(failed)?;
         info!(enabled, "automatic component updates setting changed");
@@ -323,6 +323,12 @@ impl Inner {
             _ => Err("invalid component operation".to_string()),
         };
         let ok = result.is_ok();
+        if ok
+            && !auto
+            && let Some(id) = component
+        {
+            self.remember_user_choice(operation, id);
+        }
         let result = if auto {
             result
                 .map(|m| format!("Updated automatically: {m}"))
@@ -334,12 +340,38 @@ impl Inner {
         ok
     }
 
+    /// A rollback declines the vetted version for automatic updates; installing by hand takes
+    /// the decline back.
+    fn remember_user_choice(&self, operation: ComponentOperation, id: ComponentId) {
+        let vetted = self.vetted_entry(id).ok().map(|e| e.version);
+        let mut settings = lock(&self.state).settings.clone();
+        let before = settings.clone();
+        settings.declined.retain(|d| d.component != id);
+        if operation == ComponentOperation::Rollback
+            && let Some(version) = vetted
+        {
+            info!(component = ?id, %version, "rolled back by hand; automatic updates skip this version");
+            settings.declined.push(DeclinedVersion {
+                component: id,
+                version,
+            });
+        }
+        if settings == before {
+            return;
+        }
+        if let Err(e) = save_settings(self.root(), &settings) {
+            warn!(error = %e, "couldn't save the component settings");
+        }
+        lock(&self.state).settings = settings;
+    }
+
     /// After a check: install vetted updates of [`AUTO_UPDATE_COMPONENTS`] that are
     /// already installed (each restores itself if its smoke test fails), and download a vetted
     /// Millivolt installer so it is one click away. Never touches PresentMon or the PawnIO
     /// driver, and never runs the Millivolt installer (it needs UAC).
     fn run_auto_updates(&self) {
-        if !lock(&self.state).settings.auto_update {
+        let settings = lock(&self.state).settings.clone();
+        if !settings.auto_update {
             return;
         }
         let overview = self.overview();
@@ -350,7 +382,12 @@ impl Inner {
             .into_iter()
             .filter(|id| {
                 overview.status(*id).is_some_and(|s| {
-                    s.state == ComponentState::UpdateAvailable && s.installed_version.is_some()
+                    s.state == ComponentState::UpdateAvailable
+                        && s.installed_version.is_some()
+                        && !s
+                            .vetted_version
+                            .as_deref()
+                            .is_some_and(|v| settings.is_declined(*id, v))
                 })
             })
             .filter(|id| *id != ComponentId::PawnIoModules || driver_present)

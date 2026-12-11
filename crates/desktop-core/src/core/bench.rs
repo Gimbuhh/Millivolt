@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use millivolt_bench_engine::{
     BenchEngine, BenchEnv, BenchEvent, BenchOutcome, BenchService, BenchStore, EngineConfig,
-    WorkloadHost, recover_interrupted, session_to_csv, session_to_json, stock_profile,
+    TuningCheck, WorkloadHost, recover_interrupted, session_to_csv, session_to_json, stock_profile,
 };
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession,
@@ -69,6 +69,9 @@ pub(super) struct BenchController {
     /// A queue was interrupted mid-run (app crash, Windows restart): the tuning from before it
     /// is put back as soon as the job slot is free, and the queue stays paused.
     queue_restore: AtomicBool,
+    /// Reset GPU to Stock was chosen while a job ran: the job must not apply anything after
+    /// that (its restore included), even if it stops later than the reset waits for.
+    stock_requested: AtomicBool,
 }
 
 impl BenchController {
@@ -87,6 +90,7 @@ impl BenchController {
             recovered: AtomicBool::new(false),
             stress_recovery: AtomicBool::new(false),
             queue_restore: AtomicBool::new(false),
+            stock_requested: AtomicBool::new(false),
         }
     }
 
@@ -436,10 +440,20 @@ impl AppCore {
         Ok(())
     }
 
+    /// Reset GPU to Stock: a running job is stopped and may apply nothing afterwards, so the
+    /// reset wins even when the job takes longer to stop than the reset waits.
+    pub(super) fn stop_benchmark_for_stock(&self) {
+        if self.bench.is_running() {
+            self.bench.stock_requested.store(true, Ordering::SeqCst);
+            self.abort_benchmark_and_wait();
+        }
+    }
+
     fn finish_bench_job(&self) {
         if let Ok(mut slot) = self.bench.job.lock() {
             *slot = None;
             self.bench.active.store(false, Ordering::SeqCst);
+            self.bench.stock_requested.store(false, Ordering::SeqCst);
         }
         self.bench.idle.notify_all();
         let mut p = self.bench.progress();
@@ -617,6 +631,11 @@ impl BenchService for CoreBenchService {
     }
 
     fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError> {
+        if self.core.bench.stock_requested.load(Ordering::SeqCst) {
+            return Err(ServiceError::Validation {
+                message: "Reset GPU to Stock was chosen".into(),
+            });
+        }
         self.core
             .apply_profile_unchecked(profile.clone(), mode)
             .map(|_| ())
@@ -634,7 +653,7 @@ impl BenchService for CoreBenchService {
             .map(|_| ())
     }
 
-    fn verify(&self) -> Result<(bool, Option<String>), ServiceError> {
+    fn verify(&self) -> Result<TuningCheck, ServiceError> {
         match self.core.service.send(ServiceRequest::VerifyActiveTuning {
             gpu: GpuSelector::Index(0),
         })? {
@@ -643,9 +662,14 @@ impl BenchService for CoreBenchService {
                 detail,
                 state,
             } => {
+                let active = state.active_tuning.clone();
                 self.core.update_service_cache(*state, None);
                 self.core.emit_state_changed();
-                Ok((matched, detail))
+                Ok(TuningCheck {
+                    matched,
+                    detail,
+                    active,
+                })
             }
             ServiceResponse::Error { error } => Err(error),
             other => Err(unexpected("VerifyActiveTuning", &other)),

@@ -91,6 +91,8 @@ pub struct ServiceEngine<T, C, A, E> {
     active_tuning: ActiveTuningState,
     /// What the tuner applied for `active_tuning` (persisted with it, see `ActiveTuningRecord`).
     applied_tuning: Option<TuningDocument>,
+    /// The exact profile behind `SessionActive` (cleared with any other state).
+    session_profile: Option<TuningProfile>,
     pending_auto_apply: Option<PendingAutoApply>,
     /// True once the first post-boot console logon has been handled.
     first_logon_handled: bool,
@@ -173,7 +175,7 @@ where
                 error!("Safe Mode tripped on startup after unclean stops; resetting GPU to stock");
                 if matches!(acl.verify_storage_health(), StorageHealth::Healthy) {
                     let gpu = daily.profile.as_ref().map(|p| p.gpu).unwrap_or_default();
-                    if let Err(e) = tuner.reset_to_stock(gpu) {
+                    if let Err(e) = reset_and_confirm(tuner.as_ref(), gpu) {
                         warn!(error = %e, "best-effort reset_to_stock during startup Safe Mode trip failed");
                     }
                 }
@@ -205,6 +207,7 @@ where
             pending_auto_apply: None,
             first_logon_handled: false,
             pending_lock_clear_at_unix_s: None,
+            session_profile: None,
             last_tdr_counted_unix_s: None,
             pending_update_check_at_unix_s: Some(
                 now.saturating_add(UPDATE_CHECK_DELAY_AFTER_START_S),
@@ -277,7 +280,14 @@ where
                     .find(|e| e.totals.profile_id == p.id && e.fingerprint == fingerprint)
                     .map(|e| e.totals.clone())
             }),
+            session_profile: self.session_profile.clone(),
         }
+    }
+
+    /// A service restart within a boot with a user signed in: the boot's console logon was
+    /// handled by the earlier service process, so later logons don't auto-apply.
+    pub fn mark_logon_handled(&mut self) {
+        self.first_logon_handled = true;
     }
 
     /// Handle `WTS_SESSION_LOGON`: schedules the Daily profile after `logon_delay_s` on the first
@@ -634,9 +644,8 @@ where
                 self.pending_auto_apply = None;
                 self.pending_lock_clear_at_unix_s = None;
                 let _ = self.storage.remove_applying_lock();
-                let _status = self.tuner.reset_to_stock(gpu)?;
+                self.reset_to_confirmed_stock(gpu)?;
                 self.close_daily_run_cleanly()?;
-                self.set_active_tuning(ActiveTuningState::Stock, None);
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
                 })
@@ -698,16 +707,21 @@ where
                     .as_ref()
                     .map(|p| p.gpu)
                     .unwrap_or_default();
-                if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy)
-                    && let Err(e) = self.tuner.reset_to_stock(gpu)
-                {
-                    warn!(error = %e, "best-effort reset_to_stock during manual EnterSafeMode failed");
+                let profile = self.daily.profile.as_ref().map(|p| p.id.clone());
+                if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
+                    if let Err(e) = self.reset_to_confirmed_stock(gpu) {
+                        warn!(error = %e, "best-effort reset_to_stock during manual EnterSafeMode failed");
+                    }
+                } else {
+                    self.mark_reset_unconfirmed(
+                        "storage is not secure, so the GPU could not be reset",
+                        profile.clone(),
+                    );
                 }
                 self.close_daily_run_cleanly()?;
-                self.set_active_tuning(ActiveTuningState::Stock, None);
                 self.journal.safe_mode = Some(PersistedSafeMode {
                     reason: SafeModeReason::Manual,
-                    profile: self.daily.profile.as_ref().map(|p| p.id.clone()),
+                    profile,
                     entered_at_unix_s: self.clock.now_unix_s(),
                 });
                 self.storage.save_journal(&self.journal)?;
@@ -781,13 +795,12 @@ where
         self.pending_auto_apply = None;
 
         if profile.is_stock() {
-            let status = self.tuner.reset_to_stock(profile.gpu)?;
+            let status = self.reset_to_confirmed_stock(profile.gpu)?;
             if mode == ApplyMode::Daily {
                 self.daily.profile = None;
                 self.storage.save_daily(&self.daily)?;
             }
             self.close_daily_run_cleanly()?;
-            self.set_active_tuning(ActiveTuningState::Stock, None);
             let result = millivolt_shared::TunerApplyResult {
                 applied_tuning: status.tuning.clone(),
                 readback_matched: status.is_stock,
@@ -802,10 +815,15 @@ where
 
         match mode {
             ApplyMode::Session => {
-                // Benchmarks/Session runs never count toward Daily safety counters.
+                // Benchmarks/Session runs never count toward Daily safety counters. A Daily
+                // apply still in its settle window was already confirmed by its read-back, so its
+                // lock goes too: a crash under the Session profile must not count against it.
+                self.pending_lock_clear_at_unix_s = None;
+                let _ = self.storage.remove_applying_lock();
                 self.close_daily_run_cleanly()?;
                 let res = self.tuner.apply(&profile)?;
                 if res.readback_matched {
+                    self.session_profile = Some(profile.clone());
                     self.set_active_tuning(
                         ActiveTuningState::SessionActive {
                             profile_id: profile.id.clone(),
@@ -926,7 +944,59 @@ where
     }
 
     /// Sets the active tuning and persists it for a later service restart in the same boot.
+    /// Resets the GPU and records Stock only when the read-back confirms it. When the reset
+    /// fails or the card still carries a curve, the state becomes `ApplyMismatch` for the
+    /// profile that was active (so no surface claims Stock) and the error is returned.
+    fn reset_to_confirmed_stock(
+        &mut self,
+        gpu: millivolt_shared::GpuSelector,
+    ) -> Result<millivolt_shared::TunerStatus, ServiceError> {
+        match reset_and_confirm(self.tuner.as_ref(), gpu) {
+            Ok(status) => {
+                self.set_active_tuning(ActiveTuningState::Stock, None);
+                Ok(status)
+            }
+            Err(e) => {
+                let profile = self
+                    .active_profile_id()
+                    .or_else(|| self.daily.profile.as_ref().map(|p| p.id.clone()));
+                self.mark_reset_unconfirmed(&format!("reset to stock failed: {e}"), profile);
+                Err(e)
+            }
+        }
+    }
+
+    /// Records that the card could not be confirmed at stock. Without any profile to name, the
+    /// previous state is kept; the caller reports the error.
+    fn mark_reset_unconfirmed(&mut self, detail: &str, profile: Option<ProfileId>) {
+        let Some(profile_id) = profile.or_else(|| self.active_profile_id()) else {
+            return;
+        };
+        self.set_active_tuning(
+            ActiveTuningState::ApplyMismatch {
+                profile_id,
+                detail: detail.to_string(),
+            },
+            None,
+        );
+    }
+
+    fn active_profile_id(&self) -> Option<ProfileId> {
+        match &self.active_tuning {
+            ActiveTuningState::Stock => None,
+            ActiveTuningState::SessionActive { profile_id }
+            | ActiveTuningState::DailyActive { profile_id }
+            | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
+        }
+    }
+
     fn set_active_tuning(&mut self, state: ActiveTuningState, applied: Option<TuningDocument>) {
+        let keeps_session_profile = matches!(&state,
+            ActiveTuningState::SessionActive { profile_id }
+                if self.session_profile.as_ref().is_some_and(|p| &p.id == profile_id));
+        if !keeps_session_profile {
+            self.session_profile = None;
+        }
         self.active_tuning = state;
         self.applied_tuning = applied;
         self.persist_active_tuning();
@@ -937,6 +1007,7 @@ where
             schema_version: STATE_SCHEMA_VERSION,
             active_tuning: self.active_tuning.clone(),
             applied_tuning: self.applied_tuning.clone(),
+            session_profile: self.session_profile.clone(),
         };
         if let Err(e) = self.storage.save_active_tuning(&record) {
             warn!(error = %e, "failed to persist active-tuning.json");
@@ -1029,6 +1100,7 @@ where
             }
         }
         info!(tuning = ?restored, "restored the GPU tuning recorded before the service restart");
+        self.session_profile = record.session_profile.clone();
         self.set_active_tuning(restored, record.applied_tuning);
     }
 
@@ -1043,11 +1115,10 @@ where
             .as_ref()
             .map(|p| p.gpu)
             .unwrap_or_default();
-        if let Err(e) = self.tuner.reset_to_stock(gpu) {
+        if let Err(e) = self.reset_to_confirmed_stock(gpu) {
             error!(error = %e, "reset_to_stock failed during Safe Mode trip");
         }
         self.journal.active_run = None;
-        self.set_active_tuning(ActiveTuningState::Stock, None);
         if let Err(e) = self.storage.save_journal(&self.journal) {
             error!(error = %e, "failed to persist Safe Mode state to journal.json");
         }
@@ -1217,6 +1288,22 @@ where
 fn validation_err(err: millivolt_shared::ValidationError) -> ServiceError {
     ServiceError::Validation {
         message: err.to_string(),
+    }
+}
+
+/// Clears the curve and checks the read-back: a reset only counts when the card reads back at
+/// stock, because the tuner can exit cleanly while the driver keeps the old curve.
+pub fn reset_and_confirm<T: GpuTuner + ?Sized>(
+    tuner: &T,
+    gpu: millivolt_shared::GpuSelector,
+) -> Result<millivolt_shared::TunerStatus, ServiceError> {
+    let status = tuner.reset_to_stock(gpu)?;
+    if status.is_stock {
+        Ok(status)
+    } else {
+        Err(ServiceError::ApplyMismatch {
+            detail: "the reset finished, but the GPU still reads back a tuned curve".into(),
+        })
     }
 }
 
@@ -1921,6 +2008,156 @@ mod tests {
             ActiveTuningState::ApplyMismatch { .. }
         ));
         assert_eq!(h.tuner.calls().len(), 1, "must not retry in a loop");
+    }
+
+    #[test]
+    fn get_state_reports_the_exact_session_profile_across_a_service_restart() {
+        let mut h = TestHarness::new();
+        let mut session = daily_uv_profile();
+        session.id = ProfileId::new("cli-only").unwrap();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: session.clone(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert_eq!(h.engine.state().session_profile, Some(session.clone()));
+
+        // A service update restarts it within the boot: the read-back confirms the curve.
+        h.restart_service(false);
+        assert_eq!(h.engine.state().session_profile, Some(session));
+
+        h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert_eq!(h.engine.state().session_profile, None);
+    }
+
+    #[test]
+    fn a_logon_after_a_service_restart_this_boot_does_not_auto_apply() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        // An update restarts the service with the user signed in; then another user signs in.
+        h.restart_service(false);
+        h.engine.mark_logon_handled();
+        let applies = h.applied();
+        h.engine.on_session_logon();
+        h.clock.advance_secs(300);
+        h.engine.tick();
+        assert_eq!(h.applied(), applies);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn session_apply_in_the_daily_settle_window_drops_the_daily_lock() {
+        let mut h = TestHarness::new();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        let lock_path = StateStorage::new(&h.state_dir).applying_lock_path();
+        assert!(lock_path.exists());
+
+        // A benchmark applies a Session profile 5 s later, then the service dies.
+        h.clock.advance_secs(5);
+        let mut session = daily_uv_profile();
+        session.id = ProfileId::new("bench-850").unwrap();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: session,
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(!lock_path.exists());
+        h.reboot();
+        let state = h.engine.state();
+        assert_eq!(state.unclean_stops_24h, 0);
+        assert!(matches!(state.safety, SafetyState::Normal));
+    }
+
+    #[test]
+    fn reset_that_does_not_read_back_stock_is_never_recorded_as_stock() {
+        let mut h = TestHarness::new();
+        h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+
+        // Reset to Stock: the tuner exits cleanly but the curve is still there.
+        h.tuner.set_next_reset_leaves_tuned();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert!(matches!(
+            resp,
+            ServiceResponse::Error {
+                error: ServiceError::ApplyMismatch { .. }
+            }
+        ));
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { ref profile_id, .. } if profile_id.as_str() == "daily-925"
+        ));
+
+        // Applying Stock takes the same confirmed path.
+        h.tuner.set_next_reset_leaves_tuned();
+        let mut stock = daily_uv_profile();
+        stock.curve = CurveSpec::Stock;
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: stock,
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::Error { .. }));
+        assert!(!matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::Stock
+        ));
+
+        // Manual Safe Mode still enters Safe Mode but does not claim Stock.
+        h.tuner.set_next_reset_leaves_tuned();
+        let resp = h.engine.handle_request(ServiceRequest::EnterSafeMode, true);
+        assert!(matches!(resp, ServiceResponse::Ok { .. }));
+        let state = h.engine.state();
+        assert!(matches!(state.safety, SafetyState::SafeMode { .. }));
+        assert!(matches!(
+            state.active_tuning,
+            ActiveTuningState::ApplyMismatch { .. }
+        ));
+
+        // A reset that reads back stock clears the mismatch.
+        h.engine.handle_request(ServiceRequest::ClearSafeMode, true);
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::Ok { .. }));
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
     }
 
     #[test]
