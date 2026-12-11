@@ -1,6 +1,6 @@
 //! Sidebar: navigation, quick controls (overlay and undervolt switches, plus the starred
 //! favorite profiles) and the GPU card with a last-minute temperature/power graph. Switching the
-//! undervolt off returns the card to stock from any state (H8).
+//! undervolt off returns the card to stock from any state.
 
 use std::sync::{Arc, LazyLock};
 
@@ -11,7 +11,7 @@ use gpui::{
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, favorite_entries};
 use millivolt_desktop_core::trend::{GpuTrend, TREND_WINDOW_MS};
-use millivolt_shared::{ActiveTuningState, OverlayVisibilityMode, SafetyState};
+use millivolt_shared::{ActiveTuningState, OverlayVisibilityMode, SafetyState, SessionKind};
 
 use crate::theme::{
     AMBER, CORAL, CYAN, FAINT, GPU_ACCENT, MINT, MUTED, TEXT, TEXT_STRONG, c, ca, line, white,
@@ -19,7 +19,7 @@ use crate::theme::{
 use crate::titlebar::profile_short;
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab, short_gpu_name};
-use crate::widgets::{ico, icons, switch};
+use crate::widgets::{ico, icons, soon_pill, switch};
 
 /// Below this window height the graph is left out so the sidebar doesn't feel crowded.
 const TREND_MIN_WINDOW_HEIGHT: f32 = 700.;
@@ -62,7 +62,7 @@ struct TrendPoint {
 }
 
 /// Points for `metric`, positioned by time so a partial minute fills in from the right. A
-/// missing reading becomes `None`, which breaks the line rather than drawing a fake value (H9).
+/// missing reading becomes `None`, which breaks the line rather than drawing a fake value.
 fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>> {
     let Some(latest) = trend.samples().last().map(|s| s.t_ms) else {
         return Vec::new();
@@ -87,7 +87,7 @@ fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>
 
 /// What the sidebar's undervolt switch shows and allows. On means the card is tuned (everyday
 /// profile, a profile being tried, or one that didn't confirm); switching off always returns it
-/// to stock (H8). Switching on applies the everyday profile, so it needs one.
+/// to stock. Switching on applies the everyday profile, so it needs one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UndervoltRow {
     on: bool,
@@ -151,6 +151,10 @@ impl MainView {
     pub fn render_sidebar(&mut self, window_height: Pixels, cx: &mut Context<Self>) -> Div {
         let show_trend = f32::from(window_height) >= TREND_MIN_WINDOW_HEIGHT;
         let compact = !show_trend;
+        // One job runs at a time; its page gets an amber "running" dot.
+        let job = &self.snapshot.bench;
+        let stress_running = job.running && job.kind == SessionKind::StressTest;
+        let bench_running = job.running && job.kind != SessionKind::StressTest;
         div()
             .flex()
             .flex_col()
@@ -166,13 +170,27 @@ impl MainView {
             // Grouped by task (concept 2, chosen 2026-12-11). Short windows swap the group
             // headers for thin lines so the quick controls and GPU card still fit.
             .child(nav_header("Undervolt", true, compact))
-            .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, cx))
+            .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, cx))
             .child(soon_nav("Auto-tune", icons::WAND))
             .child(nav_header("Test", false, compact))
-            .child(self.nav_item(NavTab::Benchmark, "Benchmark", icons::BENCHMARK, 0, cx))
-            .child(self.nav_item(NavTab::StressTest, "Stress test", icons::PULSE, 0, cx))
+            .child(self.nav_item(
+                NavTab::Benchmark,
+                "Benchmark",
+                icons::BENCHMARK,
+                0,
+                bench_running,
+                cx,
+            ))
+            .child(self.nav_item(
+                NavTab::StressTest,
+                "Stress test",
+                icons::PULSE,
+                0,
+                stress_running,
+                cx,
+            ))
             .child(nav_header("App", false, compact))
-            .child(self.nav_item(NavTab::Overlay, "Overlay", icons::OVERLAY, 0, cx))
+            .child(self.nav_item(NavTab::Overlay, "Overlay", icons::OVERLAY, 0, false, cx))
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -182,10 +200,11 @@ impl MainView {
                         .components
                         .as_ref()
                         .map_or(0, |o| o.updates_waiting()),
+                    false,
                     cx,
                 ),
             )
-            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, 0, cx))
+            .child(self.nav_item(NavTab::Settings, "Settings", icons::SETTINGS, 0, false, cx))
             .child(div().flex_1().min_h(px(12.)))
             .child(self.render_quick_controls(cx))
             .child(self.render_gpu_card(show_trend, cx))
@@ -197,6 +216,7 @@ impl MainView {
         label: &'static str,
         icon: &'static [u8],
         badge: usize,
+        running: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
@@ -217,6 +237,20 @@ impl MainView {
             })
             .child(ico(icon, 16.).text_color(if active { c(CYAN) } else { c(0xA3ACB8) }))
             .child(div().flex_1().child(label))
+            .when(running, |d| {
+                // Amber = a benchmark or stress test is running (icon-state palette).
+                d.child(
+                    div()
+                        .flex_none()
+                        .size(px(14.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(ca(AMBER, 0.18))
+                        .child(div().size(px(7.)).rounded_full().bg(c(AMBER))),
+                )
+            })
             .when(badge > 0, |d| {
                 d.child(
                     div()
@@ -783,18 +817,7 @@ fn soon_nav(label: &'static str, icon: &'static [u8]) -> Div {
         .text_color(c(0x6B7480))
         .child(ico(icon, 16.).text_color(c(0x5D6672)))
         .child(div().flex_1().child(label))
-        .child(
-            div()
-                .flex_none()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded_full()
-                .bg(white(0.06))
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(MUTED))
-                .child("SOON"),
-        )
+        .child(soon_pill())
 }
 
 fn brand() -> Div {
@@ -839,7 +862,7 @@ mod tests {
             TrendMetric::Temperature,
         );
         assert_eq!(pts.len(), 3);
-        assert!(pts[1].is_none(), "missing reading must stay a gap (H9)");
+        assert!(pts[1].is_none(), "missing reading must stay a gap");
         let last = pts[2].expect("latest reading");
         assert!((last.x - 1.0).abs() < f32::EPSILON);
         assert_eq!(last.age_s, 0);
@@ -882,7 +905,7 @@ mod tests {
         assert!(!row.on && !row.enabled);
         assert_eq!(row.sub, "Not set up");
 
-        // Trying a profile: on, and off is always allowed (H8).
+        // Trying a profile: on, and off is always allowed.
         let pid = ProfileId::new("rtx50-gddr7-power-2-moderate").unwrap();
         let profile = core.resolve_profile(&pid).unwrap();
         core.apply_profile(profile.clone(), ApplyMode::Session)

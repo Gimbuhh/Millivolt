@@ -1,4 +1,4 @@
-//! Two-tier CPU & memory sensor provider (AGENTS.md §7.C, H9):
+//! Two-tier CPU & memory sensor provider:
 //! - **Tier 1 (PawnIO via `hw-service`)**: queries `ServiceRequest::ReadCpuSensors` over the
 //!   verified named pipe for CPU temperature and RAPL package power.
 //! - **Tier 2 (PDH fallback, always available)**: Win32 PDH CPU usage %, effective clock MHz,
@@ -58,7 +58,7 @@ impl CpuSensorProvider for PdhCpuSensorProvider {
 
         CpuStats {
             name: self.cpu_name.clone(),
-            // H9: PDH cannot read CPU package temperature or power; never fake zeros.
+            // PDH cannot read CPU package temperature or power; never fake zeros.
             temp_c: None,
             usage_pct: sample.usage_pct,
             clock_mhz: sample.clock_mhz,
@@ -82,7 +82,7 @@ struct PipeConnState {
     last_attempt_ms: Option<u64>,
 }
 
-/// Live named-pipe client for `ReadCpuSensors` with SCM server-PID verification (§7.A) and
+/// Live named-pipe client for `ReadCpuSensors` with SCM server-PID verification and
 /// automatic backoff reconnection if `hw-service` is stopped or restarts.
 pub struct PipeServiceCpuClient<C: Clock> {
     pipe_name: String,

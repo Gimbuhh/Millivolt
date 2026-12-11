@@ -1,6 +1,6 @@
 //! Jump list "Tasks" for `millivolt.exe` (`ICustomDestinationList::AddUserTasks`).
 //!
-//! The "Reset GPU to Stock" escape (H8, §5.C.6) lives here instead of a separate Start-menu
+//! The "Reset GPU to Stock" escape lives here instead of a separate Start-menu
 //! shortcut: right-clicking Millivolt on the taskbar (pinned or running) shows it, and it starts a
 //! fresh `millivolt.exe --reset-to-stock`, so it works even when the app is closed or hung.
 //! The list is stored by the shell per user and app identity; committing it again replaces it.

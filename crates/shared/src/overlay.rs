@@ -1,5 +1,5 @@
 //! Overlay wire protocol, versioned layout JSON schema, built-in presets, MPO fallback diagnostics,
-//! and typed `RegisterHotKey` hotkey specifications (AGENTS.md §3.B, §6, §8.A, H2).
+//! and typed `RegisterHotKey` hotkey specifications.
 
 use std::fmt;
 
@@ -11,7 +11,7 @@ use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
 pub const OVERLAY_PROTOCOL_VERSION: u32 = 1;
 
-/// Current JSON schema version for [`OverlayLayout`] documents (§10.B).
+/// Current JSON schema version for [`OverlayLayout`] documents.
 pub const OVERLAY_LAYOUT_SCHEMA_VERSION: u32 = 1;
 
 pub const PRESET_CLASSIC_COMPACT_ID: &str = "classic-compact";
@@ -83,7 +83,7 @@ pub enum OverlayErrorCode {
 }
 
 // ---------------------------------------------------------------------------
-// Versioned Overlay Layout Schema & Built-in Presets (§8.A, §10.B)
+// Versioned Overlay Layout Schema & Built-in Presets
 // ---------------------------------------------------------------------------
 
 /// Card vs Gamescope/SteamOS-style horizontal strip orientation.
@@ -119,7 +119,7 @@ pub enum BarStyle {
     CompactFlush,
 }
 
-/// Target display selection, including second-monitor Dock Mode (§8.A).
+/// Target display selection, including second-monitor Dock Mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum MonitorSelection {
@@ -136,7 +136,7 @@ pub enum MonitorSelection {
     },
 }
 
-/// Allowed frametime-graph presentation cadences (§8.A: 60 / 30 / 15 / 4 Hz).
+/// Allowed frametime-graph presentation cadences (60 / 30 / 15 / 4 Hz).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GraphCadenceHz {
     #[default]
@@ -187,7 +187,7 @@ impl fmt::Display for GraphCadenceHz {
     }
 }
 
-/// Y-axis scaling strategy for the frametime graph (§8.A).
+/// Y-axis scaling strategy for the frametime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum GraphYAxisMode {
@@ -329,7 +329,7 @@ impl Default for OverlaySections {
     }
 }
 
-/// Reorderable top-level HUD block identifiers for Overlay Builder drag-and-drop (§8.A).
+/// Reorderable top-level HUD block identifiers for Overlay Builder drag-and-drop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayBlockId {
@@ -354,7 +354,7 @@ pub fn default_section_order() -> Vec<OverlayBlockId> {
     ]
 }
 
-/// Complete versioned overlay layout document (§8.A, §10.B).
+/// Complete versioned overlay layout document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverlayLayout {
@@ -427,7 +427,7 @@ pub enum LayoutValidationError {
 }
 
 impl OverlayLayout {
-    /// Built-in **Classic Compact** vertical preset (§8.A).
+    /// Built-in **Classic Compact** vertical preset.
     pub fn classic_compact() -> Self {
         Self {
             schema_version: OVERLAY_LAYOUT_SCHEMA_VERSION,
@@ -481,7 +481,7 @@ impl OverlayLayout {
         }
     }
 
-    /// Built-in **Top Bar** (Gamescope / SteamOS-style horizontal strip) preset (§8.A).
+    /// Built-in **Top Bar** (Gamescope / SteamOS-style horizontal strip) preset.
     /// Tightly bounded height (~32 DIPs, within the 28-36 px spec).
     pub fn top_bar() -> Self {
         Self {
@@ -658,7 +658,7 @@ impl OverlayLayout {
         order
     }
 
-    /// Parse, migrate if needed, and validate a JSON overlay layout document (§10.B).
+    /// Parse, migrate if needed, and validate a JSON overlay layout document.
     pub fn from_json_str(raw: &str) -> Result<Self, LayoutValidationError> {
         let mut value: Value =
             serde_json::from_str(raw).map_err(|e| LayoutValidationError::Json {
@@ -681,7 +681,7 @@ impl OverlayLayout {
         })
     }
 
-    /// Effective presentation rate when the overlay is visible (§8.A):
+    /// Effective presentation rate when the overlay is visible:
     /// `graph_hz` while the frametime graph is visible, dropping to `text_hz` (2-4 Hz) when hidden.
     pub fn effective_visible_hz(&self) -> u32 {
         if self.sections.frametime_graph.enabled {
@@ -758,7 +758,7 @@ pub fn next_built_in_overlay_preset(current_preset_id: &str) -> OverlayLayout {
 }
 
 // ---------------------------------------------------------------------------
-// Composed: Flip Fallback UX Data Path (§8.A)
+// Composed: Flip Fallback UX Data Path
 // ---------------------------------------------------------------------------
 
 /// Concrete remediation suggestion surfaced in CLI output and the M4 Overlay Builder UI when
@@ -975,7 +975,7 @@ impl PresentModeMonitor {
 }
 
 // ---------------------------------------------------------------------------
-// Global Hotkey Specification (H2: Win32 RegisterHotKey only)
+// Global Hotkey Specification (Win32 RegisterHotKey only, no low-level hooks)
 // ---------------------------------------------------------------------------
 
 /// Modifier bitmask for Win32 `RegisterHotKey` (`MOD_CONTROL`, `MOD_SHIFT`, `MOD_ALT`, `MOD_WIN`).
@@ -993,7 +993,7 @@ impl HotkeyModifiers {
     }
 }
 
-/// Parsed global hotkey ready for Win32 `RegisterHotKey` (H2).
+/// Parsed global hotkey ready for Win32 `RegisterHotKey`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HotkeySpec {
     pub modifiers: HotkeyModifiers,
@@ -1152,7 +1152,7 @@ fn parse_vk_token(lower: &str) -> Option<(u32, String, bool)> {
     }
 }
 
-/// Global hotkey bindings owned by the hub (§3.C, §6).
+/// Global hotkey bindings owned by the hub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyConfig {
     pub toggle_overlay: Option<String>,

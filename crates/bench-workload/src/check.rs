@@ -61,7 +61,7 @@ pub struct Segment {
     pub ms: u32,
 }
 
-/// Phase 1 transient load steps (§8.B): alternating heavy/light segments of 100–800 ms, from the
+/// Phase 1 transient load steps: alternating heavy/light segments of 100–800 ms, from the
 /// fixed seed, covering at least `total_ms`.
 pub fn phase1_schedule(seed: u64, total_ms: u32) -> Vec<Segment> {
     let mut rng = XorShift::new(seed);
@@ -94,7 +94,29 @@ pub fn stress_steps_ms() -> u32 {
     millivolt_shared::STRESS_CYCLE
         .iter()
         .find(|(load, _)| *load == millivolt_shared::StressLoad::Steps)
-        .map_or(15_000, |(_, ms)| *ms)
+        .map_or(10_000, |(_, ms)| *ms)
+}
+
+/// The stress test's game-like load: evenly paced frames, one every [`GAME_LIKE_PERIOD_US`],
+/// in holds of `(ms, raymarch steps)`. The driver lowers the clock slowly (about 10 s from the
+/// top to a medium clock) and raises it quickly, so the long first hold walks the clock down
+/// from the top through the medium range and the shorter, larger ones step it back up. Measured
+/// 2026-12-11 (RTX 5070 Ti, driver 621.47, 2850 MHz / 840 mV custom curve): 96 steps settled at
+/// about 2070 MHz, 112 at 2340, 128 at 2680, 144 at the top clock; 89–102 W.
+pub const GAME_LIKE_HOLDS: [(u32, u32); 3] = [(8_000, 96), (3_500, 112), (3_500, 128)];
+/// 250 frames per second.
+pub const GAME_LIKE_PERIOD_US: u64 = 4_000;
+
+/// Raymarch steps of the game-like frame `into_ms` into that part of the cycle.
+pub fn game_like_steps(into_ms: u32) -> u32 {
+    let mut t = into_ms;
+    for (ms, steps) in GAME_LIKE_HOLDS {
+        if t < ms {
+            return steps;
+        }
+        t -= ms;
+    }
+    GAME_LIKE_HOLDS[GAME_LIKE_HOLDS.len() - 1].1
 }
 
 /// Which part of the repeating stress cycle runs `t_ms` into the test, and how far into it.
@@ -121,12 +143,36 @@ mod tests {
     #[test]
     fn stress_cycle_repeats_every_minute() {
         assert_eq!(stress_at(0), (StressLoad::Sustained, 0));
-        assert_eq!(stress_at(29_999), (StressLoad::Sustained, 29_999));
-        assert_eq!(stress_at(30_000), (StressLoad::Steps, 0));
-        assert_eq!(stress_at(45_500), (StressLoad::LightBoost, 500));
+        assert_eq!(stress_at(24_999), (StressLoad::Sustained, 24_999));
+        assert_eq!(stress_at(25_000), (StressLoad::Steps, 0));
+        assert_eq!(stress_at(35_500), (StressLoad::LightBoost, 500));
+        assert_eq!(stress_at(45_000), (StressLoad::GameLike, 0));
+        assert_eq!(stress_at(59_999), (StressLoad::GameLike, 14_999));
         assert_eq!(stress_at(60_000), (StressLoad::Sustained, 0));
-        assert_eq!(stress_at(61 * 60_000 + 31_000), (StressLoad::Steps, 1_000));
-        assert_eq!(stress_steps_ms(), 15_000);
+        assert_eq!(stress_at(61 * 60_000 + 26_000), (StressLoad::Steps, 1_000));
+        assert_eq!(stress_steps_ms(), 10_000);
+    }
+
+    #[test]
+    fn game_like_holds_fill_their_part_of_the_cycle() {
+        let part = millivolt_shared::STRESS_CYCLE
+            .iter()
+            .find(|(load, _)| *load == StressLoad::GameLike)
+            .map(|(_, ms)| *ms);
+        let holds: u32 = GAME_LIKE_HOLDS.iter().map(|(ms, _)| ms).sum();
+        assert_eq!(part, Some(holds));
+        assert_eq!(game_like_steps(0), 96);
+        assert_eq!(game_like_steps(7_999), 96);
+        assert_eq!(game_like_steps(8_000), 112);
+        assert_eq!(game_like_steps(11_500), 128);
+        assert_eq!(game_like_steps(20_000), 128);
+        // Rising holds, below the full frame.
+        assert!(GAME_LIKE_HOLDS.windows(2).all(|w| w[0].1 < w[1].1));
+        assert!(
+            GAME_LIKE_HOLDS
+                .iter()
+                .all(|(_, s)| *s < crate::gpu::HEAVY_STEPS)
+        );
     }
 
     #[test]

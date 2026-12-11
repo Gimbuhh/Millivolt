@@ -1,18 +1,18 @@
 //! Telemetry data contracts shared across `hw-service`, `telemetry`, `overlay`, `bench-engine`,
-//! and `millivolt-cli` (AGENTS.md §3.B, §6, H9).
+//! and `millivolt-cli`.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::types::{ProfileId, SafetyState};
 
-/// Active CPU sensor backend tier (AGENTS.md §7.C).
+/// Active CPU sensor backend tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CpuSensorTier {
     /// Privileged PawnIO kernel driver + signed module via `hw-service`.
     PawnIo,
-    /// Unprivileged Win32 PDH fallback (`temp_c` and `package_w` are always `None`, H9).
+    /// Unprivileged Win32 PDH fallback (`temp_c` and `package_w` are always `None`, never faked).
     #[default]
     PdhFallback,
     /// Deterministic mock provider for tests and CI.
@@ -36,15 +36,15 @@ pub struct CpuSensorReading {
     pub pawnio_active: bool,
     /// Optional status/diagnostic message when `pawnio_active == false`.
     pub status_detail: Option<String>,
-    /// CPU package temperature in °C (AMD Tctl/Tdie or Intel Package). `None` if unavailable (H9).
+    /// CPU package temperature in °C (AMD Tctl/Tdie or Intel Package). `None` if unavailable.
     pub temp_c: Option<f32>,
-    /// CPU package power in Watts from RAPL energy delta. `None` on first sample or if unavailable (H9).
+    /// CPU package power in Watts from RAPL energy delta. `None` on first sample or if unavailable.
     pub package_w: Option<f32>,
     /// Optional core clock in MHz read from hardware MSRs if available.
     pub clock_mhz: Option<u32>,
 }
 
-/// GPU telemetry metrics sourced from NVML (AGENTS.md §6, H9).
+/// GPU telemetry metrics sourced from NVML.
 /// Every numeric sensor is `Option<_>` so unavailable sensors stay `None` rather than faking `0`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GpuStats {
@@ -52,7 +52,7 @@ pub struct GpuStats {
     pub temp_c: Option<f32>,
     pub usage_pct: Option<f32>,
     pub clock_mhz: Option<u32>,
-    /// Effective GPU clock in MHz. `None` on NVIDIA via NVML (AGENTS.md §9 O-8, H9).
+    /// Effective GPU clock in MHz. `None` on NVIDIA via NVML.
     pub effective_clock_mhz: Option<u32>,
     pub power_w: Option<f32>,
     pub fan_rpm: Option<u32>,
@@ -61,7 +61,7 @@ pub struct GpuStats {
     pub vram_total_mb: Option<u32>,
 }
 
-/// CPU telemetry metrics merged from `hw-service` (PawnIO) and user-session PDH (AGENTS.md §6, §7.C).
+/// CPU telemetry metrics merged from `hw-service` (PawnIO) and user-session PDH.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CpuStats {
     pub name: String,
@@ -119,7 +119,7 @@ pub fn short_hardware_name(raw: &str) -> String {
     }
 }
 
-/// System RAM telemetry (AGENTS.md §6).
+/// System RAM telemetry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemStats {
     pub ram_used_mb: u64,
@@ -154,7 +154,7 @@ impl fmt::Display for GraphicsApi {
     }
 }
 
-/// DXGI/WDDM presentation mode reported by PresentMon (`PM_PRESENT_MODE`, AGENTS.md §8.A).
+/// DXGI/WDDM presentation mode reported by PresentMon (`PM_PRESENT_MODE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresentMode {
@@ -185,7 +185,7 @@ impl PresentMode {
         }
     }
 
-    /// True when the game is bypassing DWM composition (MPO success criterion, AGENTS.md §8.A).
+    /// True when the game is bypassing DWM composition (the overlay's success criterion).
     pub fn is_independent_flip(&self) -> bool {
         matches!(
             self,
@@ -213,7 +213,7 @@ impl fmt::Display for PresentMode {
     }
 }
 
-/// Active tracked foreground/target game metadata (AGENTS.md §6).
+/// Active tracked foreground/target game metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameInfo {
     pub pid: u32,
@@ -222,7 +222,7 @@ pub struct GameInfo {
     pub present_mode: PresentMode,
 }
 
-/// Windowed frame pacing summary from PresentMon dynamic query (AGENTS.md §6).
+/// Windowed frame pacing summary from PresentMon dynamic query.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameStats {
     pub fps: f32,
@@ -230,7 +230,7 @@ pub struct FrameStats {
     pub one_pct_low_fps: Option<f32>,
 }
 
-/// Active GPU undervolt state displayed by the overlay QoL indicator (§8.A, H9).
+/// Active GPU undervolt state displayed by the overlay QoL indicator.
 /// `None` on [`TelemetrySnapshot`] means tuning state is unknown (e.g. `hw-service` unreachable),
 /// so the overlay shows `n/a` rather than falsely claiming `Stock`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,7 +251,7 @@ impl fmt::Display for UndervoltIndicator {
     }
 }
 
-/// Slow-cadence (2–4 Hz) telemetry snapshot (AGENTS.md §3.B, §6).
+/// Slow-cadence (2–4 Hz) telemetry snapshot.
 /// Never holds a growing per-frame `Vec` — per-frame samples flow via [`FrameBatch`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
@@ -265,19 +265,19 @@ pub struct TelemetrySnapshot {
     #[serde(default)]
     pub undervolt_indicator: Option<UndervoltIndicator>,
     pub safety: SafetyState,
-    /// Mode A benchmark capture state for the overlay's REC chip (§8.B); `None` otherwise.
+    /// Mode A benchmark capture state for the overlay's REC chip; `None` otherwise.
     #[serde(default)]
     pub capture: Option<crate::bench::CaptureIndicator>,
 }
 
-/// Single per-frame frametime sample from PresentMon frame query (AGENTS.md §6).
+/// Single per-frame frametime sample from PresentMon frame query.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameSample {
     pub t_ms: f64,
     pub frametime_ms: f32,
 }
 
-/// Incremental batch of newly consumed per-frame samples for a target process (AGENTS.md §3.B, §6).
+/// Incremental batch of newly consumed per-frame samples for a target process.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameBatch {
     pub pid: u32,

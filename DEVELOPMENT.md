@@ -2,6 +2,8 @@
 
 One-time prerequisites and daily commands for building Millivolt on a fresh Windows 10/11 (x64) machine.
 
+How the parts fit together and the rules every change keeps: [docs/architecture.md](docs/architecture.md). What was verified on real hardware and in upstream code (and what is still open): [docs/hardware-notes.md](docs/hardware-notes.md); add to it whenever you verify something new.
+
 ## 1. One-Time Machine Prerequisites
 
 1. **Visual Studio Build Tools (MSVC C++ linker & Windows SDK)**
@@ -30,12 +32,12 @@ One-time prerequisites and daily commands for building Millivolt on a fresh Wind
      git config --local user.email "<your-github-email>"
      git config --local user.useConfigOnly true
      ```
-4. **Node.js LTS (Milestone 7 / Stream Deck Plugin)**
+4. **Node.js LTS (Stream Deck plugin, 1.1.0)**
    * Required only when building `apps/streamdeck-plugin`. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
 
 ## 2. Build & Quality Gates (No GPU Required)
 
-All unit tests run against deterministic mocks (`AGENTS.md` §10.A):
+All unit tests run against deterministic mocks, so no GPU, driver or service is needed. These are the quality gates every change must pass:
 
 ```powershell
 cargo fmt --all --check
@@ -52,14 +54,14 @@ Run the desktop app without the service or hardware (mock service + animated moc
 
 Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`, so it never changes your real configuration. Quit the regular app first: only one Millivolt runs at a time, and a second launch just shows the running one.
 
-## 3. Local Hardware Service Testing (Milestone 1+)
+## 3. Local Hardware Service Testing
 
-1. Obtain the pinned `simple-nvidia-undervolt.exe` (`v1.0.10`, SHA-256 recorded in [`AGENTS.md`](AGENTS.md) §9 `V-6`) if not already present at `spikes\s1-tuner\downloads\simple-nvidia-undervolt.exe`.
+1. Build the service (`cargo build --release --workspace`). The install script downloads the pinned `simple-nvidia-undervolt.exe` (`v1.0.10`, SHA-256 `9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40`) into `target\installer\cache\` (shared with the installer build) and refuses it if the hash differs; `-TunerExe <path>` uses a copy you already have.
 2. **Install & start the service (elevated PowerShell):**
    ```powershell
    .\tools\dev-install-service.ps1
    ```
-   This creates `%ProgramData%\Millivolt` with protected DACLs (`AGENTS.md` §4.C), verifies the tuner binary's SHA-256 (`H6`), and registers `MillivoltHwService` as `LocalSystem`.
+   This creates `%ProgramData%\Millivolt` with protected DACLs (SYSTEM and Administrators full control, Users read and execute, inheritance off), verifies the tuner binary's SHA-256 (the service runs only vetted binaries), and registers `MillivoltHwService` as `LocalSystem`.
 3. **Interact as a standard (non-elevated) user:**
    ```powershell
    .\target\release\millivolt-cli.exe service-state
@@ -72,9 +74,9 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
    .\tools\dev-uninstall-service.ps1
    ```
 
-## 4. Components Manifest & Signing Key (Milestone 5)
+## 4. Components Manifest & Signing Key
 
-`hw-service` installs only components listed in [`components-manifest.json`](components-manifest.json), and only when `components-manifest.json.minisig` verifies against the public key compiled into the service (`crates/shared/src/manifest_key.rs`, AGENTS.md §7.B).
+`hw-service` installs only components listed in [`components-manifest.json`](components-manifest.json), and only when `components-manifest.json.minisig` verifies against the public key compiled into the service (`crates/shared/src/manifest_key.rs`).
 
 * **Release keys (since 2026-12-10).** `MANIFEST_PUBLIC_KEYS` holds the two post-quantum SLH-DSA release keys (primary `3061EDD1B1013C1F`, backup `3759A8F846FCAD6B`) and `MANIFEST_KEY_IS_DEV = false`. The primary's private key is `%USERPROFILE%\.millivolt-release\millivolt-primary.key` (the default of `tools\publish-manifest.ps1`); the backup's is stored offline elsewhere. Both are passphrase-encrypted and never committed. The old development key (`%USERPROFILE%\.millivolt-dev\manifest-dev.key`) no longer verifies anything; `manifest-tool keygen` can still create one for experiments.
 * **Creating release keys (done 2026-12-10; repeat only to replace a key):** create **two** release keypairs offline with the official minisign CLI (`winget install jedisct1.minisign`), each with its own strong passphrase:
@@ -82,7 +84,7 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
   minisign -G -p millivolt-primary.pub -s <offline folder>\millivolt-primary.key
   minisign -G -p millivolt-backup.pub  -s <another place, e.g. a USB stick>\millivolt-backup.key
   ```
-  **Do not pass `-E`:** release keys are post-quantum **SLH-DSA-SHA2-128s** keys (minisign 2's default, public key starts with `U0`; decided 2026-12-10, AGENTS.md §9 V-14). `-E` would create a classic Ed25519 key (`RW…`), which a release build refuses (test `compiled_in_keys_parse_and_release_builds_carry_a_backup_key`). The signature file keeps the name `components-manifest.json.minisig` (minisign's CLI would default to `.minisig2`). The winget package registers no `minisign` command; run it by full path (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\jedisct1.minisign_*\minisign-win64\x86_64\minisign.exe`).
+  **Do not pass `-E`:** release keys are post-quantum **SLH-DSA-SHA2-128s** keys (minisign 2's default, public key starts with `U0`; decided 2026-12-10). `-E` would create a classic Ed25519 key (`RW…`), which a release build refuses (test `compiled_in_keys_parse_and_release_builds_carry_a_backup_key`). The signature file keeps the name `components-manifest.json.minisig` (minisign's CLI would default to `.minisig2`). The winget package registers no `minisign` command; run it by full path (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\jedisct1.minisign_*\minisign-win64\x86_64\minisign.exe`).
   Keep the primary for every release and the backup in a different place (each `.key` file is scrypt-encrypted; store the passphrases in a password manager). Put the second line of both `.pub` files into `MANIFEST_PUBLIC_KEYS` (primary first), set `MANIFEST_KEY_IS_DEV = false`, and re-sign the manifest: `tools\publish-manifest.ps1 -KeyPath <primary .key> -SkipUpload`. The service accepts a manifest signed by either key, so if the primary is lost, sign with the backup and name a new backup in the next release. The tests `repository_manifest_verifies_with_compiled_in_key` and `compiled_in_keys_parse_and_release_builds_carry_a_backup_key` fail until the committed manifest is signed by a compiled-in key and a release build carries both keys.
 * **Tool** (`tools/manifest-tool`, dev only, not shipped):
   ```powershell
@@ -97,35 +99,35 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
   Bump `manifest_version` on every change: the service refuses a manifest whose version is not strictly greater than the highest one it has accepted (anti-rollback). Published manifests go to Millivolt's GitHub Releases as `components-manifest.json` + `components-manifest.json.minisig` (`releases/latest/download/`).
 * `.gitattributes` keeps both files byte-exact (`-text`); a CRLF conversion would break the signature.
 
-## 5. Building the Installer (Milestone 5)
+## 5. Building the Installer
 
 1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
 2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
-3. The installer is **not code-signed** yet (AGENTS.md §10.C), so SmartScreen will warn.
+3. The installer is **not code-signed** yet, so SmartScreen will warn.
 
-Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | rollback <id> [--wait] | refresh [--wait] | auto-update on|off`. The service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and, with auto-update on (the default), installs tuner and PawnIO-module updates without a click (AGENTS.md §7.B).
+Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | rollback <id> [--wait] | refresh [--wait] | auto-update on|off`. The service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and, with auto-update on (the default), installs tuner and PawnIO-module updates without a click.
 
-## 6. Keeping Components Up to Date & Releasing (Milestone 5)
+## 6. Keeping Components Up to Date & Releasing
 
 Everything except signing is automated. The signing key stays on your PC; no workflow ever sees it.
 
 **Upstream updates** (simple-nvidia-undervolt, PresentMon, PawnIO setup, PawnIO modules):
 
 1. `.github/workflows/upstream-watch.yml` runs daily (and on demand). [`tools/update-manifest.ps1`](tools/update-manifest.ps1) asks the GitHub API for each project's latest release, downloads the asset, checks its size and SHA-256 against GitHub's digest and its Authenticode signer against the current entry, then edits the manifest through `millivolt-manifest-tool` and bumps `manifest_version`. It opens (or updates) one pull request on `bot/upstream-manifest` with a review checklist. Run it locally with `.\tools\update-manifest.ps1` (report only) or `-Write`.
-2. Review the upstream changes (AGENTS.md H7), merge, and pull.
+2. Review the upstream changes, merge, and pull.
 3. `.\tools\publish-manifest.ps1 -KeyPath <your key>`: validates, makes sure `manifest_version` is newer than the published one (if two merged pull requests used the same number, it raises it, as long as your checkout is not behind `origin/main`), signs (asks for the passphrase), verifies with the compiled-in key, uploads the pair to the newest release and reads it back. `-TestLocally` (elevated) first checks that the installed service adopts it. Commit the new `.minisig`.
 4. Users' services pick it up on their next check (after start, logon or resume, at most hourly). With auto-update on, tuner and module updates install by themselves; PresentMon and the PawnIO driver get a badge and wait for a click.
 
 **Millivolt releases:**
 
-1. **Release notes.** Write `release-notes/X.Y.Z.md` (the GitHub release text) and the same text at the top of `CHANGELOG.md` under `## X.Y.Z - YYYY-MM-DD`, with headings one level smaller (`###` instead of `##`). Use the patch-notes format (as in the operator's other repositories): for a larger release a one-line summary, `Highlights`, sections by area, then `Fixes`; for a small one only the matching section(s). Each bullet is `**Title** — what it does`, in present tense, for users. The notes describe the change from the previous *published* version, not every commit in between. No `#` title: GitHub shows "Millivolt X.Y.Z". Asking Claude to "write the release notes for X.Y.Z" does this with the patch-notes skill; review them before step 2. `.\tools\check-release-notes.ps1 -Version X.Y.Z` checks that both exist and match. Until release day the changelog heading may say `## X.Y.Z - Unreleased` (`new-release.ps1` fills in the date), and a `<!-- DRAFT … -->` line keeps unfinished notes from shipping. The **1.0.0 launch notes** are drafted this way: each milestone adds its section (M6 Benchmark, M7 Stream Deck) and updates Highlights, and the DRAFT line goes when the launch is ready.
+1. **Release notes.** Write `release-notes/X.Y.Z.md` (the GitHub release text) and the same text at the top of `CHANGELOG.md` under `## X.Y.Z - YYYY-MM-DD`, with headings one level smaller (`###` instead of `##`). Use the patch-notes format: for a larger release a one-line summary, `Highlights`, sections by area, then `Fixes`; for a small one only the matching section(s). Each bullet is `**Title** — what it does`, in present tense, for users. The notes describe the change from the previous *published* version, not every commit in between. No `#` title: GitHub shows "Millivolt X.Y.Z". `.\tools\check-release-notes.ps1 -Version X.Y.Z` checks that both exist and match. Until release day the changelog heading may say `## X.Y.Z - Unreleased` (`new-release.ps1` fills in the date), and a `<!-- DRAFT … -->` line keeps unfinished notes from shipping.
 2. `.\tools\new-release.ps1 -Version X.Y.Z` (on `main`, notes may still be uncommitted): checks the notes again, sets `version` in `[workspace.package]` (Cargo.toml) and Cargo.lock, commits `chore(release): vX.Y.Z` and creates the tag. Then `git push origin main vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag matches the version and the notes match the changelog (a release without notes stops in seconds), runs the quality gates, builds the installer, creates a **draft** release with the installer, the current signed manifest pair and the notes as its text, and opens a pull request pointing the `millivolt_app` entry at the new installer.
 4. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -PublishRelease`: it signs, uploads the list to the draft and publishes it as latest. Users' services download the installer and the app offers "Install now".
 
-One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Code signing is not wired in yet (§10.C); `release.yml` marks where it goes.
+One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Code signing is not wired in yet; `release.yml` marks where it goes.
 
-## 7. Benchmark (Milestone 6)
+## 7. Benchmark
 
 The orchestrator (`crates/bench-engine`) runs inside the desktop backend; the Mode B workload is a separate headless process, `millivolt-bench.exe` (`crates/bench-workload`), that the app finds next to `millivolt.exe` (dev fallback: `target\release` or `target\debug`).
 

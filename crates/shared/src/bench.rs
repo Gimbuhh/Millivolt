@@ -1,8 +1,8 @@
-//! Benchmark engine contracts (AGENTS.md §6, §8.B): queue definitions, persisted results, and
+//! Benchmark engine contracts: queue definitions, persisted results, and
 //! the anonymous-pipe protocol between the desktop backend and `millivolt-bench.exe`.
 //!
 //! Results are stored by the desktop backend under `%LOCALAPPDATA%\Millivolt\benchmarks\`
-//! (§4.C); every file carries `schema_version`.
+//!; every file carries `schema_version`.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ pub const BENCH_SCHEMA_VERSION: u32 = 1;
 
 /// Most profiles one queue may compare, Stock included.
 pub const MAX_BENCH_PROFILES: usize = 8;
-/// Runs per profile (§8.B "N runs per profile, averaged").
+/// Runs per profile (results are averaged).
 pub const MIN_RUNS_PER_PROFILE: u32 = 1;
 pub const MAX_RUNS_PER_PROFILE: u32 = 5;
 pub const DEFAULT_RUNS_PER_PROFILE: u32 = 3;
@@ -24,7 +24,7 @@ pub const DEFAULT_CAPTURE_S: u32 = 60;
 /// A capture "until stopped" must last at least this long to count.
 pub const MIN_CAPTURE_S: u32 = 10;
 
-/// Benchmark mode (§8.B).
+/// Benchmark mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BenchMode {
@@ -46,7 +46,7 @@ pub enum WorkloadPreset {
 }
 
 impl WorkloadPreset {
-    /// `(phase1_ms, phase2_ms)` (§8.B: Phase 1 15–30 s, Phase 2 30–60 s).
+    /// `(phase1_ms, phase2_ms)` (Phase 1 15–30 s, Phase 2 30–60 s).
     pub fn phase_durations_ms(self) -> (u32, u32) {
         match self {
             Self::Standard => (20_000, 45_000),
@@ -88,7 +88,7 @@ pub enum BenchDefinitionError {
 }
 
 impl BenchQueueDefinition {
-    /// Validates bounds; profile values themselves are validated again by `hw-service` (H5).
+    /// Validates bounds; profile values themselves are validated again by `hw-service`.
     pub fn validate(&self) -> Result<(), BenchDefinitionError> {
         let non_stock = self.profiles.iter().filter(|p| !p.is_stock()).count();
         if non_stock == 0 {
@@ -118,7 +118,7 @@ impl BenchQueueDefinition {
     }
 }
 
-/// The tuning that was active before the queue started; abort and finish restore it (§8.B).
+/// The tuning that was active before the queue started; abort and finish restore it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PriorTuning {
@@ -133,17 +133,17 @@ pub enum PriorTuning {
     },
 }
 
-/// Why a profile was marked Unstable (§8.B).
+/// Why a profile was marked Unstable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnstableReason {
     /// The workload's graphics device was lost (`DeviceLost`).
     DeviceLost,
-    /// Windows reported a display-driver reset during the run (§9 O-5).
+    /// Windows reported a display-driver reset during the run.
     DriverReset,
     /// The workload's check calculation gave a wrong result.
     CalculationErrors,
-    /// The curve was gone after the run twice in a row (silent revert, §9 V-5/O-6).
+    /// The curve was gone after the run twice in a row (silent revert, e.g. a driver reload).
     SettingsReverted,
     /// The workload stopped without a result twice in a row.
     WorkloadFailed,
@@ -167,7 +167,7 @@ impl UnstableReason {
     }
 }
 
-/// Measured values of one committed run. Every sensor value is `Option` (H9).
+/// Measured values of one committed run. Every sensor value is `Option`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunMetrics {
     pub duration_s: f64,
@@ -183,7 +183,7 @@ pub struct RunMetrics {
     /// Reported (not effective) graphics clock.
     pub avg_gpu_clock_mhz: Option<f64>,
     pub peak_gpu_clock_mhz: Option<f64>,
-    /// Effective clock; always `None` on NVIDIA (§9 O-8).
+    /// Effective clock; always `None` on NVIDIA.
     pub avg_effective_clock_mhz: Option<f64>,
     pub avg_gpu_temp_c: Option<f64>,
     pub max_gpu_temp_c: Option<f64>,
@@ -224,7 +224,7 @@ pub struct ProfileSummary {
     pub within_noise: bool,
 }
 
-/// Heuristic regression flags (§8.B). Effective clock is unavailable on NVIDIA (§9 O-8), so
+/// Heuristic regression flags. Effective clock is unavailable on NVIDIA, so
 /// clock stretching is only inferred from FPS vs the reported clock.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -502,7 +502,7 @@ impl BenchProgress {
     }
 }
 
-/// Small in-game indicator shown by the overlay during a Mode A capture (§8.A QoL, §8.B).
+/// Small in-game indicator shown by the overlay during a Mode A capture .
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureIndicator {
     /// `true` while recording; `false` while waiting for the user to start.

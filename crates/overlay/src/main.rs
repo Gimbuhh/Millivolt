@@ -1,11 +1,11 @@
 #![windows_subsystem = "windows"]
 
 //! `millivolt-overlay.exe` — injection-free native Win32 DirectComposition HUD renderer
-//! (AGENTS.md §3.B, §8.A, §9 O-7/O-9).
+//!.
 //!
-//! Runs unprivileged in the user session (H4). Communicates exclusively via inherited anonymous
-//! `stdin`/`stdout` pipes; registers no global hotkeys (H2); never talks to `hw-service`, the
-//! network, or PresentMon directly (§3.B).
+//! Runs unprivileged in the user session. Communicates exclusively via inherited anonymous
+//! `stdin`/`stdout` pipes; registers no global hotkeys; never talks to `hw-service`, the
+//! network, or PresentMon directly.
 
 use std::io;
 use std::path::PathBuf;
@@ -142,7 +142,7 @@ fn main() {
     let _log_guard = init_logging();
     let version = env!("CARGO_PKG_VERSION");
 
-    // 1. Mandatory protocol handshake on inherited stdin/stdout anonymous pipes (§3.B).
+    // 1. Mandatory protocol handshake on inherited stdin/stdout anonymous pipes.
     {
         let stdin = io::stdin();
         let stdout = io::stdout();

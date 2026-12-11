@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::presets::PresetId;
 
-/// Validated profile identifier: `[a-z0-9-]{1,48}` (AGENTS.md §6, H5).
+/// Validated profile identifier: `[a-z0-9-]{1,48}`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ProfileId(String);
@@ -46,7 +46,7 @@ impl<'de> Deserialize<'de> for ProfileId {
     }
 }
 
-/// GPU selector (AGENTS.md §6).
+/// GPU selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum GpuSelector {
@@ -59,7 +59,7 @@ impl Default for GpuSelector {
     }
 }
 
-/// Core V/F curve specification (AGENTS.md §6, verified §9 V-2).
+/// Core V/F curve specification (maps to upstream `--mv` / `--mhz`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CurveSpec {
@@ -73,7 +73,7 @@ pub enum CurveSpec {
     },
 }
 
-/// Memory clock specification (AGENTS.md §6, verified §9 V-3).
+/// Memory clock specification (maps to upstream `--mem-offset` / `--mem-pct`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum MemorySpec {
@@ -85,8 +85,8 @@ pub enum MemorySpec {
     OffsetPct(f32),
 }
 
-/// Complete typed GPU tuning profile (AGENTS.md §6).
-/// `name` and `description` are display-only and never passed to any subprocess (H5).
+/// Complete typed GPU tuning profile.
+/// `name` and `description` are display-only and never passed to any subprocess.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuningProfile {
@@ -108,7 +108,7 @@ impl TuningProfile {
     }
 }
 
-/// Apply persistence mode (AGENTS.md §5.A).
+/// Apply persistence mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplyMode {
@@ -118,7 +118,7 @@ pub enum ApplyMode {
     Daily,
 }
 
-/// Startup and resume auto-apply preferences (AGENTS.md §5.B).
+/// Startup and resume auto-apply preferences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoApplySettings {
@@ -145,8 +145,8 @@ pub enum ClientKind {
     Cli,
 }
 
-/// Managed external component identifiers (AGENTS.md §6, §7.B, M5). `MillivoltApp` is the app's
-/// own installer, which `hw-service` stages and the desktop app launches through UAC (§9 O-10).
+/// Managed external component identifiers . `MillivoltApp` is the app's
+/// own installer, which `hw-service` stages and the desktop app launches through UAC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentId {
@@ -158,7 +158,7 @@ pub enum ComponentId {
     MillivoltApp,
 }
 
-/// Why Safe Mode was entered (AGENTS.md §5.C).
+/// Why Safe Mode was entered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SafeModeReason {
@@ -169,7 +169,7 @@ pub enum SafeModeReason {
     },
 }
 
-/// Current safety state reported by `hw-service` (AGENTS.md §6).
+/// Current safety state reported by `hw-service`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SafetyState {
@@ -183,7 +183,7 @@ pub enum SafetyState {
     },
 }
 
-/// Health of protected storage `%ProgramData%\Millivolt\` (AGENTS.md §4.C).
+/// Health of protected storage `%ProgramData%\Millivolt\`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StorageHealth {
@@ -223,27 +223,27 @@ pub struct ServiceState {
     /// UI needs no extra timer.
     #[serde(default)]
     pub component_activity: Option<crate::components::ComponentActivity>,
-    /// Event Log time of the last display-driver reset seen in **any** tuning mode (§9 O-5),
+    /// Event Log time of the last display-driver reset seen in **any** tuning mode,
     /// persisted across service restarts. The benchmark engine marks a profile Unstable when a
-    /// reset happened during its run (§8.B); it never feeds the Daily safety counters by itself.
+    /// reset happened during its run; it never feeds the Daily safety counters by itself.
     #[serde(default)]
     pub last_driver_reset_unix_s: Option<u64>,
     /// Whether Windows shut down cleanly before this boot (`SERVICE_CONTROL_PRESHUTDOWN` /
     /// `SHUTDOWN` reached the service). `None` when unknown (first install, missing record).
     #[serde(default)]
     pub previous_boot_clean: Option<bool>,
-    /// A reference curve for GPU 0 is stored in `state\` (§5.A). The benchmark captures one
-    /// before its queue only when none is stored (§8.B).
+    /// A reference curve for GPU 0 is stored in `state\`. The benchmark captures one
+    /// before its queue only when none is stored.
     #[serde(default)]
     pub reference_curve_stored: bool,
     /// Crashes seen while the current Daily profile was active, since it became the Daily
-    /// profile with these exact settings (track record, §8.B Stability B). `None` when there is
+    /// profile with these exact settings (track record). `None` when there is
     /// no Daily profile or no record for it yet.
     #[serde(default)]
     pub daily_incidents: Option<DailyIncidentTotals>,
 }
 
-/// Running totals of what the safety system (§5.C) saw while one Daily profile was active.
+/// Running totals of what the safety system saw while one Daily profile was active.
 /// Unlike the 24 h counters behind Safe Mode, these are never reset by time or by leaving Safe
 /// Mode; they start again only when the profile's settings change (see [`tuning_fingerprint`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +263,7 @@ pub fn tuning_fingerprint(profile: &TuningProfile) -> String {
     serde_json::to_string(&(&profile.curve, &profile.memory)).unwrap_or_default()
 }
 
-/// Single tuned anchor in upstream `simple-nvidia-undervolt` tuning JSON (§9 O-2).
+/// Single tuned anchor in upstream `simple-nvidia-undervolt` tuning JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurvePoint {
     pub mv: u32,
@@ -272,7 +272,7 @@ pub struct CurvePoint {
     pub mhz: Option<u32>,
 }
 
-/// Single stock anchor in upstream `simple-nvidia-undervolt` reference-curve JSON (§9 O-2).
+/// Single stock anchor in upstream `simple-nvidia-undervolt` reference-curve JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StockCurvePoint {
     pub mv: u32,
@@ -349,7 +349,7 @@ impl ReferenceCurveDocument {
     }
 }
 
-/// Parsed tuner status combining O-2 JSON read-back with optional metadata.
+/// Parsed tuner status combining the `status --out-tuning-file` JSON read-back with optional metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunerStatus {
     pub gpu: GpuSelector,
@@ -391,7 +391,7 @@ pub struct TunerApplyResult {
     pub mismatch_detail: Option<String>,
 }
 
-/// Display-driver reset / TDR event observed from the Windows System Event Log (§9 O-5).
+/// Display-driver reset / TDR event observed from the Windows System Event Log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TdrEventKind {
@@ -407,7 +407,7 @@ pub struct TdrEvent {
     pub kind: TdrEventKind,
 }
 
-/// Validation errors for typed contracts (H5).
+/// Validation errors for typed contracts.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
     #[error("invalid profile id '{0}': must match [a-z0-9-]{{1,48}}")]

@@ -1,4 +1,4 @@
-//! Supervisor for `millivolt-overlay.exe` over inherited anonymous pipes (AGENTS.md §3.A, §3.B).
+//! Supervisor for `millivolt-overlay.exe` over inherited anonymous pipes.
 //!
 //! Never exposes a named pipe; uses `KillOnCloseJob` so the overlay exits cleanly if the desktop
 //! backend crashes, and applies bounded backoff if the overlay itself exits unexpectedly.

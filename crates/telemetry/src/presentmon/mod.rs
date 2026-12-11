@@ -12,6 +12,12 @@ use tracing::{info, warn};
 /// Exponential reconnect backoff steps in milliseconds (2s -> 5s -> 10s -> 30s cap).
 const RECONNECT_BACKOFF_MS: &[u64] = &[2_000, 5_000, 10_000, 30_000];
 
+/// How long a tracked game may go without a new frame before its frame stats count as stale.
+/// PresentMon's dynamic query keeps reporting the last window's FPS when a game stops
+/// presenting (seen live 2026-12-11: Hades II hung after a driver reset and the overlay kept
+/// showing 240 FPS), so stats are dropped once the per-frame stream has been silent this long.
+const FRAME_STALL_MS: u64 = 2_000;
+
 /// Errors returned by [`PresentMonBackend`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PresentMonError {
@@ -73,8 +79,11 @@ pub struct PresentMonClient<B: PresentMonBackend, C: Clock> {
     active_swapchain: Option<u64>,
     backoff_step: usize,
     next_connect_attempt_ms: u64,
-    /// Set while a PresentMon Service update runs (§7.B): no session, DLL unloaded.
+    /// Set while a PresentMon Service update runs: no session, DLL unloaded.
     paused: bool,
+    /// When the per-frame stream last delivered a frame for `tracked_pid`; `None` until the
+    /// first one (so a backend without per-frame data keeps its dynamic stats).
+    last_frame_ms: Option<u64>,
 }
 
 impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
@@ -92,7 +101,21 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             backoff_step: 0,
             next_connect_attempt_ms: 0,
             paused: false,
+            last_frame_ms: None,
         }
+    }
+
+    /// Remember when the per-frame stream last delivered frames for the tracked game.
+    fn note_frames(&mut self, delivered: bool) {
+        if delivered {
+            self.last_frame_ms = Some(self.clock.now_unix_ms());
+        }
+    }
+
+    /// True once the tracked game has delivered frames before but none for [`FRAME_STALL_MS`].
+    fn frames_stalled(&self) -> bool {
+        self.last_frame_ms
+            .is_some_and(|t| self.clock.now_unix_ms().saturating_sub(t) > FRAME_STALL_MS)
     }
 
     /// Pause (release the session and unload the DLL) or resume (reconnect on the next poll).
@@ -108,6 +131,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             self.tracked_pid = None;
             self.probed_pid = None;
             self.active_swapchain = None;
+            self.last_frame_ms = None;
             self.status = PresentMonStatus::Unavailable {
                 reason: "paused while the PresentMon Service is updated".into(),
             };
@@ -154,6 +178,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 self.tracked_pid = None;
                 self.probed_pid = None;
                 self.active_swapchain = None;
+                self.last_frame_ms = None;
                 self.status = PresentMonStatus::Connected { api_version };
                 true
             }
@@ -183,6 +208,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         self.tracked_pid = None;
         self.probed_pid = None;
         self.active_swapchain = None;
+        self.last_frame_ms = None;
         let now_ms = self.clock.now_unix_ms();
         let delay = RECONNECT_BACKOFF_MS[0];
         self.backoff_step = 1;
@@ -196,6 +222,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         }
         if let Some(old_pid) = self.tracked_pid.take() {
             self.active_swapchain = None;
+            self.last_frame_ms = None;
             if let Err(PresentMonError::SessionDropped(reason)) =
                 self.backend.stop_tracking(old_pid)
             {
@@ -209,12 +236,14 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 self.probed_pid = None;
                 self.tracked_pid = Some(new_pid);
                 self.active_swapchain = None;
+                self.last_frame_ms = None;
                 return true;
             }
             match self.backend.start_tracking(new_pid) {
                 Ok(()) => {
                     self.tracked_pid = Some(new_pid);
                     self.active_swapchain = None;
+                    self.last_frame_ms = None;
                 }
                 Err(PresentMonError::SessionDropped(reason)) => {
                     self.handle_session_drop(reason);
@@ -253,6 +282,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             }
             Err(PresentMonError::InvalidPid) => {
                 self.tracked_pid = None;
+                self.last_frame_ms = None;
                 return PresentMonPollOutput::default();
             }
             Err(e) => {
@@ -276,7 +306,10 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             Err(_) => Vec::new(),
         };
 
+        self.note_frames(!samples.is_empty());
         let batch = (!samples.is_empty()).then_some(FrameBatch { pid, samples });
+        // A hung game keeps PresentMon's last window stats; report no frame data instead.
+        let dynamic = dynamic.filter(|_| !self.frames_stalled());
 
         match dynamic {
             Some(d) => PresentMonPollOutput {
@@ -345,7 +378,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
 
     /// Lightweight fast-path: drain newly completed per-frame samples for the currently tracked
     /// PID without issuing a dynamic query or touching NVML/CPU sensors. Intended for driving
-    /// smooth 15-60 Hz frametime graph updates while slow snapshots stay at 2-4 Hz (§3.B).
+    /// smooth 15-60 Hz frametime graph updates while slow snapshots stay at 2-4 Hz.
     pub fn consume_frames_only(&mut self) -> Option<FrameBatch> {
         if !self.connected {
             return None;
@@ -359,6 +392,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             }
             Err(_) => return None,
         };
+        self.note_frames(!samples.is_empty());
         (!samples.is_empty()).then_some(FrameBatch { pid, samples })
     }
 }
@@ -532,5 +566,67 @@ mod tests {
         );
         assert_eq!(out2.batch.unwrap().samples.len(), 1);
         assert_eq!(client.backend.tracked_history, vec![4242, 4242]);
+    }
+
+    fn sample_240() -> DynamicPollSample {
+        DynamicPollSample {
+            swapchain_address: 0xBEEF,
+            frames: FrameStats {
+                fps: 240.0,
+                frametime_ms: 4.16,
+                one_pct_low_fps: Some(200.0),
+            },
+            present_mode: PresentMode::HardwareComposedIndependentFlip,
+            graphics_api: GraphicsApi::Dxgi,
+        }
+    }
+
+    fn frame() -> Vec<FrameSample> {
+        vec![FrameSample {
+            t_ms: 1.0,
+            frametime_ms: 4.16,
+        }]
+    }
+
+    #[test]
+    fn hung_game_drops_stale_dynamic_stats_and_recovers() {
+        let clock = Arc::new(MockClock::new(10));
+        let mut backend = MockPmBackend::default();
+        // PresentMon keeps reporting 240 FPS although the game stopped presenting.
+        for _ in 0..4 {
+            backend.poll_results.push_back(Ok(Some(sample_240())));
+        }
+        backend.frame_results.push_back(Ok(frame()));
+        backend.frame_results.push_back(Ok(Vec::new()));
+        backend.frame_results.push_back(Ok(Vec::new()));
+        backend.frame_results.push_back(Ok(frame()));
+
+        let mut client = PresentMonClient::new(backend, Arc::clone(&clock));
+        assert_eq!(client.poll(Some(9)).frames.unwrap().fps, 240.0);
+
+        // Silent for less than the stall limit: still shown.
+        clock.advance_ms(FRAME_STALL_MS);
+        assert!(client.poll(Some(9)).frames.is_some());
+
+        // Silent for longer: no frame data instead of a frozen 240 FPS.
+        clock.advance_ms(1);
+        assert!(client.poll(Some(9)).frames.is_none());
+
+        // Frames flow again: stats come back.
+        clock.advance_ms(500);
+        assert_eq!(client.poll(Some(9)).frames.unwrap().fps, 240.0);
+    }
+
+    #[test]
+    fn backend_without_per_frame_data_keeps_dynamic_stats() {
+        let clock = Arc::new(MockClock::new(10));
+        let mut backend = MockPmBackend::default();
+        backend.poll_results.push_back(Ok(Some(sample_240())));
+        backend.poll_results.push_back(Ok(Some(sample_240())));
+
+        let mut client = PresentMonClient::new(backend, Arc::clone(&clock));
+        assert!(client.poll(Some(9)).frames.is_some());
+        clock.advance_ms(60_000);
+        assert!(client.poll(Some(9)).frames.is_some());
     }
 }

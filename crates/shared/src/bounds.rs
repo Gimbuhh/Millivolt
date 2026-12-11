@@ -1,4 +1,4 @@
-//! Hardcoded sanity bounds enforced by `hw-service` (AGENTS.md §5.A, H5).
+//! Hardcoded sanity bounds enforced by `hw-service`.
 //! Every constant cites its verified upstream source.
 
 use crate::types::{
@@ -32,13 +32,13 @@ pub const MAX_MEM_OFFSET_PCT: f32 = 25.0;
 
 /// Hard service ceiling for absolute memory MHz offsets (`--mem-offset`).
 /// Source: Covers 25% of GDDR7 base clocks (e.g. RTX 5070 Ti `14001 MHz * 0.25 ≈ 3500 MHz`,
-/// verified in `spikes/s1-tuner/output/s1-console.log:12`). Upstream additionally enforces ±25%
+/// read live from the reference card's `status` output). Upstream additionally enforces ±25%
 /// of the live card's base memory clock (`TuneRequest.cs:253`).
 pub const MIN_MEM_OFFSET_MHZ: i32 = -3500;
 pub const MAX_MEM_OFFSET_MHZ: i32 = 3500;
 
 /// Allowed logon auto-apply delay range in seconds.
-/// Source: `AGENTS.md` §5.B & §6 (`logon_delay_s` bounded `0..=120`).
+/// Settings → Startup offers 0–120 s (`logon_delay_s` bounded `0..=120`).
 pub const MIN_LOGON_DELAY_S: u32 = 0;
 pub const MAX_LOGON_DELAY_S: u32 = 120;
 

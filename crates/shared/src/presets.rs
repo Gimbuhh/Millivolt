@@ -1,7 +1,7 @@
 //! Vetted preset catalog derived from pinned `simple-nvidia-undervolt` v1.0.10
 //! `profiles/profiles.json` (MIT License, Copyright (c) 2026 vuplea; see `THIRD_PARTY_NOTICES.md`).
 //!
-//! Per AGENTS.md H5, presets are stored as typed numeric parameters — never raw CLI strings.
+//! Presets are stored as typed numeric parameters — never raw CLI strings.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -114,7 +114,7 @@ impl PresetRiskTier {
     }
 }
 
-/// Typed tuning parameters for a vetted preset (H5: no CLI strings).
+/// Typed tuning parameters for a vetted preset (no CLI strings cross the pipe).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PresetDefinition {
     pub id: &'static str,

@@ -1,4 +1,4 @@
-//! Named-pipe connection loop enforcing `Hello` handshake, audit logging, and framing limits (§7.A).
+//! Named-pipe connection loop enforcing `Hello` handshake, audit logging, and framing limits.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ pub fn serve_connection<S, T, C, A, E>(
         "accepted named-pipe connection"
     );
 
-    // First frame MUST be `Hello` with matching `PROTOCOL_VERSION` (§7.A).
+    // First frame MUST be `Hello` with matching `PROTOCOL_VERSION`.
     let first: ServiceRequest = match read_frame(stream) {
         Ok(req) => req,
         Err(e) => {

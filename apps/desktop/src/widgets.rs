@@ -28,6 +28,7 @@ pub mod icons {
     pub const SHIELD: &[u8] = include_bytes!("../icons/ui/shield.svg");
     pub const WARNING: &[u8] = include_bytes!("../icons/ui/warning.svg");
     pub const CLOCK: &[u8] = include_bytes!("../icons/ui/clock.svg");
+    pub const GAMEPAD: &[u8] = include_bytes!("../icons/ui/gamepad.svg");
     pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../icons/ui/chevron-right.svg");
     pub const CHEVRON_DOWN: &[u8] = include_bytes!("../icons/ui/chevron-down.svg");
     pub const PLUS: &[u8] = include_bytes!("../icons/ui/plus.svg");
@@ -478,17 +479,18 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-/// Outlined milestone tag for features that are not built yet ("M5", "M7").
-pub fn milestone(text: &'static str) -> Div {
+/// "SOON" pill for features that are not built yet (sidebar, Updates, Settings).
+pub fn soon_pill() -> Div {
     div()
         .flex_none()
         .px(px(6.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(line_strong())
-        .text_size(px(10.5))
-        .text_color(c(FAINT))
-        .child(text)
+        .py(px(1.))
+        .rounded_full()
+        .bg(white(0.06))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(MUTED))
+        .child("SOON")
 }
 
 /// `Ctrl+Shift+O` drawn as keycaps.

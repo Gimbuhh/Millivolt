@@ -1,6 +1,6 @@
-//! Averages, Perf-vs-Stock and heuristic regression flags (§8.B).
+//! Averages, Perf-vs-Stock and heuristic regression flags.
 //!
-//! Effective clock is unavailable on NVIDIA (§9 O-8), so clock stretching cannot be measured
+//! Effective clock is unavailable on NVIDIA, so clock stretching cannot be measured
 //! directly: [`RegressionFlag::PossibleClockStretching`] is inferred from FPS dropping while the
 //! *reported* clock holds. Memory error-replay is only evaluated between profiles that share a
 //! curve and differ in memory offset.

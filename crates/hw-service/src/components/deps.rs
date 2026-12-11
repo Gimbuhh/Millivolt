@@ -234,7 +234,7 @@ impl TunerSmokeTest for SidecarTunerSmoke {
     }
 }
 
-/// Real protected-storage ACL operations (§4.C).
+/// Real protected-storage ACL operations.
 pub struct WinProtectedFs;
 
 impl ProtectedFs for WinProtectedFs {

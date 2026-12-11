@@ -1,5 +1,5 @@
 //! Desktop application settings, WebSocket loopback API contracts, and UI sync models
-//! (AGENTS.md §3.B, §5.B, §8.C, §10.B, H5).
+//!.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,23 +9,23 @@ use crate::overlay::{HotkeyConfig, HotkeySpec, PRESET_CLASSIC_COMPACT_ID};
 use crate::telemetry::TelemetrySnapshot;
 use crate::types::{ApplyMode, ProfileId, SafetyState, TuningProfile};
 
-/// Current JSON schema version for `%LOCALAPPDATA%\Millivolt\settings.json` (§10.B).
+/// Current JSON schema version for `%LOCALAPPDATA%\Millivolt\settings.json`.
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// Loopback WebSocket API protocol version written into `%LOCALAPPDATA%\Millivolt\api.json`.
 pub const WS_API_PROTOCOL_VERSION: u32 = 1;
 
-/// Maximum incoming WebSocket text/binary frame size (AGENTS.md §8.C: 64 KiB).
+/// Maximum incoming WebSocket text/binary frame size (64 KiB).
 pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
-/// User preference for CPU sensor backend tier (§7.C).
+/// User preference for CPU sensor backend tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CpuSensorBackendPreference {
     /// Prefer Tier 1 PawnIO via `hw-service`, falling back cleanly to Tier 2 PDH.
     #[default]
     AutoPawnIo,
-    /// Force unprivileged Tier 2 PDH only (CPU temp/power remain `None` per H9).
+    /// Force unprivileged Tier 2 PDH only (CPU temp/power remain `None`, never faked).
     PdhOnly,
 }
 
@@ -54,8 +54,8 @@ pub struct AppSettings {
     pub cpu_sensor_backend: CpuSensorBackendPreference,
     #[serde(default)]
     pub manual_pid: Option<u32>,
-    /// Persistence mode used when WebSocket clients invoke `apply_profile` (§8.C).
-    /// Defaults to `Session` (safest per H8).
+    /// Persistence mode used when WebSocket clients invoke `apply_profile`.
+    /// Defaults to `Session` (safest: nothing persists).
     #[serde(default = "default_ws_apply_mode")]
     pub ws_apply_mode: ApplyMode,
     #[serde(default = "default_active_overlay_preset")]
@@ -239,7 +239,7 @@ impl AppSettings {
         Ok(())
     }
 
-    /// Parse, migrate older schema versions, and validate settings JSON (§10.B).
+    /// Parse, migrate older schema versions, and validate settings JSON.
     pub fn from_json_str(raw: &str) -> Result<Self, SettingsValidationError> {
         let mut value: Value =
             serde_json::from_str(raw).map_err(|e| SettingsValidationError::Json {
@@ -306,7 +306,7 @@ fn migrate_settings_json(value: &mut Value) -> Result<(), SettingsValidationErro
     }
 }
 
-/// Global hotkey actions registered via Win32 `RegisterHotKey` (H2).
+/// Global hotkey actions registered via Win32 `RegisterHotKey`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HotkeyAction {
@@ -411,8 +411,8 @@ pub struct MonitorInfo {
     pub dpi: u32,
 }
 
-/// Discovery file written to `%LOCALAPPDATA%\Millivolt\api.json` on desktop startup (§8.C).
-/// Never log the `token` field (§10.B).
+/// Discovery file written to `%LOCALAPPDATA%\Millivolt\api.json` on desktop startup.
+/// Never log the `token` field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WsApiFile {
     pub port: u16,
@@ -421,7 +421,7 @@ pub struct WsApiFile {
     pub protocol_version: u32,
 }
 
-/// Strictly allowlisted WebSocket client messages (AGENTS.md §8.C, H5).
+/// Strictly allowlisted WebSocket client messages.
 /// Empty struct variants `{}` ensure `#[serde(deny_unknown_fields)]` rejects any extra keys on
 /// parameterless actions as well.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -536,19 +536,19 @@ mod tests {
             serde_json::from_str(r#"{"action":"subscribe_telemetry"}"#).unwrap();
         assert_eq!(sub, WsClientMessage::SubscribeTelemetry { enabled: true });
 
-        // Unknown action rejected (H5).
+        // Unknown action rejected.
         assert!(
             serde_json::from_str::<WsClientMessage>(r#"{"action":"run_shell","cmd":"calc"}"#)
                 .is_err()
         );
-        // Unknown field on known action rejected (H5).
+        // Unknown field on known action rejected.
         assert!(
             serde_json::from_str::<WsClientMessage>(
                 r#"{"action":"reset_to_stock","extra_arg":"--evil"}"#
             )
             .is_err()
         );
-        // Invalid ProfileId rejected (H5).
+        // Invalid ProfileId rejected.
         assert!(
             serde_json::from_str::<WsClientMessage>(
                 r#"{"action":"apply_profile","profile_id":"../evil;cmd"}"#

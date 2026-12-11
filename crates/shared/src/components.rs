@@ -1,10 +1,10 @@
-//! Vetted components manifest (AGENTS.md §7.B) and Component Manager status contracts.
+//! Vetted components manifest and Component Manager status contracts.
 //!
 //! The manifest is a JSON document signed offline with one of Millivolt's SLH-DSA release keys
 //! (minisign 2 format, [`crate::manifest_key`]). `hw-service` installs **only** what a signature-verified manifest lists: the hash
 //! published next to an upstream release is never a trust anchor. Installer arguments and
 //! destination paths are hardcoded per [`InstallMethod`] in code and are never read from the
-//! manifest, so even a validly signed manifest cannot inject command lines (H5, H6).
+//! manifest, so even a validly signed manifest cannot inject command lines.
 
 use std::cmp::Ordering;
 
@@ -30,10 +30,10 @@ const MAX_URL_LEN: usize = 2048;
 const MAX_ARTIFACTS_PER_ENTRY: usize = 4;
 const MAX_EXTRACT_PER_ARTIFACT: usize = 64;
 
-/// Hardcoded download host allowlist (AGENTS.md §7.B, §9 V-12). HTTPS on the default port only.
+/// Hardcoded download host allowlist. HTTPS on the default port only.
 ///
 /// GitHub release downloads (`github.com/<owner>/<repo>/releases/download/...`) answer with a
-/// `302` to `release-assets.githubusercontent.com` (verified 2026-12-10, §9 V-12);
+/// `302` to `release-assets.githubusercontent.com` (verified 2026-12-10);
 /// `objects.githubusercontent.com` is the older redirect target and is kept for compatibility.
 pub const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
@@ -48,15 +48,15 @@ pub const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
 pub enum InstallMethod {
     /// Single pinned `simple-nvidia-undervolt.exe`, copied to `tuner\<version>\`.
     TunerExecutable,
-    /// Official `PawnIO_setup.exe`, run with `-install -silent` (§9 O-3).
+    /// Official `PawnIO_setup.exe`, run with `-install -silent`.
     PawnIoSetup,
     /// Official `PawnIO.Modules` release zip; only the listed `.bin` files are extracted.
     PawnIoModulesArchive,
-    /// Official PresentMon MSI, run with `msiexec /i <msi> /qn /norestart` (§9 O-4).
+    /// Official PresentMon MSI, run with `msiexec /i <msi> /qn /norestart`.
     PresentMonMsi,
-    /// Millivolt's own installer; staged by `hw-service`, launched by the desktop app via UAC (§9 O-10).
+    /// Millivolt's own installer; staged by `hw-service`, launched by the desktop app via UAC.
     AppInstaller,
-    /// Stream Deck plugin package; installed by the desktop app at user level (Milestone 7).
+    /// Stream Deck plugin package; installed by the desktop app at user level (coming in 1.1.0).
     StreamDeckPluginPackage,
 }
 
@@ -625,7 +625,7 @@ pub enum ComponentState {
     Unhealthy {
         reason: String,
     },
-    /// Installed by the desktop app at user level, not by `hw-service` (Stream Deck plugin, M7).
+    /// Installed by the desktop app at user level, not by `hw-service` (Stream Deck plugin, 1.1.0).
     ManagedByDesktop,
 }
 
@@ -687,7 +687,7 @@ pub struct ComponentOutcome {
 }
 
 /// Millivolt installer downloaded and verified by `hw-service` into protected storage, ready for
-/// the desktop app to launch through UAC (§9 O-10).
+/// the desktop app to launch through UAC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAppInstaller {
     pub version: String,

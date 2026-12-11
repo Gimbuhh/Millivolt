@@ -1,6 +1,6 @@
-//! Win32 DirectComposition overlay window management (AGENTS.md §8.A, §9 O-7).
+//! Win32 DirectComposition overlay window management.
 //!
-//! Uses the exact O-7 verified extended styles:
+//! Uses the extended styles verified live (click-through over a game, Independent Flip kept):
 //! `WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
 //!  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` (`0x082800A8`), **without** calling
 //! `SetLayeredWindowAttributes` (DirectComposition owns alpha).
@@ -79,7 +79,7 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// Verified O-7 extended style mask (`0x082800A8`): cross-process click-through + MPO safe.
+/// Verified extended style mask (`0x082800A8`): cross-process click-through + MPO safe.
 pub const OVERLAY_EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
     WS_EX_NOREDIRECTIONBITMAP.0
         | WS_EX_LAYERED.0
@@ -105,7 +105,7 @@ impl OverlayWindow {
 
     /// Create the click-through DirectComposition overlay window (initially hidden).
     pub fn create(placement: WindowPlacement) -> Result<Self, String> {
-        // SAFETY: Registering our window class and creating a top-level popup HWND with O-7 flags.
+        // SAFETY: Registering our window class and creating a top-level popup HWND with the verified flags.
         // We intentionally do NOT call `SetLayeredWindowAttributes` (DirectComposition owns alpha).
         unsafe {
             let hinstance =
@@ -196,7 +196,7 @@ impl OverlayWindow {
         }
     }
 
-    /// Configure OBS/Discord capture exclusion via `SetWindowDisplayAffinity` (§8.A).
+    /// Configure OBS/Discord capture exclusion via `SetWindowDisplayAffinity`.
     pub fn set_exclude_capture(&self, exclude: bool) -> Result<(), String> {
         let affinity = if exclude {
             WDA_EXCLUDEFROMCAPTURE

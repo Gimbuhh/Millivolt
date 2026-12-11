@@ -1,6 +1,6 @@
 //! Authoritative single-owner backend state & action dispatcher (`AppCore`) shared across
 //! the desktop UI, system tray, Win32 `RegisterHotKey` hotkeys, overlay supervisor, and loopback
-//! WebSocket API (AGENTS.md §3.B, §3.C, §8.C).
+//! WebSocket API.
 
 mod bench;
 mod components;
@@ -47,7 +47,7 @@ use crate::overlay_supervisor::OverlaySupervisor;
 use crate::service_bridge::{LiveServiceBridge, MockServiceBridge, ServiceBackend};
 use crate::storage::DesktopPaths;
 
-/// Visual state mapped to the 4 borderless system tray icons (AGENTS.md §1).
+/// Visual state mapped to the 4 borderless system tray icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayVisualState {
@@ -128,15 +128,15 @@ pub struct DesktopStateSnapshot {
     pub hotkey_statuses: Vec<HotkeyBindingStatus>,
     /// Factory default shortcuts, so the UI can offer "Reset to default" per action.
     pub default_hotkeys: HotkeyConfig,
-    /// A benchmark job (queue or quick capture) is running (tray amber, §1).
+    /// A benchmark job (queue or quick capture) is running (amber tray icon).
     pub capture_active: bool,
-    /// Benchmark progress, or the paused queue's reason while idle (§8.B).
+    /// Benchmark progress, or the paused queue's reason while idle.
     pub bench: BenchProgress,
     pub tray_state: TrayVisualState,
     pub ws_port: u16,
     pub ws_client_count: usize,
     pub api_json_path: String,
-    /// Components & Updates (§7.B): last overview from `hw-service`, if fetched.
+    /// Components & Updates: last overview from `hw-service`, if fetched.
     pub components: Option<ComponentsOverview>,
     pub components_error: Option<String>,
 }
@@ -279,7 +279,7 @@ pub struct AppCore {
     /// Set while a hotkey/tray favorite apply runs, so repeated presses don't queue applies.
     favorite_apply_running: AtomicBool,
     bench: bench::BenchController,
-    /// Gaming hours per everyday profile (track record, §8.B Stability B).
+    /// Gaming hours per everyday profile (track record).
     gaming: Mutex<GamingTracker>,
     /// Monotonic base for the gaming tracker's stretch timing.
     gaming_epoch: Instant,
@@ -367,8 +367,9 @@ impl AppCore {
         // Initial synchronous service refresh so first UI render has state immediately.
         core.refresh_service_state(true);
         core.recover_stress_if_needed();
+        core.restore_paused_queue_if_needed();
 
-        // Register global hotkeys (H2: RegisterHotKey only) if enabled.
+        // Register global hotkeys (RegisterHotKey only, no low-level input hooks) if enabled.
         core.reapply_hotkeys();
 
         // Start background hub + service poller + hotkey dispatcher when running interactively.
@@ -513,7 +514,7 @@ impl AppCore {
         }
     }
 
-    /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog (H5).
+    /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog.
     pub fn resolve_profile(&self, profile_id: &ProfileId) -> Option<TuningProfile> {
         let g = match self.state.read() {
             Ok(guard) => guard,
@@ -607,7 +608,7 @@ impl AppCore {
         }
     }
 
-    /// Apply a profile by `ProfileId` using the user's configured WS persistence mode (§8.C).
+    /// Apply a profile by `ProfileId` using the user's configured WS persistence mode.
     pub fn apply_profile_by_id_for_ws(
         &self,
         profile_id: &ProfileId,
@@ -626,7 +627,7 @@ impl AppCore {
 
     /// Turns the everyday profile off for good: the card goes to stock and the service forgets
     /// the profile, so it isn't applied again at the next sign-in. This is the service's
-    /// "apply Stock as Daily" (§5.B); "Reset GPU to Stock" keeps the profile for the next
+    /// "apply Stock as Daily"; "Reset GPU to Stock" keeps the profile for the next
     /// sign-in and the sidebar switch.
     pub fn clear_everyday_profile(&self) -> Result<ServiceState, ServiceError> {
         let stock = TuningProfile {
@@ -642,7 +643,7 @@ impl AppCore {
         self.apply_profile(stock, ApplyMode::Daily)
     }
 
-    /// "Reset GPU to Stock" always works (H8): a running benchmark is aborted first (it restores
+    /// "Reset GPU to Stock" always works: a running benchmark is aborted first (it restores
     /// the prior tuning), then the GPU goes to stock.
     pub fn reset_to_stock(&self, gpu: GpuSelector) -> Result<ServiceState, ServiceError> {
         self.abort_benchmark_and_wait();
@@ -1438,7 +1439,7 @@ impl AppCore {
             w.push(handle);
         }
 
-        // 2. Service poller thread (~1 Hz `GetState`, AGENTS.md §3.B).
+        // 2. Service poller thread (~1 Hz `GetState`).
         let core_svc = Arc::clone(self);
         let stop_svc = Arc::clone(&self.stop_flag);
         if let Ok(handle) = thread::Builder::new()
@@ -1453,6 +1454,7 @@ impl AppCore {
                     }
                     core_svc.refresh_service_state(false);
                     core_svc.recover_stress_if_needed();
+                    core_svc.restore_paused_queue_if_needed();
                 }
             })
             && let Ok(mut w) = self.workers.lock()
@@ -1888,7 +1890,7 @@ fn run_hub_loop(
 
     while !stop.load(Ordering::Relaxed) {
         // A running benchmark gets every snapshot (4 Hz) and every frame batch, whatever the
-        // overlay shows (§8.B).
+        // overlay shows.
         let bench_tx = core.bench_sender();
         let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 

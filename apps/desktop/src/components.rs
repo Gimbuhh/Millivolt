@@ -1,5 +1,5 @@
-//! Components & Updates page (AGENTS.md §7.B, §9 O-10): the signed manifest, Millivolt's own
-//! update, the vetted external components, and the reserved Stream Deck slot (Milestone 7).
+//! Components & Updates page: the signed manifest, Millivolt's own
+//! update, the vetted external components, and the reserved Stream Deck slot (plugin coming in 1.1.0).
 //!
 //! Every action is a typed request to `hw-service`; progress arrives through the regular ~1 Hz
 //! `GetState` poll (no extra timers on this page).
@@ -14,8 +14,8 @@ use millivolt_shared::{
 use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, c};
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button_sm, grouped, milestone, page_header, row,
-    section_label, section_label_with, switch,
+    Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label,
+    section_label_with, soon_pill, switch,
 };
 
 /// Components the service installs, in display order (the app has its own section).
@@ -211,7 +211,7 @@ impl MainView {
                 row(
                     "Stream Deck plugin",
                     Some(purpose(ComponentId::StreamDeckPlugin).into()),
-                    milestone("M7"),
+                    soon_pill(),
                 )
                 .into_any_element(),
             ]))

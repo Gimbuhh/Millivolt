@@ -9,20 +9,26 @@
 //! `TrackPopupMenu(Ex)`, then post `WM_NULL`. That is what [`show_tray_context_menu`] does, with
 //! an ordinary (activatable) hidden tool window.
 //!
+//! Windows can still refuse the foreground switch (for example while a game holds the
+//! foreground), and then the taskbar draws over the menu. So the menu is also anchored to the
+//! edge of the monitor's work area instead of the cursor ([`menu_anchor`]): it opens next to
+//! the taskbar, never on top of it, whichever window ends up in front.
+//!
 //! Header: [`TrayMenuEntry::AppHeader`] shows the app icon (resource ID 1, the same icon GPUI
 //! uses for the window) next to a bold label, like other apps' tray menus. It is the menu's
 //! default item.
 //!
 //! Dark menu: Win32 has no documented switch for dark popup menus. [`enable_dark_menus`] uses
-//! the uxtheme ordinals Windows' own apps and Windows Terminal/Notepad++ use (AGENTS.md §9 V-11).
+//! the uxtheme ordinals Windows' own apps and Windows Terminal/Notepad++ use.
 //! If they are missing, the menu silently stays light.
 
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, HBITMAP, SelectObject,
+    DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -34,8 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MENUITEMINFOW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
     MF_STRING, MIIM_BITMAP, PostMessageW, RegisterClassW, SM_CXSMICON, SM_MENUDROPALIGNMENT,
     SetForegroundWindow, SetMenuDefaultItem, SetMenuItemInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TRACK_POPUP_MENU_FLAGS,
+    TrackPopupMenuEx, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCSTR, PCWSTR, w};
 
@@ -115,7 +121,7 @@ const PREFERRED_APP_MODE_FORCE_DARK: i32 = 2;
 ///
 /// Millivolt's UI is dark-only, so menus are forced dark rather than following the system
 /// app-mode setting. Uses `uxtheme.dll` ordinal 135 (`SetPreferredAppMode`) and 136
-/// (`FlushMenuThemes`), which are exported by ordinal only and not documented (V-11). Returns
+/// (`FlushMenuThemes`), which are exported by ordinal only and not documented. Returns
 /// whether both were found and called.
 pub fn enable_dark_menus() -> bool {
     static DONE: OnceLock<bool> = OnceLock::new();
@@ -123,7 +129,7 @@ pub fn enable_dark_menus() -> bool {
         // SAFETY: uxtheme.dll is loaded from System32 only and never freed (the process keeps
         // using it for theming). The ordinals are resolved with `GetProcAddress`; their
         // signatures (`int SetPreferredAppMode(int)`, `void FlushMenuThemes(void)`) are those
-        // Windows has shipped since 1903 (V-11), the oldest build in scope being 10 22H2.
+        // Windows has shipped since 1903, the oldest build in scope being 10 22H2.
         unsafe {
             let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
             else {
@@ -198,18 +204,24 @@ pub fn show_tray_context_menu(entries: &[TrayMenuEntry]) -> Result<Option<u32>, 
 
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
-        let horizontal = if GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 {
-            TPM_RIGHTALIGN
-        } else {
-            TPM_LEFTALIGN
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let work = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            Some(info.rcWork)
+        } else {
+            None
+        };
+        let anchor = menu_anchor(cursor, work, GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0);
 
         let _ = SetForegroundWindow(owner);
         let chosen = TrackPopupMenuEx(
             menu,
-            (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | horizontal).0,
-            cursor.x,
-            cursor.y,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON | anchor.flags).0,
+            anchor.x,
+            anchor.y,
             owner,
             None,
         );
@@ -224,6 +236,52 @@ pub fn show_tray_context_menu(entries: &[TrayMenuEntry]) -> Result<Option<u32>, 
 
         let id = chosen.0 as u32;
         Ok((id != 0).then_some(id))
+    }
+}
+
+/// Where the menu opens: its anchor point and alignment flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MenuAnchor {
+    x: i32,
+    y: i32,
+    flags: TRACK_POPUP_MENU_FLAGS,
+}
+
+/// Anchor the menu at the cursor, moved onto the edge of the monitor's work area when the
+/// cursor is on the taskbar, so the menu opens next to the taskbar instead of over it.
+///
+/// Bottom taskbar: the menu's bottom sits on the taskbar's top edge. Top taskbar: its top
+/// sits on the taskbar's bottom edge. Left or right taskbar: its side sits on the taskbar's
+/// inner edge. `right_drop` is the system's `SM_MENUDROPALIGNMENT` (right-to-left setups).
+fn menu_anchor(cursor: POINT, work: Option<RECT>, right_drop: bool) -> MenuAnchor {
+    let default_h = if right_drop {
+        TPM_RIGHTALIGN
+    } else {
+        TPM_LEFTALIGN
+    };
+    let Some(work) = work.filter(|w| w.right > w.left && w.bottom > w.top) else {
+        return MenuAnchor {
+            x: cursor.x,
+            y: cursor.y,
+            flags: TPM_BOTTOMALIGN | default_h,
+        };
+    };
+    let (y, vertical) = if cursor.y < work.top {
+        (work.top, TPM_TOPALIGN)
+    } else {
+        (cursor.y.min(work.bottom), TPM_BOTTOMALIGN)
+    };
+    let (x, horizontal) = if cursor.x < work.left {
+        (work.left, TPM_LEFTALIGN)
+    } else if cursor.x >= work.right {
+        (work.right, TPM_RIGHTALIGN)
+    } else {
+        (cursor.x, default_h)
+    };
+    MenuAnchor {
+        x,
+        y,
+        flags: vertical | horizontal,
     }
 }
 
@@ -347,5 +405,65 @@ fn app_icon_bitmap(size: i32) -> Option<HBITMAP> {
         let _ = DeleteDC(dc);
         let _ = DestroyIcon(icon);
         bitmap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 1920×1080 monitor; a 48 px taskbar on each side in turn.
+    const MON: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    fn work(left: i32, top: i32, right: i32, bottom: i32) -> Option<RECT> {
+        Some(RECT {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+
+    fn at(x: i32, y: i32) -> POINT {
+        POINT { x, y }
+    }
+
+    #[test]
+    fn the_menu_opens_next_to_the_taskbar_never_over_it() {
+        // Bottom taskbar: the cursor is on it, the menu's bottom sits on its top edge.
+        let a = menu_anchor(at(1700, 1060), work(0, 0, 1920, 1032), false);
+        assert_eq!((a.x, a.y), (1700, 1032));
+        assert_eq!(a.flags, TPM_BOTTOMALIGN | TPM_LEFTALIGN);
+
+        // Top taskbar: the menu hangs below it.
+        let a = menu_anchor(at(1700, 20), work(0, 48, 1920, 1080), false);
+        assert_eq!((a.x, a.y), (1700, 48));
+        assert_eq!(a.flags, TPM_TOPALIGN | TPM_LEFTALIGN);
+
+        // Right taskbar: the menu's right side sits on its inner edge.
+        let a = menu_anchor(at(1900, 900), work(0, 0, 1872, 1080), false);
+        assert_eq!((a.x, a.y), (1872, 900));
+        assert_eq!(a.flags, TPM_BOTTOMALIGN | TPM_RIGHTALIGN);
+
+        // Left taskbar: the menu's left side sits on its inner edge.
+        let a = menu_anchor(at(20, 900), work(48, 0, 1920, 1080), false);
+        assert_eq!((a.x, a.y), (48, 900));
+        assert_eq!(a.flags, TPM_BOTTOMALIGN | TPM_LEFTALIGN);
+    }
+
+    #[test]
+    fn the_cursor_is_used_as_is_inside_the_work_area_or_without_one() {
+        let a = menu_anchor(at(800, 600), Some(MON), true);
+        assert_eq!((a.x, a.y), (800, 600));
+        assert_eq!(a.flags, TPM_BOTTOMALIGN | TPM_RIGHTALIGN);
+        let a = menu_anchor(at(1700, 1060), None, false);
+        assert_eq!((a.x, a.y), (1700, 1060));
+        let empty = RECT::default();
+        assert_eq!(menu_anchor(at(5, 5), Some(empty), false).y, 5);
     }
 }

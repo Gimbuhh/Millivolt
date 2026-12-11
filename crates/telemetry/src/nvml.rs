@@ -1,4 +1,4 @@
-//! NVML GPU telemetry reader with graceful fallback when `nvml.dll` is unavailable (AGENTS.md H9).
+//! NVML GPU telemetry reader with graceful fallback when `nvml.dll` is unavailable.
 
 use millivolt_shared::GpuStats;
 use millivolt_win32::nvml::{NvmlFanRpmProbe, NvmlSession};
@@ -10,7 +10,7 @@ pub trait GpuTelemetryReader: Send + Sync {
 }
 
 /// Live NVML GPU telemetry reader backed by `System32\nvml.dll`.
-/// Never panics or fakes metrics when NVML or an individual sensor is unavailable (H9).
+/// Never panics or fakes metrics when NVML or an individual sensor is unavailable.
 pub struct NvmlGpuReader {
     gpu_index: u32,
     session: Option<NvmlSession>,
@@ -46,7 +46,7 @@ impl NvmlGpuReader {
         self.unavailable_reason.as_deref()
     }
 
-    /// Directly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification (§9 V-9).
+    /// Directly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification.
     pub fn probe_fan_rpm(&self) -> Option<NvmlFanRpmProbe> {
         self.session
             .as_ref()
@@ -111,7 +111,7 @@ impl GpuTelemetryReader for MockGpuReader {
 mod hw_tests {
     use super::*;
 
-    /// Manual live hardware verification for AGENTS.md §9 V-9 & O-8.
+    /// Manual live hardware verification (fan RPM, no effective-clock API).
     /// Run with: `cargo test -p millivolt-telemetry -- --ignored --nocapture`
     #[test]
     #[ignore = "requires live NVIDIA GPU and driver"]

@@ -122,7 +122,7 @@ impl MainView {
         .map(|k| (k, Rc::new(Cell::new(Bounds::default()))))
         .collect();
 
-        // §8.C: minimizing destroys the window just like closing it, so nothing is kept alive in
+        // Minimizing destroys the window just like closing it, so nothing is kept alive in
         // the tray. GPUI reports minimize as a visibility change; `IsIconic` tells it apart from
         // simply being covered by another window.
         let visibility = window.observe_window_visibility(|visibility, window, _cx| {

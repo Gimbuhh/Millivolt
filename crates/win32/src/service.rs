@@ -1,4 +1,4 @@
-//! Windows Service Control Manager (SCM) lifecycle wrapper (AGENTS.md §5.B–C).
+//! Windows Service Control Manager (SCM) lifecycle wrapper .
 //!
 //! Translates SCM control codes (`STOP`, `PRESHUTDOWN`, `SHUTDOWN`, `SESSIONCHANGE`, `POWEREVENT`)
 //! into typed [`ServiceControlEvent`] messages.

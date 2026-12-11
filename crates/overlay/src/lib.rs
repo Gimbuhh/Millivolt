@@ -1,4 +1,4 @@
-//! Millivolt native DirectComposition overlay library (`millivolt-overlay.exe`, AGENTS.md §8.A).
+//! Millivolt native DirectComposition overlay library (`millivolt-overlay.exe`).
 
 pub mod format;
 pub mod geometry;

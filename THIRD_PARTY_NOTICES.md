@@ -1,7 +1,7 @@
 # Third-Party Notices
 
 This repository references or packages the following third-party software and data.
-Per `AGENTS.md` Hard Rule H10, all third-party licenses and attributions are tracked here.
+All third-party licenses and attributions are tracked here.
 
 ## simple-nvidia-undervolt (v1.0.10)
 
@@ -77,7 +77,7 @@ SOFTWARE.
 - **Licenses:**
   - `PawnIO` driver: installed externally as an official signed Windows kernel driver (`PawnIO_setup.exe`).
   - `PawnIO.Modules` (`AMDFamily17.bin`, `IntelMSR.bin`): GNU Lesser General Public License v2.1 or later (`LGPL-2.1-or-later`), Copyright (C) 2025 namazso `<admin@namazso.eu>`.
-- **Usage in Millivolt (H3, H6, H10):**
+- **Usage in Millivolt:**
   - Signed `.bin` modules are never linked or compiled into Millivolt binaries; they are staged as external SHA-256-verified data blobs under `%ProgramData%\Millivolt\pawnio-modules\` and loaded at runtime into the official signed PawnIO driver via `DeviceIoControl`.
   - Millivolt's CPU register-decoding logic in `crates/hw-service/src/cpu_sensors.rs` is implemented independently in Rust from public AMD PPR (Family 17h–1Ah), Intel SDM Vol. 4, and Linux `k10temp` register specifications.
   - Full LGPL-2.1 license text and upstream module sources are available at https://github.com/namazso/PawnIO.Modules.
@@ -87,7 +87,7 @@ SOFTWARE.
 - **Repository:** https://github.com/zed-industries/gpui (crates `gpui`, `gpui_platform` and their `gpui_*` sub-crates, all `=0.3.0`)
 - **License:** Apache License 2.0 (full text: https://www.apache.org/licenses/LICENSE-2.0)
 - **Copyright:** Zed Industries, Inc. and GPUI contributors
-- **Usage in Millivolt:** UI framework of the desktop app (`apps/desktop`, `millivolt.exe`), linked as a Cargo dependency (AGENTS.md §8.C). No GPUI source is copied into this repository; the UI code in `apps/desktop` is original.
+- **Usage in Millivolt:** UI framework of the desktop app (`apps/desktop`, `millivolt.exe`), linked as a Cargo dependency. No GPUI source is copied into this repository; the UI code in `apps/desktop` is original.
 
 ## tray-icon (v0.27)
 
@@ -99,7 +99,7 @@ SOFTWARE.
 
 - **Repositories:** https://github.com/jedisct1/rust-minisign-verify, https://github.com/jedisct1/rust-minisign
 - **License:** MIT, Copyright (c) 2019-2026 Frank Denis (`minisign` also Copyright (c) 2017 Daniel Rangel). In `minisign-verify`, `src/crypto/{blake2b,cryptoutil,curve25519,ed25519}.rs` derive from the rust-crypto project under the ISC license (Copyright (c) 2006-2009 Graydon Hoare, 2009-2013 Mozilla Foundation); `sha256.rs`, `sha512.rs` and `slh_dsa.rs` are MIT.
-- **Usage in Millivolt:** `minisign-verify` checks the post-quantum SLH-DSA signature of `components-manifest.json` against the public keys compiled into `hw-service` (AGENTS.md §7.B). `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
+- **Usage in Millivolt:** `minisign-verify` checks the post-quantum SLH-DSA signature of `components-manifest.json` against the public keys compiled into `hw-service`. `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
 
 ## zip (v2)
 

@@ -1,4 +1,4 @@
-//! Windows Event Log (`EvtSubscribe`) watcher for display-driver resets / TDRs (§5.C, §9 O-5).
+//! Windows Event Log (`EvtSubscribe`) watcher for display-driver resets / TDRs.
 //!
 //! Verified on Windows 11 Build 26300 (RTX 5070 Ti):
 //! - `Display` Event ID `4101` (WDDM TDR recovery warning)
@@ -18,7 +18,7 @@ use windows::core::PCWSTR;
 
 use crate::{Win32Error, to_wide_str};
 
-/// XPath query selecting NVIDIA/WDDM display-driver reset events on the `System` channel (§9 O-5).
+/// XPath query selecting NVIDIA/WDDM display-driver reset events on the `System` channel.
 pub const TDR_EVENT_XPATH: &str = "*[System[(Provider[@Name='Display'] and EventID=4101) or (Provider[@Name='nvlddmkm'] and (EventID=13 or EventID=14 or EventID=153))]]";
 
 /// Parse rendered Event Log XML into a typed [`TdrEvent`].

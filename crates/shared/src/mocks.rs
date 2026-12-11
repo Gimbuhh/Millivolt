@@ -1,4 +1,4 @@
-//! Deterministic mocks for `cargo test --workspace` without GPU, driver, or service (AGENTS.md §6).
+//! Deterministic mocks for `cargo test --workspace` without GPU, driver, or service.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -393,7 +393,7 @@ impl PrivilegedCpuSensorReader for MockPrivilegedCpuReader {
     }
 }
 
-/// Deterministic mock [`CpuSensorProvider`] for `telemetry` and CLI unit tests (AGENTS.md §6).
+/// Deterministic mock [`CpuSensorProvider`] for `telemetry` and CLI unit tests.
 #[derive(Debug)]
 pub struct MockCpuSensors {
     cpu: Mutex<CpuStats>,
@@ -446,7 +446,7 @@ impl CpuSensorProvider for MockCpuSensors {
     }
 }
 
-/// Deterministic mock [`TelemetrySource`] for tests without GPU, PresentMon, or service (AGENTS.md §6).
+/// Deterministic mock [`TelemetrySource`] for tests without GPU, PresentMon, or service.
 #[derive(Debug)]
 pub struct MockTelemetry {
     pub snapshot: TelemetrySnapshot,
@@ -601,7 +601,7 @@ fn mock_status(
 
 impl MockComponentManager {
     /// A representative machine: a Millivolt update and a PresentMon update waiting, tuner up to date, PawnIO
-    /// not installed, Stream Deck plugin reserved for Milestone 7.
+    /// not installed, Stream Deck plugin reserved for 1.1.0.
     pub fn new() -> Self {
         let components = vec![
             mock_status(

@@ -8,7 +8,7 @@
 
       1. Validates the manifest against the schema.
       2. Makes sure manifest_version is higher than the one already on the target release (the
-         service refuses an older one; AGENTS.md section 7.B). If two merged pull requests used
+         service refuses an older one). If two merged pull requests used
          the same number, it raises it (only when this checkout is not behind origin/main).
       3. Signs it with your minisign key. The passphrase is asked for here and handed only to the
          signing process. The key never leaves this PC.

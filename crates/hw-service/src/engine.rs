@@ -1,4 +1,4 @@
-//! Persistence and Safe Mode state machine (AGENTS.md §5.A–C, §7.A).
+//! Persistence and Safe Mode state machine .
 //!
 //! All time-dependent logic consumes `Clock` so every transition is deterministically unit-tested.
 
@@ -19,31 +19,31 @@ use crate::storage::{
     TrackEntry,
 };
 
-/// Post-apply settle duration before deleting `applying.lock` (AGENTS.md §5.C).
+/// Post-apply settle duration before deleting `applying.lock`.
 pub const APPLY_LOCK_SETTLE_S: u64 = 15;
 
-/// Short settle delay before re-applying after sleep/resume (`PBT_APMRESUMEAUTOMATIC`, §5.B).
+/// Short settle delay before re-applying after sleep/resume (`PBT_APMRESUMEAUTOMATIC`).
 pub const RESUME_REAPPLY_DELAY_S: u64 = 5;
 
-/// Debounce window for collapsing bursts of TDR/driver-reset Event Log entries into 1 incident (§9 O-5).
+/// Debounce window for collapsing bursts of TDR/driver-reset Event Log entries into 1 incident.
 pub const TDR_DEBOUNCE_S: u64 = 30;
 
-/// Rolling Daily-profile uptime window for the Safe Mode trip rule: 24 hours (§5.C).
+/// Rolling Daily-profile uptime window for the Safe Mode trip rule: 24 hours.
 pub const INCIDENT_WINDOW_DAILY_UPTIME_S: u64 = 24 * 3600;
 
-/// Crash-free Daily-profile uptime required to reset incident counters: 8 hours (§5.C).
+/// Crash-free Daily-profile uptime required to reset incident counters: 8 hours.
 pub const CLEAN_RESET_DAILY_UPTIME_S: u64 = 8 * 3600;
 
-/// Number of incidents (unclean stops + driver resets) within 24 h of Daily uptime that trips Safe Mode (§5.C).
+/// Number of incidents (unclean stops + driver resets) within 24 h of Daily uptime that trips Safe Mode.
 pub const SAFE_MODE_TRIP_THRESHOLD: u32 = 2;
 
 /// Delay before the event-driven check for a newer components manifest after service start or
-/// a console logon (lets the network come up; §7.B).
+/// a console logon (lets the network come up).
 pub const UPDATE_CHECK_DELAY_AFTER_START_S: u64 = 60;
 
 /// The service's first start since boot, this soon after boot and with a user already signed in,
 /// means the service missed that user's `WTS_SESSION_LOGON` (e.g. a fast automatic sign-in), so
-/// it is handled as the first console logon (§5.B; same delay and skip window). Any later start
+/// it is handled as the first console logon (same delay and skip window). Any later start
 /// is a service restart (an update, a reinstall, failure recovery), which must not re-apply
 /// anything, however soon after boot it happens.
 pub const MISSED_LOGON_MAX_UPTIME_S: u64 = 10 * 60;
@@ -55,7 +55,7 @@ pub fn missed_boot_logon(first_start_this_boot: bool, user_signed_in: bool, upti
     first_start_this_boot && user_signed_in && uptime_s <= MISSED_LOGON_MAX_UPTIME_S
 }
 
-/// Delay before the components manifest check after resume from sleep/hibernate (§7.B).
+/// Delay before the components manifest check after resume from sleep/hibernate.
 pub const UPDATE_CHECK_DELAY_AFTER_RESUME_S: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,18 +92,18 @@ pub struct ServiceEngine<T, C, A, E> {
     /// What the tuner applied for `active_tuning` (persisted with it, see `ActiveTuningRecord`).
     applied_tuning: Option<TuningDocument>,
     pending_auto_apply: Option<PendingAutoApply>,
-    /// True once the first post-boot console logon has been handled (§5.B).
+    /// True once the first post-boot console logon has been handled.
     first_logon_handled: bool,
     /// If `Some(ts)`, `applying.lock` will be removed on `tick()` once `now >= ts`.
     pending_lock_clear_at_unix_s: Option<u64>,
     /// Timestamp of last counted TDR incident for 30 s burst debouncing.
     last_tdr_counted_unix_s: Option<u64>,
     /// When to ask the Component Manager for a (rate-limited) manifest check. Set only by
-    /// events: service start, console logon, resume (§7.B).
+    /// events: service start, console logon, resume.
     pending_update_check_at_unix_s: Option<u64>,
-    /// Benchmark crash signals (`system-events.json`, §8.B), reported in `ServiceState`.
+    /// Benchmark crash signals (`system-events.json`), reported in `ServiceState`.
     system_events: SystemEventsRecord,
-    /// A reference curve for GPU 0 is stored (reported in `ServiceState`, §8.B).
+    /// A reference curve for GPU 0 is stored (reported in `ServiceState`).
     reference_curve_stored: bool,
 }
 
@@ -114,7 +114,7 @@ where
     A: StorageAclVerifier,
     E: TdrEventSource,
 {
-    /// Initialize the engine on service startup (AGENTS.md §5.B–C):
+    /// Initialize the engine on service startup :
     /// - Never auto-applies directly at service start.
     /// - Evaluates any leftover `applying.lock` or unclean `journal.json` run and trips Safe Mode if threshold reached.
     pub fn new(
@@ -179,7 +179,7 @@ where
                 }
             }
         } else if journal.active_run.is_some() {
-            // Prior shutdown was clean; clear active_run because every boot starts at stock (§5.B).
+            // Prior shutdown was clean; clear active_run because every boot starts at stock.
             journal.active_run = None;
             storage.save_journal(&journal)?;
         }
@@ -226,7 +226,7 @@ where
         self
     }
 
-    /// Attach the vetted [`ComponentManager`] (§7.B).
+    /// Attach the vetted [`ComponentManager`].
     pub fn with_component_manager(mut self, components: Arc<dyn ComponentManager>) -> Self {
         self.components = components;
         self
@@ -281,7 +281,7 @@ where
     }
 
     /// Handle `WTS_SESSION_LOGON`: schedules the Daily profile after `logon_delay_s` on the first
-    /// interactive console logon after boot (AGENTS.md §5.B).
+    /// interactive console logon after boot.
     pub fn on_session_logon(&mut self) {
         self.schedule_update_check(UPDATE_CHECK_DELAY_AFTER_START_S);
         if self.first_logon_handled {
@@ -321,7 +321,7 @@ where
     }
 
     /// Handle `PBT_APMRESUMEAUTOMATIC`: schedules re-apply after a short delay when a Daily profile
-    /// was active and `on_resume` is enabled (AGENTS.md §5.B).
+    /// was active and `on_resume` is enabled.
     pub fn on_power_resume(&mut self) {
         self.schedule_update_check(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
         if self.journal.safe_mode.is_some() {
@@ -361,7 +361,7 @@ where
 
     /// Updates `system-events.json` at service start: the first start this boot turns the last
     /// recorded `shutdown_clean` into `previous_boot_clean`; every start then clears
-    /// `shutdown_clean` until the next Windows shutdown (§8.B).
+    /// `shutdown_clean` until the next Windows shutdown.
     fn record_service_start_events(&mut self, first_start_this_boot: bool) {
         let loaded = self.storage.load_system_events();
         let mut record = loaded.clone().unwrap_or_default();
@@ -388,7 +388,7 @@ where
         }
     }
 
-    /// Handle `SERVICE_CONTROL_PRESHUTDOWN` / `SERVICE_CONTROL_SHUTDOWN` (AGENTS.md §5.C).
+    /// Handle `SERVICE_CONTROL_PRESHUTDOWN` / `SERVICE_CONTROL_SHUTDOWN`.
     pub fn on_clean_shutdown(&mut self) {
         self.advance_daily_uptime();
         if let Some(ref mut run) = self.journal.active_run {
@@ -432,8 +432,8 @@ where
         }
 
         // 3. Drain TDR events. Every event updates the benchmark signal
-        //    `last_driver_reset_unix_s` (§8.B); only events while DailyActive count toward the
-        //    Daily safety counters (benchmarks/Session never count, §5.C rule 5).
+        //    `last_driver_reset_unix_s`; only events while DailyActive count toward the
+        //    Daily safety counters (benchmarks/Session never count).
         let events = self.tdr.drain_events();
         if !events.is_empty() {
             self.record_last_driver_reset(&events, now);
@@ -515,7 +515,7 @@ where
         }
     }
 
-    /// Remember the newest driver-reset time for the benchmark engine (`GetState`, §8.B).
+    /// Remember the newest driver-reset time for the benchmark engine (`GetState`).
     fn record_last_driver_reset(&mut self, events: &[millivolt_shared::TdrEvent], now: u64) {
         let newest = events
             .iter()
@@ -536,7 +536,7 @@ where
         }
     }
 
-    /// `VerifyActiveTuning` (§8.B): read the live curve and compare it with what the service
+    /// `VerifyActiveTuning`: read the live curve and compare it with what the service
     /// applied for the current `active_tuning`. Stock expects a stock read-back.
     fn handle_verify_active_tuning(
         &mut self,
@@ -802,7 +802,7 @@ where
 
         match mode {
             ApplyMode::Session => {
-                // Benchmarks/Session runs never count toward Daily safety counters (§5.C).
+                // Benchmarks/Session runs never count toward Daily safety counters.
                 self.close_daily_run_cleanly()?;
                 let res = self.tuner.apply(&profile)?;
                 if res.readback_matched {
@@ -865,7 +865,7 @@ where
     ) -> Result<millivolt_shared::TunerApplyResult, ServiceError> {
         let now = self.clock.now_unix_s();
 
-        // Write applying.lock immediately before invoking the tuner (§5.C).
+        // Write applying.lock immediately before invoking the tuner.
         self.storage.write_applying_lock(&ApplyingLock {
             schema_version: STATE_SCHEMA_VERSION,
             profile_id: profile.id.clone(),
@@ -919,7 +919,7 @@ where
             },
             Some(apply_res.applied_tuning.clone()),
         );
-        // Keep applying.lock for the 15 s settle window, then delete on tick() (§5.C).
+        // Keep applying.lock for the 15 s settle window, then delete on tick().
         self.pending_lock_clear_at_unix_s = Some(after_now.saturating_add(APPLY_LOCK_SETTLE_S));
 
         Ok(apply_res)
@@ -943,13 +943,13 @@ where
         }
     }
 
-    /// Call once at service start, before serving requests (§5.B).
+    /// Call once at service start, before serving requests.
     ///
-    /// The first start since boot records Stock: every boot starts at stock (§9 V-5). Any later
+    /// The first start since boot records Stock: every boot starts at stock. Any later
     /// start this boot (an update, a reinstall, failure recovery) restores the tuning the previous
     /// instance recorded, but only after a read-only `status` read-back confirms the GPU still
     /// carries it. Nothing is applied here. A restored Daily profile is tracked by the safety
-    /// journal again, so crashes after the restart still count (§5.C).
+    /// journal again, so crashes after the restart still count.
     pub fn on_service_start(&mut self, first_start_this_boot: bool) {
         self.record_service_start_events(first_start_this_boot);
         if first_start_this_boot {
@@ -1849,7 +1849,7 @@ mod tests {
             verify(&mut h),
             ServiceResponse::TuningVerified { matched: true, .. }
         ));
-        // A driver reload puts the GPU back to stock without any event (§9 V-5, O-6).
+        // A driver reload puts the GPU back to stock without any event.
         h.tuner.reset_to_stock(GpuSelector::Index(0)).unwrap();
         match verify(&mut h) {
             ServiceResponse::TuningVerified {
@@ -2004,7 +2004,7 @@ mod tests {
     #[test]
     fn read_cpu_sensors_returns_reading_and_is_allowed_for_non_console_clients() {
         let mut h = TestHarness::new();
-        // Default reader reports unavailable cleanly (H9: no fake zeros).
+        // Default reader reports unavailable cleanly (no fake zeros).
         let unavail = h
             .engine
             .handle_request(ServiceRequest::ReadCpuSensors, false);
@@ -2057,7 +2057,7 @@ mod tests {
             h.tuner.calls(),
             vec![MockTunerCall::Status(GpuSelector::Index(0))]
         );
-        // Crashes after the restart count toward Safe Mode again (§5.C).
+        // Crashes after the restart count toward Safe Mode again.
         let run = h
             .engine
             .journal
@@ -2107,7 +2107,7 @@ mod tests {
         let mut h = TestHarness::new();
         h.apply_daily_and_settle();
         h.engine.on_clean_shutdown();
-        // A driver reload while the service was stopped (§9 V-5).
+        // A driver reload while the service was stopped.
         h.tuner.reset_to_stock(GpuSelector::Index(0)).unwrap();
 
         h.restart_service(false);
@@ -2160,7 +2160,7 @@ mod tests {
                 profile_id: daily_uv_profile().id
             }
         );
-        // Session runs never feed the Daily safety counters (§5.C).
+        // Session runs never feed the Daily safety counters.
         assert!(h.engine.journal.active_run.is_none());
     }
 

@@ -1,4 +1,4 @@
-//! Versioned state persistence in `%ProgramData%\Millivolt\state\` (AGENTS.md §5.B–C, §10.B).
+//! Versioned state persistence in `%ProgramData%\Millivolt\state\` (every file carries a `schema_version`).
 //!
 //! All state files carry `schema_version` and are written atomically via temp-file + rename.
 
@@ -69,7 +69,7 @@ pub struct RunJournal {
     /// Continuous crash-free Daily-profile uptime in seconds (resets counters at 8 h).
     pub clean_streak_daily_s: u64,
     pub safe_mode: Option<PersistedSafeMode>,
-    /// Track record (§8.B Stability B): crash totals per Daily profile, kept across Safe Mode
+    /// Track record: crash totals per Daily profile, kept across Safe Mode
     /// and the 24 h window. Added 2026-12-11; older journals load with an empty list.
     #[serde(default)]
     pub track: Vec<TrackEntry>,
@@ -107,7 +107,7 @@ pub struct ApplyingLock {
 /// The service's last known GPU tuning (`active-tuning.json`), rewritten on every change. A service
 /// restart within the same boot (an update, a reinstall, failure recovery) restores it after
 /// confirming it against a read-only `status` read-back; the first start after boot resets it to
-/// Stock, because every boot starts at stock (§5.B, §9 V-5).
+/// Stock, because every boot starts at stock.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTuningRecord {
     pub schema_version: u32,
@@ -116,7 +116,7 @@ pub struct ActiveTuningRecord {
     pub applied_tuning: Option<TuningDocument>,
 }
 
-/// Signals the benchmark engine reads through `GetState` (`system-events.json`, §8.B): whether
+/// Signals the benchmark engine reads through `GetState` (`system-events.json`): whether
 /// Windows shut down cleanly before this boot and when the last display-driver reset happened.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemEventsRecord {

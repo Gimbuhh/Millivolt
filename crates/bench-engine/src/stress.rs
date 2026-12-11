@@ -1,11 +1,12 @@
-//! Stress test (AGENTS.md §8.B Stability A): one profile, applied as `Session`, under the
+//! Stress test: one profile, applied as `Session`, under the
 //! repeating one-minute load mix of `millivolt-bench.exe` for 10, 30 or 60 minutes.
 //!
 //! It fails on the first sign of instability: a lost device, a crashed or hung workload, a
 //! display-driver reset, a calculation-check mismatch (read every few seconds) or a failed
-//! read-back after the test. It shares the benchmark's job slot, restore-on-end and H8 abort
-//! path; Daily safety counters never see it (§5.C.5, the service only counts Daily runs).
-//! Which of these signals an unstable undervolt actually produces is §9 O-12.
+//! read-back after the test. It shares the benchmark's job slot, restore-on-end and reset-to-stock
+//! abort path; Daily safety counters never see it (the service only counts Daily runs).
+//! On the reference RTX 5070 Ti every unstable profile tried failed with a driver reset within
+//! seconds of heavy load; the other signals stay as safety nets for cards that fail differently.
 
 use millivolt_shared::{
     STRESS_CYCLE, StressDefinition, StressFailure, StressLoad, StressMinute, StressRecord,
@@ -174,7 +175,7 @@ impl BenchEngine {
 
     /// Closes a stress test that was still running when Millivolt closed or Windows restarted,
     /// and restores the tuning from before it. Same rules as an interrupted benchmark run
-    /// (§8.B Restarts): a driver reset since it started, or an unclean restart, fails it.
+    /// : a driver reset since it started, or an unclean restart, fails it.
     pub fn recover_stress(&mut self) -> BenchOutcome {
         let Some(mut record) = self.store.running_stress() else {
             return BenchOutcome::Refused("There is no interrupted stress test.".into());
@@ -245,7 +246,7 @@ impl BenchEngine {
 
     /// Puts back the tuning from before the test, except settings that just failed it: when
     /// the everyday profile (or the "until reboot" profile) has the same curve and memory as
-    /// the failed test, the card stays at stock (§8.B Stability A). Returns the restore notice
+    /// the failed test, the card stays at stock. Returns the restore notice
     /// and whether the card was kept at stock for that reason.
     fn restore_after_stress(&mut self, record: &StressRecord) -> (Option<String>, bool) {
         if matches!(record.status, StressStatus::Failed { .. })
@@ -380,7 +381,7 @@ impl BenchEngine {
         }
         let _ = self.store.save_stress(record);
 
-        // Post-test checks: a driver reset, then the read-back (§8.B run lifecycle).
+        // Post-test checks: a driver reset, then the read-back (same order as a benchmark run).
         self.progress.step = BenchStep::Checking;
         self.publish();
         self.wait_quietly(POST_RUN_SETTLE_MS)?;

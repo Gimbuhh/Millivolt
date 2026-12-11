@@ -4,12 +4,12 @@
 //! Millivolt desktop app (`millivolt.exe`): a GPUI window and tray icon on top of the shared
 //! `millivolt-desktop-core` backend (telemetry hub, overlay supervisor, hotkeys, `hw-service`
 //! bridge, loopback WebSocket API). The window is destroyed when closed or minimized; the
-//! backend keeps running in the tray (AGENTS.md §8.C).
+//! backend keeps running in the tray.
 //!
 //! Flags:
 //! - `--reset-to-stock`: headless one-shot escape that sends `ResetToStock` to `hw-service`,
 //!   shows the result in a message box and exits (the "Reset GPU to Stock" jump list task on
-//!   Millivolt's taskbar entry, registered at every start; §5.C.6, H8).
+//!   Millivolt's taskbar entry, registered at every start, so the card can always be returned to stock).
 //! - `--quit`: ask a running instance to exit cleanly (used by the installer and uninstaller),
 //!   then exit. Exit code 0 whether or not one was running.
 //! - `--minimized` / `--tray`: start in the tray without opening the window (autostart).

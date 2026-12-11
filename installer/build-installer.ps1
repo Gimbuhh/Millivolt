@@ -9,7 +9,7 @@
     4. Stages everything and runs makensis (tools\dev-install-nsis.ps1 installs it).
     5. Prints the installer's SHA-256 and size for a `millivolt_app` manifest entry.
 
-    The output is NOT code-signed yet (AGENTS.md §10.C); SmartScreen and AV will warn.
+    The output is NOT code-signed yet; SmartScreen and AV will warn.
 #>
 [CmdletBinding()]
 param(
@@ -93,7 +93,7 @@ try {
     Write-Host "Installer : $outFile"
     Write-Host "Size      : $size bytes"
     Write-Host "SHA-256   : $(Get-Sha256 $outFile)"
-    Write-Host "NOTE: not code-signed yet (AGENTS.md §10.C)."
+    Write-Host "NOTE: not code-signed yet."
 }
 finally {
     Pop-Location

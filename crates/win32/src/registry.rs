@@ -1,5 +1,5 @@
-//! HKLM helpers: read-only detection of installed components (AGENTS.md §7.B, §9 O-3/O-4), and
-//! the service's volatile "already started this boot" marker (§5.B).
+//! HKLM helpers: read-only detection of installed components, and
+//! the service's volatile "already started this boot" marker.
 //!
 //! Installed versions of PawnIO and the PresentMon Service come from their Windows "Uninstall"
 //! entries (64-bit registry view): `HKLM\...\Uninstall\PawnIO` (`DisplayVersion` `2.2.0.0`) and

@@ -1,9 +1,9 @@
-//! Components & Updates actions on [`AppCore`] (AGENTS.md §7.B, §9 O-10).
+//! Components & Updates actions on [`AppCore`].
 //!
 //! `hw-service` owns downloads, verification and installs. The desktop only asks for typed
 //! operations, mirrors progress from the ~1 Hz `GetState` poll, pauses its PresentMon client
 //! while the PresentMon Service is replaced, and hands a service-verified Millivolt installer to
-//! UAC (the desktop itself never runs elevated, H4).
+//! UAC (the desktop itself never runs elevated).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -187,7 +187,7 @@ impl AppCore {
         }
     }
 
-    /// Re-verify the installer that `hw-service` staged (§9 O-10) and start it elevated.
+    /// Re-verify the installer that `hw-service` staged and start it elevated.
     ///
     /// Checks: the file is in protected storage under `downloads\millivolt-app\`, its SHA-256
     /// matches the manifest hash the service reported (read through a handle that denies writes

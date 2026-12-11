@@ -1,4 +1,4 @@
-//! Which `simple-nvidia-undervolt.exe` is active, and with which hash (AGENTS.md H6, §7.B).
+//! Which `simple-nvidia-undervolt.exe` is active, and with which hash.
 //!
 //! The Component Manager writes `state\components\tuner-active.json` after installing a version
 //! from a signature-verified manifest. That file lives in SYSTEM-only protected storage, so the

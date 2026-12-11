@@ -1,4 +1,4 @@
-//! Core traits with deterministic mock implementations (AGENTS.md §6).
+//! Core traits with deterministic mock implementations.
 
 use crate::components::{ComponentActivity, ComponentsOverview};
 use crate::protocol::{ServiceError, ServiceRequest, ServiceResponse};
@@ -10,7 +10,7 @@ use crate::types::{
     TunerStatus, TuningProfile,
 };
 
-/// Monotonic/wall clock abstraction so all time-dependent logic can be unit-tested (AGENTS.md §10.B).
+/// Monotonic/wall clock abstraction so all time-dependent logic can be unit-tested.
 pub trait Clock: Send + Sync {
     /// Current UNIX timestamp in whole seconds.
     fn now_unix_s(&self) -> u64;
@@ -53,12 +53,12 @@ pub trait GpuTuner: Send + Sync {
     fn cleanup_legacy_logon_task(&self) -> Result<bool, ServiceError>;
 }
 
-/// Protected storage ACL verifier (`%ProgramData%\Millivolt\`, AGENTS.md §4.C).
+/// Protected storage ACL verifier (`%ProgramData%\Millivolt\`).
 pub trait StorageAclVerifier: Send + Sync {
     fn verify_storage_health(&self) -> StorageHealth;
 }
 
-/// Source of display-driver reset / TDR events (§5.C, §9 O-5).
+/// Source of display-driver reset / TDR events.
 pub trait TdrEventSource: Send + Sync {
     /// Drain any pending TDR events observed since the last call.
     fn drain_events(&self) -> Vec<TdrEvent>;
@@ -80,14 +80,14 @@ pub trait CpuSensorProvider: Send + Sync {
     fn read_mem_stats(&self) -> MemStats;
 }
 
-/// Top-level telemetry hub source producing slow snapshots and incremental per-frame batches (AGENTS.md §6).
+/// Top-level telemetry hub source producing slow snapshots and incremental per-frame batches.
 pub trait TelemetrySource: Send {
     fn poll_snapshot(&mut self) -> TelemetrySnapshot;
     fn drain_frame_batches(&mut self) -> Vec<FrameBatch>;
     fn presentmon_status(&self) -> PresentMonStatus;
 }
 
-/// Vetted Component Manager owned by `hw-service` (AGENTS.md §7.B). Operations run on a worker
+/// Vetted Component Manager owned by `hw-service`. Operations run on a worker
 /// thread: `start_*` returns immediately and progress is visible through [`Self::activity`].
 /// At most one operation runs at a time; a second request gets `ServiceError::ComponentBusy`.
 pub trait ComponentManager: Send + Sync {

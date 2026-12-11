@@ -1,7 +1,7 @@
-//! Benchmark orchestrator (§8.B), written as straight-line code over three seams:
+//! Benchmark orchestrator, written as straight-line code over three seams:
 //!
 //! * [`BenchService`] — `hw-service` over the pipe. Measured runs are always applied as
-//!   `Session` (H8); only the final restore re-applies a Daily profile as Daily.
+//!   `Session`; only the final restore re-applies a Daily profile as Daily.
 //! * [`BenchEnv`] — clock, boot time, progress publishing and one ordered event stream
 //!   (telemetry, frames, capture triggers, workload messages, abort).
 //! * [`WorkloadHost`] — the separate, unelevated `millivolt-bench.exe` process (Mode B).
@@ -28,14 +28,14 @@ use crate::metrics::compute_run_metrics;
 use crate::store::{BenchStore, InFlightRun, PlannedRun, QueueFile};
 use crate::time::compact_unix_utc;
 
-/// Temperature settling window (§8.B thermal equalization): ≤ 1 °C change over 60 s…
+/// Temperature settling window (thermal equalization): ≤ 1 °C change over 60 s…
 pub const SETTLE_WINDOW_MS: u64 = 60_000;
 /// …measured for at least 45 s.
 pub const SETTLE_MIN_MS: u64 = 45_000;
 pub const SETTLE_RANGE_C: f32 = 1.0;
 /// Mode B warm-up limit; a run that hits it is flagged "not settled".
 pub const WARMUP_MAX_MS: u64 = 240_000;
-/// Reference curve (§5.A "stock, idle and cool"): the card counts as idle when its median GPU
+/// Reference curve (captured only at stock, idle and cool): the card counts as idle when its median GPU
 /// usage over the last 10 s is at most 15 % (a desktop with a few open windows, not a game)…
 pub const REFERENCE_IDLE_WINDOW_MS: u64 = 10_000;
 pub const REFERENCE_IDLE_USAGE_PCT: f32 = 15.0;
@@ -308,6 +308,34 @@ impl BenchEngine {
         self.finish_progress(notice);
         BenchOutcome::Aborted {
             session_id: session.id,
+        }
+    }
+
+    /// Puts back the tuning from before an interrupted queue and leaves it paused, so a crash
+    /// mid-run doesn't leave the tested profile on the card until the user comes back to it.
+    /// Resuming applies each run's profile again.
+    pub fn restore_paused(&mut self) -> BenchOutcome {
+        let (session, queue) = match self.load_paused() {
+            Ok(v) => v,
+            Err(msg) => return self.refuse(msg),
+        };
+        let SessionStatus::Paused { reason } = session.status else {
+            return self.refuse("The benchmark isn't paused.".into());
+        };
+        self.progress = BenchProgress {
+            session_id: Some(session.id.clone()),
+            mode: Some(session.definition.mode),
+            running: true,
+            ..Default::default()
+        };
+        let notice = self.restore(&queue.prior, queue.prior_boot_time_unix_s);
+        info!(session = %session.id, "tuning from before the interrupted queue restored");
+        self.finish_progress(notice);
+        self.progress.paused = Some(reason.clone());
+        self.publish();
+        BenchOutcome::Paused {
+            session_id: session.id,
+            reason,
         }
     }
 
@@ -630,10 +658,17 @@ impl BenchEngine {
                 }
                 return Ok(RunOutcome::Failed(msg));
             }
-            Measure::Discard(msg) => return Ok(RunOutcome::Discard(msg)),
+            Measure::Discard(msg) => {
+                // A run that produced nothing is retried, unless the driver reset meanwhile: an
+                // undervolt that hangs the game right away leaves it open with no frames.
+                if self.driver_reset_since(started)? {
+                    return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+                }
+                return Ok(RunOutcome::Discard(msg));
+            }
         };
 
-        // Post-run checks (§8.B): driver reset, then the read-back.
+        // Post-run checks: driver reset, then the read-back.
         self.progress.step = BenchStep::Checking;
         self.publish();
         self.wait_quietly(POST_RUN_SETTLE_MS)?;
@@ -763,7 +798,7 @@ impl BenchEngine {
         Ok(())
     }
 
-    /// Captures the stock reference curve once, only when none is stored, at stock + idle + cool (§5.A).
+    /// Captures the stock reference curve once, only when none is stored, at stock + idle + cool.
     fn ensure_reference_curve(&mut self) -> Result<(), Stop> {
         let st = self.service_state()?;
         if st.reference_curve_stored {
@@ -841,7 +876,7 @@ impl BenchEngine {
         Ok(())
     }
 
-    /// Puts back the tuning from before the queue (§8.B). Returns a notice on failure.
+    /// Puts back the tuning from before the queue. Returns a notice on failure.
     fn restore(&mut self, prior: &PriorTuning, prior_boot_time_unix_s: u64) -> Option<String> {
         self.progress.step = BenchStep::Restoring;
         self.publish();
@@ -1305,7 +1340,7 @@ impl BenchEngine {
             .map_err(|e| Stop::Pause(format!("Millivolt's service isn't reachable: {e}")))
     }
 
-    /// The service saw a display-driver reset at or after `started` (any mode, §8.B).
+    /// The service saw a display-driver reset at or after `started` (any mode).
     fn driver_reset_since(&self, started: u64) -> Result<bool, Stop> {
         Ok(self
             .service_state()?
@@ -1432,8 +1467,19 @@ pub fn stock_profile() -> TuningProfile {
     }
 }
 
+/// A queue found unfinished when the desktop backend starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveredQueue {
+    /// Why the queue is paused (shown on the Benchmark page).
+    pub reason: String,
+    /// The queue was interrupted rather than paused on purpose, so the card may still carry a
+    /// tested profile: put the tuning from before the queue back ([`BenchEngine::restore_paused`])
+    /// until the user resumes it.
+    pub needs_restore: bool,
+}
+
 /// Called once when the desktop backend starts: turns a queue that was interrupted (app closed
-/// or crashed, Windows restarted) into a paused session (§8.B). Returns the pause reason.
+/// or crashed, Windows restarted) into a paused session.
 ///
 /// * Same boot: a driver reset since the run started marks the profile Unstable; otherwise the
 ///   run is discarded and will run again.
@@ -1443,7 +1489,7 @@ pub fn recover_interrupted(
     store: &BenchStore,
     state: Option<&ServiceState>,
     boot_time_unix_s: u64,
-) -> Result<Option<String>, crate::store::StoreError> {
+) -> Result<Option<RecoveredQueue>, crate::store::StoreError> {
     let Some(mut queue) = store.load_queue()? else {
         return Ok(None);
     };
@@ -1458,7 +1504,10 @@ pub fn recover_interrupted(
     if queue.in_flight.is_none()
         && let SessionStatus::Paused { reason } = &session.status
     {
-        return Ok(Some(reason.clone()));
+        return Ok(Some(RecoveredQueue {
+            reason: reason.clone(),
+            needs_restore: false,
+        }));
     }
     let reason = match queue.in_flight.take() {
         Some(run) => {
@@ -1508,7 +1557,10 @@ pub fn recover_interrupted(
     store.save_session(&session)?;
     store.save_queue(&queue)?;
     info!(%reason, "interrupted benchmark queue paused");
-    Ok(Some(reason))
+    Ok(Some(RecoveredQueue {
+        reason,
+        needs_restore: true,
+    }))
 }
 
 #[path = "stress.rs"]

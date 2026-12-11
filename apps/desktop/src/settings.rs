@@ -15,8 +15,8 @@ use crate::theme::{
 use crate::tuning::resolve_profile_title;
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, badge, button_sm, grouped, ico_hover, icon_button, icons, keycaps, milestone,
-    page_header, row, section_label, segmented, switch,
+    Btn, ICO_HOST, badge, button_sm, grouped, ico_hover, icon_button, icons, keycaps, page_header,
+    row, section_label, segmented, soon_pill, switch,
 };
 
 pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
@@ -751,7 +751,7 @@ impl MainView {
         let status: AnyElement = if s.ws_client_count > 0 {
             badge(format!("{} connected", s.ws_client_count), MINT).into_any_element()
         } else {
-            milestone("M7").into_any_element()
+            soon_pill().into_any_element()
         };
         grouped(vec![
             row(

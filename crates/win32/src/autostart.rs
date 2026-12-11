@@ -1,5 +1,5 @@
 //! Standard-user Windows logon autostart (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
-//! per AGENTS.md §5.B and H4 (never elevated).
+//! (never elevated).
 
 use std::path::Path;
 

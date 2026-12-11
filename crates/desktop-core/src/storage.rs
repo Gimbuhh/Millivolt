@@ -1,4 +1,4 @@
-//! User-session storage under `%LOCALAPPDATA%\Millivolt\` (AGENTS.md §3.C, §4.C, §10.B).
+//! User-session storage under `%LOCALAPPDATA%\Millivolt\`.
 //!
 //! Stores versioned `settings.json`, custom overlay layouts in `layouts\`, ephemeral WS discovery
 //! in `api.json`, and rotating user-session logs in `logs\`. Never logs the WS bearer token.
@@ -153,8 +153,8 @@ impl DesktopPaths {
         Ok(())
     }
 
-    /// Atomically publish `api.json` for loopback WebSocket clients (§8.C).
-    /// Callers must never log the contents of `api_file.token` (§10.B).
+    /// Atomically publish `api.json` for loopback WebSocket clients.
+    /// Callers must never log the contents of `api_file.token`.
     pub fn write_api_file(&self, api_file: &WsApiFile) -> Result<()> {
         self.ensure_dirs()?;
         let json = serde_json::to_string_pretty(api_file)?;

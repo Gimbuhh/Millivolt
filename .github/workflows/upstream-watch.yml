@@ -1,4 +1,4 @@
-# Daily check of the upstream projects Millivolt installs (AGENTS.md section 7.B).
+# Daily check of the upstream projects Millivolt installs (see DEVELOPMENT.md, "Keeping Components Up to Date & Releasing").
 #
 # New releases are downloaded, hash- and signature-checked, and proposed as ONE pull request on
 # the fixed branch `bot/upstream-manifest` (updated in place on later runs). Nothing is trusted

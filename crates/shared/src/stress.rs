@@ -1,11 +1,11 @@
-//! Stress test contracts (AGENTS.md §8.B Stability A).
+//! Stress test contracts.
 //!
 //! A stress test runs one profile, applied as `Session`, under a repeating one-minute load mix
 //! in `millivolt-bench.exe` and fails on the first sign of instability. Passing is evidence, not
 //! proof: the UI says "passed a 30-minute stress test", never "stable".
 //!
 //! Results are stored by the desktop backend as
-//! `%LOCALAPPDATA%\Millivolt\benchmarks\stress\<id>.json` (§4.C), next to benchmark sessions.
+//! `%LOCALAPPDATA%\Millivolt\benchmarks\stress\<id>.json`, next to benchmark sessions.
 
 use serde::{Deserialize, Serialize};
 
@@ -30,13 +30,19 @@ pub enum StressLoad {
     /// Light work with no frame cap: low power, so the card runs at the top of its curve.
     /// Undervolts often fail here (menus, light games), which a heavy load barely touches.
     LightBoost,
+    /// Evenly paced medium frames that also move memory, like a game with a frame cap: the
+    /// driver settles the card at medium clocks, the lower curve points that an undervolt
+    /// also raises, which the other parts (all at the top clock) never use. The minute then
+    /// starts again with sustained load, a jump from a medium clock to the top.
+    GameLike,
 }
 
 /// The load mix, repeated every minute so the minutes are comparable: `(load, ms)`.
-pub const STRESS_CYCLE: [(StressLoad, u32); 3] = [
-    (StressLoad::Sustained, 30_000),
-    (StressLoad::Steps, 15_000),
-    (StressLoad::LightBoost, 15_000),
+pub const STRESS_CYCLE: [(StressLoad, u32); 4] = [
+    (StressLoad::Sustained, 25_000),
+    (StressLoad::Steps, 10_000),
+    (StressLoad::LightBoost, 10_000),
+    (StressLoad::GameLike, 15_000),
 ];
 
 impl StressLoad {
@@ -46,6 +52,7 @@ impl StressLoad {
             Self::Steps => 1,
             Self::Sustained => 2,
             Self::LightBoost => 3,
+            Self::GameLike => 4,
         }
     }
 
@@ -54,6 +61,7 @@ impl StressLoad {
             1 => Some(Self::Steps),
             2 => Some(Self::Sustained),
             3 => Some(Self::LightBoost),
+            4 => Some(Self::GameLike),
             _ => None,
         }
     }
@@ -63,6 +71,7 @@ impl StressLoad {
             Self::Sustained => "Sustained load",
             Self::Steps => "Load steps",
             Self::LightBoost => "Light load at full boost",
+            Self::GameLike => "Game-like load",
         }
     }
 
@@ -72,6 +81,7 @@ impl StressLoad {
             Self::Sustained => "Full power and heat, like a demanding game",
             Self::Steps => "Sudden jumps between light and heavy work",
             Self::LightBoost => "Top boost clock at low power, like menus and light games",
+            Self::GameLike => "Medium clocks with a frame cap, where most games run",
         }
     }
 }
@@ -92,7 +102,7 @@ pub enum StressDefinitionError {
 }
 
 impl StressDefinition {
-    /// Validates bounds; the profile itself is validated again by `hw-service` (H5).
+    /// Validates bounds; the profile itself is validated again by `hw-service`.
     pub fn validate(&self) -> Result<(), StressDefinitionError> {
         if !STRESS_LENGTHS_MIN.contains(&self.minutes) {
             return Err(StressDefinitionError::LengthOutOfRange);
@@ -116,11 +126,11 @@ impl StressDefinition {
 pub enum StressFailure {
     /// The workload's graphics device was lost.
     DeviceLost,
-    /// Windows reported a display-driver reset during the test (§9 O-5).
+    /// Windows reported a display-driver reset during the test.
     DriverReset,
     /// The calculation check gave a wrong result.
     CalculationErrors,
-    /// The card was back at stock after the test (silent revert, §9 V-5/O-6).
+    /// The card was back at stock after the test (silent revert, e.g. a driver reload).
     SettingsReverted,
     /// The test program crashed or stopped responding.
     WorkloadCrashed,
@@ -162,7 +172,7 @@ pub enum StressStatus {
     },
 }
 
-/// Readings of one minute of the test. Every sensor value is `Option` (H9).
+/// Readings of one minute of the test. Every sensor value is `Option`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StressMinute {
     /// 1-based.
@@ -170,7 +180,7 @@ pub struct StressMinute {
     /// Frame rate during this minute's sustained-load part.
     pub sustained_fps: Option<f64>,
     pub avg_gpu_w: Option<f64>,
-    /// Reported (not effective) graphics clock (§9 O-8).
+    /// Reported (not effective) graphics clock.
     pub avg_clock_mhz: Option<f64>,
     pub max_clock_mhz: Option<f64>,
     pub max_temp_c: Option<f64>,

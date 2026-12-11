@@ -1,5 +1,5 @@
 //! Named-pipe client bridge to `millivolt-hw-service` + stateful deterministic mock backend
-//! for `--mock` mode and unit tests (AGENTS.md §3.A, §7.A, H4, H5).
+//! for `--mock` mode and unit tests.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ pub trait ServiceBackend: Send + Sync {
     }
 }
 
-/// Live Windows named-pipe client verifying the SCM service PID before every connection (§7.A).
+/// Live Windows named-pipe client verifying the SCM service PID before every connection.
 pub struct LiveServiceBridge {
     pipe_name: String,
     stream: Mutex<Option<VerifiedPipeStream>>,
@@ -121,7 +121,7 @@ struct MockServiceInner {
     tuner_status: TunerStatus,
     reference_curve: Option<ReferenceCurveDocument>,
     /// Scripted: the next `VerifyActiveTuning` finds the GPU back at stock (a silent driver
-    /// reload, §9 V-5) — tests and the mock benchmark use it.
+    /// reload) — tests and the mock benchmark use it.
     revert_on_next_verify: bool,
 }
 
@@ -177,7 +177,7 @@ impl MockServiceBridge {
         }
     }
 
-    /// Simulate a display-driver reset seen by the service at `unix_s` (§8.B).
+    /// Simulate a display-driver reset seen by the service at `unix_s`.
     pub fn simulate_driver_reset(&self, unix_s: u64) {
         if let Ok(mut g) = self.inner.lock() {
             g.state.last_driver_reset_unix_s = Some(unix_s);
@@ -265,7 +265,7 @@ impl ServiceBackend for MockServiceBridge {
                         },
                         ApplyMode::Daily => {
                             // Like hw-service: a new profile (or changed settings) starts a
-                            // fresh track record (§8.B Stability B).
+                            // fresh track record.
                             let same = g.state.daily_profile.as_ref().is_some_and(|d| {
                                 d.id == profile.id
                                     && millivolt_shared::tuning_fingerprint(d)

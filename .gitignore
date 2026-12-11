@@ -2,15 +2,11 @@
 /target/
 **/target/
 
-# Upstream read-only reference clones (AGENTS.md §4.B)
+# Upstream read-only reference clones
 /_reference/
 
-# Spike scratch / downloaded binaries / captured outputs
-/spikes/**/bin/
-/spikes/**/downloads/
-/spikes/**/output/
-/spikes/**/*.log
-/spikes/**/*.csv
+# Throwaway feasibility spikes (local only)
+/spikes/
 
 # Node (Stream Deck plugin)
 node_modules/

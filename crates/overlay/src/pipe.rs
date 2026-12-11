@@ -1,4 +1,4 @@
-//! Anonymous-pipe IPC reader/writer for `millivolt-overlay.exe` (AGENTS.md §3.B).
+//! Anonymous-pipe IPC reader/writer for `millivolt-overlay.exe`.
 //!
 //! - `stdin`: length-prefixed JSON [`OverlayCommand`] frames from the hub.
 //! - `stdout`: length-prefixed JSON [`OverlayEvent`] frames back to the hub.

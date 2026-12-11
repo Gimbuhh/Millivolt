@@ -1,13 +1,13 @@
 //! Fixed-capacity per-frame ring buffer, min/max envelope downsampler, and invariant fixed-time
-//! bucket projector (AGENTS.md §8.A).
+//! bucket projector.
 //!
 //! Lives in `millivolt-shared` so both `millivolt-telemetry` and `millivolt-overlay` can use the
-//! exact same spike-preserving math without coupling `overlay` to telemetry drivers (§3.B).
+//! exact same spike-preserving math without coupling `overlay` to telemetry drivers.
 
 use crate::telemetry::FrameSample;
 
 /// Default frametime history capacity (`4096` samples: covers a 5.0 s visible window plus up to
-/// 1.25 s of adaptive jitter buffer even at 500-600 FPS without losing spikes, AGENTS.md §8.A).
+/// 1.25 s of adaptive jitter buffer even at 500-600 FPS without losing spikes).
 pub const DEFAULT_RING_CAPACITY: usize = 4_096;
 
 /// Default horizontal time span shown on the frametime graph (5.0 seconds across the graph width,

@@ -1,4 +1,4 @@
-//! Safe Win32 display monitor enumeration, DPI query, and Dock Mode target selection (§8.A).
+//! Safe Win32 display monitor enumeration, DPI query, and Dock Mode target selection.
 
 use millivolt_shared::MonitorSelection;
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT};

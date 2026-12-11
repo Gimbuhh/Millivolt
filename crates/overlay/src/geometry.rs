@@ -1,5 +1,5 @@
 //! Pure DIP layout measurement, physical pixel sizing, monitor anchoring, and OLED pixel-shift
-//! math (AGENTS.md §8.A).
+//! math.
 //!
 //! Ensures the HWND is always tightly sized around visible HUD elements (never full-screen) and
 //! handles Per-Monitor DPI v2 scaling cleanly.
@@ -30,7 +30,7 @@ pub struct WindowPlacement {
 /// Height of the optional hardware-name line above a CPU/GPU row in the vertical card (DIP).
 pub const HW_NAME_LINE_DIP: f32 = 13.0;
 
-/// Fixed height (in DIPs) of the horizontal capsule Top Bar (within §8.A's 28-36 px spec).
+/// Fixed height (in DIPs) of the horizontal capsule Top Bar (within the 28-36 px design range).
 pub const HORIZONTAL_BAR_HEIGHT_DIP: f32 = 32.0;
 
 /// Compute tight DIP bounds for `layout` given the target monitor's available DIP width.

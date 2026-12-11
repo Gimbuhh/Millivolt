@@ -1,4 +1,4 @@
-//! Secured loopback-only WebSocket API server (`127.0.0.1:0`, AGENTS.md §8.C, H5, §10.B).
+//! Secured loopback-only WebSocket API server (`127.0.0.1:0`, typed allowlisted actions only).
 //!
 //! Security guarantees:
 //! - Binds `127.0.0.1:0` (loopback ephemeral port only).
@@ -109,7 +109,7 @@ pub async fn start_ws_server(core: Arc<AppCore>) -> Result<WsServerHandle> {
         protocol_version: WS_API_PROTOCOL_VERSION,
     };
     core.paths().write_api_file(&api_file)?;
-    // §10.B: NEVER log the bearer token.
+    // NEVER log the bearer token.
     info!(
         port = addr.port(),
         "Loopback WebSocket API listening on 127.0.0.1"
@@ -166,7 +166,7 @@ async fn handle_connection(
     let ws_res = accept_hdr_async_with_config(
         stream,
         |req: &Request, response: Response| -> std::result::Result<Response, ErrorResponse> {
-            // §8.C: Reject ANY handshake carrying an Origin header (blocks cross-site browser access).
+            // Reject ANY handshake carrying an Origin header (blocks cross-site browser access).
             if req.headers().contains_key(header::ORIGIN) {
                 return Err(http_error(
                     StatusCode::FORBIDDEN,
@@ -174,7 +174,7 @@ async fn handle_connection(
                 ));
             }
 
-            // §8.C: Require Authorization: Bearer <token> via constant-time compare.
+            // Require Authorization: Bearer <token> via constant-time compare.
             let auth_ok = req
                 .headers()
                 .get(header::AUTHORIZATION)
@@ -574,7 +574,7 @@ mod tests {
             }
         ));
 
-        // 3. Known action with unknown extra field is rejected (H5).
+        // 3. Known action with unknown extra field is rejected.
         ws.send(Message::Text(
             r#"{"action":"reset_to_stock","evil":"--flag"}"#.into(),
         ))

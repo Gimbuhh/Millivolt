@@ -1,4 +1,4 @@
-//! Named-pipe server and client implementing AGENTS.md §7.A security invariants.
+//! Named-pipe server and client with Millivolt's pipe security rules (first instance, local clients only, restricted DACL).
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -24,7 +24,7 @@ use crate::acl::{OwnedSecurityDescriptor, PIPE_SDDL};
 use crate::process::{active_console_session_id, query_process_image_path, query_service_pid};
 use crate::{Win32Error, to_wide_str};
 
-/// Audited identity of a connected named-pipe client (§7.A).
+/// Audited identity of a connected named-pipe client.
 #[derive(Clone, Debug)]
 pub struct PipeClientIdentity {
     pub pid: u32,
@@ -114,7 +114,7 @@ impl Drop for PipeConnection {
     }
 }
 
-/// Named-pipe listener enforcing §7.A flags and DACL.
+/// Named-pipe listener enforcing those flags and the DACL.
 pub struct NamedPipeListener {
     pipe_name: String,
     first_instance_pending: bool,
@@ -215,7 +215,7 @@ impl NamedPipeListener {
     }
 }
 
-/// Client-side named pipe stream that verifies the server's PID against SCM before sending any bytes (§7.A).
+/// Client-side named pipe stream that verifies the server's PID against SCM before sending any bytes.
 pub struct VerifiedPipeStream {
     file: File,
     server_pid: u32,

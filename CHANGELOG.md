@@ -2,8 +2,7 @@
 
 ## 1.0.0 - Unreleased
 
-<!-- DRAFT: add the Stream Deck (M7) section and update Highlights, then remove this line. -->
-The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.
+The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, a benchmark and stress test to check your undervolt, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.
 
 ### Highlights
 
@@ -11,12 +10,14 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Injection-free overlay** — A lightweight in-game overlay shows FPS, frame times, a live frame time graph and GPU and CPU readings without injecting anything into the game.
 - **Crash protection** — If an everyday profile keeps crashing, safe mode puts your card back to stock and pauses automatic tuning.
 - **Profile benchmark** — A built-in benchmark compares your profiles with Stock, in your own games or with Millivolt's graphics load, and marks profiles that crash or misbehave as Unstable.
+- **Stress test and track record** — A stress test runs one profile for up to an hour and stops at the first sign of trouble, and the **Tuning** page shows how many hours you have gamed with your everyday profile and what went wrong meanwhile.
 - **Vetted updates** — The undervolt tool, sensor driver and frame-time service install and update only to versions Millivolt has checked and signed.
 
 ### Undervolting
 
 - **Goals and strengths** — Profiles for GTX 10 through RTX 50 series cards come in three goals (**More speed**, **Same speed, less heat** and **Coolest and quietest**) and up to four strengths, from **Gentle** to **Max**.
-- **Custom profiles** — Your own profiles set a voltage cap, the clock at that cap and a memory offset, and can be saved and reused.
+- **Custom profiles** — Your own profiles set a voltage cap, the clock at that cap and a memory offset, and can be saved, edited and reused.
+  - New profiles get their ID from the name, and saving a profile that is in use applies the new settings right away.
 - **Try first, then every day** — **Try until reboot** applies a profile until Windows restarts, and **Use every day** applies it again each time you sign in.
   - **Wait before applying** gives you up to two minutes after sign-in to choose **Skip this time**, and holding `Shift` while Millivolt starts also skips it.
   - **Apply again after sleep** restores your everyday profile when the PC wakes up.
@@ -29,6 +30,37 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Safe mode** — Two crashes or graphics driver resets within 24 hours of everyday use put the card back to stock and stop automatic tuning until you choose **Leave safe mode**.
   - Safe mode names the profile that caused it, shows in the main window and the tray, and can also be turned on by hand.
   - Profiles you are only trying until reboot never count toward safe mode.
+
+### Benchmark
+
+- **Compare profiles with Stock** — The **Benchmark** page measures up to seven profiles against Stock and shows the change in FPS, 1% lows, power, FPS per watt and temperature, so you can see which undervolt gives the best efficiency.
+  - **In-game capture** measures a scene you play in your own game: Millivolt applies each profile, and the **Start or stop benchmark capture** shortcut (or **Start capture**) records it, with a REC chip in the overlay.
+  - **Built-in workload** runs Millivolt's own two-phase graphics load without a window: peak boost with sudden load changes, then sustained heavy load.
+  - Each profile runs one to five times, alternating with the others, and the results are averaged; the card warms up until its temperature settles before each measured run.
+- **Screening, not a stability guarantee** — Results are labelled as an efficiency & screening benchmark. A crash, a graphics driver reset, wrong calculation results, a game crash or settings that don't stick mark a profile **Unstable**, and the benchmark moves on while keeping every finished result.
+  - **Regression?** hints point out profiles that may be clock stretching or losing speed to a too-high memory offset.
+  - Benchmark crashes never count toward safe mode.
+- **Your settings come back** — Every profile is applied only while the benchmark runs. When it finishes, or when you choose **Abort** (also in the tray menu), your previous profile returns, and **Reset GPU to Stock** stops a running benchmark first.
+- **Survives restarts** — A benchmark interrupted by closing Millivolt or restarting Windows puts your earlier settings back at the next start and waits on the **Benchmark** page with **Resume** and **Finish here**.
+- **Results to keep** — Past results stay on the page with a frame time chart, **Set as everyday** turns the best stable profile into your everyday profile, and **Export JSON** and **Export CSV** save the numbers.
+- **Quick capture** — Pressing the capture shortcut with no benchmark running records your current settings in the game you are playing.
+
+### Stress Test
+
+- **Stress test** — The **Stress test** page runs one profile for 10, 30 or 60 minutes under a mix of sustained full load, sudden load jumps, light load at the top boost clock, where undervolts often fail in menus and light games, and game-like load at medium clocks with a frame cap.
+  - A graphics driver reset, a crashed or hung test, a wrong calculation result or settings that don't stick fail the test at once.
+  - Each result shows how many checks passed, how steady the frame rate stayed and the clock, power and temperature minute by minute.
+  - The test keeps running while the window is closed, the tray menu shows it with **Stop stress test**, and your previous settings come back when it ends.
+  - A test interrupted by closing Millivolt or restarting Windows is closed at the next start: as failed if the card crashed or its driver reset, otherwise without a result.
+  - Passing is a good sign, not a guarantee: the test catches profiles that fail quickly, and some undervolts fail only in certain games. Stress test crashes never count toward safe mode.
+- **Failed settings stay off** — When a test fails, Millivolt doesn't put the failed settings back, even when they are your everyday profile; the card stays at stock.
+  - While your everyday profile's newest test has failed, the **Tuning** and **Stress test** pages offer **Turn off everyday profile**.
+- **Suggested for strong undervolts** — The **Tuning** page suggests a 30-minute test while your everyday profile is a Strong or Max preset that hasn't passed one.
+
+### Track Record
+
+- **Track record** — Under the status card, the **Tuning** page shows how long you have gamed with your everyday profile, the crashes and graphics driver resets seen meanwhile with the date of the last one, and the newest stress test of those settings.
+  - Crashes and driver resets keep counting while Millivolt is closed, and the record starts over when you change the profile's settings.
 
 ### Overlay
 
@@ -65,62 +97,129 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Graphics driver updates** — A driver update or reinstall returns the card to stock until your everyday profile is applied again at the next sign-in.
 - **Anti-cheat** — Millivolt is designed to avoid known anti-cheat triggers: no injection, no hooks, no vulnerable drivers. Some anti-cheat systems may still react to any third-party kernel driver, including the optional PawnIO driver.
 
-## 0.6.0 - Unreleased
+## 0.5.0 - 2026-12-10
 
-<!-- DRAFT: finish when M6 is done (its gate checks pass), date the CHANGELOG entry with the v0.6.0 tag commit's date, then remove this line. -->
-Millivolt 0.6.0 adds a profile benchmark, a stress test and a track record for your everyday profile, so you can see which undervolt is most efficient and how it holds up.
+Millivolt 0.5.0 adds the installer and vetted updates for every component Millivolt depends on. It is still a source-only pre-release: nothing is code-signed.
 
 ### Highlights
 
-- **Profile benchmark** — A built-in benchmark compares your profiles with Stock, in your own games or with Millivolt's graphics load, and marks profiles that crash or misbehave as Unstable.
-- **Stress test** — One profile runs for up to an hour under a punishing mix of loads and stops at the first sign of trouble.
-- **Track record** — The **Tuning** page shows how many hours you have gamed with your everyday profile and what went wrong meanwhile.
+- **Installer and uninstaller** — One installer sets up Millivolt, its service and Intel PresentMon, with PawnIO as an optional extra.
+- **Vetted updates** — The undervolt tool, the PawnIO driver and modules, Intel PresentMon and Millivolt itself update only to versions Millivolt has checked and signed.
 
-### Benchmark
+### Updates
 
-- **Compare profiles with Stock** — The **Benchmark** page measures up to seven profiles against Stock and shows the change in FPS, 1% lows, power, FPS per watt and temperature, so you can see which undervolt gives the best efficiency.
-  - **In-game capture** measures a scene you play in your own game: Millivolt applies each profile, and the **Start or stop benchmark capture** shortcut (or **Start capture**) records it, with a REC chip in the overlay.
-  - **Built-in workload** runs Millivolt's own two-phase graphics load without a window: peak boost with sudden load changes, then sustained heavy load.
-  - Each profile runs one to five times, alternating with the others, and the results are averaged; the card warms up until its temperature settles before each measured run.
-- **Screening, not a stability guarantee** — Results are labelled as an efficiency & screening benchmark. A crash, a graphics driver reset, wrong calculation results, a game crash or settings that don't stick mark a profile **Unstable**, and the benchmark moves on while keeping every finished result.
-  - **Regression?** hints point out profiles that may be clock stretching or losing speed to a too-high memory offset.
-  - Benchmark crashes never count toward safe mode.
-- **Your settings come back** — Every profile is applied only while the benchmark runs. When it finishes, or when you choose **Abort** (also in the tray menu), your previous profile returns, and **Reset GPU to Stock** stops a running benchmark first.
-- **Survives restarts** — A benchmark interrupted by closing Millivolt or restarting Windows waits on the **Benchmark** page with **Resume** and **Finish here**.
-- **Results to keep** — Past results stay on the page with a frame time chart, **Set as everyday** turns the best stable profile into your everyday profile, and **Export JSON** and **Export CSV** save the numbers.
-- **Quick capture** — Pressing the capture shortcut with no benchmark running records your current settings in the game you are playing.
+- **Components & Updates** — One page shows the installed and vetted versions of every component, with **Install**, **Rollback** and **Check for updates**.
+  - **Install vetted updates automatically** (on by default) keeps the undervolt tool and sensor modules up to date and restores the previous version if a new one fails its check.
+  - Driver and PresentMon updates wait for you to click **Install**, and a new Millivolt version is one click (**Install now**) away.
+- **Signed component list** — The list of vetted versions is signed with post-quantum keys, a primary and an offline backup, and an older list is never accepted.
+- **Checks without polling** — Updates are checked after start, sign-in and wake from sleep, at most once an hour, and whenever you ask.
 
-### Stress Test
+### Installer
 
-- **Stress test** — The **Stress test** page runs one profile for 10, 30 or 60 minutes under a mix of sustained full load, sudden load jumps and light load at the top boost clock, where undervolts often fail in menus and light games.
-  - A graphics driver reset, a crashed or hung test, a wrong calculation result or settings that don't stick fail the test at once.
-  - Each result shows how many checks passed, how steady the frame rate stayed and the clock, power and temperature minute by minute.
-  - The test keeps running while the window is closed, the tray menu shows it with **Stop stress test**, and your previous settings come back when it ends.
-  - A test interrupted by closing Millivolt or restarting Windows is closed at the next start: as failed if the card crashed or its driver reset, otherwise without a result.
-  - Passing is a good sign, not a guarantee, and stress test crashes never count toward safe mode.
-- **Failed settings stay off** — When a test fails, Millivolt doesn't put the failed settings back, even when they are your everyday profile; the card stays at stock.
-  - While your everyday profile's newest test has failed, the **Tuning** and **Stress test** pages offer **Turn off everyday profile**.
-- **Suggested for strong undervolts** — The **Tuning** page suggests a 30-minute test while your everyday profile is a Strong or Max preset that hasn't passed one.
-
-### Track Record
-
-- **Track record** — Under the status card, the **Tuning** page shows how long you have gamed with your everyday profile, the crashes and graphics driver resets seen meanwhile with the date of the last one, and the newest stress test of those settings.
-  - Crashes and driver resets keep counting while Millivolt is closed, and the record starts over when you change the profile's settings.
+- **Install** — The installer sets up protected folders for the service, registers it to start with Windows, and adds a single **Millivolt** Start menu entry.
+- **Uninstall** — The uninstaller returns the card to stock and asks up front whether to remove PawnIO, logs and settings.
 
 ### Undervolting
 
-- **Editing custom profiles** — The pencil button opens a custom profile for editing, and pressing it again closes it.
-  - Saving a profile that is in use applies the new settings right away, the same way it is used.
-  - New profiles get their ID from the name, so there is no ID to fill in.
-  - The text fields support selecting with the mouse or `Shift`+arrow keys, double-click to select a word, and `Tab` to move to the next field, and the number fields show their unit.
-- **Try until reboot** — **Try until restart** is now called **Try until reboot**, to make clear it lasts until the PC restarts.
-- **Sidebar** — Long profile names under the sidebar's **Undervolt** switch wrap to a second line instead of being cut off.
+- **Reset GPU to Stock from the taskbar** — Right-clicking Millivolt on the taskbar offers **Reset GPU to Stock**, which works even while Millivolt is closed.
+- **Updates keep your undervolt** — Updating or restarting the service keeps the current profile active instead of reapplying or dropping it.
+- **Sign-in timing** — The service starts with Windows and still applies the everyday profile when a fast automatic sign-in beats it, but never again later in the same boot.
+
+## 0.4.0 - 2026-12-10
+
+Millivolt 0.4.0 adds the desktop app: undervolting, the overlay and settings in one window that lives in the tray. Source only: there is no installer yet, and nothing is code-signed.
+
+### Highlights
+
+- **Desktop app** — The **Tuning**, **Overlay** and **Settings** pages replace the command line for everyday use.
+- **Tray-first** — Closing the window frees its memory while Millivolt keeps running in the tray with the overlay, shortcuts and undervolt controls.
+
+### Undervolting
+
+- **Goals and strengths** — Choosing a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength picks a vetted preset for your card family.
+- **Custom profiles** — Your own profiles set a voltage cap, the clock at that cap and a memory offset.
+- **Try first, then every day** — **Try until restart** applies a profile until Windows restarts, and **Use every day** makes it your everyday profile.
+- **Favorites** — Up to three starred profiles sit in the sidebar and the tray menu, each with an optional keyboard shortcut.
 
 ### Overlay
 
-- **Overlay page** — The preview screen now has the 16:9 shape of a real screen, with **Show overlay**, the current status and the layouts beside it.
+- **Overlay page** — A live preview of both layouts, with groups to show, hide and drag into a new order, and changes that reach the running overlay right away.
+  - **Show it on my second screen**, OLED burn-in protection, opacity and **Hide from screen recordings** are all adjustable.
+  - Games are found automatically, or you can track a specific game.
+  - The page warns when the overlay may be costing a game Independent Flip.
 
-### Updates & Installer
+### Settings
 
-- **Benchmark results** — The uninstaller's **Delete my benchmark results** (off by default) removes saved benchmark and stress test results; **Delete my settings** leaves them alone.
-- **Sensor module reinstall** — Reinstalling the sensor modules at the version already installed no longer offers that same version as a rollback.
+- **Startup** — **Open Millivolt when Windows starts**, the wait before the everyday profile is applied (with **Skip this time**), and **Apply again after sleep**.
+- **Keyboard shortcuts** — Shortcuts for the overlay, layouts and favorites are recorded by pressing the keys you want.
+
+### App & Tray
+
+- **Window** — A dark window with live readings in the title bar and the Mica backdrop on Windows 11.
+- **Loopback API** — A local, token-protected WebSocket API that only accepts connections from this PC, ready for the Stream Deck plugin.
+- **Mock mode** — `millivolt.exe --mock` runs the whole app with animated test data and no service or graphics card.
+
+## 0.3.0 - 2026-12-07
+
+Millivolt 0.3.0 adds the in-game overlay. Source only: there is no installer yet, and nothing is code-signed.
+
+### Highlights
+
+- **Injection-free overlay** — A separate, click-through overlay window shows FPS, frame times, a live frame time graph and GPU and CPU readings without injecting anything into the game.
+
+### Overlay
+
+- **Two layouts** — **Corner card** and **Top bar** (a floating pill, or a compact bar attached to the screen edge), each with groups that can be shown, hidden and reordered.
+- **Frame time graph** — The graph keeps single-frame spikes visible and updates at 60, 30, 15 or 4 Hz; a hidden overlay stops drawing entirely.
+- **Built to stay out of the way** — The overlay is designed to let borderless games keep Independent Flip, and the present mode a game actually gets is reported with advice when it falls back.
+- **Display options** — Opacity, OLED burn-in protection (on by default), an optional undervolt indicator, and an opt-in **Hide from screen recordings**.
+
+### Command Line
+
+- **`millivolt-cli overlay-test`** — Runs the overlay with live telemetry (or animated mock data) and keyboard shortcuts to show, hide and switch layouts.
+
+## 0.2.0 - 2026-12-07
+
+Millivolt 0.2.0 adds live sensor readings and frame-time capture. Source only: there is no installer yet, and nothing is code-signed.
+
+### Highlights
+
+- **Live telemetry** — `millivolt-cli telemetry` shows live GPU, CPU, memory and frame-rate readings without elevation.
+
+### Sensors
+
+- **GPU readings** — Temperature, usage, clock, power, fan speed (RPM and percent) and video memory come from NVIDIA's own driver library.
+- **CPU readings** — Processor temperature and power come from the optional, signed PawnIO driver; without it, usage and clock come from Windows and temperature and power show as n/a.
+  - PawnIO's sensor modules are hash-checked, and a modified module is refused.
+- **Frame rate and frame times** — FPS, frame times and 1% lows come from Intel PresentMon for the game in the foreground, along with its graphics API.
+- **No made-up numbers** — Readings a card or driver doesn't report show as n/a, never as zero.
+
+## 0.1.0 - 2026-12-07
+
+The first Millivolt pre-release: the hardware service that applies and resets NVIDIA undervolts, with a command-line tool to drive it. Source only: there is no installer yet, and nothing is code-signed.
+
+### Highlights
+
+- **Undervolting service** — A Windows service applies undervolt curves through the pinned, hash-checked [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) tool and reads every change back from the card.
+- **Crash protection** — Safe mode returns the card to stock when an everyday profile keeps crashing.
+- **Command-line control** — `millivolt-cli` applies, checks and resets profiles without elevation.
+
+### Undervolting
+
+- **Vetted presets and custom curves** — Built-in presets for GTX 10 through RTX 50 series cards, or a custom voltage cap with the clock at that cap and a memory offset in MHz or percent.
+- **Session and everyday profiles** — A profile applies until Windows restarts, or every day: the service applies an everyday profile again after sign-in (after a delay you can skip) and after sleep.
+- **Read-back** — Every apply is checked against the curve the card actually reports, and a mismatch is reported instead of retried.
+- **Back to stock** — `millivolt-cli reset` returns the card to stock and cancels a pending automatic apply.
+
+### Crash Protection
+
+- **Safe mode** — Two crashes or graphics driver resets within 24 hours of everyday use put the card back to stock and stop automatic tuning until safe mode is cleared.
+  - Profiles applied only until restart never count toward safe mode.
+
+### Command Line
+
+- **`millivolt-cli`** — `status`, `service-state`, `apply`, `reset`, `capture-reference`, `safe-mode`, `auto-apply` and `presets` cover everything the service does.
+
+### Security
+
+- **Locked-down service** — Only the signed-in console user can send it requests, every request is typed and bounds-checked, and the service refuses to run the undervolt tool when its folder permissions or file hash are wrong.

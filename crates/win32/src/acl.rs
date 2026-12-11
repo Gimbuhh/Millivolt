@@ -1,4 +1,4 @@
-//! Security descriptor, SDDL, and protected storage ACL inspection (AGENTS.md §4.C, §7.A).
+//! Security descriptor, SDDL, and protected storage ACL inspection.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -29,7 +29,7 @@ use windows::core::PCWSTR;
 
 use crate::{Win32Error, to_wide_null, to_wide_str};
 
-/// Protected SDDL DACL for `\\.\pipe\Millivolt.Service` (AGENTS.md §7.A):
+/// Protected SDDL DACL for `\\.\pipe\Millivolt.Service`:
 /// - Protected DACL (`P`, no inheritance)
 /// - `SY` (SYSTEM): Generic All (`GA`)
 /// - `BA` (Builtin Administrators): Generic All (`GA`)
@@ -37,7 +37,7 @@ use crate::{Win32Error, to_wide_null, to_wide_str};
 /// - Nothing for `Everyone`, `NETWORK`, or anonymous.
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
 
-/// Protected storage DACL for directories under `%ProgramData%\Millivolt\` (AGENTS.md §4.C):
+/// Protected storage DACL for directories under `%ProgramData%\Millivolt\`:
 /// owner Administrators, inheritance disabled (`P`), SYSTEM + Administrators full control,
 /// Users read & execute (`0x1200A9`), inherited by children (`OICI`). The installer
 /// (`millivolt-hw-service setup storage`) and the service use this exact string, and
@@ -142,7 +142,7 @@ fn is_privileged_sid(sid: PSID, system_sid: &[u8], admins_sid: &[u8]) -> bool {
 /// Verify that `path` has:
 /// 1. No reparse point / symlink attribute (prevents junction redirection),
 /// 2. Owner equal to `SYSTEM` or `Administrators`,
-/// 3. `SE_DACL_PROTECTED` set (inheritance disabled, per AGENTS.md §4.C),
+/// 3. `SE_DACL_PROTECTED` set (inheritance disabled),
 /// 4. Explicit non-null DACL with NO `ACCESS_ALLOWED` ACE granting write/delete/ACL-change
 ///    rights to any SID other than `SYSTEM` or `Administrators`.
 pub fn verify_protected_path(path: &Path) -> Result<(), String> {
@@ -251,7 +251,7 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Verify `%ProgramData%\Millivolt` and any subpaths / executable paths per AGENTS.md §4.C.
+/// Verify `%ProgramData%\Millivolt` and any subpaths / executable paths (protected DACL, trusted owner).
 pub fn verify_storage_paths(root: &Path, subpaths: &[&Path]) -> StorageHealth {
     let canonical_root = match std::fs::canonicalize(root) {
         Ok(p) => p,

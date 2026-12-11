@@ -1,5 +1,5 @@
-//! Per-run metrics from captured frames and 4 Hz telemetry (§8.B output). Unavailable sensors
-//! stay `None` (H9); effective clock is always `None` on NVIDIA (§9 O-8).
+//! Per-run metrics from captured frames and 4 Hz telemetry. Unavailable sensors
+//! stay `None`; effective clock is always `None` on NVIDIA.
 
 use millivolt_shared::{BenchTelemetrySample, FrameSample, RunMetrics};
 
@@ -58,7 +58,7 @@ pub fn compute_run_metrics(
     }
 }
 
-/// Mean of the available values; `None` when none are available (H9).
+/// Mean of the available values; `None` when none are available.
 pub fn mean(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
     let (sum, count) = values
         .flatten()
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(m.peak_gpu_w, Some(220.0));
         assert_eq!(m.avg_gpu_clock_mhz, Some(2700.0));
         assert!((m.fps_per_w.unwrap() - m.avg_fps / 210.0).abs() < 1e-9);
-        // H9: nothing reported -> None, never 0.
+        // Nothing reported -> None, never 0 (no fake sensor data).
         assert_eq!(m.avg_cpu_w, None);
         assert_eq!(m.avg_effective_clock_mhz, None);
     }

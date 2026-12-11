@@ -1,4 +1,4 @@
-//! Minimal WinHTTP HTTPS GET for the vetted Component Manager (AGENTS.md §7.B).
+//! Minimal WinHTTP HTTPS GET for the vetted Component Manager.
 //!
 //! One call performs exactly one request: automatic redirects are disabled
 //! (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`) so the caller re-checks every `Location` against the

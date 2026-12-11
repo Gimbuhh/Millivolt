@@ -1,6 +1,6 @@
-//! Pure display formatting for overlay view models (AGENTS.md §8.A, H9).
+//! Pure display formatting for overlay view models.
 //!
-//! Strictly obeys H9: unavailable (`None`) sensors are rendered as `n/a` or omitted, never `0`.
+//! Never fakes sensor data: unavailable (`None`) sensors are rendered as `n/a` or omitted, never `0`.
 
 use millivolt_shared::{
     OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator, short_hardware_name,
@@ -17,7 +17,7 @@ pub enum BadgeTone {
     Pending,
     /// Safe Mode active (coral).
     SafeMode,
-    /// Benchmark capture recording (coral, §8.B).
+    /// Benchmark capture recording (coral).
     Recording,
     /// Benchmark run waiting for the user to start the capture (amber).
     CaptureReady,
@@ -39,12 +39,12 @@ pub struct HardwareRowModel {
     pub name_text: Option<String>,
     pub temp_text: Option<String>,
     pub usage_text: Option<String>,
-    /// Normalized utilization `0.0..=1.0`, or `None` when sensor is unavailable (H9).
+    /// Normalized utilization `0.0..=1.0`, or `None` when sensor is unavailable.
     pub usage_ratio: Option<f32>,
     pub power_text: Option<String>,
     pub clock_text: Option<String>,
     /// Fan speed value without unit (`1450`, or `n/a`); the renderer draws an `RPM` caption.
-    /// Only the GPU row has a fan (CPU fans are out of scope, §1).
+    /// Only the GPU row has a fan (CPU fans are out of scope).
     pub fan_text: Option<String>,
 }
 
@@ -137,7 +137,7 @@ pub fn format_badge(
         SafetyState::Normal => {}
     }
 
-    // A benchmark capture (Mode A) takes the chip while it runs (§8.B).
+    // A benchmark capture (Mode A) takes the chip while it runs.
     if let Some(capture) = &snap.capture {
         return Some(capture_badge(capture));
     }
@@ -343,7 +343,7 @@ pub fn build_vertical_view(
     }
 }
 
-/// Short hardware name, or `n/a` when the source didn't report one (H9).
+/// Short hardware name, or `n/a` when the source didn't report one.
 fn fmt_hw_name(raw: Option<&str>) -> String {
     match raw.map(str::trim).filter(|n| !n.is_empty()) {
         Some(name) => short_hardware_name(name),
@@ -568,7 +568,7 @@ mod tests {
         let hvm = build_horizontal_view(&bar, Some(&snap), None);
         assert_eq!(hvm.gpu.as_ref().unwrap().fan.as_deref(), Some("1450 RPM"));
 
-        // A missing sensor renders as n/a, never 0 (H9).
+        // A missing sensor renders as n/a, never 0.
         mock.snapshot.gpu.fan_rpm = None;
         let snap_none = mock.poll_snapshot();
         let vm_none = build_vertical_view(&layout, Some(&snap_none), None);

@@ -12,6 +12,6 @@ path = "src/main.rs"
 [dependencies]
 millivolt-shared = { workspace = true }
 pollster = "0.4.0"
-# Latest stable wgpu, verified per H7 (AGENTS.md §9 V-15). Only the backends Millivolt uses:
+# Latest stable wgpu, checked against its source before upgrading. Only the backends Millivolt uses:
 # DX12 (default) and Vulkan (fallback), plus WGSL shaders.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }

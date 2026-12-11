@@ -1,4 +1,4 @@
-//! Deterministic cadence controller for the overlay present loop (AGENTS.md §8.A, §10.B).
+//! Deterministic cadence controller for the overlay present loop.
 //!
 //! Uses [`Clock`] so cadence switching (60/30/15/4 Hz, 2-4 Hz when graph hidden, zero presents
 //! when HUD hidden) is unit-tested without sleeps or hardware.

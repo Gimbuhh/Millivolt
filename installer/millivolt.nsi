@@ -1,4 +1,4 @@
-﻿; Millivolt installer / uninstaller (AGENTS.md §10.C, §4.C).
+﻿; Millivolt installer / uninstaller.
 ;
 ; Build with installer\build-installer.ps1 (it stages the files and passes VERSION, STAGE_DIR and
 ; OUT_FILE). Privileged steps live in Rust (`millivolt-hw-service.exe setup ...`) so the ACL and
@@ -7,7 +7,7 @@
 ; Install:   quit app -> stop service -> copy files -> `setup storage` (protected DACL, stage the
 ;            bundled tuner) -> register service (automatic start, restart on failure) -> start it ->
 ;            optional components through the service (PresentMon on, PawnIO off by default) ->
-;            Start-menu shortcut. "Reset GPU to Stock" (H8) is a jump list task that millivolt.exe
+;            Start-menu shortcut. "Reset GPU to Stock" is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
 ; Uninstall: an "Uninstall options" page asks every question up front (remove PawnIO, delete
 ;            logs, delete per-user settings, delete benchmark results; all off by default, also
@@ -109,7 +109,7 @@ Var UnChkUserData
   Pop $0
 !macroend
 
-; Start Millivolt as the signed-in user, never elevated (H4): Explorer launches it for us.
+; Start Millivolt as the signed-in user, never elevated: Explorer launches it for us.
 Function LaunchAsUser
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\millivolt.exe"'
 FunctionEnd

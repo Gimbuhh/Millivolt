@@ -16,7 +16,7 @@
     If anything changed, `manifest_version` is bumped once.
 
     The result is a PROPOSAL. It is not trusted until a human has read the upstream changes
-    (AGENTS.md H7), merged it, and signed it offline with tools\publish-manifest.ps1. The
+   , merged it, and signed it offline with tools\publish-manifest.ps1. The
     existing .minisig no longer matches after a change, so the installer build refuses the
     manifest until it is signed again.
 
@@ -44,7 +44,7 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if (-not $Manifest) { $Manifest = Join-Path $Root "components-manifest.json" }
 
 # Upstream sources. The Authenticode signer comes from the current manifest entry, so there is
-# one place to change it (AGENTS.md section 9 V-13).
+# one place to change it .
 $Upstreams = @(
     @{ Id = "simple_nvidia_undervolt"; Repo = "vuplea/simple-nvidia-undervolt"; Asset = '^simple-nvidia-undervolt\.exe$' },
     @{ Id = "present_mon_service";     Repo = "GameTechDev/PresentMon";         Asset = '^PresentMon-v[0-9.]+\.msi$' },
@@ -155,13 +155,13 @@ if ($changes.Count -gt 0) {
     $summary += "| :--- | :--- | :--- | :--- | :--- | :--- |"
     $summary += $changes
     $summary += ""
-    $summary += "**Not trusted yet.** Before merging (AGENTS.md H7, section 7.B):"
+    $summary += "**Not trusted yet.** Before merging, check upstream behaviour against its source or a live test:"
     $summary += ""
     $summary += "- [ ] Read each project's release notes and diff since the vetted version."
-    $summary += "- [ ] simple-nvidia-undervolt: CLI flags, ``status --out-tuning-file`` JSON and the profile matrix are unchanged (section 9 V-2, O-2)."
-    $summary += "- [ ] PawnIO setup: same silent switches and exit codes (section 9 O-3)."
-    $summary += "- [ ] PresentMon: API major is still 3 with minor >= 4, and the MSI still installs silently (section 9 V-7, O-4)."
-    $summary += "- [ ] PawnIO modules: the listed ``.bin`` files still cover the supported CPUs (section 9 V-8)."
+    $summary += "- [ ] simple-nvidia-undervolt: CLI flags, ``status --out-tuning-file`` JSON and the profile matrix are unchanged."
+    $summary += "- [ ] PawnIO setup: same silent switches and exit codes."
+    $summary += "- [ ] PresentMon: API major is still 3 with minor >= 4, and the MSI still installs silently."
+    $summary += "- [ ] PawnIO modules: the listed ``.bin`` files still cover the supported CPUs."
     $summary += "- [ ] After merging: pull, then run ``tools\publish-manifest.ps1`` to sign offline and publish."
 } else {
     $summary += "No new upstream releases."

@@ -1,5 +1,5 @@
 //! Frametime graph display cursor (`GraphCursor`), Y-axis scaler (`GraphYAxisScaler`),
-//! and invariant fixed-time bucket downsampling (AGENTS.md §8.A).
+//! and invariant fixed-time bucket downsampling.
 
 use millivolt_shared::{
     DEFAULT_GRAPH_BUCKET_MS, DEFAULT_GRAPH_WINDOW_MS, FixedTimeBucket, FrameRingBuffer,

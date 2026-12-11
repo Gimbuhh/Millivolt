@@ -188,7 +188,7 @@ pub fn profile_short(s: &DesktopStateSnapshot, id: &str) -> String {
         .map_or_else(|| id.to_string(), |p| p.name.clone())
 }
 
-/// Label/value pairs for the title bar strip. Unavailable sensors read `n/a` (H9). There is no
+/// Label/value pairs for the title bar strip. Unavailable sensors read `n/a`. There is no
 /// live core-voltage sensor on NVIDIA's public APIs, so the strip shows the undervolt *cap*.
 pub fn stats_strip(s: &DesktopStateSnapshot) -> Vec<(&'static str, String)> {
     let gpu = s.telemetry.as_ref().map(|t| &t.gpu);

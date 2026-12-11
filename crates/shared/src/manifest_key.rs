@@ -1,10 +1,10 @@
-//! The single place that defines which keys verify `components-manifest.json` (AGENTS.md §7.B).
+//! The single place that defines which keys verify `components-manifest.json`.
 //!
 //! These are the **release** keys: post-quantum SLH-DSA-SHA2-128s keys created offline with the
-//! minisign 2 CLI by the human operator on 2026-12-10 (AGENTS.md §9 V-14). Only their public
+//! minisign 2 CLI by the human operator on 2026-12-10. Only their public
 //! halves are here; the private keys never enter the repository or CI. The primary key
 //! (`3061EDD1B1013C1F`) signs every manifest; the backup key (`3759A8F846FCAD6B`) is stored
-//! offline elsewhere and is used only if the primary is lost (DEVELOPMENT.md §4).
+//! offline elsewhere and is used only if the primary is lost (DEVELOPMENT.md, "Components Manifest & Signing Key").
 
 /// Base64 minisign public keys (second line of a minisign `.pub` file) that may sign the
 /// manifest. A manifest signed by **any** of them is accepted. Release builds carry two: the

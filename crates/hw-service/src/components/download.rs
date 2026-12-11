@@ -1,4 +1,4 @@
-//! Allowlisted HTTPS downloads with streaming SHA-256 (AGENTS.md §7.B).
+//! Allowlisted HTTPS downloads with streaming SHA-256.
 //!
 //! Every hop (the manifest URL and each redirect `Location`) is validated against
 //! [`millivolt_shared::ALLOWED_DOWNLOAD_HOSTS`] before it is requested. Bodies are capped, hashed

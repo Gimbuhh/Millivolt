@@ -1,4 +1,4 @@
-//! Colour tokens for the desktop UI. The palette follows AGENTS.md §1; the neutral greys and
+//! Colour tokens for the desktop UI. The palette is Millivolt's brand palette; the neutral greys and
 //! the GPU/CPU accents match the native overlay so the in-app preview looks like the real HUD.
 
 use std::sync::OnceLock;

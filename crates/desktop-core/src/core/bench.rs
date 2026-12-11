@@ -1,9 +1,9 @@
-//! Benchmark jobs on [`AppCore`] (AGENTS.md §8.B).
+//! Benchmark jobs on [`AppCore`].
 //!
 //! The orchestrator lives in `millivolt-bench-engine`; this module drives it from the desktop
-//! backend. Every apply goes through `hw-service` as `Session` (H8), the telemetry hub feeds the
+//! backend. Every apply goes through `hw-service` as `Session`, the telemetry hub feeds the
 //! engine's event channel, and the Mode B workload runs as a separate unelevated process
-//! (`millivolt-bench.exe`, H4) over inherited anonymous pipes. One job runs at a time.
+//! (`millivolt-bench.exe`, unelevated) over inherited anonymous pipes. One job runs at a time.
 
 use std::io::BufWriter;
 use std::os::windows::process::CommandExt;
@@ -66,6 +66,9 @@ pub(super) struct BenchController {
     /// A stress test was still `Running` at startup; closed (and the prior tuning restored) as
     /// soon as the service is reachable.
     stress_recovery: AtomicBool,
+    /// A queue was interrupted mid-run (app crash, Windows restart): the tuning from before it
+    /// is put back as soon as the job slot is free, and the queue stays paused.
+    queue_restore: AtomicBool,
 }
 
 impl BenchController {
@@ -83,6 +86,7 @@ impl BenchController {
             }),
             recovered: AtomicBool::new(false),
             stress_recovery: AtomicBool::new(false),
+            queue_restore: AtomicBool::new(false),
         }
     }
 
@@ -131,7 +135,7 @@ fn paused_reason(store: &BenchStore) -> Option<String> {
     }
 }
 
-/// Overlay chip for a Mode A capture (§8.A QoL).
+/// Overlay chip for a Mode A capture .
 pub(super) fn capture_indicator(p: &BenchProgress) -> Option<CaptureIndicator> {
     if !p.running || p.mode != Some(BenchMode::GameCapture) {
         return None;
@@ -208,10 +212,13 @@ impl AppCore {
             return;
         }
         match recover_interrupted(&self.bench.store, Some(state), boot_time_unix_s()) {
-            Ok(Some(reason)) => {
-                info!(%reason, "paused benchmark found at startup");
+            Ok(Some(recovered)) => {
+                info!(reason = %recovered.reason, "paused benchmark found at startup");
+                if recovered.needs_restore {
+                    self.bench.queue_restore.store(true, Ordering::SeqCst);
+                }
                 let mut p = self.bench.progress();
-                p.paused = Some(reason);
+                p.paused = Some(recovered.reason);
                 self.on_bench_progress(p);
             }
             Ok(None) => {}
@@ -243,6 +250,19 @@ impl AppCore {
         }
     }
 
+    /// Puts back the tuning from before a queue interrupted mid-run (found by
+    /// [`Self::recover_benchmark_if_needed`]), so the tested profile doesn't stay applied while
+    /// the queue waits for Resume or Finish. Waits while another job holds the slot.
+    pub(super) fn restore_paused_queue_if_needed(self: &Arc<Self>) {
+        if self.bench.is_running() || !self.bench.queue_restore.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let started = self.spawn_bench_job(SessionKind::Queue, BenchEngine::restore_paused);
+        if started.is_err() {
+            self.bench.queue_restore.store(true, Ordering::SeqCst);
+        }
+    }
+
     // -----------------------------------------------------------------------------------------
     // Jobs
     // -----------------------------------------------------------------------------------------
@@ -256,7 +276,7 @@ impl AppCore {
         })
     }
 
-    /// Starts a stress test of one profile (§8.B Stability A). The current tuning is restored
+    /// Starts a stress test of one profile. The current tuning is restored
     /// when it ends, fails or is stopped.
     pub fn start_stress_test(self: &Arc<Self>, def: StressDefinition) -> Result<(), String> {
         def.validate().map_err(|e| e.to_string())?;
@@ -701,7 +721,7 @@ struct RunningWorkload {
     _job: Option<KillOnCloseJob>,
 }
 
-/// The real Mode B workload: a headless, unelevated child process (H4) on anonymous pipes.
+/// The real Mode B workload: a headless, unelevated child process on anonymous pipes.
 struct ProcessWorkload {
     events: Sender<BenchEvent>,
     running: Option<RunningWorkload>,
@@ -904,6 +924,7 @@ fn run_mock_workload(tx: &Sender<BenchEvent>, commands: &Receiver<WorkloadComman
                         StressLoad::Sustained => 3.2,
                         StressLoad::Steps => 2.0,
                         StressLoad::LightBoost => 0.4,
+                        StressLoad::GameLike => 4.0,
                     };
                     let mut samples = Vec::new();
                     let end = t_ms + 250.0;
@@ -1027,7 +1048,7 @@ mod tests {
         wait_for("recording", || core.bench_progress().capturing());
         assert!(core.bench_capture_indicator().is_some_and(|c| c.recording));
 
-        // "Reset GPU to Stock" always works (H8): it aborts the queue, then resets.
+        // "Reset GPU to Stock" always works: it aborts the queue, then resets.
         core.reset_to_stock(GpuSelector::Index(0)).unwrap();
         assert!(!core.bench_running());
         assert!(!core.snapshot().capture_active);

@@ -1,4 +1,4 @@
-//! JSON / CSV export of a session (§8.B output).
+//! JSON / CSV export of a session .
 
 use millivolt_shared::{BenchSession, RunMetrics, RunSamples};
 use serde::Serialize;
@@ -51,7 +51,7 @@ const COLUMNS: [&str; 24] = [
 ];
 
 /// One `summary` row per profile and one `run` row per committed run. Unavailable values are
-/// empty cells, never zeros (H9).
+/// empty cells, never zeros.
 pub fn session_to_csv(session: &BenchSession) -> String {
     let mut out = String::new();
     out.push_str(&format!(

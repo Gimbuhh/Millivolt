@@ -1,4 +1,4 @@
-//! Application shell: tray icon, window create/destroy lifecycle (§8.C), and the bridge that
+//! Application shell: tray icon, window create/destroy lifecycle, and the bridge that
 //! carries backend events, tray clicks and second-launch requests onto GPUI's main thread.
 
 use std::cell::RefCell;
@@ -57,7 +57,7 @@ struct Shell {
 pub fn run(options: LaunchOptions, mut single_instance: PrimaryInstance) -> Result<()> {
     let core = AppCore::new(AppCoreConfig::production(options.mock_mode));
 
-    // §5.C.6: Holding Shift while the tray app starts at logon sends SkipNextAutoApply.
+    // Holding Shift while the tray app starts at logon sends SkipNextAutoApply.
     if options.shift_held_at_start {
         info!("Shift key held during startup -> requesting SkipNextAutoApply from hw-service");
         if let Err(err) = core.skip_next_auto_apply() {
@@ -213,7 +213,7 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
     }
 }
 
-/// Focus the window if it exists, otherwise build a fresh one (§8.C: nothing is kept in memory
+/// Focus the window if it exists, otherwise build a fresh one (nothing is kept in memory
 /// while the app lives in the tray).
 fn open_main_window(shell: &Rc<RefCell<Shell>>, cx: &mut App) {
     open_main_window_on(shell, None, cx);

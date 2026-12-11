@@ -1,9 +1,9 @@
-//! Authenticode verification (`WinVerifyTrust`) with signer-name pinning (AGENTS.md §7.B).
+//! Authenticode verification (`WinVerifyTrust`) with signer-name pinning.
 //!
 //! Used as defence in depth next to the SHA-256 from the signed manifest: a file must carry a
 //! valid, trusted, non-revoked Authenticode signature (whole-chain revocation checking) whose
 //! leaf certificate's simple display name (subject CN) equals the manifest's expected publisher,
-//! e.g. `namazso.eu` for PawnIO or `Intel Corporation` for PresentMon (§9 V-13).
+//! e.g. `namazso.eu` for PawnIO or `Intel Corporation` for PresentMon.
 
 use std::path::Path;
 

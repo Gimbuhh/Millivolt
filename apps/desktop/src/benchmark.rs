@@ -1,4 +1,4 @@
-//! Benchmark page (AGENTS.md §8.B): queue builder, live progress, results with Unstable and
+//! Benchmark page: queue builder, live progress, results with Unstable and
 //! Regression badges, charts, "Set as everyday profile", and JSON/CSV export.
 //!
 //! The page only renders `AppCore` state and forwards actions; the orchestrator runs in the

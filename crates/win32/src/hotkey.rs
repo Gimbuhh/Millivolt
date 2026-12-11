@@ -1,5 +1,5 @@
 //! Safe global hotkey listener built strictly on Win32 `RegisterHotKey` / `UnregisterHotKey`
-//! (AGENTS.md H2, §3.C).
+//!.
 //!
 //! Never uses `WH_KEYBOARD_LL`, `WH_MOUSE_LL`, or Raw Input sniffing.
 
@@ -35,7 +35,7 @@ pub struct HotkeyRegistrationFailure {
 }
 
 /// Check whether either Shift key is currently held down in the interactive user session.
-/// Used on desktop startup to send `SkipNextAutoApply` (AGENTS.md §5.C.6; not a low-level hook).
+/// Used on desktop startup to send `SkipNextAutoApply` (not a low-level hook).
 pub fn is_shift_held() -> bool {
     // SAFETY: `GetAsyncKeyState` is a pure read-only Win32 query with no pointer parameters.
     let state = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) };

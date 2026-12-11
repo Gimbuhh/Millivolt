@@ -74,7 +74,7 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Installer/uninstaller steps (run elevated by the installer; AGENTS.md §10.C).
+    /// Installer/uninstaller steps (run elevated by the installer).
     Setup {
         #[arg(value_enum)]
         step: SetupStep,
@@ -86,7 +86,7 @@ enum Command {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum SetupStep {
-    /// Create `%ProgramData%\Millivolt` with the protected DACL (§4.C) and stage the bundled tuner.
+    /// Create `%ProgramData%\Millivolt` with the protected DACL and stage the bundled tuner.
     Storage,
     /// Reset the GPU to stock with the active vetted tuner and remove any upstream logon task.
     PreUninstall,
@@ -166,7 +166,7 @@ fn setup_storage(root: &Path) -> Result<()> {
         anyhow::bail!("{} is a reparse point; refusing to use it", root.display());
     }
     std::fs::create_dir_all(root)?;
-    // Explicit admin repair action (§4.C): protect the root and everything already in it.
+    // Explicit admin repair action: protect the root and everything already in it.
     protect_tree(root)?;
     for sub in STORAGE_SUBDIRS {
         create_protected_dir_all(root, &root.join(sub))?;

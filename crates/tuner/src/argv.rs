@@ -1,4 +1,4 @@
-//! Strictly typed `CurveSpec` / `MemorySpec` -> argv mapping (H5, §9 V-2, V-3, O-1, O-2).
+//! Strictly typed `CurveSpec` / `MemorySpec` -> argv mapping.
 //! No caller strings ever enter this command line.
 
 use std::path::Path;
@@ -77,7 +77,7 @@ pub fn build_apply_args(profile: &TuningProfile, out_tuning_file: &Path) -> Vec<
     args
 }
 
-/// Build argv for read-only status + machine-readable O-2 JSON export.
+/// Build argv for read-only status + machine-readable `--out-tuning-file` JSON export.
 pub fn build_status_args(gpu: GpuSelector, out_tuning_file: &Path) -> Vec<String> {
     vec![
         "status".into(),

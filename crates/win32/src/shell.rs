@@ -1,7 +1,7 @@
 //! Elevated launch of a verified installer (`ShellExecuteExW` with the `runas` verb).
 //!
 //! Used only by the desktop app to start the Millivolt installer that `hw-service` downloaded and
-//! verified into protected storage (§9 O-10). The desktop itself never runs elevated (H4); UAC
+//! verified into protected storage. The desktop itself never runs elevated; UAC
 //! asks the user.
 
 use std::path::Path;

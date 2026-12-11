@@ -1,4 +1,4 @@
-//! DirectComposition + DXGI flip-discard + Direct2D/DirectWrite overlay renderer (AGENTS.md §8.A).
+//! DirectComposition + DXGI flip-discard + Direct2D/DirectWrite overlay renderer.
 //!
 //! - Uses `CreateSwapChainForComposition`, `DXGI_SWAP_EFFECT_FLIP_DISCARD`,
 //!   `DXGI_ALPHA_MODE_PREMULTIPLIED`, 2 buffers, `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`
@@ -6,7 +6,7 @@
 //! - Uses `Segoe UI Variable Text` (falling back to `Segoe UI` on Windows 10) with OpenType tabular
 //!   numerals (`tnum`) and `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` grayscale AA for razor-sharp
 //!   glyphs over premultiplied alpha.
-//! - Zero `unwrap()` / `expect()` on runtime data (§10.B).
+//! - Zero `unwrap()` / `expect()` on runtime data.
 //! - Cleanly handles `resize` (DPI / preset / monitor change) and `DXGI_ERROR_DEVICE_REMOVED` /
 //!   `DXGI_ERROR_DEVICE_RESET` recovery.
 

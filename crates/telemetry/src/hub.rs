@@ -1,5 +1,5 @@
 //! Unified telemetry hub aggregating NVML GPU stats, two-tier CPU/RAM sensors, foreground-game
-//! tracking, PresentMon frame telemetry, and the per-frame ring buffer (AGENTS.md §3.B).
+//! tracking, PresentMon frame telemetry, and the per-frame ring buffer.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use crate::presentmon::ffi::NativePresentMonBackend;
 use crate::presentmon::{PresentMonBackend, PresentMonClient};
 use crate::ring_buffer::{DEFAULT_RING_CAPACITY, FrameRingBuffer};
 
-/// Optional read-only module-based Graphics API enrichment (H1-compliant).
+/// Optional read-only module-based Graphics API enrichment (no injection, no hooks).
 pub trait GraphicsApiEnricher: Send + Sync {
     fn detect_api(&self, pid: u32) -> Option<GraphicsApi>;
 }

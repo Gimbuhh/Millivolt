@@ -1,7 +1,7 @@
 //! Live [`GpuTuner`] implementation invoking `simple-nvidia-undervolt.exe`.
 //!
-//! Defaults to direct Session 0 execution (verified in M0 S1, §9 V-4) with automatic fallback
-//! to a duplicated & retargeted `SYSTEM` token in the active console session (§5.D).
+//! Defaults to direct Session 0 execution (verified live on the reference machine) with automatic fallback
+//! to a duplicated & retargeted `SYSTEM` token in the active console session.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -46,7 +46,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Execution strategy for launching `simple-nvidia-undervolt.exe` from `hw-service`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionMode {
-    /// Run directly in Session 0 first (verified in M0 S1, V-4); fall back to retargeted
+    /// Run directly in Session 0 first (verified live); fall back to retargeted
     /// SYSTEM token in the active console session only if direct execution hits a session/NVAPI error.
     DirectSession0WithFallback,
     /// Always run directly in the current session.
@@ -71,7 +71,7 @@ pub struct SidecarTunerConfig {
     pub storage_root: PathBuf,
     /// Binary selection (defaults to [`TunerBinary::Active`]).
     pub binary: TunerBinary,
-    /// Protected scratch directory inside `storage_root\state\tmp` for O-2 JSON exports.
+    /// Protected scratch directory inside `storage_root\state\tmp` for `--out-tuning-file` JSON exports.
     pub scratch_dir: PathBuf,
     /// Execution mode (defaults to [`ExecutionMode::DirectSession0WithFallback`]).
     pub execution_mode: ExecutionMode,
@@ -151,7 +151,7 @@ impl SidecarTuner {
     fn execute_tuner(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
         with_tuner_exec_lock(|| {
             let bin = self.config.resolve();
-            // Re-verify protected ACLs (§4.C) and SHA-256 (H6) immediately before EVERY launch.
+            // Re-verify protected ACLs and SHA-256 immediately before EVERY launch.
             verify_tuner_before_launch(&self.config.storage_root, &bin.exe, &bin.sha256)?;
 
             match self.config.execution_mode {
@@ -324,7 +324,7 @@ impl GpuTuner for SidecarTuner {
     }
 
     fn cleanup_legacy_logon_task(&self) -> Result<bool, ServiceError> {
-        // Hardcoded system binary path and static task name (H5 / §9 O-1).
+        // Hardcoded system binary path and static task name.
         let schtasks = Path::new(r"C:\Windows\System32\schtasks.exe");
         let query_args = vec![
             "/Query".to_string(),

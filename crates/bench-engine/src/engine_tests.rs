@@ -1,5 +1,5 @@
 //! Deterministic engine tests: a virtual clock drives mock telemetry, frames, the mock service
-//! and the mock workload, so whole queues run in milliseconds without a GPU (§10.A).
+//! and the mock workload, so whole queues run in milliseconds without a GPU.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ struct World {
     scheduled: Vec<(u64, Src, BenchEvent)>,
     next_telemetry_ms: u64,
     game_running: bool,
+    /// The game is still running but sends no frames (a hung graphics device).
+    game_hung: bool,
     gpu_usage_idle: f32,
     state: ServiceState,
     applied: TuningProfile,
@@ -67,6 +69,7 @@ impl World {
             scheduled: Vec::new(),
             next_telemetry_ms: 0,
             game_running: false,
+            game_hung: false,
             gpu_usage_idle: 2.0,
             state: ServiceState {
                 active_tuning: ActiveTuningState::Stock,
@@ -295,7 +298,7 @@ impl BenchEnv for MockEnv {
                 w.now_ms = w.now_ms.max(tel_at);
                 w.next_telemetry_ms = tel_at + 250;
                 // Mode A frames arrive with every telemetry tick.
-                if w.game_running {
+                if w.game_running && !w.game_hung {
                     let batch = FrameBatch {
                         pid: GAME_PID,
                         samples: w.frames_for(250),
@@ -726,7 +729,7 @@ fn device_lost_mid_queue_marks_unstable_keeps_completed_runs_and_continues() {
     assert_eq!(h.result(&s, "stock").runs.len(), 3);
     let w = h.w();
     assert_eq!(w.workload_measures.get("uv-b"), Some(&2));
-    // Benchmarks never apply Daily while measuring (§5.C rule 5); only the final restore does.
+    // Benchmarks never apply Daily while measuring (benchmark crashes never count toward safe mode); only the final restore does.
     let calls = &w.calls[..w.calls.len() - 1];
     assert!(session_applies_only(calls));
     assert_eq!(w.calls.last().unwrap(), "apply:daily-900:Daily");
@@ -957,10 +960,12 @@ fn unexpected_reboot_mid_run_marks_unstable_and_resume_finishes_the_queue() {
     let id = interrupted_queue(&h, 2, 1);
     h.reboot_world(BOOT + 86_400, Some(false));
     let state = h.w().state.clone();
-    let reason = recover_interrupted(&h.store, Some(&state), BOOT + 86_400)
+    let recovered = recover_interrupted(&h.store, Some(&state), BOOT + 86_400)
         .unwrap()
         .unwrap();
+    let reason = recovered.reason.clone();
     assert!(reason.contains("unexpectedly"), "{reason}");
+    assert!(recovered.needs_restore);
     let s = h.store.load_session(&id).unwrap();
     assert!(matches!(s.status, SessionStatus::Paused { .. }));
     assert_eq!(
@@ -970,10 +975,14 @@ fn unexpected_reboot_mid_run_marks_unstable_and_resume_finishes_the_queue() {
     let q = h.store.load_queue().unwrap().unwrap();
     assert_eq!(q.cursor, 2);
     assert!(q.in_flight.is_none());
-    // Recovering again is idempotent.
+    // Recovering again is idempotent and doesn't ask for another restore (the user may have
+    // changed the tuning since).
     assert_eq!(
         recover_interrupted(&h.store, Some(&state), BOOT + 86_400).unwrap(),
-        Some(reason)
+        Some(RecoveredQueue {
+            reason,
+            needs_restore: false
+        })
     );
 
     let out = h.engine().resume();
@@ -996,7 +1005,8 @@ fn clean_reboot_or_app_restart_discards_the_run_without_blaming_the_profile() {
     let state = h.w().state.clone();
     let reason = recover_interrupted(&h.store, Some(&state), BOOT + 86_400)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .reason;
     assert!(
         reason.contains("Windows restarted during a run"),
         "{reason}"
@@ -1024,6 +1034,22 @@ fn clean_reboot_or_app_restart_discards_the_run_without_blaming_the_profile() {
         h.result(&s, "uv-a").unstable,
         Some(UnstableReason::DriverReset)
     );
+
+    // The tested profile doesn't stay on the card while the queue waits: the prior tuning is
+    // put back and the queue stays paused.
+    let calls_before = h.w().calls.len();
+    let out = h.engine().restore_paused();
+    assert!(matches!(out, BenchOutcome::Paused { .. }), "{out:?}");
+    assert_eq!(h.w().calls[calls_before..], ["reset".to_string()]);
+    let q = h.store.load_queue().unwrap().unwrap();
+    assert_eq!(
+        q.cursor, 2,
+        "Unstable profile's run skipped; queue still waits"
+    );
+    assert!(matches!(
+        h.store.load_session(&id).unwrap().status,
+        SessionStatus::Paused { .. }
+    ));
 
     // Discarding a paused queue restores the prior tuning and keeps the results.
     let out = h.engine().discard_paused();
@@ -1080,6 +1106,48 @@ fn game_capture_queue_records_frames_and_asks_after_a_game_crash() {
             .any(|p| p.step == BenchStep::AskGameCrashed)
     );
     assert!(h.w().published.iter().any(|p| p.capturing()));
+}
+
+#[test]
+fn a_driver_reset_that_hangs_the_game_marks_the_profile_unstable() {
+    // Seen live: the undervolt reset the driver as the capture started, the game stayed open
+    // with an error dialog, no frames arrived, and the run was discarded and tried again.
+    let h = Harness::new("hung");
+    h.w().game_running = true;
+    h.w().hooks.push(Box::new(|p, w| {
+        if let BenchStep::Capturing { .. } = p.step
+            && p.profile_name.as_deref() == Some("UV-B")
+            && !w.game_hung
+        {
+            w.game_hung = true;
+            w.state.last_driver_reset_unix_s = Some(w.now_ms / 1_000);
+        }
+        // The user restarts the game before the next profile.
+        if matches!(p.step, BenchStep::Applying) {
+            w.game_hung = false;
+        }
+    }));
+    let def = BenchQueueDefinition {
+        mode: BenchMode::GameCapture,
+        profiles: vec![custom("uv-a", 925, 0), custom("uv-b", 875, 0)],
+        runs_per_profile: 2,
+        capture_s: Some(30),
+        workload: WorkloadPreset::Standard,
+    };
+    let out = h.engine().start_queue(def, PriorTuning::Stock);
+    let s = h.session(&out);
+    let b = h.result(&s, "uv-b");
+    assert_eq!(b.unstable, Some(UnstableReason::DriverReset));
+    assert!(b.runs.is_empty());
+    // The hung profile is applied once, never retried.
+    let b_applies = h
+        .w()
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("apply:uv-b"))
+        .count();
+    assert_eq!(b_applies, 1);
+    assert_eq!(h.result(&s, "uv-a").runs.len(), 2);
 }
 
 #[test]
@@ -1261,7 +1329,7 @@ fn regression_flags_reach_the_saved_session() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Stress test (§8.B Stability A)
+// Stress test
 // ---------------------------------------------------------------------------------------------
 
 fn stress_def(profile: TuningProfile, minutes: u32) -> StressDefinition {
@@ -1311,6 +1379,7 @@ fn stress_test_passes_logs_every_minute_and_restores_the_daily_profile() {
         StressLoad::Sustained,
         StressLoad::Steps,
         StressLoad::LightBoost,
+        StressLoad::GameLike,
     ] {
         assert!(
             w.published
@@ -1588,7 +1657,7 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
         h.store.save_stress(&rec).unwrap();
         {
             // Same boot: the profile under test is still on the card. After a reboot the
-            // curve is gone (§9 V-5).
+            // curve is gone.
             let mut w = h.w();
             w.applied = if rebooted { stock_profile() } else { p.clone() };
             w.state.active_tuning = if rebooted {

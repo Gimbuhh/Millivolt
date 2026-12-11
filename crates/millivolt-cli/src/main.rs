@@ -2,8 +2,8 @@
 
 //! Millivolt developer & operator CLI (`millivolt-cli`).
 //!
-//! All service subcommands run as a standard (non-elevated) user (H4) and verify
-//! the named-pipe server PID against SCM before sending any request (§7.A).
+//! All service subcommands run as a standard (non-elevated) user and verify
+//! the named-pipe server PID against SCM before sending any request.
 
 mod overlay_test;
 
@@ -42,7 +42,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Query live GPU tuning status from hw-service (read-only O-2 JSON).
+    /// Query live GPU tuning status from hw-service (read-only `status --out-tuning-file` JSON).
     Status {
         #[arg(long, default_value_t = 0)]
         gpu: u32,
@@ -81,7 +81,7 @@ enum Command {
     Telemetry(TelemetryArgs),
     /// Launch `millivolt-overlay.exe` with the CLI acting as telemetry hub, hotkey owner, and PresentMode monitor.
     OverlayTest(OverlayTestArgs),
-    /// Vetted components (§7.B): `status`, `install <id>`, `rollback <id>`, `refresh`.
+    /// Vetted components: `status`, `install <id>`, `rollback <id>`, `refresh`.
     Components {
         #[command(subcommand)]
         action: ComponentsAction,
@@ -234,7 +234,7 @@ enum AutoApplyAction {
     SkipNext,
 }
 
-/// Real pipe-backed [`ServiceClient`] with mandatory SCM server-PID verification (§7.A).
+/// Real pipe-backed [`ServiceClient`] with mandatory SCM server-PID verification.
 pub(crate) struct PipeServiceClient {
     stream: VerifiedPipeStream,
 }
@@ -637,7 +637,7 @@ fn print_outcome(o: &ComponentsOverview) {
 }
 
 /// Wait for a started component operation by following `GetState` (the service has no push
-/// channel in v1, §3.B), then report the outcome. Returns whether it succeeded.
+/// channel in v1), then report the outcome. Returns whether it succeeded.
 fn wait_for_component_operation<C: ServiceClient>(client: &mut C) -> Result<bool> {
     loop {
         let resp = client.send(ServiceRequest::GetState)?;

@@ -1,4 +1,4 @@
-//! Track record strip on the Tuning page (AGENTS.md §8.B Stability B): how long the everyday
+//! Track record strip on the Tuning page: how long the everyday
 //! profile has been used in games, the crashes and driver resets seen meanwhile, and its latest
 //! stress test. Wording never claims the profile is "stable": it reports what was seen.
 
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(v, "1 crash, 2 driver resets");
         assert!(cap.starts_with("last on 2025-"));
         assert_eq!(col, AMBER);
-        // No service totals: shown as n/a, never as zero (H9).
+        // No service totals: shown as n/a, never as zero.
         assert_eq!(incident_cell(&view(None)).0, "n/a");
         for text in [v, cap] {
             assert!(!text.to_lowercase().contains("stable"));

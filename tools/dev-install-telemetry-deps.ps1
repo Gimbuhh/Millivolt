@@ -3,11 +3,11 @@
 .SYNOPSIS
     Developer setup script for Milestone 2 external telemetry dependencies (real installer is Milestone 5).
     Downloads (or reuses cached installers in $env:TEMP\millivolt-m2-installers), verifies pinned
-    SHA-256 hashes and Authenticode signatures (H3, H6), silently installs:
+    SHA-256 hashes and Authenticode signatures, silently installs:
       1. PawnIO signed kernel driver v2.2.0
       2. Intel PresentMon Service v2.6.1
       3. Pinned signed PawnIO.Modules v0.2.12 (AMDFamily17.bin, IntelMSR.bin) into
-         %ProgramData%\Millivolt\pawnio-modules\ with protected DACLs (§4.C).
+         %ProgramData%\Millivolt\pawnio-modules\ with protected DACLs.
 #>
 [CmdletBinding()]
 param(
@@ -101,7 +101,7 @@ if (-not $SkipPawnIo) {
         Write-Host "  Staged $modName ($actual)"
     }
 
-    # Protected DACL (§4.C): owner BUILTIN\Administrators, inheritance disabled, SYSTEM+Admins F, Users RX.
+    # Protected DACL: owner BUILTIN\Administrators, inheritance disabled, SYSTEM+Admins F, Users RX.
     & icacls.exe $modDest /setowner "*S-1-5-32-544" /t /q | Out-Null
     & icacls.exe $modDest /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /q | Out-Null
     Get-ChildItem -Path $modDest -File | ForEach-Object {

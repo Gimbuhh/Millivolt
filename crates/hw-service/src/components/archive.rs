@@ -1,4 +1,4 @@
-//! Extraction of the vetted `PawnIO.Modules` release zip (§9 V-8).
+//! Extraction of the vetted `PawnIO.Modules` release zip.
 //!
 //! The archive itself is SHA-256-pinned by the signed manifest, and only the members it lists
 //! are extracted. Members are matched by exact flat name (the upstream zip is flat), size-capped,

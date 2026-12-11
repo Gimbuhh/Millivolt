@@ -2,9 +2,9 @@
 <#
 .SYNOPSIS
     Cleanly uninstalls MillivoltHwService (M1 dev script):
-    1. Resets GPU to stock (H8)
+    1. Resets GPU to stock
     2. Stops and deletes MillivoltHwService
-    3. Sweeps any leftover standalone simple-nvidia-undervolt logon task (§9 O-1)
+    3. Sweeps any leftover standalone simple-nvidia-undervolt logon task
     4. Optionally removes %ProgramData%\Millivolt (-PurgeData)
 #>
 [CmdletBinding()]
@@ -37,7 +37,7 @@ if ($svc) {
     & sc.exe delete $ServiceName | Out-Null
 }
 
-Write-Host "[3/4] Sweeping any leftover standalone 'simple-nvidia-undervolt' logon task (§9 O-1)..."
+Write-Host "[3/4] Sweeping any leftover standalone 'simple-nvidia-undervolt' logon task..."
 & schtasks.exe /Query /TN "simple-nvidia-undervolt" 2>$null | Out-Null
 if ($LASTEXITCODE -eq 0) {
     & schtasks.exe /Delete /TN "simple-nvidia-undervolt" /F | Out-Host

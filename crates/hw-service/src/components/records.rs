@@ -1,6 +1,6 @@
 //! Persisted Component Manager records in `state\components\` (SYSTEM-only, schema-versioned,
 //! written atomically). Every hash stored here was copied from a signature-verified manifest at
-//! install time; launches and module loads re-check files against these hashes (H6).
+//! install time; launches and module loads re-check files against these hashes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ pub struct InstallersRecord {
     pub pawnio_driver: InstallerPair,
     #[serde(default)]
     pub presentmon_service: InstallerPair,
-    /// Millivolt installer staged for the desktop app (§9 O-10).
+    /// Millivolt installer staged for the desktop app.
     #[serde(default)]
     pub millivolt_app: Option<InstallerRef>,
 }

@@ -1,4 +1,4 @@
-//! Stress test page (AGENTS.md §8.B Stability A): pick one profile and a length, watch the
+//! Stress test page: pick one profile and a length, watch the
 //! load mix run, and keep the results. Wording never claims stability: a pass is "passed a
 //! 30-minute stress test", a good sign rather than a guarantee.
 //!
@@ -61,6 +61,7 @@ fn load_icon(load: StressLoad) -> &'static [u8] {
         StressLoad::Sustained => icons::BENCHMARK,
         StressLoad::Steps => icons::PULSE,
         StressLoad::LightBoost => icons::BOLT,
+        StressLoad::GameLike => icons::GAMEPAD,
     }
 }
 
@@ -70,6 +71,7 @@ fn load_short(load: StressLoad) -> &'static str {
         StressLoad::Sustained => "full power",
         StressLoad::Steps => "sudden jumps",
         StressLoad::LightBoost => "top clock, low power",
+        StressLoad::GameLike => "medium clocks",
     }
 }
 
@@ -127,7 +129,7 @@ fn minute_bar(elapsed_s: u32, total_s: u32) -> Div {
     bar
 }
 
-/// The three parts of the one-minute mix at equal width; the running one is tinted and shows
+/// The parts of the one-minute mix at equal width; the running one is tinted and shows
 /// how far it has got.
 fn load_tiles(load: StressLoad, elapsed_s: u32) -> Div {
     let into_minute_ms = u64::from(elapsed_s % 60) * 1_000;
@@ -240,7 +242,7 @@ fn verdict_text(r: &StressRecord) -> (String, Option<String>) {
     }
 }
 
-/// Measured values that exist (H9: missing sensors are left out, never shown as zero).
+/// Measured values that exist (missing sensors are left out, never shown as zero).
 fn stats_text(r: &StressRecord) -> String {
     let mut parts = Vec::new();
     if let Some(pct) = r.fps_consistency_pct() {
@@ -326,7 +328,7 @@ impl MainView {
     }
 
     /// The everyday profile is a Strong or Max preset that hasn't passed a stress test yet:
-    /// the Tuning page suggests one (§8.B Stability A).
+    /// the Tuning page suggests one.
     pub fn stress_offer(&self) -> Option<TuningProfile> {
         let daily = self
             .snapshot
@@ -348,7 +350,7 @@ impl MainView {
     }
 
     /// Coral banner while the everyday profile's newest stress test of its current settings
-    /// failed (§8.B Stability A), with a way to turn the profile off for good. Shown on the
+    /// failed, with a way to turn the profile off for good. Shown on the
     /// Tuning and Stress test pages.
     pub fn render_failed_everyday_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let st = self.snapshot.service_state.as_ref()?;
@@ -735,6 +737,29 @@ impl MainView {
                              are read back from the card at the end.",
                             STRESS_CHECK_INTERVAL_MS / 1_000
                         )),
+                )
+                .into_any_element(),
+        );
+        mix.push(
+            div()
+                .px(px(14.))
+                .py(px(10.))
+                .child(goal_header(
+                    icons::WARNING,
+                    "Games can still find what it misses",
+                    "Some undervolts pass here and fail only in certain games",
+                ))
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .ml(px(38.))
+                        .text_size(px(11.5))
+                        .text_color(c(FAINT))
+                        .child(
+                            "The test catches profiles that fail quickly. For your everyday \
+                             profile, the track record on the Tuning page counts crashes while \
+                             you play, and Safe Mode turns it off after repeated crashes.",
+                        ),
                 )
                 .into_any_element(),
         );

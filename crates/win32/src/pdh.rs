@@ -95,7 +95,7 @@ impl PdhCpuSampler {
     }
 
     /// Collect the next PDH sample. Returns `None` for any counter that cannot be formatted yet
-    /// (AGENTS.md H9).
+    ///.
     pub fn sample(&mut self) -> PdhCpuSample {
         // SAFETY: `self.query` is a valid open PDH query handle.
         let status = unsafe { PdhCollectQueryData(self.query) };

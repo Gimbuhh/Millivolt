@@ -1,11 +1,11 @@
-//! Vetted Component Manager (AGENTS.md §7.B).
+//! Vetted Component Manager.
 //!
 //! `hw-service` installs **only** entries of a signature-verified manifest. Flow per install:
 //! download to `downloads\<component>\<version>\` (allowlisted hosts, size cap, streaming
 //! SHA-256) -> re-verify SHA-256 + Authenticode -> stop dependants -> atomic swap / official
 //! installer -> smoke test -> commit, or roll back (automatic for the tuner and PawnIO modules,
 //! manual for installer-based components). Hashes and signatures are re-checked immediately
-//! before every installer launch (H6). One operation runs at a time on a worker thread.
+//! before every installer launch. One operation runs at a time on a worker thread.
 
 pub mod archive;
 pub mod deps;
@@ -48,11 +48,11 @@ use records::{
 const INSTALLER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Windows Installer (documented system binary; the vetted MSI is the payload).
 const MSIEXEC: &str = r"C:\Windows\System32\msiexec.exe";
-/// `ERROR_SUCCESS_REBOOT_REQUIRED` (§9 O-3) and `ERROR_SUCCESS_REBOOT_INITIATED`.
+/// `ERROR_SUCCESS_REBOOT_REQUIRED` and `ERROR_SUCCESS_REBOOT_INITIATED`.
 const EXIT_REBOOT_REQUIRED: i32 = 3010;
 /// PawnIO setup's exit code when it declines to install because PawnIO is already installed.
 /// Seen live 2026-12-10 running `PawnIO_setup.exe -install -silent` (2.2.0) with 2.2.0 installed
-/// (= Win32 `ERROR_ALREADY_EXISTS`); the setup source is not public (§9 O-3).
+/// (= Win32 `ERROR_ALREADY_EXISTS`); the setup source is not public.
 const PAWNIO_EXIT_ALREADY_INSTALLED: i32 = 183;
 const EXIT_REBOOT_INITIATED: i32 = 1641;
 /// `ERROR_UNKNOWN_PRODUCT` from `msiexec /x` when the product is already gone.
@@ -337,7 +337,7 @@ impl Inner {
     /// After a check: install vetted updates of [`AUTO_UPDATE_COMPONENTS`] that are
     /// already installed (each restores itself if its smoke test fails), and download a vetted
     /// Millivolt installer so it is one click away. Never touches PresentMon or the PawnIO
-    /// driver, and never runs the Millivolt installer (UAC, §9 O-10).
+    /// driver, and never runs the Millivolt installer (it needs UAC).
     fn run_auto_updates(&self) {
         if !lock(&self.state).settings.auto_update {
             return;
@@ -990,7 +990,7 @@ impl Inner {
         }
     }
 
-    /// Run a verified PawnIO setup with `-install -silent` (§9 O-3); returns whether a reboot is
+    /// Run a verified PawnIO setup with `-install -silent`; returns whether a reboot is
     /// required. Exit code 183 is explained rather than passed through (see
     /// [`PAWNIO_EXIT_ALREADY_INSTALLED`]).
     fn run_pawnio_setup(
@@ -1061,7 +1061,7 @@ impl Inner {
         self.deps.dependants.suspend_pawnio();
         let result = (|| {
             self.set_phase(InstallPhase::Installing, None);
-            // Switches verified in §9 O-3: `-install -silent`.
+            // Silent switches verified live: `-install -silent` (exit 0; 3010 = restart needed; 183 = already installed).
             let reboot =
                 self.run_pawnio_setup(&entry.version, staged, &sha, publisher.as_deref())?;
             self.record_installer(|r| &mut r.pawnio_driver, Self::installer_ref(entry))?;
@@ -1096,7 +1096,7 @@ impl Inner {
         let sha = entry.artifacts[0].sha256.clone();
         let publisher = entry.authenticode_publisher.clone();
         self.set_phase(InstallPhase::Installing, None);
-        // Switches verified in §9 O-4. The MSI stops/restarts PresentMonSharedService itself; the
+        // Silent install verified live (`/i <msi> /qn /norestart`, exit 0). The MSI stops/restarts PresentMonSharedService itself; the
         // desktop pauses its PresentMon client while this runs and otherwise reconnects with backoff.
         let reboot = self.run_vetted_installer(
             "PresentMon installer",

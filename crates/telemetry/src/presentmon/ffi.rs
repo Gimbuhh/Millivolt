@@ -1,7 +1,7 @@
 //! Isolated C FFI shim for Intel PresentMon 2.x (`PresentMonAPI2.dll`, API `>= 3.5` / v2.6.1+,
 //! verified against `_reference/PresentMon/IntelPresentMon/PresentMonAPI2/PresentMonAPI.h`).
 //!
-//! Per AGENTS.md §10.B, this is the sole file in `crates/telemetry` permitted to contain `unsafe`
+//! This is the sole file in `crates/telemetry` permitted to contain `unsafe`
 //! code, and every `unsafe` block carries an explicit `// SAFETY:` comment.
 
 use std::ffi::{CStr, c_char, c_double, c_void};
@@ -20,7 +20,7 @@ use super::{DynamicPollSample, PresentMonBackend, PresentMonError};
 pub const PRESENTMON_REG_SUBKEY: &str = r"SOFTWARE\INTEL\PresentMon\Service";
 pub const PRESENTMON_REG_MIDDLEWARE_VALUE: &str = "sharedMiddlewarePath";
 
-/// Minimum required PresentMon API version corresponding to pinned PresentMon `v2.6.1` MSI (V-7).
+/// Minimum required PresentMon API version corresponding to pinned PresentMon `v2.6.1` MSI.
 /// Verified against `C:\Program Files\Intel\PresentMon\SDK\PresentMonAPI.h` (`v2.6.1` ships API `3.4`).
 pub const MIN_PM_API_MAJOR: u16 = 3;
 pub const MIN_PM_API_MINOR: u16 = 4;

@@ -2,7 +2,7 @@
 //!
 //! The backend keeps one so a newly opened window can draw a full minute straight away; the
 //! window keeps its own copy and appends the snapshots it receives. Thinned to one sample per
-//! second, so it holds at most ~60 entries. Unavailable readings stay `None` (H9).
+//! second, so it holds at most ~60 entries. Unavailable readings stay `None`.
 
 use std::collections::VecDeque;
 

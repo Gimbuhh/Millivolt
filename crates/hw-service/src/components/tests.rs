@@ -232,7 +232,7 @@ struct Key(minisign::KeyPair);
 
 impl Key {
     fn new() -> Self {
-        // SLH-DSA, like the release keys (§7.B).
+        // SLH-DSA, like the release keys.
         Self(
             minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::SlhDsa)
                 .unwrap(),
@@ -1023,7 +1023,7 @@ fn pawnio_same_version_already_working_skips_setup() {
     let h = H::new();
     let p = payloads();
     let m = h.refreshed(1, &p);
-    // The uninstall key's DisplayVersion has four parts (§9 O-3).
+    // The uninstall key's DisplayVersion has four parts.
     *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
     m.start_install(ComponentId::PawnIoDriver).unwrap();
     let msg = assert_outcome(&m, true);
@@ -1302,7 +1302,7 @@ fn msi_product_code_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// Automatic checks and updates (§7.B)
+// Automatic checks and updates
 // ---------------------------------------------------------------------------
 
 #[test]

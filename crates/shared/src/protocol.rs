@@ -1,4 +1,4 @@
-//! Named-pipe wire protocol between user-session clients and `millivolt-hw-service` (AGENTS.md §6, §7.A).
+//! Named-pipe wire protocol between user-session clients and `millivolt-hw-service`.
 //!
 //! Framing: `u32` little-endian length prefix + UTF-8 JSON body; max body 64 KiB; one request -> one response.
 
@@ -16,14 +16,14 @@ use crate::types::{
 /// `ComponentOperationStarted`), `RollbackComponent`, `RefreshComponentManifest`, and
 /// `ServiceState::component_activity`.
 /// v3 (M6): `VerifyActiveTuning` (→ `TuningVerified`), `ServiceState::last_driver_reset_unix_s`
-/// and `ServiceState::previous_boot_clean` for the benchmark engine's crash detection (§8.B).
+/// and `ServiceState::previous_boot_clean` for the benchmark engine's crash detection.
 pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
 pub const SERVICE_DISPLAY_NAME: &str = "Millivolt Hardware Service";
 
-/// Request envelope sent by clients over `\\.\pipe\Millivolt.Service` (H5: strictly typed).
+/// Request envelope sent by clients over `\\.\pipe\Millivolt.Service` (strictly typed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServiceRequest {
@@ -55,7 +55,7 @@ pub enum ServiceRequest {
     ClearSafeMode,
     // Milestone 2: privileged CPU sensors via PawnIO.
     ReadCpuSensors,
-    // Milestone 5: vetted Component Manager (§7.B). Only typed IDs cross the boundary (H5):
+    // Milestone 5: vetted Component Manager. Only typed IDs cross the boundary:
     // URLs, hashes and versions always come from the signed manifest inside the service.
     GetComponentStatuses,
     /// Starts installing the manifest-pinned version on a worker thread; progress is reported via
@@ -74,7 +74,7 @@ pub enum ServiceRequest {
     SetAutoUpdate {
         enabled: bool,
     },
-    // Milestone 6: benchmark engine (§8.B).
+    // Milestone 6: benchmark engine.
     /// Reads the live curve (`status`) and compares it with what the service applied for the
     /// current `active_tuning` (→ `TuningVerified`). A mismatch sets `ApplyMismatch`.
     VerifyActiveTuning {
@@ -84,7 +84,7 @@ pub enum ServiceRequest {
 
 impl ServiceRequest {
     /// Returns true if this request mutates hardware or service state and therefore requires
-    /// the client to be in the active interactive console session (AGENTS.md §7.A).
+    /// the client to be in the active interactive console session.
     pub fn is_mutating(&self) -> bool {
         matches!(
             self,

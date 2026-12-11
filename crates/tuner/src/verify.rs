@@ -1,4 +1,4 @@
-//! Binary SHA-256 verification (H6) and O-2 JSON read-back verification (§5.B, §9 O-2).
+//! Binary SHA-256 verification and `--out-tuning-file` JSON read-back verification.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -35,7 +35,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
     Ok(out)
 }
 
-/// Enforce H6 & §4.C immediately before every tuner launch:
+/// SYSTEM runs only vetted binaries from protected storage; checked immediately before every tuner launch:
 /// 1. Protected storage root + executable DACL/owner/canonical path must be `Healthy`.
 /// 2. Executable SHA-256 must match the pinned vetted hash.
 pub fn verify_tuner_before_launch(
@@ -71,7 +71,7 @@ pub fn verify_sha256_only(tuner_exe: &Path, expected_sha256: &str) -> Result<(),
 }
 
 /// Verify that the live `status --out-tuning-file` read-back matches what `tune --out-tuning-file`
-/// just applied (AGENTS.md §5.B, §9 O-2).
+/// just applied.
 pub fn verify_readback_matches(
     applied: &TuningDocument,
     readback: &TuningDocument,

@@ -1,5 +1,5 @@
 //! Re-export of the shared fixed-capacity per-frame ring buffer and min/max envelope downsampler,
-//! plus property-based invariant tests (AGENTS.md §8.A).
+//! plus property-based invariant tests.
 
 pub use millivolt_shared::ring_buffer::{
     DEFAULT_GRAPH_BUCKET_MS, DEFAULT_GRAPH_WINDOW_MS, DEFAULT_RING_CAPACITY, EnvelopeBucket,

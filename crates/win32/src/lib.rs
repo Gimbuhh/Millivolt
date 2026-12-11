@@ -1,7 +1,7 @@
 //! Thin safe wrappers over Win32 APIs (DACLs, named pipes, SCM, Session 0 / retargeted-SYSTEM
 //! process launch, Event Log TDR subscription, and Windows service lifecycle).
 //!
-//! Per AGENTS.md §10.B, every `unsafe` block carries an explicit `// SAFETY:` comment.
+//! Every `unsafe` block carries an explicit `// SAFETY:` comment.
 
 pub mod acl;
 pub mod authenticode;

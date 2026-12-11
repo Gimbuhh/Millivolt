@@ -1,4 +1,4 @@
-//! Track record, gaming half (AGENTS.md §8.B Stability B): how long each everyday (Daily)
+//! Track record, gaming half: how long each everyday (Daily)
 //! profile has been active while a game was tracked. `hw-service` keeps the other half, the
 //! crashes and driver resets it saw meanwhile (`ServiceState::daily_incidents`), because it sees
 //! them even while the app is closed.

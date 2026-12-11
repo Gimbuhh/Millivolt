@@ -1,5 +1,5 @@
 //! Safe Win32 helpers for foreground-window inspection, process image name/liveness queries,
-//! and read-only loaded-module graphics API detection (H1-compliant: no injection, no hooking,
+//! and read-only loaded-module graphics API detection (no injection, no hooking,
 //! no process memory reads).
 
 use std::path::Path;
@@ -249,7 +249,7 @@ pub fn is_process_alive(pid: u32) -> bool {
 /// (`TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32`) to enrich PresentMon's `DXGI` runtime into
 /// `D3D12`, `D3D11`, `Vulkan`, `D3D9`, or `OpenGL`.
 ///
-/// Strictly H1-compliant: zero injection, zero hooking, zero target memory reads.
+/// Zero injection, zero hooking, zero target memory reads.
 /// Returns `None` cleanly if access is denied (e.g. kernel anti-cheat protected processes) so the
 /// caller falls back to PresentMon's `DXGI` / `D3D9` classification.
 pub fn detect_graphics_api_from_modules(pid: u32) -> Option<GraphicsApi> {

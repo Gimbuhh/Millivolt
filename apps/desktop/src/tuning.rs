@@ -128,7 +128,7 @@ impl MainView {
             }
         };
         // Editing a profile that is in use (or the everyday one) applies the new settings the
-        // same way, so the card and the service's copy never keep the old ones (H8: the save
+        // same way, so the card and the service's copy never keep the old ones (the save
         // button says so, an explicit apply).
         let reapply = editing
             .as_ref()
@@ -277,7 +277,7 @@ impl MainView {
             );
         }
         out.extend(self.render_failed_everyday_banner(cx));
-        // A Strong or Max everyday profile that hasn't passed a stress test yet (§8.B).
+        // A Strong or Max everyday profile that hasn't passed a stress test yet.
         if let Some(daily) = self.stress_offer() {
             let id = daily.id.clone();
             let dismiss_id = daily.id.clone();

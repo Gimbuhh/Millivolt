@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Developer-only helper for the signed components manifest (AGENTS.md §7.B). Never shipped.
+//! Developer-only helper for the signed components manifest. Never shipped.
 //!
 //! - `keygen`: creates a **development** minisign keypair outside the repository, for
 //!   experiments. Release keys are made with the official minisign CLI (DEVELOPMENT.md section 4).

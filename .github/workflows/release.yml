@@ -1,4 +1,4 @@
-# Release build on a version tag (AGENTS.md section 9 O-10, section 10.C).
+# Release build on a version tag (see DEVELOPMENT.md, "Keeping Components Up to Date & Releasing").
 #
 #   tools\new-release.ps1 -Version 1.0.0   (checks the notes, sets the version, commits, tags)
 #   git push origin main v1.0.0

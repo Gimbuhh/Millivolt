@@ -1,4 +1,4 @@
-//! Headless `wgpu` workload (§8.B Mode B). Renders an ALU-heavy raymarched scene into an
+//! Headless `wgpu` workload (benchmark Mode B and the stress test). Renders an ALU-heavy raymarched scene into an
 //! off-screen 2560×1440 target (no window: no vsync, no compositor, never mistaken for a game),
 //! streams a 64 MiB buffer copy for memory load, and runs an integer check kernel that compares
 //! every element against a CPU reference and counts mismatches (calculation errors).
@@ -35,6 +35,10 @@ pub enum FrameLoad {
     Light,
     /// A few raymarch steps plus a small part of the calculation check (stress test light load).
     LightChecked,
+    /// `steps` raymarch steps, a small part of the calculation check and the memory copy: one
+    /// evenly paced frame of the stress test's game-like load. The copy keeps the card in P0
+    /// at medium clocks; without memory traffic the driver drops to P5/P8 instead.
+    Paced { steps: u32 },
 }
 
 const SHADER: &str = r#"
@@ -134,7 +138,7 @@ impl Gpu {
     pub fn new(seed: u64, expected: &[u32]) -> Result<Self, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
-        // FXC needs no extra DLL and never searches PATH for dxcompiler.dll (§9 V-15).
+        // FXC needs no extra DLL and never searches PATH for dxcompiler.dll.
         desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
         let instance = wgpu::Instance::new(desc);
 
@@ -354,7 +358,11 @@ impl Gpu {
     /// `None` means the backend can't wait for a specific submission (then the newest one is awaited).
     pub fn submit_frame(&self, time_s: f32, load: FrameLoad) -> Option<wgpu::SubmissionIndex> {
         let heavy = load == FrameLoad::Heavy;
-        let steps = if heavy { HEAVY_STEPS } else { LIGHT_STEPS };
+        let steps = match load {
+            FrameLoad::Heavy => HEAVY_STEPS,
+            FrameLoad::Paced { steps } => steps.clamp(1, HEAVY_STEPS),
+            FrameLoad::Light | FrameLoad::LightChecked => LIGHT_STEPS,
+        };
         let params: Vec<u8> = [time_s.to_bits(), steps, self.seed_f.to_bits(), 0]
             .iter()
             .flat_map(|v| v.to_le_bytes())
@@ -385,7 +393,7 @@ impl Gpu {
         }
         let check_count = match load {
             FrameLoad::Heavy => CHECK_COUNT,
-            FrameLoad::LightChecked => LIGHT_CHECK_COUNT,
+            FrameLoad::LightChecked | FrameLoad::Paced { .. } => LIGHT_CHECK_COUNT,
             FrameLoad::Light => 0,
         };
         if check_count > 0 {
@@ -397,7 +405,7 @@ impl Gpu {
             pass.set_bind_group(0, &self.check_bind, &[]);
             pass.dispatch_workgroups(check_count.div_ceil(256), 1, 1);
         }
-        if heavy {
+        if heavy || matches!(load, FrameLoad::Paced { .. }) {
             encoder.copy_buffer_to_buffer(&self.copy_src, 0, &self.copy_dst, 0, COPY_BYTES);
         }
         self.queue.submit([encoder.finish()])

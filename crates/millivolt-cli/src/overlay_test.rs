@@ -1,5 +1,5 @@
-//! `millivolt-cli overlay-test` — hub + hotkey owner (`RegisterHotKey` only, H2) + live
-//! PresentMode / `Composed: Flip` diagnostics for `millivolt-overlay.exe` (AGENTS.md §3.B, §8.A).
+//! `millivolt-cli overlay-test` — hub + hotkey owner (`RegisterHotKey` only, no low-level hooks) + live
+//! PresentMode / `Composed: Flip` diagnostics for `millivolt-overlay.exe`.
 
 use std::io::BufWriter;
 use std::os::windows::process::CommandExt;
@@ -234,7 +234,7 @@ impl OverlayProcess {
             .context("overlay child stdout handle missing")?;
         let mut stdin = BufWriter::new(stdin_raw);
 
-        // Mandatory protocol handshake (§3.B).
+        // Mandatory protocol handshake.
         write_frame(
             &mut stdin,
             &OverlayCommand::Hello {
@@ -606,7 +606,7 @@ pub fn run_overlay_test(args: &OverlayTestArgs, pipe_name: &str) -> Result<()> {
             break;
         }
 
-        // 1. Process global hotkeys (owned by hub, H2).
+        // 1. Process global hotkeys (owned by the hub).
         if let Some(ref hk) = hotkeys {
             while let Some(id) = hk.try_recv() {
                 match id {

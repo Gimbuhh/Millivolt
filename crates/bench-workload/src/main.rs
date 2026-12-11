@@ -1,9 +1,9 @@
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
 
-//! `millivolt-bench.exe` — Millivolt's Mode B efficiency & screening workload (AGENTS.md §8.B).
+//! `millivolt-bench.exe` — Millivolt's Mode B efficiency & screening workload.
 //!
-//! Runs as a separate, unelevated child of the desktop backend (H4) so a lost device, a driver
+//! Runs as a separate, unelevated child of the desktop backend so a lost device, a driver
 //! reset or a hang can never take down the tray app. It talks only over inherited anonymous
 //! pipes (stdin: [`WorkloadCommand`], stdout: [`WorkloadEvent`], length-prefixed JSON) and
 //! exits when stdin closes. It opens no window, network or file.
@@ -11,8 +11,9 @@
 //! Flow: `Ready` → `WarmUp` (unscored heavy load until the next command) → `Measure`
 //! (Phase 1: seeded transient load steps; Phase 2: sustained heavy load; a calculation check
 //! after each phase) → `Finished` → exit. A stress test instead sends `Stress`: the one-minute
-//! load mix of `STRESS_CYCLE` (sustained load, load steps, light load at full boost) repeated
-//! for the whole test, with the calculation check read back every few seconds.
+//! load mix of `STRESS_CYCLE` (sustained load, load steps, light load at full boost, game-like
+//! paced frames at medium clocks) repeated for the whole test, with the calculation check read
+//! back every few seconds.
 
 mod check;
 mod gpu;
@@ -256,7 +257,7 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
-    /// Stress test (§8.B Stability A): repeats the one-minute load mix for `duration_ms`.
+    /// Stress test: repeats the one-minute load mix for `duration_ms`.
     /// Exits early (without `Finished`) on `Stop` or a closed stdin.
     fn stress(
         &mut self,
@@ -272,6 +273,9 @@ impl<'a> Runner<'a> {
         let mut last_flush = Instant::now();
         let mut last_check = Instant::now();
         let mut burst_start: Option<Instant> = None;
+        let game_like_period = Duration::from_micros(check::GAME_LIKE_PERIOD_US);
+        // When the next game-like frame is due.
+        let mut next_paced: Option<Instant> = None;
         self.gpu.reset_errors();
         self.last_done = None;
         while t0.elapsed() < total {
@@ -302,10 +306,15 @@ impl<'a> Runner<'a> {
                 StressLoad::Steps if check::heavy_at(&steps, into_ms) => FrameLoad::Heavy,
                 StressLoad::Steps => FrameLoad::Light,
                 StressLoad::LightBoost => FrameLoad::LightChecked,
+                StressLoad::GameLike => FrameLoad::Paced {
+                    steps: check::game_like_steps(into_ms),
+                },
             };
             // Light frames run in short bursts with idle gaps, so the card stays at its top
             // clock (P0) at well below full power instead of light frames keeping it 99 % busy.
-            if frame_load == FrameLoad::Heavy {
+            // Game-like frames are paced one at a time instead.
+            let paced = matches!(frame_load, FrameLoad::Paced { .. });
+            if frame_load == FrameLoad::Heavy || paced {
                 burst_start = None;
             } else {
                 let started = *burst_start.get_or_insert_with(Instant::now);
@@ -317,7 +326,22 @@ impl<'a> Runner<'a> {
                     burst_start = Some(Instant::now());
                 }
             }
-            if let Some(ft) = self.frame(frame_load)? {
+            if !paced {
+                next_paced = None;
+            }
+            let ft = if paced {
+                // Frames start one period apart; after a stall (a check read-back) start over.
+                let now = Instant::now();
+                let start = next_paced
+                    .filter(|due| now.saturating_duration_since(*due) < game_like_period)
+                    .unwrap_or(now);
+                let due = start + game_like_period;
+                next_paced = Some(due);
+                self.paced_frame(frame_load, due)?
+            } else {
+                self.frame(frame_load)?
+            };
+            if let Some(ft) = ft {
                 batch.push(FrameSample {
                     t_ms: t0.elapsed().as_secs_f64() * 1_000.0,
                     frametime_ms: ft,
@@ -379,6 +403,25 @@ impl<'a> Runner<'a> {
             .last_done
             .map(|prev| now.duration_since(prev).as_secs_f32() * 1_000.0);
         self.last_done = Some(now);
+        Ok(ft)
+    }
+
+    /// One evenly paced frame, like a game with a frame cap: submits it alone, waits for it,
+    /// then sleeps until `due`. Returns the completion-to-completion interval in ms.
+    fn paced_frame(&mut self, load: FrameLoad, due: Instant) -> Result<Option<f32>, i32> {
+        self.drain()?;
+        let index = self
+            .gpu
+            .submit_frame(self.start.elapsed().as_secs_f32(), load);
+        self.gpu.wait(index).map_err(fail)?;
+        let now = Instant::now();
+        let ft = self
+            .last_done
+            .map(|prev| now.duration_since(prev).as_secs_f32() * 1_000.0);
+        self.last_done = Some(now);
+        if due > now {
+            std::thread::sleep(due - now);
+        }
         Ok(ft)
     }
 

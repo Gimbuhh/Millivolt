@@ -1,5 +1,5 @@
 //! Process execution (direct Session 0 + retargeted-SYSTEM-token fallback), SCM queries,
-//! and session/process inspection (AGENTS.md §5.D, §7.A).
+//! and session/process inspection.
 
 use std::fs::File;
 use std::io::Read;
@@ -97,7 +97,7 @@ pub fn system_uptime_s() -> u64 {
     unsafe { GetTickCount64() / 1000 }
 }
 
-/// Query the full image path of a process by PID for audit logging (§7.A).
+/// Query the full image path of a process by PID for audit logging.
 pub fn query_process_image_path(pid: u32) -> Option<String> {
     // SAFETY: Process handle is checked for errors and closed before returning.
     unsafe {
@@ -120,7 +120,7 @@ pub fn query_process_image_path(pid: u32) -> Option<String> {
     }
 }
 
-/// Query the Service Control Manager for the PID of a running Windows service (§7.A client verification).
+/// Query the Service Control Manager for the PID of a running Windows service (clients verify the pipe server).
 pub fn query_service_pid(service_name: &str) -> Result<u32, Win32Error> {
     let ssp = query_service_status(service_name)?;
     if ssp.dwProcessId == 0 {
@@ -270,7 +270,7 @@ pub fn quote_win_arg(arg: &str) -> String {
     out
 }
 
-/// Fallback execution path (AGENTS.md §5.D, verified in M0 S1):
+/// Fallback execution path (verified live):
 /// duplicates the service's own `SYSTEM` token, retargets `TokenSessionId` to the active console
 /// session, and spawns `exe` via `CreateProcessAsUserW` (never uses the user's unelevated token).
 pub fn run_in_console_session_as_system(

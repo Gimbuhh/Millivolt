@@ -1,5 +1,5 @@
 //! UI-agnostic tray model shared by every desktop shell: tooltip text, the right-click menu
-//! entries, and the action each menu item performs (AGENTS.md §5.C.6, §8.C, H8).
+//! entries, and the action each menu item performs.
 
 use std::sync::Arc;
 
@@ -120,7 +120,7 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         entries.push(TrayMenuEntry::Separator);
     }
     entries.extend([
-        // H8: Always available on every surface.
+        // Always available on every surface, so the card can always go back to stock.
         item(ID_RESET, "Reset GPU to stock".into(), true),
         item(ID_SKIP_AUTO, skip_label, pending),
         TrayMenuEntry::Separator,

@@ -2,7 +2,7 @@
 //!
 //! Loads `nvml.dll` exclusively from `System32` (`LOAD_LIBRARY_SEARCH_SYSTEM32`) to avoid DLL
 //! search-order hijacking. Every numeric sensor returns `Option<_>` and maps any non-`NVML_SUCCESS`
-//! return code or missing symbol to `None` (AGENTS.md H9).
+//! return code or missing symbol to `None`.
 
 use std::ffi::{CStr, c_char, c_uint, c_ulonglong, c_void};
 
@@ -188,7 +188,7 @@ impl NvmlSession {
         Ok(handle)
     }
 
-    /// Explicitly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification (§9 V-9).
+    /// Explicitly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification.
     pub fn probe_fan_rpm(&self, gpu_index: u32) -> Result<NvmlFanRpmProbe, Win32Error> {
         let handle = self.device_handle(gpu_index)?;
         let Some(f) = self.syms.device_get_fan_speed_rpm else {
@@ -214,7 +214,7 @@ impl NvmlSession {
     }
 
     /// Sample all supported NVML GPU sensors for `gpu_index`.
-    /// Any unsupported/failing sensor returns `None` (never faked as `0`, AGENTS.md H9).
+    /// Any unsupported/failing sensor returns `None` (never faked as `0`).
     pub fn read_gpu_stats(&self, gpu_index: u32) -> Result<GpuStats, Win32Error> {
         let handle = self.device_handle(gpu_index)?;
 
@@ -318,7 +318,7 @@ impl NvmlSession {
             temp_c,
             usage_pct,
             clock_mhz,
-            // Verified §9 O-8: NVML exposes no GPU effective-clock API; never fake with `clock_mhz`.
+            // Verified: NVML exposes no GPU effective-clock API; never fake with `clock_mhz`.
             effective_clock_mhz: None,
             power_w,
             fan_rpm,

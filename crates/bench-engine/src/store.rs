@@ -1,11 +1,11 @@
-//! Benchmark files under `%LOCALAPPDATA%\Millivolt\benchmarks\` (§4.C, owned by the desktop
-//! backend, §3.C). Every write is atomic (temp file + rename), so a crash or power loss never
+//! Benchmark files under `%LOCALAPPDATA%\Millivolt\benchmarks\` (owned by the desktop
+//! backend). Every write is atomic (temp file + rename), so a crash or power loss never
 //! leaves a half-written file:
 //!
 //! * `queue.json` — the running/paused queue: plan, position, prior tuning, the run in flight.
 //! * `sessions\<id>\session.json` — results (only committed runs).
 //! * `sessions\<id>\runs\<run_id>.json` — raw frames + 4 Hz telemetry of a committed run.
-//! * `stress\<id>.json` — one stress test (§8.B Stability A), `Running` while it runs.
+//! * `stress\<id>.json` — one stress test, `Running` while it runs.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ pub struct PlannedRun {
     pub run_number: u32,
 }
 
-/// The run being measured, written *before* measuring so an interruption is detected (§8.B).
+/// The run being measured, written *before* measuring so an interruption is detected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFlightRun {
     pub plan_index: usize,

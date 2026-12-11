@@ -1,6 +1,6 @@
 //! Privileged CPU sensor reader for `millivolt-hw-service` backed by the official signed
 //! PawnIO kernel driver (`\\?\GLOBALROOT\Device\PawnIO`) and pinned signed `.bin` modules
-//! (AGENTS.md §7.C, H3, H6, H9, H10).
+//!.
 //!
 //! Register-decoding helpers are implemented clean-room from public vendor specifications:
 //! - AMD Processor Programming Reference (PPR) for Family 17h/19h/1Ah (`THM_TCON_CUR_TMP` SMN
@@ -159,7 +159,7 @@ enum LoadedBackend {
 }
 
 struct ReaderState {
-    /// Set while the Component Manager updates the PawnIO driver or modules (§7.B): the device
+    /// Set while the Component Manager updates the PawnIO driver or modules: the device
     /// handle is closed and no reopen is attempted until `resume()`.
     suspended: bool,
     backend: Option<LoadedBackend>,
@@ -168,7 +168,7 @@ struct ReaderState {
     last_reading: Option<(u64, CpuSensorReading)>,
 }
 
-/// Real `hw-service` PawnIO CPU sensor reader enforcing protected storage ACLs and SHA-256 (H6).
+/// Real `hw-service` PawnIO CPU sensor reader enforcing protected storage ACLs and SHA-256.
 pub struct PawnIoCpuSensorReader<C: Clock> {
     storage_root: PathBuf,
     cpu: CpuIdentity,
@@ -254,7 +254,7 @@ impl<C: Clock> PawnIoCpuSensorReader<C> {
         let modules_dir = self.storage_root.join("pawnio-modules");
         let module_path = modules_dir.join(file_name);
 
-        // H6 / §4.C: verify protected storage DACL and SHA-256 before loading any module.
+        // SYSTEM loads only vetted files: verify protected storage DACL and SHA-256 before loading any module.
         if !module_path.exists() {
             return Err(format!(
                 "PawnIO module '{}' not staged in {}",
@@ -544,7 +544,7 @@ mod tests {
         let w_wrap = compute_rapl_watts(u32::MAX - 99, 65_436, 1_000, unit).unwrap();
         assert!((w_wrap - 1.0).abs() < 0.01);
 
-        // Zero elapsed ms must return None (H9).
+        // Zero elapsed ms must return None.
         assert_eq!(compute_rapl_watts(0, 100, 0, unit), None);
     }
 
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(decode_intel_pkg_temp_c(target, status), Some(62.0));
     }
 
-    /// Manual live hardware verification for AGENTS.md §9 V-8 (Zen 5 read + tampered module rejection).
+    /// Manual live hardware verification (Zen 5 read + tampered module rejection).
     /// Requires PawnIO driver installed and staged modules in `%ProgramData%\Millivolt\pawnio-modules`.
     /// Run elevated or as SYSTEM: `cargo test -p millivolt-hw-service live_pawnio -- --ignored --nocapture`
     #[test]

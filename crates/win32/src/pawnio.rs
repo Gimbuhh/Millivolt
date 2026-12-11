@@ -1,7 +1,7 @@
 //! Safe Win32 wrapper for the official signed PawnIO kernel driver (`\\?\GLOBALROOT\Device\PawnIO`),
 //! PCI config-space synchronization (`Global\Access_PCI`), and x86_64 CPUID identification.
 //!
-//! Per AGENTS.md H3 & H6:
+//! Only the signed PawnIO driver, and only vetted modules:
 //! - Only communicates with the official signed PawnIO driver.
 //! - Callers (`hw-service`) MUST verify protected-storage DACLs and pinned SHA-256 of any `.bin`
 //!   module before calling [`PawnIoDevice::load_module`].
