@@ -101,7 +101,7 @@ SOFTWARE.
 - **License:** MIT, Copyright (c) 2019-2026 Frank Denis (`minisign` also Copyright (c) 2017 Daniel Rangel). In `minisign-verify`, `src/crypto/{blake2b,cryptoutil,curve25519,ed25519}.rs` derive from the rust-crypto project under the ISC license (Copyright (c) 2006-2009 Graydon Hoare, 2009-2013 Mozilla Foundation); `sha256.rs`, `sha512.rs` and `slh_dsa.rs` are MIT.
 - **Usage in Millivolt:** `minisign-verify` checks the post-quantum SLH-DSA signature of `components-manifest.json` against the public keys compiled into `hw-service`. `minisign` is used only by the dev tool `tools/manifest-tool` and by unit tests (in-memory throwaway keys); it is not shipped.
 
-## zip (v2)
+## zip (v9)
 
 - **Repository:** https://github.com/zip-rs/zip2
 - **License:** MIT

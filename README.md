@@ -63,6 +63,26 @@ Undervolts are applied by [simple-nvidia-undervolt](https://github.com/vuplea/si
 - **Stream Deck plugin**: profile switching, overlay control, live sensor keys and dials, and benchmark capture.
 - **Auto-tune**: finds a good undervolt for your card on its own.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Signing starts with Millivolt 1.0.1; 1.0.0 and the earlier pre-releases are not code-signed.
+
+- **What is signed:** the Millivolt installer and the programs it installs from this repository (the app, the service, the overlay, the benchmark and the CLI). Components from other projects keep their publishers' own signatures: PawnIO (namazso) and Intel PresentMon (Intel). simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy whose SHA-256 its signed component list names.
+- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository. Each signing request is approved by hand.
+- **Committers and reviewers:** [Gimbuhh](https://github.com/Gimbuhh)
+- **Approvers:** [Gimbuhh](https://github.com/Gimbuhh)
+
+## Privacy
+
+Millivolt doesn't collect personal data, usage statistics or crash reports, and doesn't send anything about you or your PC anywhere. It connects only to GitHub, for updates:
+
+- The Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up (at most once an hour), and when you choose **Check for updates**.
+- It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
+
+These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. **Automatic updates** in Settings turns off automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
+
+PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
+
 ## License
 
 Millivolt is released under the [MIT License](LICENSE). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
