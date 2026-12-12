@@ -24,7 +24,7 @@ use crate::view::{MainView, SliderKey};
 use crate::widgets::{
     Btn, ICO_HOST, banner, banner_text, button_sm, card_bg, chip, disclosure, group, grouped,
     ico_hover, icons, menu_item, menu_panel, page_header, row, section_label, section_label_with,
-    segmented, select_trigger, switch,
+    segmented, segmented_full_width, select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
@@ -215,7 +215,7 @@ impl MainView {
             .flex_col()
             .gap(px(8.))
             .child(label("Show overlay"))
-            .child(segmented(
+            .child(segmented_full_width(
                 "overlay-mode",
                 &modes,
                 mode,

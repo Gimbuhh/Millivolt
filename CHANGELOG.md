@@ -26,6 +26,7 @@ Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart,
 ### Fixes
 
 - **Centred labels** — Text on buttons, badges, chips and keyboard keys sits in the middle, including the number on the sidebar's **Updates** badge.
+- **Show overlay** — The **In games**, **Always** and **Off** choices on the **Overlay** page fill their panel, with no empty space after **Off**.
 - **Version labels** — Up-to-date components show one version, such as "Version 2.6.1", instead of "Installed 2.6.1.0 · vetted 2.6.1".
 - **Command-line presets** — A preset applied with `millivolt-cli apply --preset` keeps its name, such as "Same speed, less heat · Balanced", instead of "CLI Profile (…)".
 

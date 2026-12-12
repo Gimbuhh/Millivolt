@@ -221,6 +221,29 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    segmented_inner(id_prefix, options, selected, enabled, false, on_select)
+}
+
+/// [`segmented`] that fills the width it is given (a side panel's column), with the segments
+/// sharing the extra space so none is left after the last one.
+pub fn segmented_full_width<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    selected: T,
+    enabled: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    segmented_inner(id_prefix, options, selected, enabled, true, on_select)
+}
+
+fn segmented_inner<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    selected: T,
+    enabled: bool,
+    full_width: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
     let mut group = div()
         .flex()
         .flex_none()
@@ -243,6 +266,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .px(px(10.))
             .flex()
             .items_center()
+            .when(full_width, |d| d.flex_grow(1.))
             .rounded(px(6.))
             .text_size(px(12.))
             .when(is_selected, |d| {
