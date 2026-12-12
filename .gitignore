@@ -20,7 +20,6 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Agent instructions and session prompts: local only, never in the public repository
-/AGENTS.md
-/CLAUDE.md
+# Maintainer-only notes: old milestone prompts and archived agent history
 /MILESTONE_PROMPTS.md
+/_local/
