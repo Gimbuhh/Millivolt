@@ -39,6 +39,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - Commit, push or open pull requests only when asked.
    - `main` takes changes only through pull requests (repository ruleset). Work on a branch.
    - Never force-push or rewrite published history.
+   - **Credit the agent.** A commit an AI agent writes has the agent as author, the maintainer (Gimbuhh) as committer, and a `Co-authored-by:` line for the maintainer. The approved agent emails are in the maintainer's Git identity rule: Claude `noreply@anthropic.com` and Codex `codex@openai.com`. An agent without a verified GitHub-linked email (Antigravity, for now) keeps the maintainer as author and adds a `Co-authored-by:` line naming the agent and model.
+   - **Merge commits too.** When merging a pull request on GitHub, add `Co-authored-by:` for the agent to the merge commit's message (`gh pr merge --merge --body …`); GitHub's default merge message has none.
 9. **Prefer event-driven code.** React to OS events, change notifications or user actions instead of adding timers or polling loops.
 10. **Wording for users.** Short, plain, present tense. Name settings and buttons exactly as the UI shows them.
 
@@ -151,4 +153,5 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
+- **AI agents are commit authors** (2026-12-12), so they show in GitHub's Contributors list. `Co-authored-by` lines alone don't count there: 20 Claude co-authored commits on `main` left Contributors showing only the maintainer. GitHub only; the maintainer's GitLab work keeps its own identity.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.
