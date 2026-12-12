@@ -109,6 +109,14 @@ enum ComponentsAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Uninstall an optional component: pawnio-modules, pawnio-driver (removes the modules
+    /// first) or presentmon-service.
+    Remove {
+        #[arg(value_parser = parse_component)]
+        component: ComponentId,
+        #[arg(long)]
+        wait: bool,
+    },
     /// Fetch the newest signed manifest from Millivolt's GitHub Releases.
     Refresh {
         #[arg(long)]
@@ -306,10 +314,11 @@ fn build_apply_request(args: &ApplyArgs) -> Result<ServiceRequest> {
         CurveSpec::Stock => "memory-only".to_string(),
     };
     let id = ProfileId::new(args.id.clone().unwrap_or(default_id))?;
-    let name = args
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("CLI Profile ({id})"));
+    // A preset keeps the name the app gives it (also when it becomes the everyday profile).
+    let name = args.name.clone().unwrap_or_else(|| match &curve {
+        CurveSpec::Preset { preset_id } => preset_id.definition().friendly_name(),
+        _ => format!("CLI Profile ({id})"),
+    });
     let mode = match args.mode {
         CliApplyMode::Session => ApplyMode::Session,
         CliApplyMode::Daily => ApplyMode::Daily,
@@ -374,6 +383,9 @@ fn execute_with_client<C: ServiceClient>(
                 component: *component,
             },
             ComponentsAction::Rollback { component, .. } => ServiceRequest::RollbackComponent {
+                component: *component,
+            },
+            ComponentsAction::Remove { component, .. } => ServiceRequest::RemoveComponent {
                 component: *component,
             },
             ComponentsAction::Refresh { .. } => ServiceRequest::RefreshComponentManifest,
@@ -600,8 +612,12 @@ fn print_overview(o: &ComponentsOverview) {
         println!(
             "{:<26}: installed {:<10} vetted {:<10} {}{}",
             c.id.display_name(),
-            c.installed_version.as_deref().unwrap_or("-"),
-            c.vetted_version.as_deref().unwrap_or("-"),
+            c.installed_version
+                .as_deref()
+                .map_or("-", millivolt_shared::display_version),
+            c.vetted_version
+                .as_deref()
+                .map_or("-", millivolt_shared::display_version),
             describe_state(&c.state),
             c.rollback_version
                 .as_deref()
@@ -858,6 +874,7 @@ fn main() -> Result<()> {
         Command::Components {
             action: ComponentsAction::Install { wait: true, .. }
                 | ComponentsAction::Rollback { wait: true, .. }
+                | ComponentsAction::Remove { wait: true, .. }
                 | ComponentsAction::Refresh { wait: true }
         }
     );
@@ -913,13 +930,22 @@ mod tests {
         let resp = execute_with_client(&mut client, &cli.command).unwrap();
         assert!(matches!(resp, ServiceResponse::Ok { .. }));
         assert_eq!(client.sent.len(), 1);
-        assert!(matches!(
-            client.sent[0],
-            ServiceRequest::ApplyProfile {
-                mode: ApplyMode::Daily,
-                ..
-            }
-        ));
+        let ServiceRequest::ApplyProfile { profile, mode } = &client.sent[0] else {
+            panic!("expected ApplyProfile, got {:?}", client.sent[0]);
+        };
+        assert_eq!(*mode, ApplyMode::Daily);
+        // A preset keeps the app's name for it.
+        assert_eq!(profile.name, "Same speed, less heat · Balanced");
+
+        let custom = Cli::parse_from(["millivolt-cli", "apply", "--mv", "900"]);
+        let Command::Apply(args) = &custom.command else {
+            panic!("expected apply");
+        };
+        let ServiceRequest::ApplyProfile { profile, .. } = build_apply_request(args).unwrap()
+        else {
+            panic!("expected ApplyProfile");
+        };
+        assert_eq!(profile.name, "CLI Profile (custom-900mv)");
     }
 
     #[test]
@@ -953,6 +979,19 @@ mod tests {
         }));
         let _ = execute_with_client(&mut client, &refresh.command).unwrap();
         assert_eq!(client.sent, vec![ServiceRequest::RefreshComponentManifest]);
+
+        let remove = Cli::parse_from(["millivolt-cli", "components", "remove", "pawnio-driver"]);
+        let mut client = MockServiceClient::new();
+        client.push_response(Ok(ServiceResponse::Error {
+            error: ServiceError::ComponentBusy,
+        }));
+        let _ = execute_with_client(&mut client, &remove.command).unwrap();
+        assert_eq!(
+            client.sent,
+            vec![ServiceRequest::RemoveComponent {
+                component: ComponentId::PawnIoDriver
+            }]
+        );
 
         let off = Cli::parse_from(["millivolt-cli", "components", "auto-update", "off"]);
         let mut client = MockServiceClient::new();

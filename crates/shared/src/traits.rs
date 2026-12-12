@@ -64,6 +64,13 @@ pub trait TdrEventSource: Send + Sync {
     fn drain_events(&self) -> Vec<TdrEvent>;
 }
 
+/// Display-driver reloads of the NVIDIA card (a device restart or a driver update), which reset
+/// the curve to stock. The live source counts arrivals of the NVIDIA display-adapter interface.
+pub trait DisplayReloadSource: Send + Sync {
+    /// Number of reloads seen since the last call.
+    fn drain_reloads(&self) -> u32;
+}
+
 /// Client transport for communicating with `millivolt-hw-service`.
 pub trait ServiceClient: Send + Sync {
     fn send(&mut self, request: ServiceRequest) -> Result<ServiceResponse, ServiceError>;
@@ -97,11 +104,13 @@ pub trait ComponentManager: Send + Sync {
     fn pending_reboot(&self) -> bool;
     fn start_install(&self, component: ComponentId) -> Result<(), ServiceError>;
     fn start_rollback(&self, component: ComponentId) -> Result<(), ServiceError>;
+    /// Start uninstalling an optional component (`ComponentId::removable`).
+    fn start_remove(&self, component: ComponentId) -> Result<(), ServiceError>;
     fn start_refresh_manifest(&self) -> Result<(), ServiceError>;
     /// Persist the auto-update setting (`ComponentsOverview::auto_update`).
     fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError>;
     /// Event-driven background check (service start, logon, resume): starts a manifest refresh
-    /// when one is due (`ComponentsOverview::check_due`) and nothing else is running. Returns
-    /// whether a check was started.
+    /// when one is due (`ComponentsOverview::check_due`: automatic updates on, last success over
+    /// an hour old) and nothing else is running. Returns whether a check was started.
     fn check_if_due(&self) -> bool;
 }

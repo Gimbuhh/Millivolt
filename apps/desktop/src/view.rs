@@ -14,7 +14,7 @@ use gpui::{
 use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
 use millivolt_shared::{
-    ActiveTuningState, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
+    ActiveTuningState, ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
     PresetRiskTier, TelemetrySnapshot,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -60,6 +60,8 @@ pub struct MainView {
     pub busy: Option<&'static str>,
     /// Last action error, shown in a dismissible banner above the page.
     pub toast_error: Option<String>,
+    /// Updates page: the component whose **Remove** is waiting for confirmation.
+    pub confirm_remove: Option<ComponentId>,
     /// Short confirmation shown at the bottom of the window for a few seconds.
     pub notice: Option<SharedString>,
     notice_generation: u64,
@@ -176,6 +178,7 @@ impl MainView {
             dragging_slider: None,
             busy: None,
             toast_error: None,
+            confirm_remove: None,
             notice: None,
             notice_generation: 0,
             focus: cx.focus_handle(),

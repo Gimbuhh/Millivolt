@@ -1453,13 +1453,32 @@ fn auto_update_uses_the_accepted_list_when_the_check_fails() {
 }
 
 #[test]
-fn auto_update_off_installs_nothing_after_a_check() {
+fn auto_update_off_makes_no_automatic_check() {
+    let h = H::new();
+    let p = payloads();
+    h.publish(1, &p);
+    let m = h.manager();
+    assert!(!m.overview().auto_update);
+    assert!(
+        !m.check_if_due(),
+        "no automatic check while the switch is off"
+    );
+    assert!(h.http.requests().is_empty(), "GitHub was not contacted");
+    assert!(m.overview().last_outcome.is_none());
+}
+
+#[test]
+fn auto_update_off_installs_nothing_after_a_manual_check() {
     let h = H::new();
     let p = payloads();
     h.stage_pinned_tuner();
     h.publish(1, &p);
     let m = h.manager();
-    assert!(m.check_if_due());
+    m.start_refresh_manifest().unwrap();
+    assert!(
+        !h.http.requests().is_empty(),
+        "Check for updates still works"
+    );
     assert_eq!(
         millivolt_tuner::resolve_active_tuner(&h.root).version,
         millivolt_tuner::PINNED_TUNER_VERSION
@@ -1474,7 +1493,8 @@ fn auto_update_off_installs_nothing_after_a_check() {
 
 #[test]
 fn automatic_check_runs_at_most_hourly_and_retries_after_a_failure() {
-    let h = H::new();
+    let mut h = H::new();
+    h.auto_update = Some(true);
     let p = payloads();
     // Nothing published yet: the check fails and does not count as done.
     let m = h.manager();
@@ -1500,4 +1520,253 @@ fn auto_update_setting_persists_across_restarts() {
     m.set_auto_update(false).unwrap();
     assert!(!m.overview().auto_update);
     assert!(!h.manager().overview().auto_update);
+}
+
+// ---------------------------------------------------------------------------
+// Remove
+// ---------------------------------------------------------------------------
+
+fn pawnio_uninstalled_on_run(h: &H) {
+    let probe = h.probe.clone();
+    *h.installer.on_run.lock().unwrap() = Some(Box::new(move || {
+        *probe.pawnio.lock().unwrap() = None;
+    }));
+}
+
+#[test]
+fn remove_refuses_the_tuner_the_app_and_components_that_are_not_installed() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    for id in [
+        ComponentId::SimpleNvidiaUndervolt,
+        ComponentId::MillivoltApp,
+    ] {
+        assert!(m.start_remove(id).is_err(), "{id:?}");
+    }
+    // Nothing installed on this test machine.
+    for id in [
+        ComponentId::PawnIoDriver,
+        ComponentId::PawnIoModules,
+        ComponentId::PresentMonService,
+    ] {
+        let err = m.start_remove(id).unwrap_err().to_string();
+        assert!(err.contains("not installed"), "{id:?}: {err}");
+    }
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn remove_modules_deletes_the_files_and_record_and_keeps_the_driver() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    let dir = h.root.join("pawnio-modules");
+    assert!(dir.join("AMDFamily17.bin").is_file());
+    let suspended = h.dependants.suspended.load(Ordering::SeqCst);
+
+    m.start_remove(ComponentId::PawnIoModules).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("Removed PawnIO modules 0.2.13"), "{msg}");
+    assert!(!dir.join("AMDFamily17.bin").exists());
+    assert!(dir.is_dir(), "the storage folder itself stays");
+    assert!(!records::modules_record_path(&h.root).exists());
+    assert_eq!(
+        records::vetted_module_sha256(&h.root, "AMDFamily17.bin"),
+        None
+    );
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), suspended + 1);
+    let ov = m.overview();
+    let modules = ov.status(ComponentId::PawnIoModules).unwrap();
+    assert_eq!(modules.state, ComponentState::NotInstalled);
+    assert_eq!(modules.rollback_version, None);
+    assert!(
+        ov.status(ComponentId::PawnIoDriver)
+            .unwrap()
+            .installed_version
+            .is_some()
+    );
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+
+    // Installing again works after a removal.
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    assert!(dir.join("AMDFamily17.bin").is_file());
+}
+
+#[test]
+fn remove_driver_removes_the_modules_first_then_runs_the_vetted_setup() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    pawnio_uninstalled_on_run(&h);
+    let auth_before = h.auth.calls.load(Ordering::SeqCst);
+
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert_eq!(msg, "Removed PawnIO 2.3.0");
+    assert!(!h.root.join("pawnio-modules/AMDFamily17.bin").exists());
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    // The hash-checked vetted setup of the installed version, never a registry path.
+    assert!(
+        calls[0]
+            .0
+            .ends_with("downloads/pawnio-driver/2.3.0/PawnIO_setup.exe"),
+        "{:?}",
+        calls[0].0
+    );
+    assert_eq!(
+        calls[0].1,
+        vec!["-uninstall".to_string(), "-silent".to_string()]
+    );
+    assert!(h.auth.calls.load(Ordering::SeqCst) > auth_before);
+    assert!(!m.pending_reboot());
+    let ov = m.overview();
+    let driver = ov.status(ComponentId::PawnIoDriver).unwrap();
+    assert_eq!(driver.state, ComponentState::NotInstalled);
+    assert_eq!(driver.rollback_version, None);
+}
+
+#[test]
+fn remove_driver_uses_a_kept_setup_of_the_installed_version() {
+    let h = H::new();
+    let p = payloads();
+    let kept_dir = h.root.join("downloads/pawnio-driver/2.2.0");
+    std::fs::create_dir_all(&kept_dir).unwrap();
+    std::fs::write(kept_dir.join("PawnIO_setup.exe"), b"MZ-PawnIO_setup-2.2.0").unwrap();
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    let mut rec = records::InstallersRecord::default();
+    rec.pawnio_driver.current = Some(InstallerRef {
+        version: "2.2.0".into(),
+        file: "PawnIO_setup.exe".into(),
+        sha256: sha(b"MZ-PawnIO_setup-2.2.0"),
+        authenticode_publisher: Some("namazso.eu".into()),
+    });
+    records::save_installers_record(&h.root, &rec).unwrap();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    // The list vets 2.3.0, so only the kept 2.2.0 setup matches what is installed.
+    let m = h.refreshed(1, &p);
+    pawnio_uninstalled_on_run(&h);
+
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    assert_outcome(&m, true);
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert!(
+        calls[0]
+            .0
+            .ends_with("downloads/pawnio-driver/2.2.0/PawnIO_setup.exe")
+    );
+    assert!(
+        !h.http.requests().iter().any(|u| u.contains("PawnIO.Setup")),
+        "nothing downloaded"
+    );
+    assert_eq!(
+        records::load_installers_record(&h.root)
+            .unwrap()
+            .pawnio_driver,
+        InstallerPair::default()
+    );
+}
+
+#[test]
+fn remove_driver_without_a_matching_vetted_setup_changes_nothing() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("Installed apps"), "{msg}");
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+    assert!(
+        h.root.join("pawnio-modules/AMDFamily17.bin").is_file(),
+        "the modules stay when the driver can't be removed"
+    );
+}
+
+#[test]
+fn remove_driver_flags_a_restart_and_reports_a_setup_that_left_it_installed() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    let m = h.refreshed(1, &p);
+
+    // Exit 3010: removal finishes after a restart (the driver may still be listed until then).
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("restart Windows"), "{msg}");
+    assert!(m.pending_reboot());
+
+    // Exit 0 while PawnIO is still installed is a failure, not a success.
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("still installed"), "{msg}");
+
+    // Any other exit code is reported.
+    h.installer.exit_codes.lock().unwrap().push(5);
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("exited with code 5"), "{msg}");
+}
+
+#[test]
+fn remove_presentmon_uninstalls_by_product_code_and_forgets_the_kept_msi() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.presentmon.lock().unwrap() = Some(PresentMonInstall {
+        version: "2.7.0.0".into(),
+        product_code: "{7D3635BD-4731-4157-A8CB-EFB02E029522}".into(),
+    });
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PresentMonService).unwrap();
+    assert_outcome(&m, true);
+    let probe = h.probe.clone();
+    *h.installer.on_run.lock().unwrap() = Some(Box::new(move || {
+        *probe.presentmon.lock().unwrap() = None;
+    }));
+
+    m.start_remove(ComponentId::PresentMonService).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert_eq!(msg, "Removed PresentMon 2.7.0");
+    let calls = h.installer.calls.lock().unwrap().clone();
+    let last = calls.last().unwrap();
+    assert_eq!(last.0, PathBuf::from(r"C:\Windows\System32\msiexec.exe"));
+    assert_eq!(
+        last.1,
+        vec![
+            "/x".to_string(),
+            "{7D3635BD-4731-4157-A8CB-EFB02E029522}".into(),
+            "/qn".into(),
+            "/norestart".into()
+        ]
+    );
+    let ov = m.overview();
+    let pm = ov.status(ComponentId::PresentMonService).unwrap();
+    assert_eq!(pm.state, ComponentState::NotInstalled);
+    assert_eq!(pm.rollback_version, None);
+}
+
+#[test]
+fn remove_presentmon_refuses_an_unexpected_product_code() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.presentmon.lock().unwrap() = Some(PresentMonInstall {
+        version: "2.7.0.0".into(),
+        product_code: "/i C:\\evil.msi".into(),
+    });
+    let m = h.refreshed(1, &p);
+    m.start_remove(ComponentId::PresentMonService).unwrap();
+    assert_outcome(&m, false);
+    assert!(h.installer.calls.lock().unwrap().is_empty());
 }

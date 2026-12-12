@@ -22,9 +22,9 @@ use millivolt_hw_service::engine::ServiceEngine;
 use millivolt_hw_service::server::run_pipe_server;
 use millivolt_hw_service::storage::StateStorage;
 use millivolt_shared::{
-    Clock, ComponentManager, GpuSelector, GpuTuner, MockAclVerifier, MockComponentManager,
-    MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME, SERVICE_NAME, StorageAclVerifier,
-    StorageHealth, SystemClock, TdrEventSource,
+    Clock, ComponentManager, DisplayReloadSource, GpuSelector, GpuTuner, MockAclVerifier,
+    MockComponentManager, MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME,
+    SERVICE_NAME, StorageAclVerifier, StorageHealth, SystemClock, TdrEventSource,
 };
 use millivolt_tuner::{
     ExecutionMode, PINNED_TUNER_SHA256, PINNED_TUNER_VERSION, SidecarTuner, SidecarTunerConfig,
@@ -33,6 +33,7 @@ use millivolt_tuner::{
 use millivolt_win32::acl::{
     apply_protected_dacl, create_protected_dir_all, protect_tree, verify_storage_paths,
 };
+use millivolt_win32::display_reload::DisplayReloadWatcher;
 use millivolt_win32::process::current_session_id;
 use millivolt_win32::service::{ServiceControlEvent, run_windows_service};
 use millivolt_win32::tdr::WindowsTdrWatcher;
@@ -409,6 +410,27 @@ fn build_real_tdr_source() -> Arc<dyn TdrEventSource> {
     }
 }
 
+/// Display-driver reload notifications. Without them a reload still shows in the app's read-back,
+/// but the everyday profile isn't applied again.
+fn with_display_reloads<T, C, A, E>(engine: ServiceEngine<T, C, A, E>) -> ServiceEngine<T, C, A, E>
+where
+    T: GpuTuner,
+    C: Clock,
+    A: StorageAclVerifier,
+    E: TdrEventSource,
+{
+    match DisplayReloadWatcher::start() {
+        Ok(w) => {
+            info!("registered for NVIDIA display-adapter arrivals (driver reloads)");
+            engine.with_display_reloads(Arc::new(w) as Arc<dyn DisplayReloadSource>)
+        }
+        Err(e) => {
+            warn!(error = %e, "display-adapter notifications failed to start; driver reloads are not detected");
+            engine
+        }
+    }
+}
+
 struct DynTdrSource(Arc<dyn TdrEventSource>);
 
 impl TdrEventSource for DynTdrSource {
@@ -467,7 +489,7 @@ fn main() -> Result<()> {
             ));
             let components =
                 build_component_manager(&storage_root, Arc::clone(&clock), Arc::clone(&cpu_reader));
-            let engine = Arc::new(Mutex::new(
+            let engine = Arc::new(Mutex::new(with_display_reloads(
                 ServiceEngine::new(
                     Arc::new(SidecarTuner::new(tuner_cfg)),
                     clock,
@@ -477,7 +499,7 @@ fn main() -> Result<()> {
                 )?
                 .with_cpu_reader(cpu_reader)
                 .with_component_manager(components),
-            ));
+            )));
             run_engine_loop(engine, args.pipe, rx);
         }
         return Ok(());
@@ -508,9 +530,11 @@ fn main() -> Result<()> {
             state_storage,
         ) {
             Ok(engine) => {
-                let mut engine = engine
-                    .with_cpu_reader(cpu_reader)
-                    .with_component_manager(components);
+                let mut engine = with_display_reloads(
+                    engine
+                        .with_cpu_reader(cpu_reader)
+                        .with_component_manager(components),
+                );
                 // Marked at every start; only the first start since boot may stand in for a
                 // missed logon. If the marker fails, skip it: a missed auto-apply is the safe side.
                 let first_start = match millivolt_win32::registry::mark_service_started_this_boot()

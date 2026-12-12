@@ -55,10 +55,17 @@ mod tests {
         assert_eq!(peak, 87.5);
     }
 
+    /// Frame times from 0.1 ms up to (not including) `max_ms`, in steps of 0.01 ms. Drawn from
+    /// integers because proptest 1.12's float ranges sometimes fail an internal assertion
+    /// (`float_samplers.rs`: `self.low - result < initial.step`).
+    fn frametime_ms(max_ms: f32) -> impl Strategy<Value = f32> {
+        (10u32..(max_ms * 100.0) as u32).prop_map(|hundredths| hundredths as f32 / 100.0)
+    }
+
     proptest! {
         #[test]
         fn prop_downsample_never_loses_global_spike_or_floor(
-            frametimes in prop::collection::vec(0.1f32..500.0f32, 1..600),
+            frametimes in prop::collection::vec(frametime_ms(500.0), 1..600),
             columns in 1usize..400usize,
         ) {
             let samples: Vec<FrameSample> = frametimes
@@ -88,7 +95,7 @@ mod tests {
         #[test]
         fn prop_ring_buffer_retains_exact_last_n_chronological_samples(
             capacity in 1usize..128usize,
-            frametimes in prop::collection::vec(0.1f32..250.0f32, 0..400),
+            frametimes in prop::collection::vec(frametime_ms(250.0), 0..400),
         ) {
             let mut rb = FrameRingBuffer::new(capacity);
             let samples: Vec<FrameSample> = frametimes

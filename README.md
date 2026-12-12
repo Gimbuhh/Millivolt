@@ -21,7 +21,7 @@ Millivolt is a modern alternative to MSI Afterburner + RTSS. It lowers your grap
 ## Features
 
 - **One-click undervolting**: pick a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength for your card family. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own.
-- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in.
+- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in and after a graphics driver restart.
 - **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed) and `millivolt-cli reset`.
 - **Crash protection**: if an everyday profile keeps crashing, safe mode returns the card to stock and pauses automatic tuning.
 - **Profile benchmark**: compare profiles with Stock in your own games or with Millivolt's built-in graphics load. See FPS, 1% lows, power, FPS per watt and temperature side by side.
@@ -49,7 +49,7 @@ Some anti-cheat systems may still react to any third-party kernel driver, includ
 ## Install
 
 1. Download `Millivolt-Setup-<version>.exe` from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
-2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra.
+2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra. Millivolt isn't code-signed, so Windows shows **Unknown publisher** (see [Code signing](#code-signing)).
 3. Open **Millivolt** from the Start menu. It keeps running in the tray when you close the window.
 
 Uninstalling returns the card to stock first.
@@ -68,8 +68,8 @@ Millivolt builds on these projects:
 | Component | What Millivolt uses it for | How it gets there |
 | :--- | :--- | :--- |
 | [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) | Applies, reads back and resets the graphics card's voltage and clock curve. | Installed with Millivolt. The service runs only the exact copy named in Millivolt's signed component list and checks its SHA-256 before every run. |
-| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Installed by the Millivolt installer. |
-| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional, chosen in the installer. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
+| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Installed by the Millivolt installer. You can remove it on the **Updates** page; FPS, frame times and game benchmarks then stop working. |
+| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional, chosen in the installer, and removable on the **Updates** page. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
 | NVIDIA Management Library (NVML) | Graphics card temperature, usage, clocks, power, fan speed and memory use. | Comes with the NVIDIA driver. |
 
 Millivolt installs these only in versions it has checked and listed in its signed component list. Every download is checked against the list's SHA-256, and PawnIO and PresentMon also against their publishers' signatures. The previous version is kept so an update can be rolled back. simple-nvidia-undervolt and the PawnIO modules update on their own while **Install vetted updates automatically** is on (Updates page, on by default); the PawnIO driver, PresentMon and Millivolt itself wait until you choose to update them there.
@@ -81,23 +81,22 @@ More detail is in [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.
 - **Stream Deck plugin**: profile switching, overlay control, live sensor keys and dials, and benchmark capture.
 - **Auto-tune**: finds a good undervolt for your card on its own.
 
-## Code signing policy
+## Code signing
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Signing starts with Millivolt 1.0.1; 1.0.0 and the earlier pre-releases are not code-signed.
+Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown publisher**, and SmartScreen may show **Windows protected your PC**; choose **More info**, then **Run anyway**. If Smart App Control is on (**Windows Security** → **App & browser control**), it may block the installer, and Windows offers no way to run it anyway.
 
-- **What is signed:** the Millivolt installer and the programs it installs from this repository (the app, the service, the overlay, the benchmark and the CLI). Components from other projects keep their publishers' own signatures: PawnIO (namazso) and Intel PresentMon (Intel). simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy whose SHA-256 its signed component list names.
-- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository. Each signing request is approved by hand.
-- **Committers and reviewers:** [Gimbuhh](https://github.com/Gimbuhh)
-- **Approvers:** [Gimbuhh](https://github.com/Gimbuhh)
+- **Check your download:** the release page shows each file's SHA-256. Compare it with the output of `Get-FileHash Millivolt-Setup-<version>.exe` in PowerShell.
+- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository.
+- **Updates are still checked:** Millivolt installs an update only when its SHA-256 matches the signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) keep their publishers' own signatures, and Millivolt checks those too. simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy the signed list names.
 
 ## Privacy
 
 Millivolt doesn't collect personal data, usage statistics or crash reports, and doesn't send anything about you or your PC anywhere. It connects only to GitHub, for updates:
 
-- The Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up (at most once an hour), and when you choose **Check for updates**.
+- While **Install vetted updates automatically** (Updates page, on by default) is on, the Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up, and the app checks when it starts and when you open the Updates page (at most once an hour). With it off, Millivolt checks only when you choose **Check for updates**.
 - It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
 
-These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** on the Updates page stops automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
+These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
 
 PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
 

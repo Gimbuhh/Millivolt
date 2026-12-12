@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/build-support",
     "crates/shared",
     "crates/win32",
     "crates/tuner",
@@ -33,6 +34,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 windows = "0.58"
 
+millivolt-build-support = { path = "crates/build-support" }
 millivolt-shared = { path = "crates/shared" }
 millivolt-win32 = { path = "crates/win32" }
 millivolt-tuner = { path = "crates/tuner" }

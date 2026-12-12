@@ -6,7 +6,8 @@
 ;
 ; Install:   quit app -> stop service -> copy files -> `setup storage` (protected DACL, stage the
 ;            bundled tuner) -> register service (automatic start, restart on failure) -> start it ->
-;            optional components through the service (PresentMon on, PawnIO off by default) ->
+;            optional components through the service (PresentMon on for fresh installs and for upgrades
+;            where it is still installed, PawnIO off by default) ->
 ;            Start-menu shortcut. "Reset GPU to Stock" is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
 ; Uninstall: an "Uninstall options" page asks every question up front (remove PawnIO, delete
@@ -120,6 +121,7 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  Call SetComponentDefaults
 FunctionEnd
 
 Function un.onInit
@@ -318,6 +320,19 @@ Section /o "PawnIO CPU sensors (optional signed driver)" SecPawnIo
     MessageBox MB_ICONEXCLAMATION "PawnIO could not be installed right now (code $0). You can install it later from Millivolt > Updates."
   ${EndIf}
 SectionEnd
+
+; An upgrade keeps the user's choice: PresentMon is preselected on a fresh install, but on an
+; upgrade only when it is still installed, so a PresentMon removed on the Updates page doesn't come
+; back with the next Millivolt update. (Defined after the sections so their IDs exist.)
+Function SetComponentDefaults
+  ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+  ${If} $0 != ""
+    ReadRegStr $1 HKLM "SYSTEM\CurrentControlSet\Services\PresentMonSharedService" "ImagePath"
+    ${If} $1 == ""
+      !insertmacro UnselectSection ${SecPresentMon}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "The app, the hardware service, the overlay and the command-line tool."

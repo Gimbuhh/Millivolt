@@ -19,7 +19,9 @@ use crate::theme::{
 use crate::titlebar::profile_short;
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab, short_gpu_name};
-use crate::widgets::{ico, icons, soon_pill, switch};
+use crate::widgets::{centered_label, ico, icons, soon_pill, switch};
+
+const BADGE_TEXT_SIZE: f32 = 11.;
 
 /// Below this window height the graph is left out so the sidebar doesn't feel crowded.
 const TREND_MIN_WINDOW_HEIGHT: f32 = 700.;
@@ -264,9 +266,9 @@ impl MainView {
                         .justify_center()
                         .bg(ca(CYAN, 0.18))
                         .text_color(c(CYAN))
-                        .text_size(px(11.))
+                        .text_size(px(BADGE_TEXT_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(badge.to_string()),
+                        .child(centered_label(badge.to_string(), BADGE_TEXT_SIZE, 18.)),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))

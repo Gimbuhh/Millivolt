@@ -7,6 +7,13 @@ use gpui::{App, Hsla, Rgba, SharedString, rgb};
 
 static UI_FONT: OnceLock<SharedString> = OnceLock::new();
 
+/// Half the gap between the UI font's line box and its cap height, per pixel of font size
+/// (see [`cap_centered_line_height`]), measured at start-up.
+static CAP_LIFT_PER_PX: OnceLock<f32> = OnceLock::new();
+
+/// Segoe UI's ratio, used until [`init_ui_font`] has measured the font (0.70 px at 11 px).
+const DEFAULT_CAP_LIFT_PER_PX: f32 = 0.064;
+
 /// Picks the UI font once at start-up: Windows 11's "Segoe UI Variable Text" (the optical size
 /// drawn for 9-20 pt, noticeably crisper at small sizes) when installed, else "Segoe UI".
 pub fn init_ui_font(cx: &App) {
@@ -22,6 +29,34 @@ pub fn init_ui_font(cx: &App) {
         "Segoe UI"
     };
     let _ = UI_FONT.set(family.into());
+
+    let ts = cx.text_system();
+    let font_id = ts.resolve_font(&gpui::font(family));
+    let size = gpui::px(100.);
+    let lift =
+        (ts.ascent(font_id, size) - ts.descent(font_id, size).abs() - ts.cap_height(font_id, size))
+            / 2.;
+    let per_px = lift / size;
+    if per_px.is_finite() && (0.0..0.2).contains(&per_px) {
+        let _ = CAP_LIFT_PER_PX.set(per_px);
+    }
+}
+
+/// Line height that centres a single line's capitals and digits in a box of `box_height` px.
+///
+/// GPUI puts the baseline `(line height - ascent - descent) / 2 + ascent` below the top of the
+/// line, which centres the font's whole line box, not its letters: capitals and digits span only
+/// the baseline to the cap height, so a label sits `(ascent - descent - cap height) / 2` low
+/// (about 0.7 px for 11 px Segoe UI). A line box `box_height - 2 * that` tall, starting at the
+/// top of the box, puts the cap height's middle exactly at the box's middle. Moving the label
+/// instead doesn't work: GPUI snaps box edges and glyph baselines to whole pixels, so a fractional
+/// offset is rounded twice.
+pub fn cap_centered_line_height(font_size: f32, box_height: f32) -> gpui::Pixels {
+    let per_px = CAP_LIFT_PER_PX
+        .get()
+        .copied()
+        .unwrap_or(DEFAULT_CAP_LIFT_PER_PX);
+    gpui::px(box_height - 2. * font_size * per_px)
 }
 
 /// The UI font family chosen by [`init_ui_font`].

@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.1 - Unreleased
+
+Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
+
+### Undervolting
+
+- **Driver restarts** — When the graphics driver restarts, the card goes back to stock. Millivolt notices and applies your everyday profile again, if **Apply my everyday profile at sign-in** is on.
+  - A profile applied with **Try until reboot** isn't applied again; Millivolt shows the card at stock.
+
+### Updates
+
+- **Remove components** — The **Updates** page has a **Remove** button for the PawnIO driver, the PawnIO modules and Intel PresentMon, and says what stops working before anything is removed.
+  - Removing the PawnIO driver removes its modules too, and Millivolt asks for a restart when Windows needs one.
+  - simple-nvidia-undervolt can't be removed, because Millivolt needs it.
+  - `millivolt-cli components remove <component>` does the same from the command line.
+- **Turn off automatic checks** — With **Install vetted updates automatically** off, Millivolt no longer checks GitHub on its own; it checks only when you choose **Check for updates**.
+
+### Installer & Files
+
+- **File details** — Every Millivolt program shows its product name, version and description in Windows, in the file's **Properties** and in Task Manager.
+- **Removed components stay removed** — When you update Millivolt, the installer selects PresentMon only if it is still installed, so a PresentMon you removed doesn't come back.
+- **Check your download** — Millivolt isn't code-signed, so Windows shows **Unknown publisher**. The release page shows the installer's SHA-256; compare it with `Get-FileHash` in PowerShell.
+
+### Fixes
+
+- **Centred labels** — Text on buttons, badges, chips and keyboard keys sits in the middle, including the number on the sidebar's **Updates** badge.
+- **Show overlay** — The **In games**, **Always** and **Off** choices on the **Overlay** page fill their panel, with no empty space after **Off**.
+- **Version labels** — Up-to-date components show one version, such as "Version 2.6.1", instead of "Installed 2.6.1.0 · vetted 2.6.1".
+- **Command-line presets** — A preset applied with `millivolt-cli apply --preset` keeps its name, such as "Same speed, less heat · Balanced", instead of "CLI Profile (…)".
+
 ## 1.0.0 - 2026-12-11
 
 The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, a benchmark and stress test to check your undervolt, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.

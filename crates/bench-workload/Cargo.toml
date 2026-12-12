@@ -3,6 +3,7 @@ name = "millivolt-bench-workload"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 description = "Millivolt's Mode B efficiency & screening workload (millivolt-bench.exe)"
 
 [[bin]]
@@ -15,3 +16,6 @@ pollster = "0.4.0"
 # Latest stable wgpu, checked against its source before upgrading. Only the backends Millivolt uses:
 # DX12 (default) and Vulkan (fallback), plus WGSL shaders.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
+
+[build-dependencies]
+millivolt-build-support = { workspace = true }

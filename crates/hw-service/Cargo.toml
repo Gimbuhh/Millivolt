@@ -3,6 +3,7 @@ name = "millivolt-hw-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "millivolt-hw-service"
@@ -24,3 +25,6 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 minisign = "0.11"
+
+[build-dependencies]
+millivolt-build-support = { workspace = true }
