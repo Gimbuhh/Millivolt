@@ -192,6 +192,7 @@ mod tests {
             tray_state: TrayVisualState::Stock,
             favorites: Vec::new(),
             updates_waiting: 0,
+            profiles_rev: 0,
         }
     }
 

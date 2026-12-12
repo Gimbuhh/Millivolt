@@ -205,7 +205,7 @@ async fn handle_connection(
         }
     };
 
-    core.adjust_ws_clients(1);
+    adjust_clients(&core, 1).await;
     let mut events_rx = core.subscribe();
     let mut subscribed_telemetry = false;
     let mut limiter = TokenBucket::new(RATE_LIMIT_BURST, RATE_LIMIT_PER_SEC);
@@ -213,7 +213,7 @@ async fn handle_connection(
     // Push immediate StateSync upon authenticated connection; later ones only when they differ.
     let mut last_sync = summary_to_ws_msg(core.state_sync_summary());
     if send_json(&mut ws, &last_sync).await.is_err() {
-        core.adjust_ws_clients(-1);
+        adjust_clients(&core, -1).await;
         return;
     }
 
@@ -273,8 +273,11 @@ async fn handle_connection(
                             }
                         }
                     }
-                    // Capture progress (waiting, recording, elapsed) is part of the state.
-                    Ok(CoreEvent::BenchChanged) => {
+                    // Capture progress (waiting, recording, elapsed) is part of the state. A
+                    // client that fell behind may have missed a state change: send the current
+                    // state, so a profile switch is never left unconfirmed.
+                    Ok(CoreEvent::BenchChanged)
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let sync = summary_to_ws_msg(core.state_sync_summary());
                         if sync != last_sync {
                             last_sync = sync;
@@ -291,14 +294,20 @@ async fn handle_connection(
                         }
                     }
                     Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         }
     }
 
-    core.adjust_ws_clients(-1);
+    adjust_clients(&core, -1).await;
+}
+
+/// Counts a client in or out. That also checks Stream Deck's install (the registry and its
+/// files), so it runs on a blocking thread, never on the network tasks.
+async fn adjust_clients(core: &Arc<AppCore>, delta: isize) {
+    let core = Arc::clone(core);
+    let _ = tokio::task::spawn_blocking(move || core.adjust_ws_clients(delta)).await;
 }
 
 fn dispatch_ws_text(
@@ -417,6 +426,7 @@ fn summary_to_ws_msg(summary: StateSyncSummary) -> WsServerMessage {
             .collect(),
         capture: summary.capture,
         stress_active: summary.stress_active,
+        profiles_rev: summary.profiles_rev,
     }
 }
 

@@ -15,6 +15,7 @@ export type State = {
     capture_active: boolean;
     stress_active: boolean;
     capture: { recording: boolean; elapsed_s: number } | null;
+    profiles_rev?: number;
 };
 export type Snapshot = { timestamp_ms?: number; [field: string]: Record<string, number | null> | number | null | undefined };
 type Message = State | { type: "telemetry"; snapshot: Snapshot }
@@ -28,7 +29,9 @@ export type Command = { action: "apply_profile"; profile_id: string }
 export function connectLocal(file: unknown) {
     if (!file || typeof file !== "object") throw Error("Missing API details");
     const { port, token, protocol_version } = file as Record<string, unknown>;
-    if (protocol_version !== 2 || typeof port !== "number" || !Number.isInteger(port)
+    // Version 2 added what the plugin uses; later versions only add to it.
+    if (typeof protocol_version !== "number" || !Number.isInteger(protocol_version) || protocol_version < 2
+        || typeof port !== "number" || !Number.isInteger(port)
         || port < 1 || port > 65535 || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token))
         throw Error("Invalid API details");
 
@@ -96,6 +99,10 @@ export class Client {
                     this.delay = 500;
                     this.state = msg;
                     this.send({ action: "subscribe_telemetry" });
+                    this.send({ action: "list_profiles" });
+                } else if (msg.profiles_rev !== this.state.profiles_rev) {
+                    // The list changed (the card became known, a profile was saved or deleted).
+                    this.state = msg;
                     this.send({ action: "list_profiles" });
                 }
                 this.state = msg;

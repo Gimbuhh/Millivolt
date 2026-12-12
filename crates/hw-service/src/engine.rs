@@ -649,18 +649,22 @@ where
         }
 
         // 5. Event-scheduled components manifest check (+ automatic updates). The manager
-        //    rate-limits it to once an hour and skips it while an operation runs; a failed check
-        //    waits for the next event. A CPU sensors install that waited for a restart goes
-        //    first (it needs the PawnIO driver running, which a restart brings).
+        //    rate-limits it to once an hour; a failed check waits for the next event. A CPU
+        //    sensors install that waited for a restart goes first (it needs the PawnIO driver
+        //    running, which a restart brings). While that install or any other operation runs,
+        //    the check stays pending and runs on the first tick after it finishes.
         if let Some(at) = self.pending_update_check_at_unix_s
             && now >= at
         {
-            self.pending_update_check_at_unix_s = None;
-            if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
-                self.components.resume_pending_install();
-                self.components.check_if_due();
-            } else {
+            if !matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
+                self.pending_update_check_at_unix_s = None;
                 info!("skipping the components manifest check because storage is not healthy");
+            } else {
+                self.components.resume_pending_install();
+                if self.components.activity().is_none() {
+                    self.pending_update_check_at_unix_s = None;
+                    self.components.check_if_due();
+                }
             }
         }
     }
@@ -2780,6 +2784,35 @@ mod tests {
         h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
         h.engine.tick();
         assert_eq!(checks(&mgr), 3);
+    }
+
+    #[test]
+    fn a_due_manifest_check_waits_for_a_running_component_operation() {
+        use millivolt_shared::{ComponentId, MockComponentCall, MockComponentManager};
+        let mut h = TestHarness::new();
+        let mgr = Arc::new(MockComponentManager::new());
+        h.engine.components = mgr.clone();
+        let checks = || {
+            mgr.calls()
+                .iter()
+                .filter(|c| **c == MockComponentCall::CheckIfDue)
+                .count()
+        };
+
+        // An install (or a CPU sensors install resumed after a restart) is still running when
+        // the start check comes due: the check waits instead of being dropped.
+        mgr.start_install(ComponentId::PresentMonService).unwrap();
+        h.clock.advance_secs(UPDATE_CHECK_DELAY_AFTER_START_S);
+        h.engine.tick();
+        h.engine.tick();
+        assert_eq!(checks(), 0);
+        while mgr.activity().is_some() {
+            mgr.advance();
+        }
+        h.engine.tick();
+        assert_eq!(checks(), 1);
+        h.engine.tick();
+        assert_eq!(checks(), 1, "one check per event");
     }
 
     #[test]

@@ -183,12 +183,19 @@ impl ComponentManager for RealComponentManager {
     }
 
     fn start_install_cpu_sensors(&self) -> Result<(), ServiceError> {
-        self.inner.check_installable(ComponentId::PawnIoDriver)?;
+        // A working driver of any version is kept, so only a missing or broken one needs a
+        // vetted driver entry this Millivolt may install.
+        let first = if self.inner.pawnio_driver_works() {
+            ComponentId::PawnIoModules
+        } else {
+            self.inner.check_installable(ComponentId::PawnIoDriver)?;
+            ComponentId::PawnIoDriver
+        };
         self.inner.check_installable(ComponentId::PawnIoModules)?;
         Inner::start(
             &self.inner,
             ComponentOperation::InstallCpuSensors,
-            Some(ComponentId::PawnIoDriver),
+            Some(first),
         )
     }
 

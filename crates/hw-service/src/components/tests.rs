@@ -1026,6 +1026,33 @@ fn cpu_sensors_keep_a_working_driver_of_any_version() {
 }
 
 #[test]
+fn cpu_sensors_with_a_working_driver_ignore_the_driver_entry() {
+    let h = H::new();
+    let p = payloads();
+    // Only the driver entry needs a newer Millivolt: the working driver stays, so the
+    // modules still install.
+    let body = manifest_json(1, &p).replacen(
+        r#""id": "pawn_io_driver", "version": "2.3.0","#,
+        r#""id": "pawn_io_driver", "version": "2.3.0", "min_millivolt_version": "99.0.0","#,
+        1,
+    );
+    assert!(body.contains("99.0.0"));
+    h.publish_raw(body.as_bytes(), &h.key.sign(body.as_bytes()));
+    h.serve_artifacts(&p);
+    let m = h.manager();
+    m.start_refresh_manifest().unwrap();
+    assert_outcome(&m, true);
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    m.start_install_cpu_sensors().unwrap();
+    assert_outcome(&m, true);
+    assert!(records::modules_record_path(&h.root).exists());
+    // Without a working driver the entry counts, and the install is refused up front.
+    *h.probe.pawnio.lock().unwrap() = None;
+    let err = m.start_install_cpu_sensors().unwrap_err();
+    assert!(err.to_string().contains("requires Millivolt"), "{err}");
+}
+
+#[test]
 fn cpu_sensors_modules_wait_for_the_restart_and_then_install() {
     let h = H::new();
     let p = payloads();

@@ -25,7 +25,7 @@ use raw_window_handle::{
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-    MONITORINFO, MonitorFromRect, MonitorFromWindow, ScreenToClient,
+    MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -259,22 +259,14 @@ fn create_window(title: &[u16], data: &mut WindowData) -> Result<HWND, Win32Erro
 fn place(window: HWND, initial: &WorkloadWindow) {
     // SAFETY: `window` was just created on this thread; every out-pointer is a valid local.
     unsafe {
-        let on_screen = initial.rect.filter(|r| {
-            let rect = RECT {
-                left: r[0],
-                top: r[1],
-                right: r[0] + r[2],
-                bottom: r[1] + r[3],
-            };
-            r[2] > 0 && r[3] > 0 && !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_invalid()
-        });
+        let saved = initial.rect.filter(|r| r[2] > 0 && r[3] > 0);
         let mut placement = WINDOWPLACEMENT {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
         };
         let _ = GetWindowPlacement(window, &mut placement);
         placement.showCmd = SW_HIDE.0 as u32;
-        placement.rcNormalPosition = match on_screen {
+        placement.rcNormalPosition = match saved {
             Some(r) => RECT {
                 left: r[0],
                 top: r[1],
@@ -284,6 +276,13 @@ fn place(window: HWND, initial: &WorkloadWindow) {
             None => default_rect(window),
         };
         let _ = SetWindowPlacement(window, &placement);
+        // The saved rectangle is in placement (work-area) coordinates, not screen coordinates,
+        // so check where the window actually is: off every monitor (one was unplugged), centre
+        // it on the nearest one instead.
+        if saved.is_some() && MonitorFromWindow(window, MONITOR_DEFAULTTONULL).is_invalid() {
+            placement.rcNormalPosition = default_rect(window);
+            let _ = SetWindowPlacement(window, &placement);
+        }
         if initial.fullscreen {
             set_fullscreen(window, true, false);
         }

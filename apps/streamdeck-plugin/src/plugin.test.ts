@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, copyFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
-import { connectLocal, type State } from "./client.ts";
+import { Client, connectLocal, type State } from "./client.ts";
 import { command, options, reading, recordSample, sensorAt, sensors, uuid } from "./model.ts";
 import { glyph, key } from "./art.ts";
 
@@ -201,8 +201,56 @@ test("sensor graphs require at least two samples and a live value", () => {
 
 test("discovery rejects unsupported versions, malformed tokens and invalid ports", () => {
     const file = { protocol_version: 2, port: 2345, token: "a".repeat(64) };
-    for (const bad of [{ protocol_version: 1 }, { port: 0 }, { port: "123" }, { token: "bad" }])
+    for (const bad of [{ protocol_version: 1 }, { protocol_version: "2" }, { protocol_version: 2.5 }, { port: 0 },
+        { port: "123" }, { token: "bad" }])
         assert.throws(() => connectLocal({ ...file, ...bad }));
+    // Later protocol versions only add to version 2.
+    const later = connectLocal({ ...file, protocol_version: 3 });
+    later.on("error", () => {});
+    later.terminate();
+});
+
+test("the client asks for the profile list again when it changes", { timeout: 5000 }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "millivolt-client-"));
+    const api = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(api, "listening");
+    const file = join(root, "api.json");
+    writeFileSync(file, JSON.stringify({ protocol_version: 2, port: (api.address() as { port: number }).port,
+        token: "c".repeat(64) }));
+    const client = new Client();
+    t.after(() => {
+        client.stop();
+        for (const socket of api.clients) socket.terminate();
+        api.close();
+        rmSync(root, { recursive: true, force: true });
+    });
+    const connected = once(api, "connection");
+    void client.start(file);
+    const [socket] = await connected as [WebSocket];
+    const actions: string[] = [];
+    let listed = 0;
+    const waiter = () => {
+        let resolve = () => {};
+        return { promise: new Promise<void>(r => { resolve = r; }), resolve: () => resolve() };
+    };
+    let lists = waiter();
+    socket.on("message", (data: Buffer) => {
+        const { action } = JSON.parse(data.toString());
+        actions.push(action);
+        socket.send(JSON.stringify(action === "list_profiles"
+            ? { type: "profile_list", groups: [{ label: `List ${++listed}`, profiles: [] }] }
+            : { type: "ack", ok: true }));
+    });
+    client.changed = event => { if (event === "profiles") lists.resolve(); };
+    socket.send(JSON.stringify({ ...state, profiles_rev: 1 }));
+    await lists.promise;
+    // The same list: no new request. A new card family or profile: ask again.
+    lists = waiter();
+    socket.send(JSON.stringify({ ...state, profiles_rev: 1, active_profile: "quiet" }));
+    socket.send(JSON.stringify({ ...state, profiles_rev: 2 }));
+    await lists.promise;
+    assert.deepEqual(actions, ["subscribe_telemetry", "list_profiles", "list_profiles"]);
+    assert.equal(client.groups[0]?.label, "List 2");
 });
 
 test("bundled SDK registers, authenticates without Origin, draws keys and dials, and reconnects", { timeout: 10000 }, async t => {

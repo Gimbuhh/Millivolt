@@ -509,14 +509,14 @@ pub struct WsFavorite {
 }
 
 /// A profile a client can apply by id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WsProfileEntry {
     pub profile_id: ProfileId,
     pub label: String,
 }
 
 /// A titled group of profiles ("Your profiles", or the card family's presets).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WsProfileGroup {
     pub label: String,
     pub profiles: Vec<WsProfileEntry>,
@@ -574,6 +574,11 @@ pub enum WsServerMessage {
         /// v2: the running job is a stress test.
         #[serde(default)]
         stress_active: bool,
+        /// v2: changes whenever `list_profiles` would return a different list (the card's
+        /// family became known, a profile was saved or deleted). Clients ask again when it
+        /// changes.
+        #[serde(default)]
+        profiles_rev: u32,
     },
     Telemetry {
         snapshot: Box<TelemetrySnapshot>,

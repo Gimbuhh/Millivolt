@@ -11,6 +11,7 @@ pub use components::AppInstallerLaunch;
 pub use millivolt_bench_engine::stock_profile;
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
@@ -182,6 +183,9 @@ pub struct StateSyncSummary {
     /// Vetted updates waiting for a click (tray "Updates ready" item, Updates badge).
     #[serde(default)]
     pub updates_waiting: usize,
+    /// Changes whenever [`AppCore::ws_profile_groups`] would return a different list.
+    #[serde(default)]
+    pub profiles_rev: u32,
 }
 
 /// One starred profile as the tray and other surfaces show it.
@@ -547,6 +551,7 @@ impl AppCore {
             tray_state,
             favorites,
             updates_waiting,
+            profiles_rev: profiles_rev(&profile_groups(&g)),
         }
     }
 
@@ -557,57 +562,7 @@ impl AppCore {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let mut groups = Vec::new();
-        let custom: Vec<WsProfileEntry> = g
-            .settings
-            .custom_profiles
-            .iter()
-            .map(|p| WsProfileEntry {
-                profile_id: p.id.clone(),
-                label: p.name.clone(),
-            })
-            .collect();
-        if !custom.is_empty() {
-            groups.push(WsProfileGroup {
-                label: "Your profiles".into(),
-                profiles: custom,
-            });
-        }
-        let presets = VettedPresetDto::all();
-        let families = preset_families(&presets);
-        let detected = g
-            .telemetry
-            .as_ref()
-            .map(|t| t.gpu.name.clone())
-            .or_else(|| g.tuner_status.as_ref().and_then(|t| t.gpu_name.clone()));
-        let family = guess_family_for_gpu(detected.as_deref(), &families);
-        let mut entries: Vec<(usize, usize, WsProfileEntry)> = list_presets()
-            .iter()
-            .filter(|p| p.family == family)
-            .filter_map(|p| {
-                let goal_order = match p.goal {
-                    PresetGoal::PowerCutSamePerf => 0,
-                    PresetGoal::DeepPowerCut => 1,
-                    PresetGoal::PerfBoost => 2,
-                };
-                Some((
-                    goal_order,
-                    p.risk as usize,
-                    WsProfileEntry {
-                        profile_id: ProfileId::new(p.id).ok()?,
-                        label: p.short_name(),
-                    },
-                ))
-            })
-            .collect();
-        entries.sort_by_key(|(goal, risk, _)| (*goal, *risk));
-        if !entries.is_empty() {
-            groups.push(WsProfileGroup {
-                label: short_family_label(&family).to_string(),
-                profiles: entries.into_iter().map(|(_, _, e)| e).collect(),
-            });
-        }
-        groups
+        profile_groups(&g)
     }
 
     /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog.
@@ -1910,6 +1865,69 @@ fn resolve_active_cap_mhz(
     tuner_status?.tuning.operating_point()?.1
 }
 
+/// What [`AppCore::ws_profile_groups`] returns, for a held state lock.
+fn profile_groups(g: &MutableState) -> Vec<WsProfileGroup> {
+    let mut groups = Vec::new();
+
+    let custom: Vec<WsProfileEntry> = g
+        .settings
+        .custom_profiles
+        .iter()
+        .map(|p| WsProfileEntry {
+            profile_id: p.id.clone(),
+            label: p.name.clone(),
+        })
+        .collect();
+    if !custom.is_empty() {
+        groups.push(WsProfileGroup {
+            label: "Your profiles".into(),
+            profiles: custom,
+        });
+    }
+    let presets = VettedPresetDto::all();
+    let families = preset_families(&presets);
+    let detected = g
+        .telemetry
+        .as_ref()
+        .map(|t| t.gpu.name.clone())
+        .or_else(|| g.tuner_status.as_ref().and_then(|t| t.gpu_name.clone()));
+    let family = guess_family_for_gpu(detected.as_deref(), &families);
+    let mut entries: Vec<(usize, usize, WsProfileEntry)> = list_presets()
+        .iter()
+        .filter(|p| p.family == family)
+        .filter_map(|p| {
+            let goal_order = match p.goal {
+                PresetGoal::PowerCutSamePerf => 0,
+                PresetGoal::DeepPowerCut => 1,
+                PresetGoal::PerfBoost => 2,
+            };
+            Some((
+                goal_order,
+                p.risk as usize,
+                WsProfileEntry {
+                    profile_id: ProfileId::new(p.id).ok()?,
+                    label: p.short_name(),
+                },
+            ))
+        })
+        .collect();
+    entries.sort_by_key(|(goal, risk, _)| (*goal, *risk));
+    if !entries.is_empty() {
+        groups.push(WsProfileGroup {
+            label: short_family_label(&family).to_string(),
+            profiles: entries.into_iter().map(|(_, _, e)| e).collect(),
+        });
+    }
+    groups
+}
+
+/// A short fingerprint of the profile list for `state_sync` (`profiles_rev`).
+fn profiles_rev(groups: &[WsProfileGroup]) -> u32 {
+    let mut h = DefaultHasher::new();
+    groups.hash(&mut h);
+    h.finish() as u32
+}
+
 /// Resolve the active undervolt cap voltage in mV without mistakenly reading the lowest curve anchor.
 fn resolve_active_cap_mv(
     state: Option<&ServiceState>,
@@ -2306,9 +2324,12 @@ fn run_hub_loop(
                 if snap.game.is_none() {
                     g.preview_frames.clear();
                 }
+                // The first GPU name (or a new one) can change the Stream Deck's preset list.
+                let gpu_changed = g.telemetry.as_ref().map(|t| &t.gpu.name) != Some(&snap.gpu.name);
                 g.telemetry = Some(snap.clone());
-                pm_state_changed = std::mem::discriminant(&g.presentmon_status)
-                    != std::mem::discriminant(&pm_status);
+                pm_state_changed = gpu_changed
+                    || std::mem::discriminant(&g.presentmon_status)
+                        != std::mem::discriminant(&pm_status);
                 g.presentmon_status = pm_status;
                 g.present_mode = pm_current.clone();
                 g.overlay_showing_now = effective_visible && overlay.is_running();
@@ -2393,6 +2414,44 @@ mod tests {
             mock_svc.clone(),
         );
         (core, mock_svc, dir)
+    }
+
+    #[test]
+    fn the_profile_list_fingerprint_follows_the_card_and_saved_profiles() {
+        let (core, _mock_svc, _dir) = temp_core("profiles-rev");
+        let rev = || core.state_sync_summary().profiles_rev;
+        // Telemetry and the tuner may not know the card yet: the first family is listed.
+        if let Ok(mut g) = core.state.write() {
+            g.telemetry = None;
+            g.tuner_status = None;
+        }
+        let unknown = rev();
+        assert_eq!(rev(), unknown, "the fingerprint is stable");
+        let mut snap = millivolt_shared::MockTelemetry::default().snapshot;
+        snap.gpu.name = "NVIDIA GeForce RTX 4070".into();
+        if let Ok(mut g) = core.state.write() {
+            g.telemetry = Some(snap);
+        }
+        let rtx40 = rev();
+        assert_ne!(rtx40, unknown, "the card's family became known");
+        assert!(
+            core.ws_profile_groups()
+                .iter()
+                .any(|g| g.label.contains("40"))
+        );
+        core.save_custom_profile(TuningProfile {
+            id: ProfileId::new("mine").unwrap(),
+            name: "Mine".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        })
+        .unwrap();
+        assert_ne!(rev(), rtx40, "a saved profile changes the list");
     }
 
     #[test]
