@@ -288,7 +288,16 @@ impl MainView {
                         .text_size(BADGE_TEXT_SIZE)
                         .line_height(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().relative().top(-lift).child(badge.to_string())),
+                        // Centred by text alignment, not by flex: GPUI rounds a text box's measured
+                        // width up to a whole pixel, which put a lone digit about 1 px left of centre.
+                        .child(
+                            div()
+                                .w_full()
+                                .text_center()
+                                .relative()
+                                .top(-lift)
+                                .child(badge.to_string()),
+                        ),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
