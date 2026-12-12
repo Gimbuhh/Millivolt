@@ -9,8 +9,25 @@ use gpui::{
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CARD, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MUTED, SECTION, TEXT,
-    TEXT_SOFT, TEXT_STRONG, c, ca, line, line_strong, white,
+    TEXT_SOFT, TEXT_STRONG, c, ca, cap_centered_line_height, line, line_strong, white,
 };
+
+/// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
+/// `height` is the control's content height (its height minus vertical borders and padding).
+///
+/// - Vertically, it fills the content box with a [`cap_centered_line_height`], so its capitals
+///   and digits, not the font's line box, sit in the middle.
+/// - Horizontally, it fills the content box and centres its text by alignment. GPUI rounds a
+///   text box's measured width up to a whole pixel, so a label centred as a box sat up to 1 px
+///   left of centre.
+pub fn centered_label(label: impl IntoElement, font_size: f32, height: f32) -> Div {
+    div()
+        .flex_grow(1.)
+        .h(px(height))
+        .line_height(cap_centered_line_height(font_size, height))
+        .text_center()
+        .child(label)
+}
 
 /// Monochrome stroke icons (24×24 unless noted), tinted with `text_color`.
 pub mod icons {
@@ -232,7 +249,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 d.bg(c(0x28303B)).text_color(c(TEXT_STRONG)).shadow_sm()
             })
             .when(!is_selected, |d| d.text_color(c(0xA9B2BE)))
-            .child(label.clone());
+            .child(centered_label(label.clone(), 12., 24.));
         if enabled {
             seg = seg
                 .cursor_pointer()
@@ -271,6 +288,7 @@ fn button_base(
         Btn::Danger => (ca(CORAL, 0.14), ca(CORAL, 0.24), c(CORAL_SOFT)),
         Btn::Warning => (ca(AMBER, 0.16), ca(AMBER, 0.26), c(AMBER_TEXT)),
     };
+    let text_size = if height >= 30. { 12.5 } else { 12. };
     let base = div()
         .id(id)
         .flex()
@@ -282,14 +300,14 @@ fn button_base(
         .px(px(if height >= 30. { 14. } else { 11. }))
         .rounded(px(8.))
         .bg(bg)
-        .text_size(px(if height >= 30. { 12.5 } else { 12. }))
+        .text_size(px(text_size))
         .font_weight(if kind == Btn::Primary {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         })
         .text_color(text)
-        .child(label);
+        .child(centered_label(label, text_size, height));
     if enabled {
         base.cursor_pointer()
             .hover(move |s| s.bg(hover))
@@ -461,7 +479,7 @@ pub fn chip(
                 .text_color(c(SECTION))
                 .hover(|s| s.border_color(white(0.2)))
         })
-        .child(label.into())
+        .child(centered_label(label.into(), 12., 24.))
         .on_click(on_click)
 }
 
@@ -469,28 +487,30 @@ pub fn chip(
 pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_none()
+        .flex()
+        .h(px(22.))
         .px(px(8.))
-        .py(px(2.))
         .rounded(px(6.))
         .bg(ca(color, 0.13))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(color))
-        .child(text.into())
+        .child(centered_label(text.into(), 11., 22.))
 }
 
 /// "SOON" pill for features that are not built yet (sidebar, Updates, Settings).
 pub fn soon_pill() -> Div {
     div()
         .flex_none()
+        .flex()
+        .h(px(18.))
         .px(px(6.))
-        .py(px(1.))
         .rounded_full()
         .bg(white(0.06))
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(MUTED))
-        .child("SOON")
+        .child(centered_label("SOON", 10., 18.))
 }
 
 /// `Ctrl+Shift+O` drawn as keycaps.
@@ -516,7 +536,7 @@ pub fn keycaps(combo: &str) -> Div {
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(0xDCE2E9))
-                .child(part.to_string()),
+                .child(centered_label(part.to_string(), 11.5, 21.)),
         );
     }
     keys
@@ -581,7 +601,13 @@ pub fn select_trigger(
         .text_size(px(12.))
         .text_color(c(TEXT_SOFT))
         .cursor_pointer()
-        .child(div().truncate().child(value.into()))
+        .child(
+            div()
+                .truncate()
+                .h(px(26.))
+                .line_height(cap_centered_line_height(12., 26.))
+                .child(value.into()),
+        )
         .child(ico(icons::CHEVRON_DOWN, 12.).text_color(c(MUTED)))
 }
 
