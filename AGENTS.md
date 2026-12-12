@@ -82,7 +82,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 
 ### 1.0.1: first signed release
 
-Status: application to SignPath Foundation submitted 2026-12-11, waiting for the reply. Items other than signing are built on branch `release/1.0.1` (2026-12-12; pushed to GitHub as a backup, no pull request until SignPath approves), with draft notes in `release-notes/1.0.1.md`. The live PawnIO removal check passed (see hardware-notes). Left: driver reload detection, then SignPath.
+Status: application to SignPath Foundation submitted 2026-12-11, waiting for the reply. Items other than signing are built on branch `release/1.0.1` (2026-12-12; pushed to GitHub as a backup, no pull request until SignPath approves), with draft notes in `release-notes/1.0.1.md`. The live PawnIO removal check passed (see hardware-notes). Left: SignPath.
 
 - **Signing.** SignPath Foundation signs only projects already released in the form to be signed, which is why 1.0.0 shipped unsigned.
   - Connect `release.yml` to SignPath once approved. Each signing request is approved by hand, and the publisher shows as "SignPath Foundation".
@@ -93,7 +93,7 @@ Status: application to SignPath Foundation submitted 2026-12-11, waiting for the
 - **Remove components.** Done for the PawnIO driver and modules and for PresentMon, through `hw-service` (typed `ComponentId`, no paths), from the Updates page and `millivolt-cli components remove`. The driver is removed with the service's own vetted copy of the setup of the installed version (see the decision log). Never offer Remove for simple-nvidia-undervolt.
   - Verified live 2026-12-12: `-uninstall -silent` exits 0 without a restart, and leaves the driver package and a stopped service entry behind, as PawnIO's own uninstaller does.
 - **Version labels.** Done: four-part Windows versions are compared and shown normalised (`display_version` in `crates/shared/src/components.rs`).
-- **Driver reload detection** (added 2026-12-12). A display-driver reload or update resets the curve. The service notices it, reads the curve back and re-applies the everyday profile only if the curve is gone; a **Try until reboot** profile is not re-applied, and the app shows the card at stock. Verify on hardware first which notification the service gets (see hardware-notes).
+- **Driver reload detection** (added 2026-12-12). Done: the service registers for NVIDIA display-adapter arrivals (`crates/win32/src/display_reload.rs`), reads the curve back and applies the everyday profile again only if the curve is gone and auto-apply is on; a **Try until reboot** profile is not applied again, and the state becomes Stock. Verified live (see hardware-notes); a real driver update is untested.
 
 ### 1.1.0: Stream Deck and Auto-tune
 
@@ -149,5 +149,6 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Every optional component can be removed, PresentMon included** (2026-12-12). The confirmation names what stops working; simple-nvidia-undervolt is never removable.
 - **One switch for automatic checks and installs.** **Install vetted updates automatically** keeps its name; when it is off, nothing contacts GitHub until the user chooses **Check for updates** (code signing policy). The switch's description says so.
 - **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
+- **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.

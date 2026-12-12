@@ -3,7 +3,12 @@
 ## 1.0.1 - Unreleased
 
 <!-- DRAFT: code signing (SignPath) is not connected yet. Add it to these notes and remove this line before the release. -->
-Millivolt 1.0.1 lets you remove the optional components and turn off automatic update checks, and fixes two small display issues on the Updates page.
+Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
+
+### Tuning
+
+- **Driver restarts** — When the graphics driver restarts or is updated, the card goes back to stock. Millivolt notices and applies your everyday profile again, if **Apply my everyday profile at sign-in** is on.
+  - A profile you chose **Try until reboot** for isn't applied again; Millivolt shows the card at stock.
 
 ### Updates
 
@@ -22,6 +27,7 @@ Millivolt 1.0.1 lets you remove the optional components and turn off automatic u
 
 - **Updates badge** — The number on the sidebar's **Updates** badge is centred.
 - **Version labels** — Up-to-date components show one version, such as "Version 2.6.1", instead of "Installed 2.6.1.0 · vetted 2.6.1".
+- **Command-line presets** — A preset applied with `millivolt-cli apply --preset` keeps its name, such as "Same speed, less heat · Balanced", instead of "CLI Profile (…)".
 
 ## 1.0.0 - 2026-12-11
 

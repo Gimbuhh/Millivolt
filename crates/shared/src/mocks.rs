@@ -15,8 +15,8 @@ use crate::telemetry::{
     UndervoltIndicator,
 };
 use crate::traits::{
-    Clock, ComponentManager, CpuSensorProvider, GpuTuner, PrivilegedCpuSensorReader, ServiceClient,
-    StorageAclVerifier, TdrEventSource, TelemetrySource,
+    Clock, ComponentManager, CpuSensorProvider, DisplayReloadSource, GpuTuner,
+    PrivilegedCpuSensorReader, ServiceClient, StorageAclVerifier, TdrEventSource, TelemetrySource,
 };
 use crate::types::{
     ComponentId, CurvePoint, CurveSpec, GpuSelector, MemorySpec, ReferenceCurveDocument,
@@ -84,6 +84,8 @@ struct MockTunerInner {
     next_apply_mismatch: Option<String>,
     next_reset_error: Option<ServiceError>,
     next_reset_leaves_tuned: bool,
+    /// Status calls that fail before reads work again (a driver still starting).
+    failing_status_calls: u32,
     legacy_task_present: bool,
 }
 
@@ -109,6 +111,7 @@ impl MockTuner {
                 next_apply_mismatch: None,
                 next_reset_error: None,
                 next_reset_leaves_tuned: false,
+                failing_status_calls: 0,
                 legacy_task_present: false,
             }),
         }
@@ -129,6 +132,11 @@ impl MockTuner {
     /// The next reset exits cleanly, but the read-back still shows the tuned curve.
     pub fn set_next_reset_leaves_tuned(&self) {
         self.inner.lock().unwrap().next_reset_leaves_tuned = true;
+    }
+
+    /// The next `count` status calls fail.
+    pub fn fail_next_status_calls(&self, count: u32) {
+        self.inner.lock().unwrap().failing_status_calls = count;
     }
 
     pub fn set_legacy_task_present(&self, present: bool) {
@@ -190,6 +198,12 @@ impl GpuTuner for MockTuner {
     fn status(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError> {
         let mut guard = self.inner.lock().unwrap();
         guard.calls.push(MockTunerCall::Status(gpu));
+        if guard.failing_status_calls > 0 {
+            guard.failing_status_calls -= 1;
+            return Err(ServiceError::TunerFailed {
+                message: "mock: the driver is not ready".into(),
+            });
+        }
         Ok(TunerStatus::from_document(gpu, guard.current_doc.clone()))
     }
 
@@ -323,6 +337,28 @@ impl MockTdrEvents {
 impl TdrEventSource for MockTdrEvents {
     fn drain_events(&self) -> Vec<TdrEvent> {
         self.events.lock().unwrap().drain(..).collect()
+    }
+}
+
+/// Scripted [`DisplayReloadSource`]: each [`MockDisplayReloads::push`] is one reload.
+#[derive(Debug, Default)]
+pub struct MockDisplayReloads {
+    pending: Mutex<u32>,
+}
+
+impl MockDisplayReloads {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&self) {
+        *self.pending.lock().unwrap() += 1;
+    }
+}
+
+impl DisplayReloadSource for MockDisplayReloads {
+    fn drain_reloads(&self) -> u32 {
+        std::mem::take(&mut *self.pending.lock().unwrap())
     }
 }
 

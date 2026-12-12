@@ -314,10 +314,11 @@ fn build_apply_request(args: &ApplyArgs) -> Result<ServiceRequest> {
         CurveSpec::Stock => "memory-only".to_string(),
     };
     let id = ProfileId::new(args.id.clone().unwrap_or(default_id))?;
-    let name = args
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("CLI Profile ({id})"));
+    // A preset keeps the name the app gives it (also when it becomes the everyday profile).
+    let name = args.name.clone().unwrap_or_else(|| match &curve {
+        CurveSpec::Preset { preset_id } => preset_id.definition().friendly_name(),
+        _ => format!("CLI Profile ({id})"),
+    });
     let mode = match args.mode {
         CliApplyMode::Session => ApplyMode::Session,
         CliApplyMode::Daily => ApplyMode::Daily,
@@ -929,13 +930,22 @@ mod tests {
         let resp = execute_with_client(&mut client, &cli.command).unwrap();
         assert!(matches!(resp, ServiceResponse::Ok { .. }));
         assert_eq!(client.sent.len(), 1);
-        assert!(matches!(
-            client.sent[0],
-            ServiceRequest::ApplyProfile {
-                mode: ApplyMode::Daily,
-                ..
-            }
-        ));
+        let ServiceRequest::ApplyProfile { profile, mode } = &client.sent[0] else {
+            panic!("expected ApplyProfile, got {:?}", client.sent[0]);
+        };
+        assert_eq!(*mode, ApplyMode::Daily);
+        // A preset keeps the app's name for it.
+        assert_eq!(profile.name, "Same speed, less heat · Balanced");
+
+        let custom = Cli::parse_from(["millivolt-cli", "apply", "--mv", "900"]);
+        let Command::Apply(args) = &custom.command else {
+            panic!("expected apply");
+        };
+        let ServiceRequest::ApplyProfile { profile, .. } = build_apply_request(args).unwrap()
+        else {
+            panic!("expected ApplyProfile");
+        };
+        assert_eq!(profile.name, "CLI Profile (custom-900mv)");
     }
 
     #[test]

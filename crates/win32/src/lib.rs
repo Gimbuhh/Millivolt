@@ -1,11 +1,13 @@
 //! Thin safe wrappers over Win32 APIs (DACLs, named pipes, SCM, Session 0 / retargeted-SYSTEM
-//! process launch, Event Log TDR subscription, and Windows service lifecycle).
+//! process launch, Event Log TDR subscription, display-adapter reload notifications, and Windows
+//! service lifecycle).
 //!
 //! Every `unsafe` block carries an explicit `// SAFETY:` comment.
 
 pub mod acl;
 pub mod authenticode;
 pub mod autostart;
+pub mod display_reload;
 pub mod dwm;
 pub mod error;
 pub mod hotkey;

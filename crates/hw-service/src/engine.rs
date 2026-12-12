@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, DailyIncidentTotals,
-    GpuTuner, MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId, SafeModeReason,
-    SafetyState, ServiceError, ServiceRequest, ServiceResponse, ServiceState, StorageAclVerifier,
-    StorageHealth, TdrEventSource, TuningDocument, TuningProfile, tuning_fingerprint,
-    validate_auto_apply, validate_gpu_selector, validate_profile,
+    DisplayReloadSource, GpuTuner, MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId,
+    SafeModeReason, SafetyState, ServiceError, ServiceRequest, ServiceResponse, ServiceState,
+    StorageAclVerifier, StorageHealth, TdrEventSource, TuningDocument, TuningProfile,
+    tuning_fingerprint, validate_auto_apply, validate_gpu_selector, validate_profile,
 };
 use tracing::{error, info, warn};
 
@@ -24,6 +24,15 @@ pub const APPLY_LOCK_SETTLE_S: u64 = 15;
 
 /// Short settle delay before re-applying after sleep/resume (`PBT_APMRESUMEAUTOMATIC`).
 pub const RESUME_REAPPLY_DELAY_S: u64 = 5;
+
+/// Wait after the last NVIDIA display-adapter arrival before reading the curve back (one driver
+/// update can restart the adapter more than once).
+pub const DRIVER_RELOAD_SETTLE_S: u64 = 3;
+
+/// Further read-back attempts after a driver reload when the tuner can't read the card yet, and the
+/// wait between them.
+pub const DRIVER_RELOAD_RETRIES: u8 = 3;
+pub const DRIVER_RELOAD_RETRY_S: u64 = 5;
 
 /// Debounce window for collapsing bursts of TDR/driver-reset Event Log entries into 1 incident.
 pub const TDR_DEBOUNCE_S: u64 = 30;
@@ -62,6 +71,23 @@ pub const UPDATE_CHECK_DELAY_AFTER_RESUME_S: u64 = 30;
 enum PendingApplyReason {
     FirstConsoleLogon,
     PowerResume,
+    DriverReload,
+}
+
+/// A read-back due after a display-driver reload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReloadCheck {
+    at_unix_s: u64,
+    retries_left: u8,
+}
+
+/// Used until a live [`DisplayReloadSource`] is attached (tests, console mock mode).
+struct NoDisplayReloads;
+
+impl DisplayReloadSource for NoDisplayReloads {
+    fn drain_reloads(&self) -> u32 {
+        0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +111,9 @@ pub struct ServiceEngine<T, C, A, E> {
     tdr: Arc<E>,
     cpu_reader: Arc<dyn PrivilegedCpuSensorReader>,
     components: Arc<dyn ComponentManager>,
+    display_reloads: Arc<dyn DisplayReloadSource>,
+    /// Read-back scheduled by a display-driver reload.
+    reload_check: Option<ReloadCheck>,
     storage: StateStorage,
     daily: DailyStore,
     journal: RunJournal,
@@ -199,6 +228,8 @@ where
                 "PawnIO CPU sensor reader not attached",
             )),
             components: Arc::new(crate::components::NoComponentManager),
+            display_reloads: Arc::new(NoDisplayReloads),
+            reload_check: None,
             storage,
             daily,
             journal,
@@ -232,6 +263,12 @@ where
     /// Attach the vetted [`ComponentManager`].
     pub fn with_component_manager(mut self, components: Arc<dyn ComponentManager>) -> Self {
         self.components = components;
+        self
+    }
+
+    /// Attach the display-driver reload notifications.
+    pub fn with_display_reloads(mut self, display_reloads: Arc<dyn DisplayReloadSource>) -> Self {
+        self.display_reloads = display_reloads;
         self
     }
 
@@ -358,6 +395,89 @@ where
             reason: PendingApplyReason::PowerResume,
             trigger_at_unix_s: now.saturating_add(RESUME_REAPPLY_DELAY_S),
         });
+    }
+
+    /// After a display-driver reload: read the curve back. When the card went back to stock, the
+    /// everyday profile is applied again (if auto-apply is on); a Session profile is not, and the
+    /// state becomes Stock. A curve that survived but changed, or no read-back after every retry,
+    /// is an `ApplyMismatch`.
+    fn handle_driver_reload(&mut self, check: ReloadCheck) {
+        let gpu = match &self.active_tuning {
+            ActiveTuningState::DailyActive { .. } => self.daily.profile.as_ref().map(|p| p.gpu),
+            ActiveTuningState::SessionActive { .. } => self.session_profile.as_ref().map(|p| p.gpu),
+            ActiveTuningState::Stock | ActiveTuningState::ApplyMismatch { .. } => {
+                info!(tuning = ?self.active_tuning, "driver reload: nothing applied to restore");
+                return;
+            }
+        }
+        .unwrap_or_default();
+        if let Err(e) = self.require_healthy_storage() {
+            warn!(error = %e, "driver reload: not reading the curve back (storage is not healthy)");
+            return;
+        }
+        let status = match self.tuner.status(gpu) {
+            Ok(status) => status,
+            Err(e) if check.retries_left > 0 => {
+                warn!(error = %e, retries_left = check.retries_left, "driver reload: read-back failed; trying again");
+                self.reload_check = Some(ReloadCheck {
+                    at_unix_s: self
+                        .clock
+                        .now_unix_s()
+                        .saturating_add(DRIVER_RELOAD_RETRY_S),
+                    retries_left: check.retries_left - 1,
+                });
+                return;
+            }
+            Err(e) => {
+                // Without a read-back nothing can be claimed about the card.
+                error!(error = %e, "driver reload: read-back failed after every retry");
+                self.mark_reset_unconfirmed(
+                    &format!("after a driver reload the GPU curve could not be read back: {e}"),
+                    None,
+                );
+                return;
+            }
+        };
+        if !status.is_stock {
+            let verdict = match &self.applied_tuning {
+                Some(applied) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+                None => Err("no applied tuning was recorded".to_string()),
+            };
+            match verdict {
+                Ok(()) => info!("driver reload: the curve is still applied"),
+                Err(detail) => {
+                    if let Some(profile_id) = self.active_profile_id() {
+                        warn!(detail = %detail, "driver reload: the curve changed");
+                        self.set_active_tuning(
+                            ActiveTuningState::ApplyMismatch {
+                                profile_id,
+                                detail: format!("after a driver reload the GPU curve no longer matches: {detail}"),
+                            },
+                            None,
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        if matches!(self.active_tuning, ActiveTuningState::DailyActive { .. }) {
+            // The run so far ended without a crash; an apply below opens a new one.
+            if let Err(e) = self.close_daily_run_cleanly() {
+                warn!(error = %e, "driver reload: failed to close the Daily run");
+            }
+            self.set_active_tuning(ActiveTuningState::Stock, None);
+            if self.daily.auto_apply.enabled && self.journal.safe_mode.is_none() {
+                info!("driver reload reset the GPU to stock; applying the everyday profile again");
+                self.execute_scheduled_daily_apply(PendingApplyReason::DriverReload);
+            } else {
+                info!(
+                    "driver reload reset the GPU to stock; auto-apply is off, so it stays at stock"
+                );
+            }
+        } else {
+            info!("driver reload reset the GPU to stock; a Session profile is not applied again");
+            self.set_active_tuning(ActiveTuningState::Stock, None);
+        }
     }
 
     /// Ask for a components manifest check `delay_s` from now (keeps an earlier pending one).
@@ -500,6 +620,24 @@ where
                     "ignoring TDR event(s) because Daily profile is not active"
                 );
             }
+        }
+
+        // 3b. A display-driver reload resets the curve: read it back once the adapter settles.
+        if self.display_reloads.drain_reloads() > 0 {
+            info!(
+                settle_s = DRIVER_RELOAD_SETTLE_S,
+                "NVIDIA display adapter arrived (driver reload); reading the curve back"
+            );
+            self.reload_check = Some(ReloadCheck {
+                at_unix_s: now.saturating_add(DRIVER_RELOAD_SETTLE_S),
+                retries_left: DRIVER_RELOAD_RETRIES,
+            });
+        }
+        if let Some(check) = self.reload_check
+            && now >= check.at_unix_s
+        {
+            self.reload_check = None;
+            self.handle_driver_reload(check);
         }
 
         // 4. Fire pending logon/resume auto-apply when countdown reaches zero.
@@ -1318,8 +1456,8 @@ pub fn reset_and_confirm<T: GpuTuner + ?Sized>(
 mod tests {
     use super::*;
     use millivolt_shared::{
-        CurveSpec, GpuSelector, MemorySpec, MockAclVerifier, MockClock, MockTdrEvents, MockTuner,
-        MockTunerCall, TdrEvent, TdrEventKind,
+        CurveSpec, GpuSelector, MemorySpec, MockAclVerifier, MockClock, MockDisplayReloads,
+        MockTdrEvents, MockTuner, MockTunerCall, TdrEvent, TdrEventKind,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1332,6 +1470,7 @@ mod tests {
         clock: Arc<MockClock>,
         acl: Arc<MockAclVerifier>,
         tdr: Arc<MockTdrEvents>,
+        reloads: Arc<MockDisplayReloads>,
         state_dir: PathBuf,
     }
 
@@ -1345,6 +1484,7 @@ mod tests {
             let clock = Arc::new(MockClock::new(1_700_000_000));
             let acl = Arc::new(MockAclVerifier::healthy());
             let tdr = Arc::new(MockTdrEvents::new());
+            let reloads = Arc::new(MockDisplayReloads::new());
             let engine = ServiceEngine::new(
                 Arc::clone(&tuner),
                 Arc::clone(&clock),
@@ -1352,13 +1492,15 @@ mod tests {
                 Arc::clone(&tdr),
                 StateStorage::new(&state_dir),
             )
-            .unwrap();
+            .unwrap()
+            .with_display_reloads(Arc::clone(&reloads) as Arc<dyn DisplayReloadSource>);
             Self {
                 engine,
                 tuner,
                 clock,
                 acl,
                 tdr,
+                reloads,
                 state_dir,
             }
         }
@@ -1371,7 +1513,8 @@ mod tests {
                 Arc::clone(&self.tdr),
                 StateStorage::new(&self.state_dir),
             )
-            .unwrap();
+            .unwrap()
+            .with_display_reloads(Arc::clone(&self.reloads) as Arc<dyn DisplayReloadSource>);
         }
     }
 
@@ -1394,6 +1537,26 @@ mod tests {
             assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
             self.clock.advance_secs(APPLY_LOCK_SETTLE_S);
             self.engine.tick();
+        }
+
+        /// A display-driver reload: the curve goes back to stock (when `resets_curve`), the adapter
+        /// arrives, and the settle time passes.
+        fn driver_reload(&mut self, resets_curve: bool) {
+            if resets_curve {
+                self.tuner.reset_to_stock(GpuSelector::Index(0)).unwrap();
+            }
+            self.reloads.push();
+            self.engine.tick();
+            self.clock.advance_secs(DRIVER_RELOAD_SETTLE_S);
+            self.engine.tick();
+        }
+
+        fn status_reads(&self) -> usize {
+            self.tuner
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, MockTunerCall::Status(_)))
+                .count()
         }
 
         fn applied(&self) -> usize {
@@ -1423,6 +1586,129 @@ mod tests {
             },
             memory: MemorySpec::Stock,
         }
+    }
+
+    #[test]
+    fn driver_reload_reapplies_the_everyday_profile_when_the_curve_is_gone() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        assert_eq!(h.applied(), 1);
+
+        // A second arrival inside the settle time (a driver update) still means one read-back.
+        h.reloads.push();
+        h.engine.tick();
+        h.clock.advance_secs(2);
+        h.driver_reload(true);
+        assert_eq!(h.applied(), 2);
+        assert_eq!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive {
+                profile_id: daily_uv_profile().id
+            }
+        );
+        assert!(h.engine.journal.active_run.is_some());
+        h.clock.advance_secs(60);
+        h.engine.tick();
+        assert_eq!(h.applied(), 2);
+    }
+
+    #[test]
+    fn driver_reload_leaves_a_surviving_curve_alone() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.driver_reload(false);
+        assert_eq!(h.applied(), 1);
+        assert_eq!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive {
+                profile_id: daily_uv_profile().id
+            }
+        );
+    }
+
+    #[test]
+    fn driver_reload_at_stock_reads_nothing() {
+        let mut h = TestHarness::new();
+        h.driver_reload(false);
+        assert_eq!(h.status_reads(), 0);
+        assert_eq!(h.applied(), 0);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn driver_reload_never_reapplies_a_session_profile() {
+        let mut h = TestHarness::new();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        h.driver_reload(true);
+        assert_eq!(h.applied(), 1);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn driver_reload_with_auto_apply_off_shows_stock() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.daily.auto_apply.enabled = false;
+        h.driver_reload(true);
+        assert_eq!(h.applied(), 1);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.journal.active_run.is_none());
+    }
+
+    #[test]
+    fn driver_reload_retries_the_read_back_while_the_driver_starts() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tuner.fail_next_status_calls(2);
+        h.driver_reload(true);
+        assert_eq!(h.applied(), 1);
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.applied(), 1);
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.applied(), 2);
+
+        // Without an answer after every retry, nothing is claimed about the card.
+        h.clock.advance_secs(APPLY_LOCK_SETTLE_S);
+        h.engine.tick();
+        h.tuner
+            .fail_next_status_calls(u32::from(DRIVER_RELOAD_RETRIES) + 1);
+        h.driver_reload(true);
+        for _ in 0..DRIVER_RELOAD_RETRIES {
+            h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+            h.engine.tick();
+        }
+        assert_eq!(h.applied(), 2);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { ref profile_id, .. } if *profile_id == daily_uv_profile().id
+        ));
+    }
+
+    #[test]
+    fn driver_reload_reports_a_changed_curve() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        let mut other = daily_uv_profile();
+        other.id = ProfileId::new("other-875").unwrap();
+        other.curve = CurveSpec::Custom {
+            max_mv: 875,
+            mhz_at_max: Some(2400),
+        };
+        h.tuner.apply(&other).unwrap();
+        h.driver_reload(false);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { ref profile_id, .. } if *profile_id == daily_uv_profile().id
+        ));
     }
 
     #[test]
