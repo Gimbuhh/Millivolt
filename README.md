@@ -49,7 +49,7 @@ Some anti-cheat systems may still react to any third-party kernel driver, includ
 ## Install
 
 1. Download `Millivolt-Setup-<version>.exe` from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
-2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra.
+2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra. Millivolt isn't code-signed, so Windows shows **Unknown publisher** (see [Code signing](#code-signing)).
 3. Open **Millivolt** from the Start menu. It keeps running in the tray when you close the window.
 
 Uninstalling returns the card to stock first.
@@ -81,14 +81,13 @@ More detail is in [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.
 - **Stream Deck plugin**: profile switching, overlay control, live sensor keys and dials, and benchmark capture.
 - **Auto-tune**: finds a good undervolt for your card on its own.
 
-## Code signing policy
+## Code signing
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Signing starts with Millivolt 1.0.1; 1.0.0 and the earlier pre-releases are not code-signed.
+Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown publisher**, and SmartScreen may show **Windows protected your PC**; choose **More info**, then **Run anyway**. If Smart App Control is on (**Windows Security** → **App & browser control**), it may block the installer, and Windows offers no way to run it anyway.
 
-- **What is signed:** the Millivolt installer and the programs it installs from this repository (the app, the service, the overlay, the benchmark and the CLI). Components from other projects keep their publishers' own signatures: PawnIO (namazso) and Intel PresentMon (Intel). simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy whose SHA-256 its signed component list names.
-- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository. Each signing request is approved by hand.
-- **Committers and reviewers:** [Gimbuhh](https://github.com/Gimbuhh)
-- **Approvers:** [Gimbuhh](https://github.com/Gimbuhh)
+- **Check your download:** the release page shows each file's SHA-256. Compare it with the output of `Get-FileHash Millivolt-Setup-<version>.exe` in PowerShell.
+- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository.
+- **Updates are still checked:** Millivolt installs an update only when its SHA-256 matches the signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) keep their publishers' own signatures, and Millivolt checks those too. simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy the signed list names.
 
 ## Privacy
 

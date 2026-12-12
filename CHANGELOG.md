@@ -2,7 +2,6 @@
 
 ## 1.0.1 - Unreleased
 
-<!-- DRAFT: code signing (SignPath) is not connected yet. Add it to these notes and remove this line before the release. -->
 Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
 
 ### Tuning
@@ -22,6 +21,7 @@ Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart,
 
 - **File details** — Every Millivolt program shows its product name, version and description in Windows, in the file's **Properties** and in Task Manager.
 - **Removed components stay removed** — When you update Millivolt, the installer selects PresentMon only if it is still installed, so a PresentMon you removed doesn't come back.
+- **Check your download** — Millivolt isn't code-signed, so Windows shows **Unknown publisher**. The release page shows the installer's SHA-256; compare it with `Get-FileHash` in PowerShell.
 
 ### Fixes
 

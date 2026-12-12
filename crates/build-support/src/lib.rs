@@ -2,8 +2,8 @@
 //!
 //! [`embed_version_resource`] writes a Windows `VERSIONINFO` resource (product name, product and
 //! file version from the workspace version, file description, original file name, copyright)
-//! into `OUT_DIR` and links it into the package's binaries. Code signing requires these on every
-//! signed file, and Windows shows them in the file's Properties → Details tab.
+//! into `OUT_DIR` and links it into the package's binaries. Windows shows them in the file's
+//! Properties → Details tab and in Task Manager.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
