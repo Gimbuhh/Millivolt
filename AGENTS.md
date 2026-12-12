@@ -40,7 +40,6 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - `main` takes changes only through pull requests (repository ruleset). Work on a branch.
    - Never force-push or rewrite published history.
    - **Credit the agent.** A commit an AI agent writes has the agent as author, the maintainer (Gimbuhh) as committer, and a `Co-authored-by:` line for the maintainer. The approved agent emails are in the maintainer's Git identity rule: Claude `noreply@anthropic.com` and Codex `codex@openai.com`. An agent without a verified GitHub-linked email (Antigravity, for now) keeps the maintainer as author and adds a `Co-authored-by:` line naming the agent and model.
-   - **Merge commits too.** When merging a pull request on GitHub, add `Co-authored-by:` for the agent to the merge commit's message (`gh pr merge --merge --body …`); GitHub's default merge message has none.
 9. **Prefer event-driven code.** React to OS events, change notifications or user actions instead of adding timers or polling loops.
 10. **Wording for users.** Short, plain, present tense. Name settings and buttons exactly as the UI shows them.
 
