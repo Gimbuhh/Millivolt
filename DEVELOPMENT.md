@@ -32,8 +32,8 @@ How the parts fit together and the rules every change keeps: [docs/architecture.
      git config --local user.email "<your-github-email>"
      git config --local user.useConfigOnly true
      ```
-4. **Node.js LTS (Stream Deck plugin, 1.1.0)**
-   * Required only when building `apps/streamdeck-plugin`. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
+4. **Node.js 24 LTS (Stream Deck plugin and installer)**
+   * Required for `apps/streamdeck-plugin` and the installer. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
 
 ## 2. Build & Quality Gates (No GPU Required)
 
@@ -47,6 +47,23 @@ cargo build --release --workspace
 ```
 
 `.github/workflows/ci.yml` runs the first three on every push to `main` and every pull request (Windows runner, no GPU).
+
+The Stream Deck gates run in CI and in the installer build. To run them separately:
+
+```powershell
+Push-Location apps/streamdeck-plugin
+npm.cmd ci --ignore-scripts
+npm.cmd run check
+npm.cmd run pack
+npm.cmd run pack:profile
+Pop-Location
+```
+
+`check` runs TypeScript, ESLint, the build and Node tests against mock loopback servers. `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
+
+**Plugin version.** Both manifests and the desktop update check read `apps/streamdeck-plugin/version.txt`. The first public plugin is `1.0.0.0`. Increase the four-part version when shipping plugin changes, independently of Cargo. Check both packed manifests before release. Stream Deck skips equal or older versions, so a tester on `1.0.0.12` keeps that preview. Use a clean Windows account to test the first public package.
+
+**Starter layout.** Export a new Millivolt profile from the MK.2 in Stream Deck, check that it contains only Millivolt actions and portable settings, then put it in `apps/streamdeck-plugin/profiles/Millivolt.streamDeckProfile`. Clear the device UUID and remove test titles. The installer stages both variants plus the same standalone profile. Verify the combined package on a clean install and **Import profile** after a plugin-only install. Upgrades use the plugin-only package.
 
 Run the desktop app without the service or hardware (mock service + animated mock telemetry):
 
@@ -104,10 +121,13 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 ## 5. Building the Installer
 
 1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
-2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
-3. The installer is **not code-signed** yet, so SmartScreen will warn.
+2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, checks and packs the Stream Deck plugin, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
+3. The **Estimated space** total includes embedded files and selected downloads. The build reads PresentMon and both PawnIO sizes from the verified manifest. Installed packages may use additional space.
+4. The installer is **not code-signed** yet, so SmartScreen will warn.
 
-Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | rollback <id> [--wait] | remove <id> [--wait] | refresh [--wait] | auto-update on|off` (`remove` takes `pawnio-modules`, `pawnio-driver` or `presentmon-service`). With auto-update on (the default), the service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and installs tuner and PawnIO-module updates without a click; with it off, it checks only when asked.
+Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | install-cpu-sensors [--wait] | rollback <id> [--wait] | remove <id> [--wait] | refresh [--wait] | auto-update on|off` (`remove` takes `pawnio-modules`, `pawnio-driver` or `presentmon-service`; `install-cpu-sensors` installs the PawnIO driver if needed, then the modules). With auto-update on (the default), the service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and installs tuner and PawnIO-module updates without a click; with it off, it checks only when asked.
+
+Uninstall closes the desktop and uses `millivolt-cli components remove <id> --wait` for selected shared components while the service is running. If removal fails, the wizard points to Windows Settings and continues removing Millivolt. Silent uninstall preserves shared components and optional data. To check the options page without removing anything, cancel before confirming **Uninstall**.
 
 Every shipped `.exe` carries a Windows version resource (product name "Millivolt", file description, product and file version from `[workspace.package]`), written at build time by `crates/build-support` and required for code signing. A new shipped binary calls `millivolt_build_support::embed_version_resource` from its `build.rs`.
 

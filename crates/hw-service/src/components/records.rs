@@ -87,6 +87,45 @@ pub fn save_settings(storage_root: &Path, settings: &ComponentSettings) -> Resul
     write_json_atomic(&settings_path(storage_root), settings)
 }
 
+pub fn cpu_sensors_pending_path(storage_root: &Path) -> PathBuf {
+    components_state_dir(storage_root).join("cpu-sensors-pending.json")
+}
+
+/// `cpu-sensors-pending.json`: **Install PawnIO CPU sensors** installed the driver, whose setup
+/// asked for a restart; the modules install once the driver works after Windows restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuSensorsPending {
+    pub schema_version: u32,
+    /// When Windows started (Unix seconds) in the boot that asked for the restart. The service
+    /// waits while it is still the same boot, and gives up if the driver doesn't work after one.
+    pub requested_in_boot_unix_s: u64,
+}
+
+/// The waiting install, if one is recorded (an unreadable or other-schema file counts as none).
+pub fn load_cpu_sensors_pending(storage_root: &Path) -> Option<CpuSensorsPending> {
+    load_json::<CpuSensorsPending>(&cpu_sensors_pending_path(storage_root))
+        .ok()
+        .flatten()
+        .filter(|p| p.schema_version == RECORDS_SCHEMA_VERSION)
+}
+
+/// Record the waiting install (`Some`) or forget it (`None`).
+pub fn save_cpu_sensors_pending(
+    storage_root: &Path,
+    pending: Option<&CpuSensorsPending>,
+) -> Result<(), String> {
+    let path = cpu_sensors_pending_path(storage_root);
+    match pending {
+        Some(p) => write_json_atomic(&path, p),
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("remove {}: {e}", path.display())),
+        },
+    }
+}
+
 pub fn installers_record_path(storage_root: &Path) -> PathBuf {
     components_state_dir(storage_root).join("installers.json")
 }

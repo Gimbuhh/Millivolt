@@ -588,9 +588,11 @@ pub enum MockComponentCall {
     Install(ComponentId),
     Rollback(ComponentId),
     Remove(ComponentId),
+    InstallCpuSensors,
     RefreshManifest,
     SetAutoUpdate(bool),
     CheckIfDue,
+    ResumePendingInstall,
 }
 
 #[derive(Debug)]
@@ -717,6 +719,7 @@ impl MockComponentManager {
                     staged_app_installer: None,
                     auto_update: true,
                     last_checked_unix_s: None,
+                    cpu_sensors_after_restart: false,
                 },
                 remaining_phases: Vec::new(),
                 fail_next: None,
@@ -744,6 +747,11 @@ impl MockComponentManager {
     /// The next successful install reports that a reboot is required.
     pub fn reboot_on_next(&self) {
         self.inner.lock().unwrap().reboot_on_next = true;
+    }
+
+    /// Windows restarted: a requested reboot is no longer outstanding.
+    pub fn simulate_restart(&self) {
+        self.inner.lock().unwrap().overview.pending_reboot = false;
     }
 
     /// Set the status row of one component.
@@ -788,9 +796,39 @@ impl MockComponentManager {
         };
         let failure = g.fail_next.take();
         let success = failure.is_none();
+        let reboot = success && std::mem::take(&mut g.reboot_on_next);
         let message = match (&failure, activity.operation, activity.component) {
             (Some(msg), _, _) => msg.clone(),
             (None, ComponentOperation::RefreshManifest, _) => "Manifest is up to date".into(),
+            (None, ComponentOperation::InstallCpuSensors, component) => {
+                // The driver step runs only when it starts there (not when resuming after a
+                // restart); a restart request leaves the modules waiting.
+                let mut installed = Vec::new();
+                let mut parts = if component == Some(ComponentId::PawnIoDriver) {
+                    vec![ComponentId::PawnIoDriver]
+                } else {
+                    Vec::new()
+                };
+                if !reboot {
+                    parts.push(ComponentId::PawnIoModules);
+                }
+                for id in parts {
+                    if let Some(row) = g.overview.components.iter_mut().find(|c| c.id == id) {
+                        row.installed_version = row.vetted_version.clone();
+                        row.state = ComponentState::UpToDate;
+                        installed.push(format!(
+                            "Installed {} {}",
+                            id.display_name(),
+                            row.installed_version.clone().unwrap_or_default()
+                        ));
+                    }
+                }
+                g.overview.cpu_sensors_after_restart = reboot;
+                if reboot {
+                    installed.push("the CPU sensor modules install after the restart".into());
+                }
+                installed.join("; ")
+            }
             (None, op, Some(id)) => {
                 let row = g.overview.components.iter_mut().find(|c| c.id == id);
                 let mut text = String::new();
@@ -830,14 +868,15 @@ impl MockComponentManager {
                             row.state = ComponentState::NotInstalled;
                             text = format!("Removed {}", id.display_name());
                         }
-                        ComponentOperation::RefreshManifest => {}
+                        ComponentOperation::RefreshManifest
+                        | ComponentOperation::InstallCpuSensors => {}
                     }
                 }
                 text
             }
             (None, _, None) => String::new(),
         };
-        if success && std::mem::take(&mut g.reboot_on_next) {
+        if reboot {
             g.overview.pending_reboot = true;
         }
         if success && activity.operation == ComponentOperation::RefreshManifest {
@@ -845,7 +884,11 @@ impl MockComponentManager {
         }
         g.overview.last_outcome = Some(ComponentOutcome {
             operation: activity.operation,
-            component: activity.component,
+            component: if activity.operation == ComponentOperation::InstallCpuSensors {
+                Some(ComponentId::PawnIoModules)
+            } else {
+                activity.component
+            },
             success,
             message,
             finished_at_unix_s: g.now_unix_s,
@@ -899,10 +942,14 @@ impl MockComponentManager {
             ComponentOperation::RefreshManifest => InstallPhase::FetchingManifest,
             ComponentOperation::Rollback => InstallPhase::RollingBack,
             ComponentOperation::Remove => InstallPhase::Removing,
-            ComponentOperation::Install => InstallPhase::Downloading,
+            ComponentOperation::Install | ComponentOperation::InstallCpuSensors => {
+                InstallPhase::Downloading
+            }
         };
         g.remaining_phases = match operation {
-            ComponentOperation::Install => MOCK_INSTALL_PHASES[1..].to_vec(),
+            ComponentOperation::Install | ComponentOperation::InstallCpuSensors => {
+                MOCK_INSTALL_PHASES[1..].to_vec()
+            }
             _ => vec![InstallPhase::Finalizing],
         };
         g.overview.activity = Some(ComponentActivity {
@@ -910,7 +957,10 @@ impl MockComponentManager {
             component,
             phase: first,
             bytes_done: 0,
-            bytes_total: if operation == ComponentOperation::Install {
+            bytes_total: if matches!(
+                operation,
+                ComponentOperation::Install | ComponentOperation::InstallCpuSensors
+            ) {
                 bytes_total
             } else {
                 None
@@ -963,6 +1013,14 @@ impl ComponentManager for MockComponentManager {
         )
     }
 
+    fn start_install_cpu_sensors(&self) -> Result<(), ServiceError> {
+        self.start(
+            ComponentOperation::InstallCpuSensors,
+            Some(ComponentId::PawnIoDriver),
+            MockComponentCall::InstallCpuSensors,
+        )
+    }
+
     fn start_refresh_manifest(&self) -> Result<(), ServiceError> {
         self.start(
             ComponentOperation::RefreshManifest,
@@ -989,6 +1047,24 @@ impl ComponentManager for MockComponentManager {
                 ComponentOperation::RefreshManifest,
                 None,
                 MockComponentCall::RefreshManifest,
+            )
+            .is_ok()
+    }
+
+    /// A simulated restart is [`Self::simulate_restart`]; after it, the waiting modules install.
+    fn resume_pending_install(&self) -> bool {
+        let due = {
+            let mut g = self.inner.lock().unwrap();
+            g.calls.push(MockComponentCall::ResumePendingInstall);
+            g.overview.activity.is_none()
+                && g.overview.cpu_sensors_after_restart
+                && !g.overview.pending_reboot
+        };
+        due && self
+            .start(
+                ComponentOperation::InstallCpuSensors,
+                Some(ComponentId::PawnIoModules),
+                MockComponentCall::InstallCpuSensors,
             )
             .is_ok()
     }

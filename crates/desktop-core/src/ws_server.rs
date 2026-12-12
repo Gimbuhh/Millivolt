@@ -9,6 +9,9 @@
 //! - 64 KiB max frame/message size (`WS_MAX_MESSAGE_BYTES`) enforced at the WS transport layer.
 //! - Per-connection token-bucket rate limiter.
 //! - Strictly allowlisted typed actions only (`WsClientMessage`, `deny_unknown_fields`).
+//!
+//! Replies (`ack`, `error`, `profile_list`) come in request order; `state_sync` is pushed at
+//! connect and whenever it changes, `telemetry` only after `subscribe_telemetry`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -18,7 +21,7 @@ use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use millivolt_shared::{
     GpuSelector, WS_API_PROTOCOL_VERSION, WS_MAX_MESSAGE_BYTES, WsApiFile, WsClientMessage,
-    WsErrorCode, WsServerMessage,
+    WsErrorCode, WsFavorite, WsServerMessage,
 };
 use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
@@ -207,9 +210,9 @@ async fn handle_connection(
     let mut subscribed_telemetry = false;
     let mut limiter = TokenBucket::new(RATE_LIMIT_BURST, RATE_LIMIT_PER_SEC);
 
-    // Push immediate StateSync upon authenticated connection.
-    let initial = summary_to_ws_msg(core.state_sync_summary());
-    if send_json(&mut ws, &initial).await.is_err() {
+    // Push immediate StateSync upon authenticated connection; later ones only when they differ.
+    let mut last_sync = summary_to_ws_msg(core.state_sync_summary());
+    if send_json(&mut ws, &last_sync).await.is_err() {
         core.adjust_ws_clients(-1);
         return;
     }
@@ -262,8 +265,22 @@ async fn handle_connection(
             ev = events_rx.recv() => {
                 match ev {
                     Ok(CoreEvent::StateChanged(summary)) => {
-                        if send_json(&mut ws, &summary_to_ws_msg(summary)).await.is_err() {
-                            break;
+                        let sync = summary_to_ws_msg(summary);
+                        if sync != last_sync {
+                            last_sync = sync;
+                            if send_json(&mut ws, &last_sync).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    // Capture progress (waiting, recording, elapsed) is part of the state.
+                    Ok(CoreEvent::BenchChanged) => {
+                        let sync = summary_to_ws_msg(core.state_sync_summary());
+                        if sync != last_sync {
+                            last_sync = sync;
+                            if send_json(&mut ws, &last_sync).await.is_err() {
+                                break;
+                            }
                         }
                     }
                     Ok(CoreEvent::Telemetry(snap)) => {
@@ -273,11 +290,7 @@ async fn handle_connection(
                             break;
                         }
                     }
-                    Ok(
-                        CoreEvent::PresentModeChanged(_)
-                        | CoreEvent::ComponentsChanged
-                        | CoreEvent::BenchChanged,
-                    ) => {}
+                    Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -350,6 +363,13 @@ fn dispatch_ws_text(
                 ok: true,
             }
         }
+        WsClientMessage::CycleOverlayMode { skip } => {
+            core.cycle_overlay_mode(skip);
+            WsServerMessage::Ack {
+                action: "cycle_overlay_mode".into(),
+                ok: true,
+            }
+        }
         WsClientMessage::CycleOverlayPreset {} => {
             core.cycle_overlay_preset();
             WsServerMessage::Ack {
@@ -365,6 +385,13 @@ fn dispatch_ws_text(
             action: "stop_benchmark_capture".into(),
             ok: core.stop_benchmark_capture(),
         },
+        WsClientMessage::ToggleBenchmarkCapture {} => WsServerMessage::Ack {
+            action: "toggle_benchmark_capture".into(),
+            ok: core.toggle_benchmark_capture(),
+        },
+        WsClientMessage::ListProfiles {} => WsServerMessage::ProfileList {
+            groups: core.ws_profile_groups(),
+        },
     }
 }
 
@@ -373,8 +400,23 @@ fn summary_to_ws_msg(summary: StateSyncSummary) -> WsServerMessage {
         overlay_visible: summary.overlay_visible,
         active_overlay_preset_id: summary.active_overlay_preset_id,
         active_profile: summary.active_profile,
+        profile_known: summary.profile_known,
         capture_active: summary.capture_active,
         safety: summary.safety,
+        overlay_visibility_mode: summary.overlay_visibility_mode,
+        active_overlay_preset_name: summary.active_overlay_preset_name,
+        active_profile_label: summary.active_profile_label,
+        favorites: summary
+            .favorites
+            .into_iter()
+            .map(|f| WsFavorite {
+                slot: f.slot,
+                profile_id: f.profile_id,
+                label: f.label,
+            })
+            .collect(),
+        capture: summary.capture,
+        stress_active: summary.stress_active,
     }
 }
 
@@ -651,6 +693,133 @@ mod tests {
         let _ = ws.next().await;
         let _ = ws.next().await;
         assert!(!core.snapshot().capture_active);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Next message that isn't a pushed `state_sync` or `telemetry`.
+    async fn next_reply(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> WsServerMessage {
+        loop {
+            let msg = ws.next().await.unwrap().unwrap();
+            let parsed: WsServerMessage = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if !matches!(
+                parsed,
+                WsServerMessage::StateSync { .. } | WsServerMessage::Telemetry { .. }
+            ) {
+                return parsed;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn v2_lists_profiles_toggles_capture_and_syncs_names() {
+        let (handle, core, dir) = spawn_test_server("v2").await;
+        let req = ws_request(handle.addr, Some(handle.token_for_test()), None);
+        let (mut ws, _) = connect_async(req).await.unwrap();
+
+        // The first state_sync carries the v2 fields.
+        let first = ws.next().await.unwrap().unwrap();
+        let sync: serde_json::Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(sync["type"], "state_sync");
+        assert!(sync["profile_known"].is_boolean());
+        for key in [
+            "overlay_visibility_mode",
+            "active_overlay_preset_name",
+            "favorites",
+            "capture",
+            "stress_active",
+        ] {
+            assert!(sync.get(key).is_some(), "state_sync lacks {key}");
+        }
+        assert!(
+            !sync["active_overlay_preset_name"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
+
+        use millivolt_shared::OverlayVisibilityMode::{AlwaysOn, InGamesOnly, Off};
+        core.set_overlay_visibility_mode(Off);
+        for expected in [InGamesOnly, AlwaysOn, Off] {
+            ws.send(Message::Text(r#"{"action":"cycle_overlay_mode"}"#.into()))
+                .await
+                .unwrap();
+            assert!(
+                matches!(next_reply(&mut ws).await, WsServerMessage::Ack { action, ok: true } if action == "cycle_overlay_mode")
+            );
+            assert_eq!(core.snapshot().overlay_visibility_mode, expected);
+            assert_eq!(core.snapshot().settings.overlay_visibility_mode, expected);
+        }
+        assert_eq!(core.press_overlay_shortcut(), AlwaysOn);
+        core.set_overlay_shortcut(millivolt_shared::OverlayShortcut::Cycle { skip: Some(Off) })
+            .unwrap();
+        assert_eq!(core.press_overlay_shortcut(), InGamesOnly);
+        ws.send(Message::Text(
+            r#"{"action":"cycle_overlay_mode","skip":"always_on"}"#.into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            next_reply(&mut ws).await,
+            WsServerMessage::Ack { ok: true, .. }
+        ));
+        assert_eq!(core.snapshot().overlay_visibility_mode, Off);
+        assert_eq!(core.press_overlay_shortcut(), InGamesOnly);
+        assert_eq!(core.press_overlay_shortcut(), AlwaysOn);
+        assert!(!core.toggle_overlay());
+        assert!(core.toggle_overlay());
+        assert_eq!(core.snapshot().overlay_visibility_mode, AlwaysOn);
+
+        // list_profiles answers with the detected family's twelve presets, by name.
+        ws.send(Message::Text(r#"{"action":"list_profiles"}"#.into()))
+            .await
+            .unwrap();
+        match next_reply(&mut ws).await {
+            WsServerMessage::ProfileList { groups } => {
+                let presets = groups.last().unwrap();
+                assert_eq!(presets.profiles.len(), 12);
+                assert_eq!(presets.profiles[0].label, "Less heat · Gentle");
+                assert!(
+                    presets
+                        .profiles
+                        .iter()
+                        .all(|p| core.resolve_profile(&p.profile_id).is_some())
+                );
+            }
+            other => panic!("expected profile_list, got {other:?}"),
+        }
+
+        // Extra fields stay forbidden on the new actions too.
+        ws.send(Message::Text(
+            r#"{"action":"list_profiles","family":"x"}"#.into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            next_reply(&mut ws).await,
+            WsServerMessage::Error {
+                code: WsErrorCode::InvalidMessage,
+                ..
+            }
+        ));
+
+        // toggle_benchmark_capture starts a quick capture, like the shortcut.
+        ws.send(Message::Text(
+            r#"{"action":"toggle_benchmark_capture"}"#.into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            next_reply(&mut ws).await,
+            WsServerMessage::Ack { ref action, ok: true } if action == "toggle_benchmark_capture"
+        ));
+        assert!(core.snapshot().capture_active);
+        assert!(core.stop_benchmark_capture());
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

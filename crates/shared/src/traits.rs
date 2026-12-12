@@ -106,6 +106,9 @@ pub trait ComponentManager: Send + Sync {
     fn start_rollback(&self, component: ComponentId) -> Result<(), ServiceError>;
     /// Start uninstalling an optional component (`ComponentId::removable`).
     fn start_remove(&self, component: ComponentId) -> Result<(), ServiceError>;
+    /// Start **Install PawnIO CPU sensors**: the PawnIO driver when it is missing or not working,
+    /// then the PawnIO modules (`ComponentOperation::InstallCpuSensors`).
+    fn start_install_cpu_sensors(&self) -> Result<(), ServiceError>;
     fn start_refresh_manifest(&self) -> Result<(), ServiceError>;
     /// Persist the auto-update setting (`ComponentsOverview::auto_update`).
     fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError>;
@@ -113,4 +116,9 @@ pub trait ComponentManager: Send + Sync {
     /// when one is due (`ComponentsOverview::check_due`: automatic updates on, last success over
     /// an hour old) and nothing else is running. Returns whether a check was started.
     fn check_if_due(&self) -> bool;
+    /// Event-driven, like [`Self::check_if_due`]: finishes a **Install PawnIO CPU sensors** that
+    /// waited for a restart (`ComponentsOverview::cpu_sensors_after_restart`) once the PawnIO
+    /// driver works. Runs whatever the automatic-updates switch says, because the user asked for
+    /// it. Returns whether an operation was started.
+    fn resume_pending_install(&self) -> bool;
 }

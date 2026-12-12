@@ -55,6 +55,8 @@ pub trait SystemProbe: Send + Sync {
     fn service_running(&self, service_name: &str) -> bool;
     /// `HKLM\SOFTWARE\INTEL\PresentMon\Service\sharedMiddlewarePath` points at an existing DLL.
     fn presentmon_middleware_present(&self) -> bool;
+    /// When Windows started, in Unix seconds (now minus the uptime), if it can be read.
+    fn boot_time_unix_s(&self) -> Option<u64>;
 }
 
 /// Things that hold PawnIO handles and must let go during an update.
@@ -172,6 +174,14 @@ impl SystemProbe for WinSystemProbe {
     fn service_running(&self, service_name: &str) -> bool {
         // State, not PID: kernel-driver services such as PawnIO have no process.
         millivolt_win32::process::service_is_running(service_name)
+    }
+
+    fn boot_time_unix_s(&self) -> Option<u64> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some(now.saturating_sub(millivolt_win32::process::system_uptime_s()))
     }
 
     fn presentmon_middleware_present(&self) -> bool {

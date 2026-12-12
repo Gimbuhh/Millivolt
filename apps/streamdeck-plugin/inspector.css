@@ -1,0 +1,24 @@
+body { margin: 0 auto; max-width: 460px; color: #eee; font: 12px "Segoe UI", sans-serif; }
+.row { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: start; gap: 8px; margin: 6px 8px; }
+.caption { text-align: right; padding-top: 5px; }
+.choices { display: grid; gap: 2px; padding: 3px; border-radius: 5px; background: #222; }
+#profile, #sensor, #cycleSlots { max-height: 124px; overflow-y: auto; overscroll-behavior: contain; }
+#cycleSlots { max-height: 188px; }
+#sensor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#position, #valuePosition, #history { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+label, button { display: flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 3px;
+    color: inherit; background: #383838; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+input { margin: 0; accent-color: #38bdf8; flex: none; }
+label:hover, button:hover { background: #494949; }
+label:has(:checked) { background: #154560; color: #effaff; }
+label:has(:disabled) { cursor: default; background: #304452; }
+label:focus-within { outline: 1px solid #38bdf8; outline-offset: -1px; }
+strong { padding: 6px 5px 3px; color: #c1cbd2; }
+button { margin: 6px 0 0 auto; border: 0; }
+.limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 5px; }
+.limits label { display: grid; background: none; padding: 0; color: #ccc; cursor: text; }
+.limits input, .limits button { box-sizing: border-box; height: 26px; border-radius: 3px; }
+.limits input { width: 100%; min-width: 0; border: 1px solid #555; padding-left: 5px; background: #222; color: #eee; }
+.limits input:focus { outline: 1px solid #38bdf8; }
+p#error { color: #fca5a5; }
+p { margin: 6px 8px 8px 106px; color: #b7b7b7; line-height: 1.4; }

@@ -10,13 +10,9 @@
 ;            where it is still installed, PawnIO off by default) ->
 ;            Start-menu shortcut. "Reset GPU to Stock" is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
-; Uninstall: an "Uninstall options" page asks every question up front (remove PawnIO, delete
-;            logs, delete per-user settings, delete benchmark results; all off by default, also
-;            with /S) -> quit app -> stop
-;            service -> `setup pre-uninstall` (reset GPU to stock, remove any upstream logon task) ->
-;            delete service -> remove autostart value -> PawnIO removal if chosen -> remove
-;            ProgramData (logs kept unless chosen) -> remove files and shortcuts -> per-user
-;            settings and benchmark results if chosen (each kept unless ticked).
+; Uninstall: close the app, remove selected shared components through the running service,
+; stop the service, reset to stock and remove Millivolt. Optional removals and data deletion
+; default to off, including silent uninstall.
 
 Unicode true
 ManifestDPIAware true
@@ -58,14 +54,16 @@ VIAddVersionKey "FileDescription" "${APP_NAME} installer"
 VIAddVersionKey "LegalCopyright" "Millivolt contributors (MIT)"
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON "..\apps\desktop\icons\icon.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define MUI_COMPONENTSPAGE_SMALLDESC ; the box below the list fits two lines (~50 characters each)
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start Millivolt"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
 
 !insertmacro MUI_PAGE_WELCOME
+SpaceTexts "Estimated space: "
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Choose what to install. The estimate includes Millivolt and the selected downloads. Installed components may use more space."
 !insertmacro MUI_PAGE_COMPONENTS
 ; No directory page: the SYSTEM service runs from $INSTDIR, so it must stay in Program Files where
 ; only administrators can write (a user-writable folder would let users replace the service).
@@ -80,17 +78,21 @@ UninstPage custom un.OptionsShow un.OptionsLeave
 !insertmacro MUI_LANGUAGE "English"
 
 ; Uninstall choices ("1" = do it). Defaults keep everything, which is also what /S does.
-Var UnPawnIoUninstall   ; PawnIO's QuietUninstallString, empty when PawnIO is not installed
-Var UnHasUserData       ; "1" when %LOCALAPPDATA%\Millivolt exists
+Var UnHasPawnIo
+Var UnHasPresentMon
+Var UnHasUserData
+Var UnHasBenchData
+Var UnRemovePresentMon
 Var UnRemovePawnIo
 Var UnDeleteLogs
 Var UnDeleteUserData
-Var UnHasBenchData      ; "1" when %LOCALAPPDATA%\Millivolt\benchmarks exists
 Var UnDeleteBench
-Var UnChkBench
+Var UnChkAll
+Var UnChkPresentMon
 Var UnChkPawnIo
 Var UnChkLogs
 Var UnChkUserData
+Var UnChkBench
 
 ; ---------------------------------------------------------------------------
 ; Helpers
@@ -130,7 +132,28 @@ Function un.onInit
   StrCpy $UnDeleteLogs "0"
   StrCpy $UnDeleteUserData "0"
   StrCpy $UnDeleteBench "0"
-  ReadRegStr $UnPawnIoUninstall HKLM "${PAWNIO_UNINSTALL_KEY}" "QuietUninstallString"
+  StrCpy $UnRemovePresentMon "0"
+  StrCpy $UnHasPawnIo "0"
+  ReadRegStr $0 HKLM "${PAWNIO_UNINSTALL_KEY}" "DisplayVersion"
+  ${If} $0 != ""
+    StrCpy $UnHasPawnIo "1"
+  ${EndIf}
+
+  ; Match the service's 64-bit uninstall-entry probe. Only the service uses the MSI code.
+  StrCpy $UnHasPresentMon "0"
+  StrCpy $0 0
+  ${DoWhile} $0 < 4096
+    EnumRegKey $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall" $0
+    ${If} $1 == ""
+      ${ExitDo}
+    ${EndIf}
+    ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
+    ${If} $2 == "Intel(R) PresentMon"
+      StrCpy $UnHasPresentMon "1"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $0 $0 + 1
+  ${Loop}
   SetShellVarContext current
   StrCpy $UnHasUserData "0"
   ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\*.*"
@@ -142,87 +165,101 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
-; Ticks one checkbox from a "0"/"1" choice (keeps the choices when the user goes Back).
-!macro UnRestoreCheck CHOICE CONTROL
-  ${If} ${CHOICE} == "1"
-    ${NSD_Check} ${CONTROL}
+; One list keeps the controls, Back navigation and Select all in sync. Unavailable
+; choices remain disabled so the layout is stable across machines.
+!macro UnChoices APPLY
+  !insertmacro ${APPLY} $UnChkPresentMon $UnRemovePresentMon $UnHasPresentMon 44u "Intel PresentMon (FPS and frame times)"
+  !insertmacro ${APPLY} $UnChkPawnIo $UnRemovePawnIo $UnHasPawnIo 59u "PawnIO driver (CPU temperature and power)"
+  !insertmacro ${APPLY} $UnChkUserData $UnDeleteUserData $UnHasUserData 91u "My settings, profiles and overlay layouts"
+  !insertmacro ${APPLY} $UnChkBench $UnDeleteBench $UnHasBenchData 106u "My benchmark results"
+  !insertmacro ${APPLY} $UnChkLogs $UnDeleteLogs 1 121u "Desktop and service logs"
+!macroend
+
+!macro UnCreateChoice CONTROL CHOICE AVAILABLE Y LABEL
+  ${NSD_CreateCheckbox} 9u ${Y} 94% 12u "${LABEL}"
+  Pop ${CONTROL}
+  ${If} ${AVAILABLE} == 1
+    ${NSD_SetState} ${CONTROL} ${CHOICE}
+    ${NSD_OnClick} ${CONTROL} un.ChoiceChanged
+  ${Else}
+    EnableWindow ${CONTROL} 0
   ${EndIf}
 !macroend
 
-; Reads one checkbox into a "0"/"1" choice.
-!macro UnReadCheck CONTROL CHOICE
-  ${NSD_GetState} ${CONTROL} $0
-  ${If} $0 == ${BST_CHECKED}
-    StrCpy ${CHOICE} "1"
-  ${Else}
-    StrCpy ${CHOICE} "0"
+!macro UnSetChoice CONTROL CHOICE AVAILABLE Y LABEL
+  ${If} ${AVAILABLE} == 1
+    ${NSD_SetState} ${CONTROL} $1
   ${EndIf}
 !macroend
+
+!macro UnReadChoice CONTROL CHOICE AVAILABLE Y LABEL
+  ${NSD_GetState} ${CONTROL} ${CHOICE}
+  ${If} ${AVAILABLE} == 1
+  ${AndIf} ${CHOICE} != ${BST_CHECKED}
+    StrCpy $1 0
+  ${EndIf}
+!macroend
+
+Function un.ReadChoices
+  StrCpy $1 1
+  !insertmacro UnChoices UnReadChoice
+  ${NSD_SetState} $UnChkAll $1
+FunctionEnd
+
+Function un.ChoiceChanged
+  Pop $0
+  Call un.ReadChoices
+FunctionEnd
+
+Function un.ToggleAll
+  Pop $0
+  ${NSD_GetState} $UnChkAll $1
+  !insertmacro UnChoices UnSetChoice
+  Call un.ReadChoices
+FunctionEnd
 
 Function un.OptionsShow
-  !insertmacro MUI_HEADER_TEXT "Uninstall options" "Choose what else to remove along with Millivolt."
+  !insertmacro MUI_HEADER_TEXT "Uninstall options" "Millivolt resets the GPU to stock and removes its app, service and protected data."
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 28u "Millivolt will reset your graphics card to stock and remove its service, files and protected data. Anything below is kept unless you tick it."
+  ${If} ${FileExists} "$APPDATA\Elgato\StreamDeck\Plugins\io.github.gimbuhh.millivolt.sdPlugin\manifest.json"
+    ${NSD_CreateLabel} 0 0 100% 11u "Remove the Millivolt plugin separately in Stream Deck > Preferences > Plugins."
+  ${Else}
+    ${NSD_CreateLabel} 0 0 100% 11u "Choose what else to remove. Unchecked items stay on this PC."
+  ${EndIf}
   Pop $0
-
-  StrCpy $1 34 ; next row, in dialog units
-  ${If} $UnPawnIoUninstall != ""
-    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Remove the PawnIO driver"
-    Pop $UnChkPawnIo
-    !insertmacro UnRestoreCheck $UnRemovePawnIo $UnChkPawnIo
-    IntOp $2 $1 + 13
-    ${NSD_CreateLabel} 12u $2u -12u 12u "Other apps, for example LibreHardwareMonitor, may use it."
-    Pop $0
-    IntOp $1 $1 + 32
-  ${EndIf}
-
-  ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete Millivolt's logs"
-  Pop $UnChkLogs
-  !insertmacro UnRestoreCheck $UnDeleteLogs $UnChkLogs
-  IntOp $2 $1 + 13
-  ${NSD_CreateLabel} 12u $2u -12u 12u "$COMMONPROGRAMDATA\Millivolt\logs"
+  ${NSD_CreateCheckbox} 0 14u 100% 12u "Select all"
+  Pop $UnChkAll
+  ${NSD_OnClick} $UnChkAll un.ToggleAll
+  ${NSD_CreateGroupBox} 0 30u 100% 47u "Shared components — other apps may need these"
   Pop $0
-  IntOp $1 $1 + 32
-
-  ${If} $UnHasUserData == "1"
-    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete my settings, profiles and overlay layouts"
-    Pop $UnChkUserData
-    !insertmacro UnRestoreCheck $UnDeleteUserData $UnChkUserData
-    IntOp $2 $1 + 13
-    ${NSD_CreateLabel} 12u $2u -12u 12u "$LOCALAPPDATA\Millivolt"
-    Pop $0
-    IntOp $1 $1 + 32
-  ${EndIf}
-
-  ${If} $UnHasBenchData == "1"
-    ${NSD_CreateCheckbox} 0 $1u 100% 12u "Delete my benchmark results"
-    Pop $UnChkBench
-    !insertmacro UnRestoreCheck $UnDeleteBench $UnChkBench
-    IntOp $2 $1 + 13
-    ${NSD_CreateLabel} 12u $2u -12u 12u "$LOCALAPPDATA\Millivolt\benchmarks"
-    Pop $0
-  ${EndIf}
-
+  ${NSD_CreateGroupBox} 0 78u 100% 60u "Millivolt data"
+  Pop $0
+  !insertmacro UnChoices UnCreateChoice
+  Call un.ReadChoices
   nsDialogs::Show
 FunctionEnd
 
 Function un.OptionsLeave
-  ${If} $UnPawnIoUninstall != ""
-    !insertmacro UnReadCheck $UnChkPawnIo $UnRemovePawnIo
-  ${EndIf}
-  !insertmacro UnReadCheck $UnChkLogs $UnDeleteLogs
-  ${If} $UnHasUserData == "1"
-    !insertmacro UnReadCheck $UnChkUserData $UnDeleteUserData
-  ${EndIf}
-  ${If} $UnHasBenchData == "1"
-    !insertmacro UnReadCheck $UnChkBench $UnDeleteBench
-  ${EndIf}
+  Call un.ReadChoices
 FunctionEnd
+
+; Keep the service and its protected installer cache available until both requests finish.
+; No registry command or user-supplied path is executed.
+!macro UnRemoveShared CHOICE ID NAME
+  ${If} ${CHOICE} == "1"
+    DetailPrint "Removing ${NAME}..."
+    nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components remove ${ID} --wait'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Millivolt could not confirm removal of ${NAME}. If it is still installed, remove it in Windows Settings > Apps." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; ---------------------------------------------------------------------------
 ; Sections
@@ -239,6 +276,9 @@ Section "Millivolt (required)" SecCore
 
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\millivolt.exe"
+  File "${STAGE_DIR}\io.github.gimbuhh.millivolt.streamDeckPlugin"
+  File "${STAGE_DIR}\Millivolt-MK2.streamDeckPlugin"
+  File "${STAGE_DIR}\Millivolt.streamDeckProfile"
   File "${STAGE_DIR}\millivolt-hw-service.exe"
   File "${STAGE_DIR}\millivolt-overlay.exe"
   File "${STAGE_DIR}\millivolt-bench.exe"
@@ -298,8 +338,9 @@ Section "Millivolt (required)" SecCore
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
-Section "PresentMon Service (FPS and frame times)" SecPresentMon
-  DetailPrint "Installing the vetted PresentMon Service (download ~170 MB)..."
+Section "PresentMon Service (${PRESENTMON_MB} MB download)" SecPresentMon
+  AddSize ${PRESENTMON_KB}
+  DetailPrint "Installing the vetted PresentMon Service (download ${PRESENTMON_MB} MB)..."
   nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install presentmon-service --wait'
   Pop $0
   ${If} $0 != 0
@@ -307,7 +348,8 @@ Section "PresentMon Service (FPS and frame times)" SecPresentMon
   ${EndIf}
 SectionEnd
 
-Section /o "PawnIO CPU sensors (optional signed driver)" SecPawnIo
+Section /o "PawnIO CPU sensors (${PAWNIO_MB} MB download)" SecPawnIo
+  AddSize ${PAWNIO_KB}
   DetailPrint "Installing the vetted PawnIO driver..."
   nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install pawnio-driver --wait'
   Pop $0
@@ -336,7 +378,7 @@ FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "The app, the hardware service, the overlay and the command-line tool."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPresentMon} "Intel's service behind FPS, frame times and the frame graph. Downloaded and checked first."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPresentMon} "Intel's service shows FPS, frame times and the frame graph."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPawnIo} "Signed driver for CPU temperature and power. Some anti-cheats are wary of third-party drivers."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -349,6 +391,8 @@ Section "Uninstall"
 
   DetailPrint "Closing Millivolt..."
   !insertmacro QuitApp
+  !insertmacro UnRemoveShared $UnRemovePresentMon presentmon-service "Intel PresentMon"
+  !insertmacro UnRemoveShared $UnRemovePawnIo pawnio-driver "PawnIO"
   DetailPrint "Stopping ${SERVICE_DISPLAY}..."
   !insertmacro StopService
 
@@ -368,14 +412,6 @@ Section "Uninstall"
   ; "Start Millivolt with Windows" lives in the signed-in user's HKCU Run key.
   DeleteRegValue HKCU "${RUN_KEY}" "Millivolt"
 
-  ; PawnIO may be used by other tools, so removing it is opt-in (options page, default: keep).
-  ${If} $UnRemovePawnIo == "1"
-  ${AndIf} $UnPawnIoUninstall != ""
-    DetailPrint "Removing PawnIO..."
-    nsExec::ExecToLog '$UnPawnIoUninstall'
-    Pop $0
-  ${EndIf}
-
   ${If} ${FileExists} "$INSTDIR\millivolt-hw-service.exe"
     ${If} $UnDeleteLogs != "1"
       nsExec::ExecToLog '"$INSTDIR\millivolt-hw-service.exe" setup remove-data --keep-logs'
@@ -388,6 +424,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Millivolt.lnk"
   Delete "$SMPROGRAMS\Millivolt — Reset GPU to Stock.lnk" ; left by builds before 2026-12-10
   Delete "$INSTDIR\millivolt.exe"
+  Delete "$INSTDIR\io.github.gimbuhh.millivolt.streamDeckPlugin"
+  Delete "$INSTDIR\Millivolt-MK2.streamDeckPlugin"
+  Delete "$INSTDIR\Millivolt.streamDeckProfile"
   Delete "$INSTDIR\millivolt-hw-service.exe"
   Delete "$INSTDIR\millivolt-overlay.exe"
   Delete "$INSTDIR\millivolt-bench.exe"
@@ -405,6 +444,9 @@ Section "Uninstall"
   ; Per-user settings and benchmark results are kept unless chosen on the options page
   ; (default: keep both). Deleting settings leaves `benchmarks\` alone, and the other way round.
   SetShellVarContext current
+  ${If} $UnDeleteLogs == "1"
+    RMDir /r "$LOCALAPPDATA\Millivolt\logs"
+  ${EndIf}
   ${If} $UnDeleteBench == "1"
     DetailPrint "Deleting your benchmark results..."
     RMDir /r "$LOCALAPPDATA\Millivolt\benchmarks"
@@ -416,6 +458,7 @@ Section "Uninstall"
       ${If} $1 != "."
       ${AndIf} $1 != ".."
       ${AndIf} $1 != "benchmarks"
+      ${AndIf} $1 != "logs"
         ${If} ${FileExists} "$LOCALAPPDATA\Millivolt\$1\*.*"
           RMDir /r "$LOCALAPPDATA\Millivolt\$1"
         ${Else}

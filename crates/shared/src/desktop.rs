@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bench::CaptureIndicator;
 use crate::bounds::validate_profile;
 use crate::overlay::{HotkeyConfig, HotkeySpec, PRESET_CLASSIC_COMPACT_ID};
 use crate::telemetry::TelemetrySnapshot;
@@ -13,7 +14,11 @@ use crate::types::{ApplyMode, ProfileId, SafetyState, TuningProfile};
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// Loopback WebSocket API protocol version written into `%LOCALAPPDATA%\Millivolt\api.json`.
-pub const WS_API_PROTOCOL_VERSION: u32 = 1;
+///
+/// v2 (1.1.0, Stream Deck plugin): `list_profiles` and `toggle_benchmark_capture`, the
+/// `profile_list` reply, and more state in `state_sync` (overlay mode and layout name, profile
+/// label, favorites, capture progress). v1 clients keep working: nothing was removed.
+pub const WS_API_PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum incoming WebSocket text/binary frame size (64 KiB).
 pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -43,6 +48,49 @@ pub enum OverlayVisibilityMode {
     Off,
 }
 
+/// Skipping at most one mode guarantees a useful cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayShortcut {
+    #[default]
+    RestoreLast,
+    Cycle {
+        skip: Option<OverlayVisibilityMode>,
+    },
+}
+
+impl OverlayShortcut {
+    pub fn next(
+        self,
+        current: OverlayVisibilityMode,
+        last: OverlayVisibilityMode,
+    ) -> OverlayVisibilityMode {
+        use OverlayVisibilityMode::*;
+        let advance = |mode| match mode {
+            Off => InGamesOnly,
+            InGamesOnly => AlwaysOn,
+            AlwaysOn => Off,
+        };
+        match self {
+            Self::RestoreLast => {
+                if current == Off {
+                    last
+                } else {
+                    Off
+                }
+            }
+            Self::Cycle { skip } => {
+                let next = advance(current);
+                if skip == Some(next) {
+                    advance(next)
+                } else {
+                    next
+                }
+            }
+        }
+    }
+}
+
 /// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +98,8 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default = "default_hotkeys")]
     pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub overlay_shortcut: OverlayShortcut,
     #[serde(default)]
     pub cpu_sensor_backend: CpuSensorBackendPreference,
     #[serde(default)]
@@ -136,6 +186,7 @@ impl Default for AppSettings {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
             hotkeys: default_hotkeys(),
+            overlay_shortcut: OverlayShortcut::default(),
             cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
             manual_pid: None,
             ws_apply_mode: ApplyMode::Session,
@@ -436,9 +487,39 @@ pub enum WsClientMessage {
     },
     ResetToStock {},
     ToggleOverlay {},
+    CycleOverlayMode {
+        #[serde(default)]
+        skip: Option<OverlayVisibilityMode>,
+    },
     CycleOverlayPreset {},
     StartBenchmarkCapture {},
     StopBenchmarkCapture {},
+    /// v2: the profiles a key can apply, answered with `profile_list`.
+    ListProfiles {},
+    /// v2: the same as the benchmark-capture shortcut (start or stop).
+    ToggleBenchmarkCapture {},
+}
+
+/// One starred profile, in slot order (`slot` 0 is "Favorite 1").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsFavorite {
+    pub slot: usize,
+    pub profile_id: ProfileId,
+    pub label: String,
+}
+
+/// A profile a client can apply by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsProfileEntry {
+    pub profile_id: ProfileId,
+    pub label: String,
+}
+
+/// A titled group of profiles ("Your profiles", or the card family's presets).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsProfileGroup {
+    pub label: String,
+    pub profiles: Vec<WsProfileEntry>,
 }
 
 /// Typed WebSocket error codes returned to loopback clients.
@@ -469,17 +550,73 @@ pub enum WsServerMessage {
         overlay_visible: bool,
         active_overlay_preset_id: String,
         active_profile: Option<ProfileId>,
+        /// A benchmark or stress-test job is running.
         capture_active: bool,
         safety: SafetyState,
+        /// v2: "In games", "Always" or "Off".
+        #[serde(default)]
+        overlay_visibility_mode: OverlayVisibilityMode,
+        /// v2: the active overlay layout's name.
+        #[serde(default)]
+        active_overlay_preset_name: String,
+        /// False when the service is unreachable or the profile failed read-back.
+        #[serde(default)]
+        profile_known: bool,
+        /// v2: short name of `active_profile` ("Balanced", or a custom profile's name).
+        #[serde(default)]
+        active_profile_label: Option<String>,
+        /// v2: starred profiles that still resolve, in slot order.
+        #[serde(default)]
+        favorites: Vec<WsFavorite>,
+        /// v2: an in-game capture waiting to start or recording; `None` otherwise.
+        #[serde(default)]
+        capture: Option<CaptureIndicator>,
+        /// v2: the running job is a stress test.
+        #[serde(default)]
+        stress_active: bool,
     },
     Telemetry {
         snapshot: Box<TelemetrySnapshot>,
+    },
+    /// v2: reply to `list_profiles`. Favorites and Stock aren't listed; `state_sync` carries
+    /// the favorites and `reset_to_stock` is its own action.
+    ProfileList {
+        groups: Vec<WsProfileGroup>,
     },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {
+        use OverlayVisibilityMode::*;
+        let legacy = AppSettings::from_json_str(r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(legacy.overlay_shortcut, OverlayShortcut::RestoreLast);
+        for (skip, expected) in [
+            (None, [InGamesOnly, AlwaysOn, Off]),
+            (Some(Off), [InGamesOnly, AlwaysOn, InGamesOnly]),
+            (Some(InGamesOnly), [AlwaysOn, AlwaysOn, Off]),
+            (Some(AlwaysOn), [InGamesOnly, Off, Off]),
+        ] {
+            let shortcut = OverlayShortcut::Cycle { skip };
+            assert_eq!(
+                [Off, InGamesOnly, AlwaysOn].map(|mode| shortcut.next(mode, AlwaysOn)),
+                expected
+            );
+            let settings = AppSettings {
+                overlay_shortcut: shortcut,
+                ..Default::default()
+            };
+            assert_eq!(
+                AppSettings::from_json_str(&serde_json::to_string(&settings).unwrap())
+                    .unwrap()
+                    .overlay_shortcut,
+                shortcut
+            );
+        }
+    }
 
     #[test]
     fn ignored_game_exes_are_normalized_and_validated() {

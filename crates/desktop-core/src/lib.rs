@@ -10,8 +10,10 @@
 
 pub mod core;
 pub mod overlay_supervisor;
+pub mod preset_families;
 pub mod service_bridge;
 pub mod storage;
+pub mod streamdeck;
 pub mod track_record;
 pub mod tray_model;
 pub mod trend;

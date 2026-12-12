@@ -115,6 +115,11 @@ SOFTWARE.
 - **Usage in Millivolt:** The headless Mode B benchmark workload (`crates/bench-workload`, `millivolt-bench.exe`) renders and computes on the GPU through wgpu's DX12 (Vulkan fallback) backend, with shaders compiled from WGSL by naga and FXC (`d3dcompiler_47.dll`, part of Windows). No wgpu source is copied into this repository; the shaders and workload are original.
 - **Transitive dependencies of the workload** (all permissive, linked as Cargo dependencies): `ash`, `gpu-allocator`, `renderdoc-sys`, `range-alloc`, `presser`, `profiling`, `half`, `bytemuck`, `arrayvec`, `bit-set`, `bit-vec`, `indexmap`, `hashbrown`, `parking_lot`, `smallvec`, `ordered-float` (MIT), `libm` (MIT), `zmij` (MIT) and the Microsoft `windows` crates are MIT and/or Apache-2.0; `spirv` and `codespan-reporting` are Apache-2.0; `libloading` is ISC; `foldhash` is Zlib; `zerocopy` is BSD-2-Clause OR Apache-2.0 OR MIT. Versions are pinned in `Cargo.lock`.
 
+## Stream Deck plugin
+
+- The plugin bundles [@elgato/streamdeck and @streamdeck/core](https://github.com/elgatosf/streamdeck), @elgato/utils, [ws](https://github.com/websockets/ws) and [sdpi-components 4.0.1](https://github.com/GeekyEggo/sdpi-components). All use the MIT license. The plugin includes their copyright and license texts in `LICENSE.txt`.
+- The property inspectors load the local copy of sdpi-components in `apps/streamdeck-plugin/vendor`. Its license is beside it. npm versions are pinned in `package-lock.json`. The Elgato CLI, esbuild and resvg are build tools only.
+
 ## NSIS (v3.10) — build tool only
 
 - **Website:** https://nsis.sourceforge.io/

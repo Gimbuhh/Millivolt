@@ -117,6 +117,12 @@ enum ComponentsAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Install PawnIO CPU sensors: the PawnIO driver (when it is missing or not working), then
+    /// the PawnIO modules. If the driver asks for a restart, the modules install after it.
+    InstallCpuSensors {
+        #[arg(long)]
+        wait: bool,
+    },
     /// Fetch the newest signed manifest from Millivolt's GitHub Releases.
     Refresh {
         #[arg(long)]
@@ -388,6 +394,7 @@ fn execute_with_client<C: ServiceClient>(
             ComponentsAction::Remove { component, .. } => ServiceRequest::RemoveComponent {
                 component: *component,
             },
+            ComponentsAction::InstallCpuSensors { .. } => ServiceRequest::InstallCpuSensors {},
             ComponentsAction::Refresh { .. } => ServiceRequest::RefreshComponentManifest,
             ComponentsAction::AutoUpdate { state } => ServiceRequest::SetAutoUpdate {
                 enabled: *state == OnOff::On,
@@ -634,6 +641,9 @@ fn print_overview(o: &ComponentsOverview) {
     if o.pending_reboot {
         println!("Restart Windows to finish a component install.");
     }
+    if o.cpu_sensors_after_restart {
+        println!("Waiting       : the PawnIO modules install after Windows restarts");
+    }
     if let Some(app) = &o.staged_app_installer {
         println!(
             "Ready         : Millivolt {} installer downloaded",
@@ -875,6 +885,7 @@ fn main() -> Result<()> {
             action: ComponentsAction::Install { wait: true, .. }
                 | ComponentsAction::Rollback { wait: true, .. }
                 | ComponentsAction::Remove { wait: true, .. }
+                | ComponentsAction::InstallCpuSensors { wait: true }
                 | ComponentsAction::Refresh { wait: true }
         }
     );

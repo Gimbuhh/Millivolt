@@ -325,6 +325,9 @@ impl MainView {
         if tab == NavTab::Components {
             self.load_components(cx);
         }
+        if matches!(tab, NavTab::Components | NavTab::Settings) {
+            self.core.refresh_stream_deck();
+        }
         if tab == NavTab::Benchmark {
             self.load_bench_sessions();
         }

@@ -1,0 +1,321 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { on, once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, copyFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { WebSocketServer, type WebSocket } from "ws";
+import { connectLocal, type State } from "./client.ts";
+import { command, options, reading, recordSample, sensorAt, sensors, uuid } from "./model.ts";
+import { glyph, key } from "./art.ts";
+
+const state: State = {
+    type: "state_sync", profile_known: true, active_profile: null, capture_active: false, stress_active: false, capture: null,
+    favorites: [{ slot: 1, profile_id: "quiet", label: "Quiet" }],
+    overlay_visibility_mode: "in_games_only", active_overlay_preset_name: "A&B",
+};
+
+test("no missing reading becomes zero, and dial rotation wraps", () => {
+    assert.equal(reading("frames.fps", { frames: null }).value, "n/a");
+    assert.equal(reading("gpu.usage_pct", { gpu: { usage_pct: 0 } }).value, "0%");
+    assert.equal(sensorAt(sensorAt(undefined, -1)[0], 1)[0], "gpu.temp_c");
+    assert.equal(reading("frames.frametime_ms", { frames: { frametime_ms: 8.15 } }).value, "8.2ms");
+});
+
+test("profile slots stay sparse, stale selections do nothing and Stock is explicit", () => {
+    const groups = [{ label: "Saved", profiles: [{ label: "Test", profile_id: "test" }] }];
+    const select = (profile: string) => command("profile", { profile }, state, groups);
+    assert.equal(select("fav:0"), undefined);
+    assert.deepEqual(select("fav:1"), { action: "apply_profile", profile_id: "quiet" });
+    assert.equal(select("id:gone"), undefined);
+    assert.deepEqual(select("id:test"), { action: "apply_profile", profile_id: "test" });
+    assert.deepEqual(select("stock"), { action: "reset_to_stock" });
+    assert.equal(options(state, groups).length, 6);
+    assert.deepEqual(options(state, groups)[4], { value: "stock", label: "Stock" });
+    assert.match(key("profile", { profile: "stock" }, state), /<circle.*<circle.*Stock/);
+    assert.match(key("profile", { profile: "stock", position: "middle" }, state), /opacity=".14".*Stock/);
+    const preset = [{ label: "Presets", profiles: [{ label: "Less heat · Balanced", profile_id: "preset" }] }];
+    assert.match(key("profile", { profile: "id:preset" }, state, preset), /Less heat.*Balanced/);
+});
+
+test("starter key follows Favorite 1 and only falls back to Stock when empty", () => {
+    const settings = { profile: "fav:0-or-stock" };
+    assert.deepEqual(command("profile", {}, state, []), { action: "reset_to_stock" });
+    assert.ok(key("profile", { profile: "fav:0" }, state).includes(glyph("favorite", "#FFB643")));
+    assert.deepEqual(command("profile", settings, state, []), { action: "reset_to_stock" });
+    assert.equal(key("profile", settings, state), key("profile", { profile: "stock" }, state));
+    const assigned = { ...state, favorites: [...state.favorites, { slot: 0, label: "Mine", profile_id: "mine" }] };
+    assert.deepEqual(command("profile", settings, assigned, []), { action: "apply_profile", profile_id: "mine" });
+    assert.match(key("profile", settings, assigned), /Mine/);
+    assert.equal(command("profile", { profile: "fav:0" }, state, []), undefined);
+});
+
+test("live profile keys show actual state and cycle only selected distinct targets", () => {
+    const current = { profileMode: "current" } as const;
+    const cycle = { profileMode: "cycle" } as const;
+    const active = { ...state, active_profile: "quiet", active_profile_label: "Quiet" };
+    for (const settings of [current, cycle]) {
+        assert.match(key("profile", settings, state), /Stock/);
+        assert.match(key("profile", settings, active), /Quiet/);
+        const unknown = { ...active, profile_known: false };
+        assert.match(key("profile", settings, unknown), /Unknown/);
+        assert.equal(command("profile", settings, unknown, []), undefined);
+    }
+    assert.equal(command("profile", current, active, []), undefined);
+    assert.deepEqual(command("profile", cycle, state, []), { action: "apply_profile", profile_id: "quiet" });
+    assert.deepEqual(command("profile", cycle, active, []), { action: "reset_to_stock" });
+    assert.equal(command("profile", cycle, { ...active, capture_active: true }, []), undefined);
+    const onlyFavorites = { ...cycle, cycleSlots: ["fav:0", "fav:1", "fav:2"] };
+    assert.equal(command("profile", onlyFavorites, active, []), undefined);
+    const favorites = [...active.favorites, { slot: 2, profile_id: "fast", label: "Fast" }];
+    assert.deepEqual(command("profile", onlyFavorites, { ...active, favorites }, []),
+        { action: "apply_profile", profile_id: "fast" });
+    assert.equal(command("profile", onlyFavorites, { ...active, favorites: [...active.favorites,
+        { slot: 2, profile_id: "quiet", label: "Quiet" }] }, []), undefined);
+});
+
+test("cycle saved profiles and presets without favorites, skipping stale and duplicate selections", () => {
+    const groups = [
+        { label: "Saved", profiles: [{ profile_id: "quiet", label: "Quiet" }] },
+        { label: "Presets", profiles: [{ profile_id: "balanced", label: "Balanced" }] },
+    ];
+    const next = (active_profile: string | null, cycleSlots: string[]) =>
+        command("profile", { profileMode: "cycle", cycleSlots }, { ...state, active_profile }, groups);
+    const pair = ["id:balanced", "id:gone", "id:quiet"];
+    assert.deepEqual(next(null, pair), { action: "apply_profile", profile_id: "quiet" });
+    assert.deepEqual(next("quiet", pair), { action: "apply_profile", profile_id: "balanced" });
+    assert.deepEqual(next("balanced", pair), { action: "apply_profile", profile_id: "quiet" });
+    assert.equal(next(null, ["fav:1", "id:quiet", "id:gone"]), undefined);
+    assert.deepEqual(next("balanced", ["stock", "id:balanced"]), { action: "reset_to_stock" });
+});
+
+test("overlay, capture, offline and XML escaping", () => {
+    assert.equal(command("overlay", {}, state, [])?.action, "cycle_overlay_mode");
+    assert.equal(command("overlay", { mode: "toggle" }, state, [])?.action, "cycle_overlay_mode");
+    assert.match(key("overlay", {}, { ...state, overlay_visibility_mode: "always_on" }), /Always on/);
+    assert.equal(command("overlay", { mode: "cycle" }, state, [])?.action, "cycle_overlay_preset");
+    for (const skip of ["off", "in_games_only", "always_on"]) {
+        assert.deepEqual(command("overlay", { skip }, state, []), { action: "cycle_overlay_mode", skip });
+        assert.deepEqual(command("overlay", { mode: "cycle", skip }, state, []), { action: "cycle_overlay_preset" });
+    }
+    assert.deepEqual(command("overlay", { skip: "invalid" }, state, []), { action: "cycle_overlay_mode" });
+    assert.equal(command("capture", {}, state, [])?.action, "toggle_benchmark_capture");
+    assert.match(key("overlay", { mode: "cycle" }, state), /A&amp;B/);
+    assert.match(key("capture", {}), /Millivolt.*Offline/);
+    assert.match(key("capture", {}, { ...state, capture: { recording: true, elapsed_s: 4 } }), /REC 4s/);
+});
+
+test("preset artwork, name layout and native title space", () => {
+    const images = new Set<string>();
+    for (const [family, goal] of [["power", "Less heat"], ["deep", "Coolest"], ["perf", "More speed"]]) {
+        const profile_id = "rtx50-gddr7-" + family + "-1-low";
+        const groups = [{ label: "Presets", profiles: [{ profile_id, label: goal + " · Gentle" }] }];
+        for (const position of ["top", "middle", "bottom"] as const) {
+            const settings = { position, profile: "id:" + profile_id };
+            const svg = key("profile", settings, state, groups);
+            assert.ok(svg.includes(goal) && svg.includes("Gentle") && !svg.includes("…"));
+            const titled = key("profile", settings, state, groups, undefined, { position, fontSize: 12, lines: 1 });
+            assert.doesNotMatch(titled, /<text/);
+            images.add(titled);
+        }
+    }
+    assert.equal(images.size, 9);
+    const balanced = key("profile", { profile: "id:quiet", position: "middle" }, state,
+        [{ label: "Presets", profiles: [{ profile_id: "quiet", label: "Less heat \u00b7 Balanced" }] }]);
+    const sizes = [...balanced.matchAll(/font-size="([\d.]+)"/g)].map(m => Number(m[1]));
+    assert.ok(sizes[0] >= 30 && sizes[1] >= 30);
+    const long = { ...state, active_overlay_preset_name: "Classic compact" };
+    assert.match(key("overlay", { mode: "cycle" }, long), /Classic.*compact/);
+});
+
+const timed = (values: number[]) => values.map((value, i) => ({ at: i * 1000, value }));
+
+test("graph windows use elapsed telemetry time and forget gaps and expired values", () => {
+    const samples = timed([2]);
+    for (const at of [100, 14000, 30000, 46000, 60000]) recordSample(samples, at, 3);
+    const path = (history?: string) => key("sensor", { history }, state, [], { gpu: { temp_c: 3 } }, undefined, samples)
+        .match(/<path d="(M[^"]+)V/)?.[1];
+    assert.match(path("15")!, /^M9\.1 /);
+    assert.match(path("30")!, /^M0\.0 /);
+    assert.equal(path(), path("30"));
+    assert.equal(path("60")!.split("L").length, 6);
+    recordSample(samples, 60000, 4);
+    assert.equal(samples.length, 6);
+    recordSample(samples, 60101, 5);
+    assert.equal(samples[0].at, 14000);
+    recordSample(samples, 1, 6);
+    assert.equal(samples.length, 1);
+    recordSample(samples, 2, undefined);
+    assert.equal(samples.length, 0);
+});
+
+test("all sensor keys share title sizing and graph bounds within each layout", () => {
+    const sizes = new Set<number>();
+    for (const valuePosition of ["top", "middle", "bottom"] as const) {
+        const baselines = new Set<string>();
+        for (const [sensor, label] of sensors) {
+            const [section, field] = sensor.split(".");
+            const svg = key("sensor", { sensor, valuePosition, ranges: { [sensor]: { bottom: 0, top: 100 } } },
+                state, [], { [section]: { [field]: 100 } }, undefined, timed([0, 100]));
+            const [name, metric] = [...svg.matchAll(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
+            assert.equal(name[3], label);
+            sizes.add(Number(name[2]));
+            baselines.add(name[1]);
+            assert.ok(Number(metric[2]) <= 39);
+            if (sensor === "frames.fps") assert.equal(Number(metric[2]), 39);
+            if (sensor === "gpu.clock_mhz") assert.ok(Number(metric[2]) < 39);
+            if (valuePosition === "middle") {
+                assert.match(svg, /M132\.4 136\.0L137\.0 95\.0/);
+                assert.ok(Math.abs(Number(metric[1]) - Number(metric[2]) * .34 - 72) < .01);
+            } else assert.match(svg, /M132\.4 99\.0L137\.0 45\.0/);
+        }
+        assert.equal(baselines.size, 1);
+    }
+    assert.equal(sizes.size, 1);
+});
+
+test("sensor graphs require at least two samples and a live value", () => {
+    const draw = (samples: number[], temp: number | null) =>
+        key("sensor", {}, state, [], { gpu: { temp_c: temp } }, undefined, timed(samples));
+    const fixed = key("sensor", { ranges: { "gpu.temp_c": { bottom: 30, top: 100 } } },
+        state, [], { gpu: { temp_c: 110 } }, undefined, timed([20, 65, 110]));
+    assert.match(fixed, /M127.9 99.0L132.4 72.0L137.0 45.0/);
+    assert.ok(fixed.includes("110" + String.fromCharCode(176) + "C"));
+    const flipped = key("sensor", { valuePosition: "top" }, state, [], { gpu: { temp_c: 52 } }, undefined, timed([52, 52]));
+    const baselines = (svg: string) => [...svg.matchAll(/<text x="72" y="([0-9.]+)"/g)].map(m => Number(m[1]));
+    const [label, value] = baselines(fixed);
+    const [lowerLabel, upperValue] = baselines(flipped);
+    assert.ok(label < 45 && value > 99 && lowerLabel > 99 && upperValue < 45);
+    assert.match(flipped, /cy="72"/);
+    assert.doesNotMatch(draw([52], 52), /linearGradient/);
+    assert.match(draw([52, 52], 52), /linearGradient/);
+    assert.doesNotMatch(draw([52, 52], 52), /NaN|Infinity/);
+    assert.doesNotMatch(draw([52, 53], null), /linearGradient|0°C/);
+    assert.match(draw([52, 53], null), /n\/a/);
+});
+
+test("discovery rejects unsupported versions, malformed tokens and invalid ports", () => {
+    const file = { protocol_version: 2, port: 2345, token: "a".repeat(64) };
+    for (const bad of [{ protocol_version: 1 }, { port: 0 }, { port: "123" }, { token: "bad" }])
+        assert.throws(() => connectLocal({ ...file, ...bad }));
+});
+
+test("bundled SDK registers, authenticates without Origin, draws keys and dials, and reconnects", { timeout: 10000 }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "millivolt-plugin-"));
+    const api = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const deck = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await Promise.all([once(api, "listening"), once(deck, "listening")]);
+    const port = (server: WebSocketServer) => (server.address() as { port: number }).port;
+    mkdirSync(join(root, "Millivolt"));
+    const token = "b".repeat(64);
+    writeFileSync(join(root, "Millivolt", "api.json"), JSON.stringify({ port: port(api), protocol_version: 2, token }));
+    const dir = resolve("dist", uuid + ".sdPlugin");
+    copyFileSync(join(dir, "manifest.json"), join(root, "manifest.json"));
+    const version = readFileSync("version.txt", "utf8").trim();
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+    assert.equal(manifest.Version, version);
+    assert.equal(manifest.Profiles, undefined);
+    const info = { application: { version: "8.0.0.0", language: "en", platform: "windows" },
+        plugin: { uuid, version }, devices: [{ id: "dev", name: "Mock", type: 7, size: { columns: 4, rows: 2 } }] };
+    const child = spawn(process.execPath, [join(dir, "bin/plugin.mjs"), "-port", String(port(deck)),
+        "-pluginUUID", uuid, "-registerEvent", "registerPlugin", "-info", JSON.stringify(info)],
+        { cwd: root, env: { ...process.env, LOCALAPPDATA: root }, windowsHide: true, stdio: "inherit" });
+    t.after(async () => {
+        if (child.exitCode === null) { child.kill(); await once(child, "exit"); }
+        for (const server of [api, deck]) {
+            for (const socket of server.clients) socket.terminate();
+            server.close();
+        }
+        rmSync(root, { recursive: true, force: true });
+    });
+    const send = (socket: WebSocket, obj: object) => socket.send(JSON.stringify(obj));
+    const connected = once(api, "connection");
+    const [host] = await once(deck, "connection");
+    const read = async (socket: WebSocket) => JSON.parse((await once(socket, "message"))[0].toString());
+    assert.equal((await read(host)).event, "registerPlugin");
+    const [socket, request] = await connected;
+    assert.equal(request.headers.origin, undefined);
+    assert.equal(request.headers.authorization, "Bearer " + token);
+    const calls: string[] = [];
+    let rejectReset = false;
+    socket.on("message", (data: Buffer) => {
+        const { action } = JSON.parse(data.toString());
+        calls.push(action);
+        if (rejectReset && action === "reset_to_stock") return send(socket, { type: "error" });
+        send(socket, action === "list_profiles" ? { type: "profile_list", groups: [] } : { type: "ack", ok: true });
+    });
+    const control = (event: string, dial = false, cycle = false) => send(host, {
+        event, device: "dev", context: dial ? "dial" : "key", action: uuid + (dial ? ".sensor" : ".profile"),
+        payload: { controller: dial ? "Encoder" : "Keypad", coordinates: { column: 0, row: 0 },
+            settings: cycle ? { profileMode: "cycle" } : { profile: "stock" }, ticks: 1 },
+    });
+    control("willAppear");
+    const image = async () => Buffer.from((await read(host)).payload.image.split(",")[1], "base64").toString();
+    assert.match(await image(), /Offline/);
+    send(socket, state);
+    assert.match(await image(), /Stock/);
+    const title = (showTitle: boolean) => send(host, {
+        event: "titleParametersDidChange", context: "key", device: "dev", action: uuid + ".profile",
+        payload: { controller: "Keypad", title: "TEST", titleParameters: { showTitle, fontSize: 12, titleAlignment: "top" } },
+    });
+    title(true);
+    assert.doesNotMatch(await image(), /Stock|TEST/); // Stream Deck draws TEST over the image.
+    title(false);
+    assert.match(await image(), /Stock/);
+    // Opening the inspector and editing a key must never apply a profile.
+    control("propertyInspectorDidAppear");
+    send(host, { event: "sendToPlugin", action: uuid + ".profile", context: "key", device: "dev",
+        payload: { event: "profiles" } });
+    assert.equal((await read(host)).event, "sendToPropertyInspector");
+    assert.equal((await read(host)).event, "sendToPropertyInspector");
+    control("propertyInspectorDidDisappear");
+    control("didReceiveSettings");
+    assert.deepEqual(calls, ["subscribe_telemetry", "list_profiles", "list_profiles"]);
+    control("keyDown");
+    assert.equal((await read(host)).event, "showOk");
+    assert.deepEqual(calls, ["subscribe_telemetry", "list_profiles", "list_profiles", "reset_to_stock"]);
+    // Buffer the final image and native feedback, which can arrive together.
+    const events = on(host, "message");
+    const feedback = async () => {
+        const event = await events.next();
+        assert.ok(!event.done);
+        const [raw] = event.value;
+        const msg = JSON.parse(raw.toString());
+        return msg.event === "setImage" ? Buffer.from(msg.payload.image.split(",")[1], "base64").toString() : msg.event;
+    };
+    control("didReceiveSettings", false, true);
+    control("keyDown", false, true);
+    control("keyDown", false, true);
+    const firstFrame = await feedback();
+    assert.match(firstFrame, /Switching/);
+    const second = await feedback();
+    assert.match(second, /Switching/);
+    assert.notEqual(firstFrame, second);
+    assert.equal(calls.filter(a => a === "apply_profile").length, 1);
+    send(socket, { ...state, active_profile: "quiet", active_profile_label: "Quiet" });
+    const afterSpinner = async () => {
+        let frame = await feedback();
+        while (frame.includes("Switching")) frame = await feedback();
+        return frame;
+    };
+    assert.match(await afterSpinner(), /Quiet/);
+    assert.equal(await feedback(), "showOk");
+    rejectReset = true;
+    control("keyDown", false, true);
+    assert.match(await feedback(), /Switching/);
+    assert.match(await afterSpinner(), /Quiet/);
+    assert.equal(await feedback(), "showAlert");
+    await events.return?.();
+    control("willAppear", true);
+    assert.equal((await read(host)).payload.value, "n/a");
+    send(socket, { type: "telemetry", snapshot: { gpu: { temp_c: 55 } } });
+    assert.equal((await read(host)).payload.value, "55°C");
+    const next = once(api, "connection");
+    socket.close();
+    assert.match(await image(), /Offline/);
+    const [again] = await next;
+    send(again, state);
+    const [first] = await once(again, "message");
+    assert.equal(JSON.parse(first.toString()).action, "subscribe_telemetry");
+});

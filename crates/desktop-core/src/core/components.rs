@@ -64,6 +64,15 @@ impl AppCore {
         self.start_component_operation(ServiceRequest::RemoveComponent { component: id }, Some(id))
     }
 
+    /// **Install PawnIO CPU sensors**: the PawnIO driver (when missing or not working), then the
+    /// modules, as one service operation.
+    pub fn install_cpu_sensors(&self) -> Result<ComponentsOverview, ServiceError> {
+        self.start_component_operation(
+            ServiceRequest::InstallCpuSensors {},
+            Some(ComponentId::PawnIoDriver),
+        )
+    }
+
     pub fn refresh_component_manifest(&self) -> Result<ComponentsOverview, ServiceError> {
         self.start_component_operation(ServiceRequest::RefreshComponentManifest, None)
     }

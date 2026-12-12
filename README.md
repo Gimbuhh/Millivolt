@@ -52,7 +52,9 @@ Some anti-cheat systems may still react to any third-party kernel driver, includ
 2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra.
 3. Open **Millivolt** from the Start menu. It keeps running in the tray when you close the window.
 
-Uninstalling returns the card to stock first.
+Uninstalling resets the GPU to stock. **Uninstall options** lets you remove Intel PresentMon, the PawnIO driver, your settings and profiles, benchmark results, and logs. **Select all** checks every available option. Other apps may use PresentMon or PawnIO, so leave those unchecked if you need them. All options start unchecked.
+
+If you installed the Millivolt plugin, open **Stream Deck > Preferences > Plugins**, right-click **Millivolt** and choose **Uninstall**. Your Stream Deck profiles stay under your control.
 
 ## How it works
 
@@ -69,16 +71,47 @@ Millivolt builds on these projects:
 | :--- | :--- | :--- |
 | [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) | Applies, reads back and resets the graphics card's voltage and clock curve. | Installed with Millivolt. The service runs only the exact copy named in Millivolt's signed component list and checks its SHA-256 before every run. |
 | [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Installed by the Millivolt installer. You can remove it on the **Updates** page; FPS, frame times and game benchmarks then stop working. |
-| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional, chosen in the installer, and removable on the **Updates** page. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
+| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional: chosen in the installer, or added later with **Install PawnIO CPU sensors** on the **Updates** page, where it can also be removed. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
 | NVIDIA Management Library (NVML) | Graphics card temperature, usage, clocks, power, fan speed and memory use. | Comes with the NVIDIA driver. |
 
 Millivolt installs these only in versions it has checked and listed in its signed component list. Every download is checked against the list's SHA-256, and PawnIO and PresentMon also against their publishers' signatures. The previous version is kept so an update can be rolled back. simple-nvidia-undervolt and the PawnIO modules update on their own while **Install vetted updates automatically** is on (Updates page, on by default); the PawnIO driver, PresentMon and Millivolt itself wait until you choose to update them there.
 
 More detail is in [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
 
+## Stream Deck (1.1 development builds)
+
+You need Stream Deck 7.1 or later. **Get Stream Deck** opens Elgato’s download page. Keep Millivolt running in the tray. Keys show **Millivolt Offline** while disconnected and reconnect automatically.
+
+Open **Updates** or **Settings**, choose **Plugin only** or **Plugin + profile** (Stream Deck MK.2), then click **Install** in Stream Deck. If the plugin is already installed, choose **Import profile** to add the MK.2 layout later. The layout has seven sensor keys and a **Favorite 1 or Stock** key. Pressing that key applies Favorite 1 if assigned or resets the GPU to Stock otherwise. To upgrade an older plugin, choose **Update in Stream Deck**.
+
+### Profile Switcher
+
+Drag **Profile Switcher** onto a key and choose a mode.
+
+- **Fixed profile** applies a favorite, saved profile, preset or **Stock**. New keys default to **Favorite 1 or Stock**. An explicitly selected empty favorite shows a star and does nothing.
+- **Current profile** shows the active profile. Pressing the key does nothing.
+- **Cycle profiles** shows the active profile. Under **Include**, choose any combination of favorites, **Stock**, saved profiles and compatible presets. Each press advances in list order. You need two distinct available choices. Empty favorites, unavailable profiles and duplicates are skipped. Use **Refresh** after editing profiles in Millivolt. A spinner appears while switching. A checkmark confirms the new profile is active.
+
+Live modes show **Unknown** when Millivolt cannot confirm the active profile. Update the desktop app and plugin together.
+
+Under **Settings → When a key applies a profile**, **Every day** makes that profile your everyday profile. Use **Until reboot** for temporary changes.
+
+Select profiles and sensors directly in the scrollable lists. Changing the selection only configures the key. Press the profile key to apply it. Under **Profile name**, choose **Top**, **Middle** or **Bottom**. A visible custom title replaces the automatic label. If an older key hides your title, enable title visibility in Stream Deck’s **T** menu.
+
+### Live Sensor Readout
+
+Press a sensor key or turn a Stream Deck + dial to cycle readings. Under **History**, choose **15 s**, **30 s** (default) or **60 s** for the trend.
+
+Set **Key value** to **Top** or **Bottom** to put the graph between the name and the reading. **Middle** centers the reading with the name above and the graph below. A visible custom Stream Deck title uses its own position instead. On a key, enter **Bottom** and **Top** to fix the graph range for the selected sensor, or choose **Auto**. For example, enter 30 and 100 for GPU temperature. Values outside the range still appear in full. Missing readings show **n/a**.
+
+### Overlay and capture
+
+Set an overlay key to **Cycle visibility** to step through **Off**, **In games** and **Always on**. Under **Visibility modes**, keep any two or all three selected. Each key remembers its own choices. **Ctrl+Shift+O** hides the overlay and restores the last enabled mode by default. To choose a separate cycle for the shortcut, go to **Settings** > **Keyboard shortcuts** > **Overlay visibility** and select **Cycle modes**. Use **Cycle presets** on a separate key to switch layouts.
+
+**Benchmark Capture Trigger** starts or stops an in-game capture.
+
 ## Coming in 1.1
 
-- **Stream Deck plugin**: profile switching, overlay control, live sensor keys and dials, and benchmark capture.
 - **Auto-tune**: finds a good undervolt for your card on its own.
 
 ## Code signing policy
@@ -97,7 +130,7 @@ Millivolt doesn't collect personal data, usage statistics or crash reports, and 
 - While **Install vetted updates automatically** (Updates page, on by default) is on, the Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up, and the app checks when it starts and when you open the Updates page (at most once an hour). With it off, Millivolt checks only when you choose **Check for updates**.
 - It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
 
-These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
+These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the Stream Deck plugin) accepts connections only from this PC.
 
 PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
 

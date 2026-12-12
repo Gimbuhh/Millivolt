@@ -138,6 +138,8 @@ struct MockProbe {
     pawnio: Mutex<Option<String>>,
     presentmon: Mutex<Option<PresentMonInstall>>,
     services_down: Mutex<Vec<String>>,
+    /// When Windows started (Unix seconds); change it to simulate a restart.
+    boot_unix_s: Mutex<u64>,
 }
 
 impl SystemProbe for MockProbe {
@@ -152,6 +154,9 @@ impl SystemProbe for MockProbe {
     }
     fn presentmon_middleware_present(&self) -> bool {
         true
+    }
+    fn boot_time_unix_s(&self) -> Option<u64> {
+        Some(*self.boot_unix_s.lock().unwrap())
     }
 }
 
@@ -975,6 +980,137 @@ fn a_record_naming_the_active_module_version_as_previous_offers_no_rollback() {
     m.start_rollback(ComponentId::PawnIoModules).unwrap();
     let msg = assert_outcome(&m, false);
     assert!(msg.contains("no previous"), "{msg}");
+}
+
+// ---------------------------------------------------------------------------
+// Install PawnIO CPU sensors (driver, then modules)
+// ---------------------------------------------------------------------------
+
+/// The PawnIO setup "installs" the driver: the uninstall key appears.
+fn setup_installs_driver(h: &H) {
+    let probe = h.probe.clone();
+    *h.installer.on_run.lock().unwrap() = Some(Box::new(move || {
+        *probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    }));
+}
+
+#[test]
+fn cpu_sensors_install_the_driver_then_the_modules() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    setup_installs_driver(&h);
+    m.start_install_cpu_sensors().unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("Installed PawnIO 2.3.0"), "{msg}");
+    assert!(msg.contains("0.2.13"), "{msg}");
+    assert_eq!(h.installer.calls.lock().unwrap().len(), 1);
+    assert!(records::modules_record_path(&h.root).exists());
+    let ov = m.overview();
+    assert!(!ov.cpu_sensors_after_restart);
+    let outcome = ov.last_outcome.unwrap();
+    assert_eq!(outcome.operation, ComponentOperation::InstallCpuSensors);
+    assert_eq!(outcome.component, Some(ComponentId::PawnIoModules));
+}
+
+#[test]
+fn cpu_sensors_keep_a_working_driver_of_any_version() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    m.start_install_cpu_sensors().unwrap();
+    assert_outcome(&m, true);
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+    assert!(records::modules_record_path(&h.root).exists());
+}
+
+#[test]
+fn cpu_sensors_modules_wait_for_the_restart_and_then_install() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.boot_unix_s.lock().unwrap() = 1_765_300_000;
+    let m = h.refreshed(1, &p);
+    setup_installs_driver(&h);
+    // The setup wants a restart; the driver doesn't run until then.
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    h.probe.services_down.lock().unwrap().push("PawnIO".into());
+    m.start_install_cpu_sensors().unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("after the restart"), "{msg}");
+    assert!(m.overview().cpu_sensors_after_restart);
+    assert!(!records::modules_record_path(&h.root).exists());
+    // Windows hasn't restarted yet.
+    assert!(!m.resume_pending_install());
+
+    // After the restart the driver runs, and the service's first check installs the modules.
+    *h.probe.boot_unix_s.lock().unwrap() = 1_765_320_000;
+    h.probe.services_down.lock().unwrap().clear();
+    let m = h.manager();
+    assert!(m.overview().cpu_sensors_after_restart);
+    assert!(m.resume_pending_install());
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("0.2.13"), "{msg}");
+    assert!(records::modules_record_path(&h.root).exists());
+    assert!(!m.overview().cpu_sensors_after_restart);
+    assert!(!records::cpu_sensors_pending_path(&h.root).exists());
+    // The driver isn't installed a second time.
+    assert_eq!(h.installer.calls.lock().unwrap().len(), 1);
+    assert!(!m.resume_pending_install());
+}
+
+#[test]
+fn cpu_sensors_wait_through_a_service_restart_and_give_up_after_a_failed_restart() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.boot_unix_s.lock().unwrap() = 1_765_300_000;
+    let m = h.refreshed(1, &p);
+    setup_installs_driver(&h);
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    h.probe.services_down.lock().unwrap().push("PawnIO".into());
+    m.start_install_cpu_sensors().unwrap();
+    assert_outcome(&m, true);
+
+    // The service restarts (an update) before Windows does: still waiting.
+    let m = h.manager();
+    assert!(!m.resume_pending_install());
+    assert!(m.overview().cpu_sensors_after_restart);
+
+    // Windows restarted, but the driver still doesn't run: give up and say why.
+    *h.probe.boot_unix_s.lock().unwrap() = 1_765_320_000;
+    let m = h.manager();
+    assert!(!m.resume_pending_install());
+    let ov = m.overview();
+    assert!(!ov.cpu_sensors_after_restart);
+    let outcome = ov.last_outcome.unwrap();
+    assert!(!outcome.success);
+    assert!(
+        outcome.message.contains("isn't working after the restart"),
+        "{}",
+        outcome.message
+    );
+    assert!(!records::cpu_sensors_pending_path(&h.root).exists());
+}
+
+#[test]
+fn removing_pawnio_forgets_a_waiting_cpu_sensors_install() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    setup_installs_driver(&h);
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    h.probe.services_down.lock().unwrap().push("PawnIO".into());
+    m.start_install_cpu_sensors().unwrap();
+    assert!(m.overview().cpu_sensors_after_restart);
+    // Now the setup uninstalls.
+    let probe = h.probe.clone();
+    *h.installer.on_run.lock().unwrap() = Some(Box::new(move || {
+        *probe.pawnio.lock().unwrap() = None;
+    }));
+    m.start_remove(ComponentId::PawnIoDriver).unwrap();
+    assert_outcome(&m, true);
+    assert!(!m.overview().cpu_sensors_after_restart);
+    assert!(!records::cpu_sensors_pending_path(&h.root).exists());
 }
 
 #[test]

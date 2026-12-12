@@ -426,6 +426,12 @@ impl ServiceBackend for MockServiceBridge {
                     overview: Box::new(self.components.overview()),
                 })
             }
+            ServiceRequest::InstallCpuSensors {} => {
+                self.components.start_install_cpu_sensors()?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
             ServiceRequest::RefreshComponentManifest => {
                 self.components.start_refresh_manifest()?;
                 Ok(ServiceResponse::ComponentOperationStarted {

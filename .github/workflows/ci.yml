@@ -25,6 +25,21 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Stream Deck plugin
+        working-directory: apps/streamdeck-plugin
+        run: |
+          npm.cmd ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci" }
+          npm.cmd run check
+          if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks" }
+          npm.cmd run pack
+          if ($LASTEXITCODE -ne 0) { throw "Plugin packaging failed" }
+          npm.cmd run pack:profile
+
       - name: Format
         run: cargo fmt --all --check
 

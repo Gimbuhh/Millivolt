@@ -83,6 +83,10 @@ jobs:
           # Release mode: shares the compiled dependencies with the installer build below.
           cargo test --workspace --release; if ($LASTEXITCODE -ne 0) { throw "tests" }
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
       - name: Build installer
         shell: powershell
         run: |

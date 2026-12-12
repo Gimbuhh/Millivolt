@@ -45,6 +45,56 @@ pub fn launch_elevated(exe: &Path, args: &str) -> Result<(), Win32Error> {
     Ok(())
 }
 
+/// Open `file` with the program Windows associates with its type (the `open` verb), as a
+/// double-click in Explorer would. Used for the Stream Deck plugin package bundled with
+/// Millivolt; the path is Millivolt's own, never one received from outside.
+pub fn open_with_associated_app(file: &Path) -> Result<(), Win32Error> {
+    let verb = to_wide_str("open");
+    let path = to_wide_null(file.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(path.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: every string pointer refers to a live, NUL-terminated UTF-16 buffer that outlives
+    // the call, and `info.cbSize` matches the struct passed.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| Win32Error::Api {
+        api: "ShellExecuteExW",
+        message: e.to_string(),
+    })
+}
+
+/// The program Windows opens files with the `extension` (".streamDeckPlugin") with, if any
+/// (`AssocQueryStringW`, `ASSOCSTR_EXECUTABLE`).
+pub fn associated_executable(extension: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+    use windows::core::PWSTR;
+
+    let ext = to_wide_str(extension);
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `ext` is NUL-terminated; `buf` holds `len` UTF-16 units and outlives the call.
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            PCWSTR(ext.as_ptr()),
+            PCWSTR::null(),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..end]);
+    (!s.trim().is_empty()).then(|| std::path::PathBuf::from(s.trim()))
+}
+
 /// Icon of a [`message_box`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageKind {

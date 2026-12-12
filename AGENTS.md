@@ -97,10 +97,13 @@ Status: application to SignPath Foundation submitted 2026-12-11, waiting for the
 
 ### 1.1.0: Stream Deck and Auto-tune
 
+Status: work on branch `release/1.1.0` (from `release/1.0.1`, 2026-12-12). The Stream Deck "verify first" checks are recorded in hardware-notes (Stream Deck 8.0, MK.2). The four actions, API v2, desktop controls and installer packaging are implemented and mock-tested. The approved eight-key MK.2 starter layout is optional at install and available for later import. The maintainer verified both installation paths, later import, reconnection, unavailable sensors and the inline selectors. The maintainer confirmed profile cycling and switching feedback. Stream Deck is complete. Sensor history has automated coverage only. Auto-tune remains open.
+
 - **Stream Deck plugin.** `@elgato/streamdeck` with TypeScript, packed with `@elgato/cli`, in `apps/streamdeck-plugin`.
+  - The first public plugin version is `1.0.0.0`. Keep `apps/streamdeck-plugin/version.txt` independent of the app version. See DEVELOPMENT.md.
   - Actions: Profile Switcher, Overlay Toggle & Preset Cycler, Live Sensor Readout (key plus Stream Deck+ dial), Benchmark Capture Trigger.
   - It auto-discovers `%LOCALAPPDATA%\Millivolt\api.json`, never sends an `Origin` header, reconnects with backoff, and shows "Millivolt Offline" when it can't connect.
-  - **Effortless setup is a requirement.** One click on **Add to Stream Deck** (Updates page and Settings, where the "SOON" pills are now) installs the bundled plugin, and updates replace it the same way. Ideally it also ships a ready-made Millivolt profile per device model, without ever changing the user's own profiles. Pairing is automatic. Without Stream Deck installed, the button says so and links to Elgato's download page.
+  - **Effortless setup is a requirement.** Updates and Settings offer **Plugin only** and **Plugin + profile** on first install, then **Import profile**. Pairing is automatic. Without Stream Deck installed, the button says so and links to Elgato's download page.
   - **Verify first**, and record the results in hardware-notes:
     - the SDK major version and the minimum Stream Deck app version;
     - what opening a `.streamDeckPlugin` does (must Stream Deck be running? does it show its own prompt? does it upgrade in place?);
@@ -115,6 +118,7 @@ Status: application to SignPath Foundation submitted 2026-12-11, waiting for the
 - **PawnIO from the Updates page.** When PawnIO was left out in the installer, the modules' Install button is greyed out with no reason while the driver is missing (`blocked_by_driver`, `apps/desktop/src/components.rs`).
   - Fix: one **Install PawnIO CPU sensors** action that installs the driver and then the modules, carrying on after a restart if the driver asks for one.
   - At the least, the disabled button says "Install the PawnIO driver first".
+  - Done (2026-12-12, mock-tested; not run live): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
 - **Under consideration (not decided):** a UI redesign of the desktop app.
 
 ### Later
@@ -125,6 +129,11 @@ Status: application to SignPath Foundation submitted 2026-12-11, waiting for the
 ## Decision log
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
+
+- **Profile Switcher modes** (2026-12-12). Keep fixed keys, add read-only Current profile and let Cycle profiles show the active profile and visit selected favorites, Stock, saved profiles and compatible presets in list order.
+- **Sensor history** (2026-12-12). Offer 15, 30 and 60 seconds per key.
+- **Live Sensor Readout uses the Split layout** (2026-12-12). Top and Bottom put the graph between the name and value. Middle puts the value in the center and the graph below it. All sensor labels use the GPU power label size, including FPS. Values shrink only to fit, and the graph stays aligned when flipped.
+- **Overlay visibility cycles are independent** (2026-12-12). Each Stream Deck key starts with all three modes. The keyboard shortcut restores the last enabled mode by default. Each can cycle through any two or all three modes.
 
 - **The tuner is not ported.** simple-nvidia-undervolt runs as a pinned, hash-checked tool from the service in Session 0, always with `--no-persist --no-elevate`. The service is the only persistence, so upstream's own logon task can never bypass Safe Mode.
 - **1.0 tunes GPU 0 only.**
@@ -151,4 +160,8 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
+- **Auto-tune has one goal** (2026-12-12): stock clocks at the lowest voltage that passes, plus a memory overclock found the same way. There is no choice of goals. The result waits for one click (**Make it my everyday profile**). After a reboot mid-search it waits for **Resume** and never continues by itself, because a reboot mid-search usually means a hard hang. The final stress test is 10 minutes during development; its shipped length is decided before release.
+- **The first public Stream Deck plugin version is `1.0.0.0`** (2026-12-12). The plugin has its own version sequence.
+- **The Stream Deck plugin's ID is `io.github.gimbuhh.millivolt`** (2026-12-12). It is permanent: Stream Deck matches upgrades and key settings by it.
+- **The MK.2 starter profile is optional** (2026-12-12). Only the combined package sets `AutoInstall` and `DontAutoSwitchWhenInstalled`. Offer standalone import after installation. The seven readings use Bottom and the Middle profile key follows Favorite 1 or Stock when empty.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.

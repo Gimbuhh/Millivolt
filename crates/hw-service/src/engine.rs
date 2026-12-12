@@ -650,12 +650,14 @@ where
 
         // 5. Event-scheduled components manifest check (+ automatic updates). The manager
         //    rate-limits it to once an hour and skips it while an operation runs; a failed check
-        //    waits for the next event.
+        //    waits for the next event. A CPU sensors install that waited for a restart goes
+        //    first (it needs the PawnIO driver running, which a restart brings).
         if let Some(at) = self.pending_update_check_at_unix_s
             && now >= at
         {
             self.pending_update_check_at_unix_s = None;
             if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
+                self.components.resume_pending_install();
                 self.components.check_if_due();
             } else {
                 info!("skipping the components manifest check because storage is not healthy");
@@ -901,6 +903,13 @@ where
             ServiceRequest::RemoveComponent { component } => {
                 self.require_healthy_storage()?;
                 self.components.start_remove(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::InstallCpuSensors {} => {
+                self.require_healthy_storage()?;
+                self.components.start_install_cpu_sensors()?;
                 Ok(ServiceResponse::ComponentOperationStarted {
                     overview: Box::new(self.components.overview()),
                 })

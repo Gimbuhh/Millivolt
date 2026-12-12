@@ -37,11 +37,12 @@ use crate::cpu_sensors::{
 use deps::{ComponentDeps, PAWNIO_SERVICE_NAME, PRESENTMON_SERVICE_NAME};
 use download::{download_to_memory, download_verified, sha256_file};
 use records::{
-    ComponentSettings, DeclinedVersion, InstallerPair, InstallerRef, ManifestMeta, ModuleSet,
-    ModulesRecord, RECORDS_SCHEMA_VERSION, accepted_manifest_path, accepted_signature_path,
-    components_state_dir, load_installers_record, load_manifest_meta, load_modules_record,
-    load_settings, save_installers_record, save_manifest_meta, save_modules_record, save_settings,
-    write_bytes_atomic, write_json_atomic,
+    ComponentSettings, CpuSensorsPending, DeclinedVersion, InstallerPair, InstallerRef,
+    ManifestMeta, ModuleSet, ModulesRecord, RECORDS_SCHEMA_VERSION, accepted_manifest_path,
+    accepted_signature_path, components_state_dir, load_cpu_sensors_pending,
+    load_installers_record, load_manifest_meta, load_modules_record, load_settings,
+    save_cpu_sensors_pending, save_installers_record, save_manifest_meta, save_modules_record,
+    save_settings, write_bytes_atomic, write_json_atomic,
 };
 
 /// Upper bound for one official installer run.
@@ -57,6 +58,8 @@ const PAWNIO_EXIT_ALREADY_INSTALLED: i32 = 183;
 const EXIT_REBOOT_INITIATED: i32 = 1641;
 /// `ERROR_UNKNOWN_PRODUCT` from `msiexec /x` when the product is already gone.
 const EXIT_UNKNOWN_PRODUCT: i32 = 1605;
+/// Two boot times (now minus the uptime) this close belong to the same boot.
+const SAME_BOOT_TOLERANCE_S: u64 = 120;
 
 /// Static configuration of the Component Manager.
 #[derive(Clone, Debug)]
@@ -112,6 +115,8 @@ struct MgrState {
     /// When the last successful manifest refresh finished (in memory: every service start
     /// checks once).
     last_checked_unix_s: Option<u64>,
+    /// `cpu-sensors-pending.json`: the PawnIO modules wait for a restart.
+    cpu_sensors_pending: Option<CpuSensorsPending>,
 }
 
 struct Inner {
@@ -128,11 +133,13 @@ pub struct RealComponentManager {
 impl RealComponentManager {
     pub fn new(cfg: ComponentManagerConfig, deps: ComponentDeps) -> Self {
         let settings = load_settings(&cfg.storage_root);
+        let cpu_sensors_pending = load_cpu_sensors_pending(&cfg.storage_root);
         let inner = Arc::new(Inner {
             cfg,
             deps,
             state: Mutex::new(MgrState {
                 settings,
+                cpu_sensors_pending,
                 ..MgrState::default()
             }),
         });
@@ -171,31 +178,18 @@ impl ComponentManager for RealComponentManager {
         if !component.service_managed() {
             return Err(ServiceError::ComponentNotServiceManaged { component });
         }
-        {
-            let st = lock(&self.inner.state);
-            let Some(acc) = st.accepted.as_ref() else {
-                return Err(failed(
-                    "no signature-verified components manifest is available",
-                ));
-            };
-            let Some(entry) = acc.manifest.entry(component) else {
-                return Err(failed(format!(
-                    "{} is not listed in the vetted manifest",
-                    component.display_name()
-                )));
-            };
-            let min = entry.effective_min_version(&acc.manifest);
-            if component != ComponentId::MillivoltApp
-                && compare_versions(&self.inner.cfg.running_version, min).is_lt()
-            {
-                return Err(failed(format!(
-                    "{} {} requires Millivolt {min} or newer",
-                    component.display_name(),
-                    entry.version
-                )));
-            }
-        }
+        self.inner.check_installable(component)?;
         Inner::start(&self.inner, ComponentOperation::Install, Some(component))
+    }
+
+    fn start_install_cpu_sensors(&self) -> Result<(), ServiceError> {
+        self.inner.check_installable(ComponentId::PawnIoDriver)?;
+        self.inner.check_installable(ComponentId::PawnIoModules)?;
+        Inner::start(
+            &self.inner,
+            ComponentOperation::InstallCpuSensors,
+            Some(ComponentId::PawnIoDriver),
+        )
     }
 
     fn start_rollback(&self, component: ComponentId) -> Result<(), ServiceError> {
@@ -264,6 +258,53 @@ impl ComponentManager for RealComponentManager {
         info!("automatic check for a newer components manifest");
         Inner::start(&self.inner, ComponentOperation::RefreshManifest, None).is_ok()
     }
+
+    fn resume_pending_install(&self) -> bool {
+        let (pending, busy, restart_outstanding) = {
+            let st = lock(&self.inner.state);
+            (
+                st.cpu_sensors_pending.clone(),
+                st.activity.is_some(),
+                st.pending_reboot,
+            )
+        };
+        // `pending_reboot` lives in memory: while it is set, Windows hasn't restarted yet.
+        let Some(pending) = pending else {
+            return false;
+        };
+        if busy || restart_outstanding {
+            return false;
+        }
+        if self.inner.pawnio_driver_works() {
+            info!("the PawnIO driver works after the restart; installing the CPU sensor modules");
+            return Inner::start(
+                &self.inner,
+                ComponentOperation::InstallCpuSensors,
+                Some(ComponentId::PawnIoModules),
+            )
+            .is_ok();
+        }
+        // A service restart before Windows restarted: keep waiting.
+        let Some(boot) = self.inner.deps.probe.boot_time_unix_s() else {
+            return false;
+        };
+        if boot.abs_diff(pending.requested_in_boot_unix_s) <= SAME_BOOT_TOLERANCE_S {
+            return false;
+        }
+        warn!("the PawnIO driver doesn't work after the restart; not installing the modules");
+        self.inner.set_cpu_sensors_pending(None);
+        let now = self.inner.now();
+        lock(&self.inner.state).last_outcome = Some(ComponentOutcome {
+            operation: ComponentOperation::InstallCpuSensors,
+            component: Some(ComponentId::PawnIoModules),
+            success: false,
+            message: "The PawnIO driver isn't working after the restart, so the CPU sensor \
+                      modules weren't installed. Try Install PawnIO CPU sensors again"
+                .into(),
+            finished_at_unix_s: now,
+        });
+        false
+    }
 }
 
 impl Inner {
@@ -273,6 +314,59 @@ impl Inner {
 
     fn now(&self) -> u64 {
         self.deps.clock.now_unix_s()
+    }
+
+    /// Whether `component` can be installed: listed in the accepted signed manifest, and that
+    /// entry allows the running Millivolt version.
+    fn check_installable(&self, component: ComponentId) -> Result<(), ServiceError> {
+        let st = lock(&self.state);
+        let Some(acc) = st.accepted.as_ref() else {
+            return Err(failed(
+                "no signature-verified components manifest is available",
+            ));
+        };
+        let Some(entry) = acc.manifest.entry(component) else {
+            return Err(failed(format!(
+                "{} is not listed in the vetted manifest",
+                component.display_name()
+            )));
+        };
+        let min = entry.effective_min_version(&acc.manifest);
+        if component != ComponentId::MillivoltApp
+            && compare_versions(&self.cfg.running_version, min).is_lt()
+        {
+            return Err(failed(format!(
+                "{} {} requires Millivolt {min} or newer",
+                component.display_name(),
+                entry.version
+            )));
+        }
+        Ok(())
+    }
+
+    /// The PawnIO driver is installed, its service runs and the device opens.
+    fn pawnio_driver_works(&self) -> bool {
+        self.deps.probe.pawnio_installed_version().is_some()
+            && self.deps.probe.service_running(PAWNIO_SERVICE_NAME)
+            && self.deps.dependants.pawnio_device_smoke().is_ok()
+    }
+
+    /// Record (`Some`) or forget (`None`) that the PawnIO modules wait for a restart.
+    fn set_cpu_sensors_pending(&self, pending: Option<CpuSensorsPending>) {
+        if let Err(e) = save_cpu_sensors_pending(self.root(), pending.as_ref()) {
+            warn!(error = %e, "couldn't save the waiting CPU sensors install");
+        }
+        lock(&self.state).cpu_sensors_pending = pending;
+    }
+
+    /// Point the running operation at the next component (a new download starts).
+    fn set_activity_component(&self, id: ComponentId) {
+        if let Some(a) = lock(&self.state).activity.as_mut() {
+            a.component = Some(id);
+            a.phase = InstallPhase::Downloading;
+            a.bytes_done = 0;
+            a.bytes_total = None;
+        }
     }
 
     fn start(
@@ -320,7 +414,9 @@ impl Inner {
                 operation,
                 component,
                 phase: match operation {
-                    ComponentOperation::Install => InstallPhase::Downloading,
+                    ComponentOperation::Install | ComponentOperation::InstallCpuSensors => {
+                        InstallPhase::Downloading
+                    }
                     ComponentOperation::Rollback => InstallPhase::RollingBack,
                     ComponentOperation::Remove => InstallPhase::Removing,
                     ComponentOperation::RefreshManifest => InstallPhase::FetchingManifest,
@@ -345,15 +441,29 @@ impl Inner {
             (ComponentOperation::Install, Some(id)) => self.do_install(id),
             (ComponentOperation::Rollback, Some(id)) => self.do_rollback(id),
             (ComponentOperation::Remove, Some(id)) => self.do_remove(id),
+            (ComponentOperation::InstallCpuSensors, _) => self.do_install_cpu_sensors(),
             (ComponentOperation::RefreshManifest, _) => self.do_refresh(),
             _ => Err("invalid component operation".to_string()),
         };
         let ok = result.is_ok();
+        let component = if operation == ComponentOperation::InstallCpuSensors {
+            // The outcome belongs to the whole action, reported on the modules' row.
+            if ok && !auto {
+                self.remember_user_choice(ComponentOperation::Install, ComponentId::PawnIoDriver);
+            }
+            Some(ComponentId::PawnIoModules)
+        } else {
+            component
+        };
         if ok
             && !auto
             && let Some(id) = component
         {
-            self.remember_user_choice(operation, id);
+            let choice = match operation {
+                ComponentOperation::InstallCpuSensors => ComponentOperation::Install,
+                other => other,
+            };
+            self.remember_user_choice(choice, id);
         }
         let result = if auto {
             result
@@ -731,8 +841,40 @@ impl Inner {
         };
         if result.is_ok() {
             lock(&self.state).unhealthy.remove(&id);
+            if id == ComponentId::PawnIoModules {
+                self.set_cpu_sensors_pending(None);
+            }
         }
         result
+    }
+
+    /// **Install PawnIO CPU sensors**: the PawnIO driver when it is missing or not working (a
+    /// working driver of any version is kept), then the modules. When the driver's setup asks for
+    /// a restart, the modules wait for it (`cpu-sensors-pending.json`, see
+    /// `resume_pending_install`).
+    fn do_install_cpu_sensors(&self) -> Result<String, String> {
+        // A new attempt replaces an earlier one that waited for a restart.
+        self.set_cpu_sensors_pending(None);
+        let mut messages = Vec::new();
+        if !self.pawnio_driver_works() {
+            self.set_activity_component(ComponentId::PawnIoDriver);
+            let driver = self.do_install(ComponentId::PawnIoDriver)?;
+            if !self.pawnio_driver_works() {
+                // Installed, but the setup asked for a restart before the driver runs.
+                let boot = self.deps.probe.boot_time_unix_s().unwrap_or(0);
+                self.set_cpu_sensors_pending(Some(CpuSensorsPending {
+                    schema_version: RECORDS_SCHEMA_VERSION,
+                    requested_in_boot_unix_s: boot,
+                }));
+                return Ok(format!(
+                    "{driver}. The CPU sensor modules install after the restart"
+                ));
+            }
+            messages.push(driver);
+        }
+        self.set_activity_component(ComponentId::PawnIoModules);
+        messages.push(self.do_install(ComponentId::PawnIoModules)?);
+        Ok(messages.join("; "))
     }
 
     fn install_tuner(&self, entry: &ComponentEntry, staged: &Path) -> Result<String, String> {
@@ -1453,6 +1595,9 @@ impl Inner {
         };
         if result.is_ok() {
             lock(&self.state).unhealthy.remove(&id);
+            if matches!(id, ComponentId::PawnIoDriver | ComponentId::PawnIoModules) {
+                self.set_cpu_sensors_pending(None);
+            }
         }
         result
     }
@@ -1708,9 +1853,13 @@ impl Inner {
     }
 
     fn overview(&self) -> ComponentsOverview {
-        let (auto_update, last_checked_unix_s) = {
+        let (auto_update, last_checked_unix_s, cpu_sensors_after_restart) = {
             let st = lock(&self.state);
-            (st.settings.auto_update, st.last_checked_unix_s)
+            (
+                st.settings.auto_update,
+                st.last_checked_unix_s,
+                st.cpu_sensors_pending.is_some(),
+            )
         };
         let (manifest, summary, manifest_error, activity, last_outcome, pending_reboot, unhealthy) = {
             let st = lock(&self.state);
@@ -1774,6 +1923,7 @@ impl Inner {
             staged_app_installer: self.staged_app(),
             auto_update,
             last_checked_unix_s,
+            cpu_sensors_after_restart,
         }
     }
 }
@@ -1816,6 +1966,7 @@ impl ComponentManager for NoComponentManager {
             staged_app_installer: None,
             auto_update: false,
             last_checked_unix_s: None,
+            cpu_sensors_after_restart: false,
         }
     }
     fn activity(&self) -> Option<ComponentActivity> {
@@ -1833,6 +1984,9 @@ impl ComponentManager for NoComponentManager {
     fn start_remove(&self, _: ComponentId) -> Result<(), ServiceError> {
         Err(failed("Component Manager is not available in this mode"))
     }
+    fn start_install_cpu_sensors(&self) -> Result<(), ServiceError> {
+        Err(failed("Component Manager is not available in this mode"))
+    }
     fn start_refresh_manifest(&self) -> Result<(), ServiceError> {
         Err(failed("Component Manager is not available in this mode"))
     }
@@ -1840,6 +1994,9 @@ impl ComponentManager for NoComponentManager {
         Err(failed("Component Manager is not available in this mode"))
     }
     fn check_if_due(&self) -> bool {
+        false
+    }
+    fn resume_pending_install(&self) -> bool {
         false
     }
 }

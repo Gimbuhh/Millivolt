@@ -18,7 +18,9 @@ use crate::types::{
 /// v3 (M6): `VerifyActiveTuning` (→ `TuningVerified`), `ServiceState::last_driver_reset_unix_s`
 /// and `ServiceState::previous_boot_clean` for the benchmark engine's crash detection.
 /// v4 (1.0.1): `RemoveComponent`, `ComponentOperation::Remove` and `InstallPhase::Removing`.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// v5 (1.1.0): `InstallCpuSensors`, `ComponentOperation::InstallCpuSensors` and
+/// `ComponentsOverview::cpu_sensors_after_restart`.
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -73,6 +75,11 @@ pub enum ServiceRequest {
     RemoveComponent {
         component: ComponentId,
     },
+    /// Installs PawnIO CPU sensors in one go: the PawnIO driver (when it is missing or not
+    /// working), then the PawnIO modules. When the driver's setup asks for a restart, the modules
+    /// install at the service's first check after it (`cpu_sensors_after_restart`). An empty
+    /// struct variant, so `deny_unknown_fields` rejects any extra key (a unit variant wouldn't).
+    InstallCpuSensors {},
     /// Fetches the latest signed manifest from Millivolt's GitHub Releases.
     RefreshComponentManifest,
     /// Turns automatic installation of vetted tuner / PawnIO-module updates on or off
@@ -104,6 +111,7 @@ impl ServiceRequest {
                 | Self::InstallComponent { .. }
                 | Self::RollbackComponent { .. }
                 | Self::RemoveComponent { .. }
+                | Self::InstallCpuSensors {}
                 | Self::RefreshComponentManifest
                 | Self::SetAutoUpdate { .. }
                 | Self::VerifyActiveTuning { .. }
@@ -326,6 +334,7 @@ mod tests {
         };
         assert!(install.is_mutating());
         assert!(ServiceRequest::RefreshComponentManifest.is_mutating());
+        assert!(ServiceRequest::InstallCpuSensors {}.is_mutating());
         assert!(ServiceRequest::SetAutoUpdate { enabled: false }.is_mutating());
         assert!(
             ServiceRequest::RemoveComponent {
@@ -348,6 +357,12 @@ mod tests {
         // Remove carries the typed id only, too: no uninstall command or path.
         let bad =
             br#"{"op":"remove_component","component":"pawn_io_driver","command":"uninstall.exe"}"#;
+        let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(bad);
+        assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());
+
+        // Installing CPU sensors takes no arguments at all.
+        let bad = br#"{"op":"install_cpu_sensors","component":"pawn_io_driver"}"#;
         let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(bad);
         assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());

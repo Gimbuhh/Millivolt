@@ -4,7 +4,7 @@
 use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
 use millivolt_shared::{
     ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier, HotkeyAction,
-    HotkeyConfig, PresentMonStatus, SafetyState,
+    HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus, SafetyState,
 };
 
 use crate::slider::{Range, with_value};
@@ -15,12 +15,12 @@ use crate::theme::{
 use crate::tuning::resolve_profile_title;
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, badge, button_sm, grouped, ico_hover, icon_button, icons, keycaps, page_header,
-    row, section_label, segmented, soon_pill, switch,
+    Btn, ICO_HOST, badge, button_sm, chip, grouped, ico_hover, icon_button, icons, keycaps,
+    page_header, row, section_label, segmented, switch,
 };
 
 pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
-    (HotkeyAction::ToggleOverlay, "Show or hide the overlay", ""),
+    (HotkeyAction::ToggleOverlay, "Overlay visibility", ""),
     (
         HotkeyAction::CycleOverlayPreset,
         "Switch overlay layout",
@@ -516,10 +516,83 @@ impl MainView {
 
             let mut item = div().flex().flex_col().child(
                 row(label, subtitle, control)
+                    .when(action == HotkeyAction::ToggleOverlay, |r| {
+                        r.min_h(px(42.)).pb(px(0.))
+                    })
                     .when(status_conflict.is_some() && !is_recording, |r| {
                         r.text_color(c(CORAL_SOFT))
                     }),
             );
+            if action == HotkeyAction::ToggleOverlay {
+                use OverlayVisibilityMode::{AlwaysOn, InGamesOnly, Off};
+                let shortcut = s.settings.overlay_shortcut;
+                let entity = cx.entity();
+                let mut options = div()
+                    .mx(px(14.))
+                    .mb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(segmented(
+                        "overlay-shortcut",
+                        &[
+                            (false, "Restore last mode".into()),
+                            (true, "Cycle modes".into()),
+                        ],
+                        shortcut != OverlayShortcut::RestoreLast,
+                        true,
+                        move |cycle, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if cycle == (shortcut == OverlayShortcut::RestoreLast) {
+                                    let next = if cycle {
+                                        OverlayShortcut::Cycle { skip: None }
+                                    } else {
+                                        OverlayShortcut::RestoreLast
+                                    };
+                                    let result = this.core.set_overlay_shortcut(next);
+                                    this.local_result(result, cx);
+                                }
+                            });
+                        },
+                    ));
+                if let OverlayShortcut::Cycle { skip } = shortcut {
+                    let mut modes = div().flex().flex_wrap().items_center().gap(px(6.));
+                    for (id, mode, name) in [
+                        ("hk-off", Off, "Off"),
+                        ("hk-games", InGamesOnly, "In games"),
+                        ("hk-always", AlwaysOn, "Always on"),
+                    ] {
+                        let checked = skip != Some(mode);
+                        let locked = skip.is_some() && checked;
+                        modes = modes.child(
+                            chip(
+                                id,
+                                name,
+                                checked,
+                                cx.listener(move |this, _, _, cx| {
+                                    if !locked {
+                                        let result = this.core.set_overlay_shortcut(
+                                            OverlayShortcut::Cycle {
+                                                skip: checked.then_some(mode),
+                                            },
+                                        );
+                                        this.local_result(result, cx);
+                                    }
+                                }),
+                            )
+                            .when(locked, |d| d.cursor_default().opacity(0.7)),
+                        );
+                    }
+                    options = options.child(modes).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(MUTED))
+                            .child("Choose at least two modes."),
+                    );
+                }
+                item = item.child(options);
+            }
             if let Some(conflict) = conflict {
                 let moved = conflict.clone();
                 item = item.child(
@@ -748,12 +821,7 @@ impl MainView {
             (ApplyMode::Session, "Until reboot".into()),
             (ApplyMode::Daily, "Every day".into()),
         ];
-        let status: AnyElement = if s.ws_client_count > 0 {
-            badge(format!("{} connected", s.ws_client_count), MINT).into_any_element()
-        } else {
-            soon_pill().into_any_element()
-        };
-        grouped(vec![
+        let mut rows = vec![
             row(
                 "When a key applies a profile",
                 Some("“Every day” also makes it your everyday profile.".into()),
@@ -771,8 +839,9 @@ impl MainView {
                 ),
             )
             .into_any_element(),
-            row("Plugin", None, status).into_any_element(),
-        ])
+        ];
+        rows.extend(self.stream_deck_rows(true, cx));
+        grouped(rows)
     }
 
     fn render_safety(&mut self, cx: &mut Context<Self>) -> Div {

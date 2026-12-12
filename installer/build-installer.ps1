@@ -69,6 +69,31 @@ try {
     & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
     if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
 
+    # NSIS counts embedded files itself. Optional packages download at install time.
+    $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "components-manifest.json") | ConvertFrom-Json
+    function Get-DownloadBytes([string]$Id) {
+        $items = @($manifest.components | Where-Object { $_.id -eq $Id })
+        if ($items.Count -ne 1) { throw "Expected one manifest component for $Id" }
+        $bytes = 0L
+        foreach ($artifact in $items[0].artifacts) {
+            if ($artifact.size -le 0) { throw "Missing download size for $Id" }
+            $bytes += [long]$artifact.size
+        }
+        if ($bytes -eq 0) { throw "No downloads for $Id" }
+        return $bytes
+    }
+    $sizes = @{
+        PRESENTMON = Get-DownloadBytes "present_mon_service"
+        PAWNIO = (Get-DownloadBytes "pawn_io_driver") + (Get-DownloadBytes "pawn_io_modules")
+    }
+    $sizeArgs = foreach ($name in $sizes.Keys) {
+        $bytes = $sizes[$name]
+        $mb = ($bytes / 1MB).ToString("0.0", [cultureinfo]::InvariantCulture)
+        "/D$($name)_KB=$([Math]::Ceiling($bytes / 1KB))"
+        "/D$($name)_MB=$mb"
+        Write-Host "$name download: $mb MB ($bytes bytes)"
+    }
+
     Write-Host "[4/5] Staging files"
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
@@ -83,9 +108,27 @@ try {
     Copy-Item (Join-Path $Root "components-manifest.json.minisig") $Stage
     Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.md") $Stage
 
+    Write-Host "Building and checking the Stream Deck plugin"
+    Push-Location (Join-Path $Root "apps\streamdeck-plugin")
+    try {
+        & npm.cmd ci --ignore-scripts --no-fund --no-audit
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck dependency installation failed" }
+        & npm.cmd run check
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks failed" }
+        & npm.cmd run pack
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck packaging failed" }
+        Copy-Item -LiteralPath "dist\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination $Stage
+        & npm.cmd run pack:profile
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck profile packaging failed" }
+        Copy-Item -LiteralPath "dist\with-profile\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination (Join-Path $Stage "Millivolt-MK2.streamDeckPlugin")
+        Copy-Item -LiteralPath "profiles\Millivolt.streamDeckProfile" -Destination $Stage
+    } finally {
+        Pop-Location
+    }
+
     Write-Host "[5/5] makensis"
     $outFile = Join-Path $Out "Millivolt-Setup-$Version.exe"
-    & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
+    & $Makensis /V2 /INPUTCHARSET UTF8 @sizeArgs "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
     $size = (Get-Item $outFile).Length
