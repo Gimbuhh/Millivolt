@@ -12,6 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 millivolt-shared = { workspace = true }
+# The Cold Current window (visible scene): the Win32 window and its Direct2D HUD.
+millivolt-overlay = { workspace = true }
+millivolt-win32 = { workspace = true }
+flate2 = "1"
 pollster = "0.4.0"
 # Latest stable wgpu, checked against its source before upgrading. Only the backends Millivolt uses:
 # DX12 (default) and Vulkan (fallback), plus WGSL shaders.
@@ -19,3 +23,6 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12"
 
 [build-dependencies]
 millivolt-build-support = { workspace = true }
+
+[dev-dependencies]
+png = "0.18"

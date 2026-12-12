@@ -129,6 +129,12 @@ function trend(history: Sample[], duration: number, color: string, percent: bool
         <circle cx="137" cy="${points.at(-1)![1]}" r="4.5" fill="${color}"/>`;
 }
 
+// Middle puts the value over the graph: a dark outline drawn first keeps it readable where the
+// line passes behind it (SVG Tiny has no paint-order, so the outline is a separate text).
+function outlined(text: string) {
+    return text.replace(" font-family=", ' stroke="#080C12" stroke-width="7" stroke-linejoin="round" font-family=') + text;
+}
+
 // Use the widest sensor label as the reference so adjacent keys share a type scale.
 const sensorLabelSize = 138 / width("GPU power");
 const sensorValueSize = 39;
@@ -144,9 +150,10 @@ function sensor(settings: Settings, snapshot: Snapshot | undefined, samples: Sam
         const name = line(label, flipped ? 122 : 21, sensorLabelSize, color, 138);
         const metric = line(compact && number ? number + " " + unit : value,
             centered ? 72 : flipped ? 24 : 119, sensorValueSize, white, 136);
+        // Middle: the graph fills the key from under the name to the bottom, behind the value.
         const graph = number ? trend(samples, historyMs(settings.history), color, percent !== undefined, settings.ranges?.[id],
-            centered ? 136 : 99, centered ? 41 : 54) : "";
-        return graph + name + metric;
+            centered ? 136 : 99, centered ? 98 : 54) : "";
+        return graph + name + (centered ? outlined(metric) : metric);
     }
     const { center, space } = room(title);
     const middle = title?.position === "middle";

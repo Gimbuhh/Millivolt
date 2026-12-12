@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 millivolt-shared = { workspace = true }
+# The window handle wgpu presents into (the same 0.6 release wgpu uses).
+raw-window-handle = "0.6"
 thiserror = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",

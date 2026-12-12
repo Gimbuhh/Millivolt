@@ -13,7 +13,7 @@ use millivolt_shared::{
     CAPTURE_LENGTHS_S, DEFAULT_CAPTURE_S, DEFAULT_RUNS_PER_PROFILE, FrameSample,
     MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetGoal, PresetRiskTier,
     ProfileId, ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile,
-    WorkloadPreset,
+    WorkloadPreset, WorkloadScene,
 };
 
 use crate::theme::{
@@ -29,6 +29,67 @@ use crate::widgets::{
     icons, keycaps, page_header, row, section_label, section_label_with, segmented,
 };
 
+/// Show window or Hide window while a test shows Cold Current in its own window. Hiding keeps
+/// the test's load the same.
+pub(crate) fn window_button(
+    core: &millivolt_desktop_core::core::AppCore,
+    id: &'static str,
+    cx: &mut Context<MainView>,
+) -> Option<gpui::Stateful<Div>> {
+    let show = !core.workload_window()?.visible;
+    Some(button_sm(
+        id,
+        if show { "Show window" } else { "Hide window" },
+        Btn::Secondary,
+        true,
+        cx.listener(move |this, _, _, cx| {
+            this.core.set_workload_window_visible(show);
+            this.refresh_bench(cx);
+        }),
+    ))
+}
+
+/// The caps the card runs at right now, from the tuner's read-back: "Clock cap 2857 MHz ·
+/// Voltage cap 860 mV", "Stock clocks and voltage", or `None` while unknown.
+pub(crate) fn caps_text(s: &millivolt_desktop_core::core::DesktopStateSnapshot) -> Option<String> {
+    use millivolt_shared::ActiveTuningState;
+    match s.service_state.as_ref().map(|v| &v.active_tuning)? {
+        ActiveTuningState::Stock => Some("Stock clocks and voltage".into()),
+        ActiveTuningState::ApplyMismatch { .. } => None,
+        ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. } => {
+            let mv = s.active_cap_mv?;
+            Some(match s.active_cap_mhz {
+                Some(mhz) => format!("Clock cap {mhz} MHz · Voltage cap {mv} mV"),
+                None => format!("Voltage cap {mv} mV"),
+            })
+        }
+    }
+}
+
+pub(crate) fn scene_row(
+    id: &'static str,
+    scene: WorkloadScene,
+    select: impl Fn(WorkloadScene, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let background = scene == WorkloadScene::ColdCurrent;
+    row(
+        "Run in background",
+        Some("Run Cold Current without the live window.".into()),
+        crate::widgets::switch(id, background, true, move |_, window, cx| {
+            select(
+                if background {
+                    WorkloadScene::ColdCurrentVisible
+                } else {
+                    WorkloadScene::ColdCurrent
+                },
+                window,
+                cx,
+            );
+        }),
+    )
+    .into_any_element()
+}
+
 /// Columns of the frame-time chart (min/max envelope per column, like the overlay graph).
 const FRAME_CHART_COLUMNS: usize = 150;
 const FRAME_CHART_HEIGHT: f32 = 96.;
@@ -42,6 +103,7 @@ pub struct BenchForm {
     /// Mode A capture length; `None` = until stopped.
     pub capture_s: Option<u32>,
     pub preset: WorkloadPreset,
+    pub scene: WorkloadScene,
     /// Session shown in Results (`None` = newest).
     pub viewing: Option<String>,
     /// Profile index whose first run the frame-time chart shows.
@@ -57,7 +119,8 @@ pub struct BenchForm {
 impl Default for BenchForm {
     fn default() -> Self {
         Self {
-            mode: BenchMode::GameCapture,
+            mode: BenchMode::Workload,
+            scene: WorkloadScene::ColdCurrentVisible,
             selected: Vec::new(),
             runs: DEFAULT_RUNS_PER_PROFILE,
             capture_s: Some(DEFAULT_CAPTURE_S),
@@ -158,7 +221,11 @@ fn session_title(s: &BenchSession) -> String {
     let what = match (s.kind, s.definition.mode) {
         (SessionKind::QuickCapture, _) => "Quick capture".to_string(),
         (_, BenchMode::GameCapture) => format!("In-game · {} profiles", s.results.len()),
-        (_, BenchMode::Workload) => format!("Workload · {} profiles", s.results.len()),
+        (_, BenchMode::Workload) => format!(
+            "{} · {} profiles",
+            s.definition.scene.label(),
+            s.results.len()
+        ),
     };
     let status = match &s.status {
         SessionStatus::Running => " · running",
@@ -321,6 +388,7 @@ impl MainView {
             runs_per_profile: self.bench.runs,
             capture_s: self.bench.capture_s,
             workload: self.bench.preset,
+            scene: self.bench.scene,
         };
         let result = self.core.start_benchmark(def);
         self.bench.viewing = None;
@@ -601,11 +669,27 @@ impl MainView {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_STRONG))
-                            .child(headline),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_STRONG))
+                                    .child(headline),
+                            )
+                            .children(caps_text(&self.snapshot).map(|caps| {
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(c(MUTED))
+                                    .child(caps)
+                            })),
                     )
+                    .children(window_button(&self.core, "bench-window", cx))
                     .child(button_sm(
                         "bench-abort",
                         "Abort",
@@ -763,6 +847,18 @@ impl MainView {
             )
             .into_any_element(),
         ];
+        if f.mode == BenchMode::Workload {
+            let e_scene = entity.clone();
+            options.insert(
+                1,
+                scene_row("bench-scene", f.scene, move |scene, _, cx| {
+                    e_scene.update(cx, |this, cx| {
+                        this.bench.scene = scene;
+                        cx.notify();
+                    });
+                }),
+            );
+        }
         options.push(match f.mode {
             BenchMode::GameCapture => {
                 let mut length_options: Vec<(Option<u32>, SharedString)> = CAPTURE_LENGTHS_S
@@ -1591,5 +1687,20 @@ mod tests {
     #[test]
     fn session_time_is_utc() {
         assert_eq!(millivolt_bench_time(1_796_906_096), "2026-12-10 12:34 UTC");
+    }
+}
+
+#[cfg(test)]
+mod workload_defaults {
+    use super::*;
+    #[test]
+    fn new_forms_start_with_cold_current() {
+        let bench = BenchForm::default();
+        assert_eq!(bench.mode, BenchMode::Workload);
+        assert_eq!(bench.scene, WorkloadScene::ColdCurrentVisible);
+        assert_eq!(
+            crate::stress::StressForm::new(vec![]).scene,
+            WorkloadScene::ColdCurrentVisible
+        );
     }
 }

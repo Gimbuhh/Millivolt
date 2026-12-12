@@ -97,8 +97,8 @@ pub fn stress_steps_ms() -> u32 {
         .map_or(10_000, |(_, ms)| *ms)
 }
 
-/// The stress test's game-like load: evenly paced frames, one every [`GAME_LIKE_PERIOD_US`],
-/// in holds of `(ms, raymarch steps)`. The driver lowers the clock slowly (about 10 s from the
+/// The stress test's game-like load with Classic: evenly paced frames, one every
+/// [`GAME_LIKE_PERIOD_US`], in holds of `(ms, raymarch steps)`. The driver lowers the clock slowly (about 10 s from the
 /// top to a medium clock) and raises it quickly, so the long first hold walks the clock down
 /// from the top through the medium range and the shorter, larger ones step it back up. Measured
 /// 2026-12-11 (RTX 5070 Ti, driver 621.47, 2850 MHz / 840 mV custom curve): 96 steps settled at
@@ -106,17 +106,29 @@ pub fn stress_steps_ms() -> u32 {
 pub const GAME_LIKE_HOLDS: [(u32, u32); 3] = [(8_000, 96), (3_500, 112), (3_500, 128)];
 /// 250 frames per second.
 pub const GAME_LIKE_PERIOD_US: u64 = 4_000;
+/// The game-like load with Cold Current: full-size frames, evenly paced one every `period` µs
+/// in the holds of [`GAME_LIKE_HOLDS`] (whose step counts are Classic's). A longer period gives
+/// the card less work, so the clock settles lower. Measured 2026-12-12 (RTX 5070 Ti, stock,
+/// `route_check::nvidia_loads`, median of the last 5 s of 15): 9.3 ms settled at 2280 MHz
+/// (Classic's 96 steps: 2287), 8.4 ms at 2542 (112 steps: 2497), 7.6 ms at 2700 (128 steps:
+/// 2670); 122–145 W. At 7 ms and faster the card stayed at its top clock.
+pub const COLD_CURRENT_GAME_LIKE_US: [u64; 3] = [9_300, 8_400, 7_600];
 
-/// Raymarch steps of the game-like frame `into_ms` into that part of the cycle.
-pub fn game_like_steps(into_ms: u32) -> u32 {
+/// Which game-like hold runs `into_ms` into that part of the cycle.
+pub fn game_like_hold(into_ms: u32) -> usize {
     let mut t = into_ms;
-    for (ms, steps) in GAME_LIKE_HOLDS {
-        if t < ms {
-            return steps;
+    for (i, (ms, _)) in GAME_LIKE_HOLDS.iter().enumerate() {
+        if t < *ms {
+            return i;
         }
         t -= ms;
     }
-    GAME_LIKE_HOLDS[GAME_LIKE_HOLDS.len() - 1].1
+    GAME_LIKE_HOLDS.len() - 1
+}
+
+/// Classic's raymarch steps for the game-like frame `into_ms` into that part of the cycle.
+pub fn game_like_steps(into_ms: u32) -> u32 {
+    GAME_LIKE_HOLDS[game_like_hold(into_ms)].1
 }
 
 /// Which part of the repeating stress cycle runs `t_ms` into the test, and how far into it.
@@ -166,6 +178,11 @@ mod tests {
         assert_eq!(game_like_steps(8_000), 112);
         assert_eq!(game_like_steps(11_500), 128);
         assert_eq!(game_like_steps(20_000), 128);
+        assert_eq!(game_like_hold(7_999), 0);
+        assert_eq!(game_like_hold(8_000), 1);
+        assert_eq!(game_like_hold(20_000), 2);
+        // Cold Current's holds give the card more work each time, like Classic's.
+        assert!(COLD_CURRENT_GAME_LIKE_US.windows(2).all(|w| w[0] > w[1]));
         // Rising holds, below the full frame.
         assert!(GAME_LIKE_HOLDS.windows(2).all(|w| w[0].1 < w[1].1));
         assert!(

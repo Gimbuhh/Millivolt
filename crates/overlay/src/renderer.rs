@@ -75,7 +75,7 @@ pub enum RenderError {
 }
 
 impl RenderError {
-    fn from_win(err: windows::core::Error) -> Self {
+    pub(crate) fn from_win(err: windows::core::Error) -> Self {
         let code = err.code();
         if code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET {
             Self::DeviceLost(err.to_string())
@@ -2231,7 +2231,7 @@ fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
 
 /// Prefer Windows 11's `Segoe UI Variable` (optical-size variable font tuned for crisp grayscale
 /// rendering), falling back gracefully to `Segoe UI` on Windows 10 22H2.
-unsafe fn resolve_ui_font_family(factory: &IDWriteFactory) -> PCWSTR {
+pub(crate) unsafe fn resolve_ui_font_family(factory: &IDWriteFactory) -> PCWSTR {
     let mut collection = None;
     // SAFETY: `factory` is a valid `IDWriteFactory`.
     if unsafe { factory.GetSystemFontCollection(&mut collection, false) }.is_ok()
@@ -2251,7 +2251,7 @@ unsafe fn resolve_ui_font_family(factory: &IDWriteFactory) -> PCWSTR {
     w!("Segoe UI")
 }
 
-unsafe fn create_text_format(
+pub(crate) unsafe fn create_text_format(
     factory: &IDWriteFactory,
     family: PCWSTR,
     weight: DWRITE_FONT_WEIGHT,

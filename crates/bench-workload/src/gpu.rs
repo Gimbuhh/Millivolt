@@ -1,8 +1,15 @@
-//! Headless `wgpu` workload (benchmark Mode B and the stress test). Renders an ALU-heavy raymarched scene into an
-//! off-screen 2560×1440 target (no window: no vsync, no compositor, never mistaken for a game),
+//! The `wgpu` workload (benchmark Mode B and the stress test). Renders Cold Current or Classic into
+//! an off-screen 2560×1440 target at an uncapped rate (no vsync, never mistaken for a game),
 //! streams a 64 MiB buffer copy for memory load, and runs an integer check kernel that compares
-//! every element against a CPU reference and counts mismatches (calculation errors).
+//! every element against a CPU reference and counts mismatches (calculation errors). The visible
+//! scene's window shows the latest Cold Current picture separately (`display.rs`), at most 60
+//! times a second.
+//!
+//! Cold Current draws every frame of every load. Heavy and game-like frames render it at the
+//! full size; light frames render it at a fraction of the size ([`LIGHT_DIVISOR`]), so the scene
+//! keeps moving while the card runs a light load. Classic keeps its raymarch shader throughout.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,9 +19,15 @@ use wgpu::util::DeviceExt;
 pub const NVIDIA_VENDOR_ID: u32 = 0x10DE;
 pub const TARGET_WIDTH: u32 = 2560;
 pub const TARGET_HEIGHT: u32 = 1440;
-/// Raymarch steps per pixel for heavy and light frames.
+/// Raymarch steps per pixel for Classic's heavy and light frames.
 pub const HEAVY_STEPS: u32 = 256;
 pub const LIGHT_STEPS: u32 = 8;
+/// Cold Current's light frames render at the full size divided by this, in each direction
+/// (853×480). Measured 2026-12-12 (RTX 5070 Ti, stock, `route_check::nvidia_loads`): in the
+/// stress test's 30/20 ms bursts they held 2797–2805 MHz at 151–154 W, where Classic's light
+/// frames held 2797–2805 MHz at 164–173 W. A quarter held the same clock at 144 W; a half let
+/// it sag to 2782 MHz at 182 W.
+pub const LIGHT_DIVISOR: u32 = 3;
 /// Check kernel: 1 Mi elements × 256 chained hashes per heavy frame.
 pub const CHECK_COUNT: u32 = 1 << 20;
 pub const CHECK_ROUNDS: u32 = 256;
@@ -29,15 +42,17 @@ pub const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// What one frame renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameLoad {
-    /// Full raymarch, the whole calculation check and the memory copy.
+    /// The full scene, the whole calculation check and the memory copy.
     Heavy,
-    /// A few raymarch steps only (Mode B Phase 1 light segments).
+    /// The light scene only (Mode B Phase 1 light segments and the stress test's load steps):
+    /// Cold Current at the light size, or a few Classic raymarch steps.
     Light,
-    /// A few raymarch steps plus a small part of the calculation check (stress test light load).
+    /// The light scene plus a small part of the calculation check (stress test light load).
     LightChecked,
-    /// `steps` raymarch steps, a small part of the calculation check and the memory copy: one
-    /// evenly paced frame of the stress test's game-like load. The copy keeps the card in P0
-    /// at medium clocks; without memory traffic the driver drops to P5/P8 instead.
+    /// One evenly paced frame of the stress test's game-like load: Cold Current at the full size
+    /// (or `steps` Classic raymarch steps), a small part of the calculation check and the memory
+    /// copy. The copy keeps the card in P0 at medium clocks; without memory traffic the driver
+    /// drops to P5/P8 instead.
     Paced { steps: u32 },
 }
 
@@ -114,9 +129,18 @@ pub enum GpuFailure {
 }
 
 pub struct Gpu {
+    route: Option<crate::cold_current::Renderer>,
+    /// Kept for the visible scene's window surface (`None` for test adapters).
+    instance: Option<wgpu::Instance>,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The full-size picture (Cold Current or Classic).
     target_view: wgpu::TextureView,
+    /// Cold Current's light-size picture (`None` for Classic).
+    light_view: Option<wgpu::TextureView>,
+    /// Whether the latest Cold Current frame went to `light_view`.
+    light_latest: AtomicBool,
     render_pipeline: wgpu::RenderPipeline,
     render_bind: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -160,6 +184,16 @@ impl Gpu {
         let adapter = adapter.ok_or_else(|| {
             "No NVIDIA graphics card was found for the benchmark workload.".to_string()
         })?;
+        let mut gpu = Self::from_adapter(&adapter, seed, expected)?;
+        gpu.instance = Some(instance);
+        Ok(gpu)
+    }
+
+    pub(super) fn from_adapter(
+        adapter: &wgpu::Adapter,
+        seed: u64,
+        expected: &[u32],
+    ) -> Result<Self, String> {
         let info = adapter.get_info();
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -195,22 +229,7 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
 
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("target"),
-            size: wgpu::Extent3d {
-                width: TARGET_WIDTH,
-                height: TARGET_HEIGHT,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let target_view = picture(&device, "target", full_size());
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
@@ -323,9 +342,14 @@ impl Gpu {
         });
 
         Ok(Self {
+            route: None,
+            instance: None,
+            adapter: adapter.clone(),
             device,
             queue,
             target_view,
+            light_view: None,
+            light_latest: AtomicBool::new(false),
             render_pipeline,
             render_bind,
             params,
@@ -343,6 +367,73 @@ impl Gpu {
         })
     }
 
+    pub fn with_scene(self, scene: millivolt_shared::WorkloadScene) -> Result<Self, String> {
+        self.with_scene_at(scene, LIGHT_DIVISOR)
+    }
+
+    /// [`Gpu::with_scene`] with light frames at the full size divided by `light_divisor`.
+    pub(crate) fn with_scene_at(
+        mut self,
+        scene: millivolt_shared::WorkloadScene,
+        light_divisor: u32,
+    ) -> Result<Self, String> {
+        if scene != millivolt_shared::WorkloadScene::Classic {
+            let bytes = crate::cold_current::load(&include_bytes!("cold_current/passage.ccz")[..])
+                .map_err(|e| format!("Cannot unpack Cold Current: {e}"))?;
+            let baked =
+                crate::cold_current::Scene::decode(&bytes).ok_or("Invalid Cold Current scene")?;
+            let light = light_size(light_divisor);
+            self.route = Some(crate::cold_current::Renderer::new(
+                &self.device,
+                baked,
+                &[full_size(), light],
+                wgpu::TextureFormat::Rgba8Unorm,
+            ));
+            self.light_view = Some(picture(&self.device, "light target", light));
+            self.health()
+                .map_err(|e| format!("Cannot start Cold Current: {e:?}"))?;
+        }
+        Ok(self)
+    }
+
+    /// Test adapters come without an instance; window tests need one.
+    #[cfg(test)]
+    pub(super) fn with_instance(mut self, instance: wgpu::Instance) -> Self {
+        self.instance = Some(instance);
+        self
+    }
+
+    pub fn has_route(&self) -> bool {
+        self.route.is_some()
+    }
+
+    pub fn instance(&self) -> Option<&wgpu::Instance> {
+        self.instance.as_ref()
+    }
+
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The full-size and light-size Cold Current pictures (linear colour, `Rgba8Unorm`), or
+    /// `None` for Classic.
+    pub fn scene_views(&self) -> Option<[&wgpu::TextureView; 2]> {
+        Some([&self.target_view, self.light_view.as_ref()?])
+    }
+
+    /// Whether the latest Cold Current frame is the light-size picture.
+    pub fn light_latest(&self) -> bool {
+        self.light_latest.load(Ordering::Relaxed)
+    }
+
     /// Fails if the device was lost or reported an error since the last call.
     pub fn health(&self) -> Result<(), GpuFailure> {
         if let Some(reason) = self.lost.lock().ok().and_then(|g| g.clone()) {
@@ -356,8 +447,26 @@ impl Gpu {
 
     /// Encodes and submits one frame.
     /// `None` means the backend can't wait for a specific submission (then the newest one is awaited).
-    pub fn submit_frame(&self, time_s: f32, load: FrameLoad) -> Option<wgpu::SubmissionIndex> {
-        let heavy = load == FrameLoad::Heavy;
+    pub fn submit_frame(
+        &self,
+        elapsed: Duration,
+        load: FrameLoad,
+    ) -> Result<Option<wgpu::SubmissionIndex>, GpuFailure> {
+        if let (Some(renderer), Some(light_view)) = (&self.route, &self.light_view) {
+            let light = matches!(load, FrameLoad::Light | FrameLoad::LightChecked);
+            let (size, view) = if light {
+                (1, light_view)
+            } else {
+                (0, &self.target_view)
+            };
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            renderer
+                .encode(&mut encoder, size, view, route_frame(elapsed))
+                .map_err(|e| GpuFailure::Error(e.into()))?;
+            self.light_latest.store(light, Ordering::Relaxed);
+            return Ok(self.finish_frame(encoder, load));
+        }
+        let time_s = elapsed.as_secs_f32();
         let steps = match load {
             FrameLoad::Heavy => HEAVY_STEPS,
             FrameLoad::Paced { steps } => steps.clamp(1, HEAVY_STEPS),
@@ -391,6 +500,16 @@ impl Gpu {
             pass.set_bind_group(0, &self.render_bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        Ok(self.finish_frame(encoder, load))
+    }
+
+    /// Keep the calculation check and memory traffic in the same submission
+    /// as the scene, regardless of which renderer recorded it.
+    fn finish_frame(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        load: FrameLoad,
+    ) -> Option<wgpu::SubmissionIndex> {
         let check_count = match load {
             FrameLoad::Heavy => CHECK_COUNT,
             FrameLoad::LightChecked | FrameLoad::Paced { .. } => LIGHT_CHECK_COUNT,
@@ -405,7 +524,7 @@ impl Gpu {
             pass.set_bind_group(0, &self.check_bind, &[]);
             pass.dispatch_workgroups(check_count.div_ceil(256), 1, 1);
         }
-        if heavy || matches!(load, FrameLoad::Paced { .. }) {
+        if matches!(load, FrameLoad::Heavy | FrameLoad::Paced { .. }) {
             encoder.copy_buffer_to_buffer(&self.copy_src, 0, &self.copy_dst, 0, COPY_BYTES);
         }
         self.queue.submit([encoder.finish()])
@@ -468,4 +587,42 @@ impl Gpu {
         self.errors_readback.unmap();
         Ok(value)
     }
+}
+
+/// The baked timeline advances at 60 Hz regardless of rendering throughput.
+pub fn route_frame(elapsed: Duration) -> usize {
+    ((elapsed.as_nanos() * crate::cold_current::FPS as u128 / 1_000_000_000)
+        % crate::cold_current::FRAMES as u128) as usize
+        + 1
+}
+
+fn full_size() -> wgpu::Extent3d {
+    light_size(1)
+}
+
+/// The full size divided by `divisor` in each direction.
+fn light_size(divisor: u32) -> wgpu::Extent3d {
+    let divisor = divisor.max(1);
+    wgpu::Extent3d {
+        width: (TARGET_WIDTH / divisor).max(1),
+        height: (TARGET_HEIGHT / divisor).max(1),
+        depth_or_array_layers: 1,
+    }
+}
+
+/// A picture the scene renders into and the window samples.
+fn picture(device: &wgpu::Device, label: &str, size: wgpu::Extent3d) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }

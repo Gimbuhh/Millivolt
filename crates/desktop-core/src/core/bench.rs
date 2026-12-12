@@ -21,10 +21,10 @@ use millivolt_bench_engine::{
 };
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession,
-    BenchStep, CaptureIndicator, FrameSample, GpuSelector, PriorTuning, RunSamples, ServiceError,
-    ServiceRequest, ServiceResponse, ServiceState, SessionKind, SessionStatus, StressDefinition,
-    StressLoad, StressRecord, StressStatus, TuningProfile, WorkloadCommand, WorkloadEvent,
-    read_frame, write_frame,
+    BenchStep, CaptureIndicator, FrameSample, GpuSelector, HudVoltageCap, PriorTuning, RunSamples,
+    ServiceError, ServiceRequest, ServiceResponse, ServiceState, SessionKind, SessionStatus,
+    StressDefinition, StressLoad, StressRecord, StressStatus, TuningProfile, WorkloadCommand,
+    WorkloadEvent, WorkloadHud, WorkloadWindow, read_frame, write_frame,
 };
 use millivolt_win32::job::KillOnCloseJob;
 use tracing::{info, warn};
@@ -62,6 +62,8 @@ pub(super) struct BenchController {
     /// Mirrors `job.is_some()` without the lock (state summaries are built while it is held).
     active: AtomicBool,
     progress: RwLock<BenchProgress>,
+    /// The running workload's command pipe and the Cold Current window's state.
+    workload: Arc<WorkloadLink>,
     recovered: AtomicBool,
     /// A stress test was still `Running` at startup; closed (and the prior tuning restored) as
     /// soon as the service is reachable.
@@ -83,6 +85,7 @@ impl BenchController {
             job: Mutex::new(None),
             idle: Condvar::new(),
             active: AtomicBool::new(false),
+            workload: Arc::new(WorkloadLink::default()),
             progress: RwLock::new(BenchProgress {
                 paused,
                 ..Default::default()
@@ -139,6 +142,52 @@ fn paused_reason(store: &BenchStore) -> Option<String> {
     }
 }
 
+/// What the Cold Current window's header and status strip show.
+fn workload_hud(
+    p: &BenchProgress,
+    clock_mhz: Option<u32>,
+    voltage_cap: HudVoltageCap,
+) -> WorkloadHud {
+    let (phase, elapsed_s, total_s) = match &p.step {
+        BenchStep::WarmingUp { elapsed_s, max_s } => ("Warm-up".into(), *elapsed_s, *max_s),
+        BenchStep::Measuring {
+            phase,
+            elapsed_s,
+            total_s,
+        } => (
+            if *phase == 1 {
+                "Load steps"
+            } else {
+                "Sustained load"
+            }
+            .into(),
+            *elapsed_s,
+            *total_s,
+        ),
+        BenchStep::Stressing {
+            load,
+            elapsed_s,
+            total_s,
+            ..
+        } => (load.label().into(), *elapsed_s, *total_s),
+        BenchStep::Applying => ("Applying profile".into(), 0, 0),
+        BenchStep::Checking => ("Checking results".into(), 0, 0),
+        BenchStep::Restoring => ("Restoring previous settings".into(), 0, 0),
+        _ => ("Preparing".to_string(), 0, 0),
+    };
+    WorkloadHud {
+        profile: p.profile_name.clone().unwrap_or_default(),
+        phase,
+        elapsed_s,
+        total_s,
+        up_to: matches!(p.step, BenchStep::WarmingUp { .. }),
+        gpu_temp_c: p.gpu_temp_c,
+        gpu_w: p.gpu_w,
+        clock_mhz,
+        voltage_cap,
+    }
+}
+
 /// Overlay chip for a Mode A capture .
 pub(super) fn capture_indicator(p: &BenchProgress) -> Option<CaptureIndicator> {
     if !p.running || p.mode != Some(BenchMode::GameCapture) {
@@ -173,6 +222,40 @@ impl AppCore {
     // State
     // -----------------------------------------------------------------------------------------
 
+    /// The Cold Current window while a test shows it (`visible`: shown or hidden).
+    pub fn workload_window(&self) -> Option<WorkloadWindow> {
+        self.bench.workload.window()
+    }
+
+    /// Shows or hides the Cold Current window. Hiding keeps the test's load the same.
+    pub fn set_workload_window_visible(&self, visible: bool) -> bool {
+        let Some(mut window) = self.bench.workload.window() else {
+            return false;
+        };
+        window.visible = visible;
+        self.bench
+            .workload
+            .send(&WorkloadCommand::Window { window })
+    }
+
+    pub fn workload_sensors(&self) -> (Option<u32>, HudVoltageCap) {
+        let Ok(g) = self.state.read() else {
+            return (None, HudVoltageCap::Unknown);
+        };
+        let clock = g.telemetry.as_ref().and_then(|t| t.gpu.clock_mhz);
+        let cap = match g.service_state.as_ref().map(|s| &s.active_tuning) {
+            Some(ActiveTuningState::Stock) => HudVoltageCap::Stock,
+            None | Some(ActiveTuningState::ApplyMismatch { .. }) => HudVoltageCap::Unknown,
+            Some(_) => super::resolve_active_cap_mv(
+                g.service_state.as_ref(),
+                g.tuner_status.as_ref(),
+                &g.settings.custom_profiles,
+            )
+            .map_or(HudVoltageCap::Unknown, HudVoltageCap::Capped),
+        };
+        (clock, cap)
+    }
+
     /// Latest benchmark progress (also carries the paused-queue reason when idle).
     pub fn bench_progress(&self) -> BenchProgress {
         self.bench.progress()
@@ -203,6 +286,11 @@ impl AppCore {
             *g = next;
             changed
         };
+        if self.bench.workload.window().is_some() {
+            let (clock, cap) = self.workload_sensors();
+            let hud = workload_hud(&self.bench.progress(), clock, cap);
+            self.bench.workload.send(&WorkloadCommand::Hud { hud });
+        }
         let _ = self.events_tx.send(CoreEvent::BenchChanged);
         if changed {
             self.emit_state_changed();
@@ -389,7 +477,13 @@ impl AppCore {
         let workload: Box<dyn WorkloadHost> = if self.mock_mode {
             Box::new(MockWorkload::new(tx.clone()))
         } else {
-            Box::new(ProcessWorkload::new(tx.clone()))
+            // Each job's window opens shown, where the last one was.
+            self.bench.workload.reset_visibility();
+            Box::new(ProcessWorkload::new(
+                tx.clone(),
+                Arc::clone(&self.bench.workload),
+                self.events_tx.clone(),
+            ))
         };
         let config = EngineConfig {
             gpu_busy_check: !self.mock_mode,
@@ -738,35 +832,91 @@ fn find_bench_exe() -> Option<PathBuf> {
     None
 }
 
+/// The running workload's stdin, shared so the HUD and the window commands reach it beside the
+/// engine's commands, and the Cold Current window's state, kept between the workload processes
+/// of a job (a benchmark starts one per run) and between jobs.
+#[derive(Default)]
+pub(super) struct WorkloadLink {
+    stdin: Mutex<Option<BufWriter<ChildStdin>>>,
+    window: Mutex<WorkloadWindow>,
+    /// A visible-scene workload is running.
+    shown: AtomicBool,
+}
+
+impl WorkloadLink {
+    fn send(&self, cmd: &WorkloadCommand) -> bool {
+        let Ok(mut stdin) = self.stdin.lock() else {
+            return false;
+        };
+        stdin
+            .as_mut()
+            .is_some_and(|stdin| write_frame(stdin, cmd).is_ok())
+    }
+
+    fn window(&self) -> Option<WorkloadWindow> {
+        if !self.shown.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.window.lock().ok().map(|w| w.clone())
+    }
+
+    fn set_window(&self, window: WorkloadWindow) {
+        if let Ok(mut w) = self.window.lock() {
+            *w = window;
+        }
+    }
+
+    fn reset_visibility(&self) {
+        if let Ok(mut w) = self.window.lock() {
+            w.visible = true;
+        }
+    }
+}
+
 struct RunningWorkload {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
     reader: Option<JoinHandle<()>>,
     _job: Option<KillOnCloseJob>,
 }
 
-/// The real Mode B workload: a headless, unelevated child process on anonymous pipes.
+/// The real Mode B workload: an unelevated child process on anonymous pipes. In the visible
+/// scene it opens its own window.
 struct ProcessWorkload {
+    link: Arc<WorkloadLink>,
     events: Sender<BenchEvent>,
+    core_events: tokio::sync::broadcast::Sender<CoreEvent>,
     running: Option<RunningWorkload>,
 }
 
 impl ProcessWorkload {
-    fn new(events: Sender<BenchEvent>) -> Self {
+    fn new(
+        events: Sender<BenchEvent>,
+        link: Arc<WorkloadLink>,
+        core_events: tokio::sync::broadcast::Sender<CoreEvent>,
+    ) -> Self {
         Self {
+            link,
             events,
+            core_events,
             running: None,
         }
     }
 }
 
 impl WorkloadHost for ProcessWorkload {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String> {
         self.kill();
         let exe = find_bench_exe()
             .ok_or_else(|| format!("{BENCH_EXE} wasn't found next to Millivolt"))?;
         let job = KillOnCloseJob::new().ok();
-        let mut child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        let visible = scene == millivolt_shared::WorkloadScene::ColdCurrentVisible;
+        if visible {
+            command.arg(millivolt_shared::WorkloadScene::VISIBLE_ARG);
+        } else if scene == millivolt_shared::WorkloadScene::ColdCurrent {
+            command.arg(millivolt_shared::WorkloadScene::COLD_CURRENT_ARG);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -779,36 +929,81 @@ impl WorkloadHost for ProcessWorkload {
         let stdin = child.stdin.take().ok_or("workload stdin missing")?;
         let mut stdout = child.stdout.take().ok_or("workload stdout missing")?;
         let tx = self.events.clone();
+        let link = Arc::clone(&self.link);
+        let core_events = self.core_events.clone();
+        // Before the reader starts, so a workload that ends at once leaves it unset.
+        self.link.shown.store(visible, Ordering::SeqCst);
         let reader = thread::Builder::new()
             .name("millivolt-bench-stdout".into())
             .spawn(move || {
                 while let Ok(ev) = read_frame::<_, WorkloadEvent>(&mut stdout) {
-                    if tx.send(BenchEvent::Workload(ev)).is_err() {
-                        return;
+                    let forwarded = match ev {
+                        // The window is Millivolt's business, not the engine's.
+                        WorkloadEvent::Window { window } => {
+                            link.set_window(window);
+                            let _ = core_events.send(CoreEvent::BenchChanged);
+                            continue;
+                        }
+                        // Stop in the window works like Stop in Millivolt.
+                        WorkloadEvent::StopRequested => BenchEvent::Abort,
+                        ev => BenchEvent::Workload(ev),
+                    };
+                    if tx.send(forwarded).is_err() {
+                        break;
                     }
+                }
+                // The window closed with the process.
+                if link.shown.swap(false, Ordering::SeqCst) {
+                    let _ = core_events.send(CoreEvent::BenchChanged);
                 }
                 let _ = tx.send(BenchEvent::WorkloadExited);
             })
             .map_err(|e| format!("couldn't read the workload output: {e}"))?;
         info!(exe = %exe.display(), pid = child.id(), "benchmark workload started");
+        if let Ok(mut slot) = self.link.stdin.lock() {
+            *slot = Some(BufWriter::new(stdin));
+        }
         self.running = Some(RunningWorkload {
             child,
-            stdin: BufWriter::new(stdin),
             reader: Some(reader),
             _job: job,
         });
+        if visible {
+            // Opens the window where the last one was.
+            let window = self
+                .link
+                .window
+                .lock()
+                .map(|w| w.clone())
+                .unwrap_or_default();
+            self.link.send(&WorkloadCommand::Window { window });
+            let _ = self.core_events.send(CoreEvent::BenchChanged);
+        }
         Ok(())
     }
 
     fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String> {
-        let running = self.running.as_mut().ok_or("the workload isn't running")?;
-        write_frame(&mut running.stdin, cmd).map_err(|e| e.to_string())
+        if self.running.is_none() {
+            return Err("the workload isn't running".into());
+        }
+        let mut stdin = self
+            .link
+            .stdin
+            .lock()
+            .map_err(|_| "the workload pipe is unavailable".to_string())?;
+        let stdin = stdin.as_mut().ok_or("the workload isn't running")?;
+        write_frame(stdin, cmd).map_err(|e| e.to_string())
     }
 
     /// Ends the process and waits for its output reader, so every event it sent is queued
     /// before the next start (which drains them).
     fn kill(&mut self) {
         if let Some(mut running) = self.running.take() {
+            self.link.shown.store(false, Ordering::SeqCst);
+            if let Ok(mut stdin) = self.link.stdin.lock() {
+                *stdin = None;
+            }
+            let _ = self.core_events.send(CoreEvent::BenchChanged);
             let _ = running.child.kill();
             let _ = running.child.wait();
             if let Some(reader) = running.reader.take() {
@@ -842,13 +1037,13 @@ impl MockWorkload {
 }
 
 impl WorkloadHost for MockWorkload {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String> {
         self.kill();
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkloadCommand>();
         let tx = self.events.clone();
         let worker = thread::Builder::new()
             .name("millivolt-bench-mock".into())
-            .spawn(move || run_mock_workload(&tx, &cmd_rx))
+            .spawn(move || run_mock_workload(&tx, &cmd_rx, scene))
             .map_err(|e| e.to_string())?;
         self.commands = Some(cmd_tx);
         self.worker = Some(worker);
@@ -879,9 +1074,14 @@ impl Drop for MockWorkload {
     }
 }
 
-fn run_mock_workload(tx: &Sender<BenchEvent>, commands: &Receiver<WorkloadCommand>) {
+fn run_mock_workload(
+    tx: &Sender<BenchEvent>,
+    commands: &Receiver<WorkloadCommand>,
+    scene: millivolt_shared::WorkloadScene,
+) {
     let send = |ev: WorkloadEvent| tx.send(BenchEvent::Workload(ev)).is_ok();
     if !send(WorkloadEvent::Ready {
+        scene,
         adapter: "Mock GPU".into(),
         backend: "Mock".into(),
     }) {
@@ -891,7 +1091,12 @@ fn run_mock_workload(tx: &Sender<BenchEvent>, commands: &Receiver<WorkloadComman
     let mut frame = 0u64;
     loop {
         match commands.recv() {
-            Ok(WorkloadCommand::WarmUp) => {}
+            // No window in mock mode.
+            Ok(
+                WorkloadCommand::WarmUp
+                | WorkloadCommand::Window { .. }
+                | WorkloadCommand::Hud { .. },
+            ) => {}
             Ok(WorkloadCommand::Measure {
                 phase1_ms,
                 phase2_ms,
@@ -1034,6 +1239,7 @@ mod tests {
             runs_per_profile: 1,
             capture_s: Some(30),
             workload: WorkloadPreset::Standard,
+            scene: Default::default(),
         }
     }
 
@@ -1135,6 +1341,7 @@ mod tests {
             .resolve_profile(&ProfileId::new("rtx50-gddr7-power-3-high").unwrap())
             .unwrap();
         core.start_stress_test(StressDefinition {
+            scene: Default::default(),
             profile: strong.clone(),
             minutes: 10,
         })

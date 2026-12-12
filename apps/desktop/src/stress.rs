@@ -17,7 +17,9 @@ use millivolt_shared::{
     StressStatus, TuningProfile, tuning_fingerprint,
 };
 
-use crate::benchmark::{clock, goal_header, millivolt_bench_time, step_text};
+use crate::benchmark::{
+    caps_text, clock, goal_header, millivolt_bench_time, step_text, window_button,
+};
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MINT, MUTED, SLATE, TEXT,
     TEXT_STRONG, c, ca, white,
@@ -29,11 +31,18 @@ use crate::widgets::{
     page_header, row, section_label, section_label_with, segmented,
 };
 
+// Keep Stock distinct from any user profile that happens to have the same ID.
+enum StressTarget {
+    Everyday,
+    Stock,
+    Profile(ProfileId),
+}
+
 /// Stress test choices and results (lives in `MainView`).
 pub struct StressForm {
-    /// Profile to test; `None` = the everyday profile, if there is one.
-    pub profile: Option<ProfileId>,
+    target: StressTarget,
     pub minutes: u32,
+    pub scene: millivolt_shared::WorkloadScene,
     pub records: Vec<StressRecord>,
     /// Result whose per-minute chart is shown (`None` = newest).
     pub viewing: Option<String>,
@@ -46,8 +55,9 @@ pub struct StressForm {
 impl StressForm {
     pub fn new(records: Vec<StressRecord>) -> Self {
         Self {
-            profile: None,
+            target: StressTarget::Everyday,
             minutes: DEFAULT_STRESS_MIN,
+            scene: millivolt_shared::WorkloadScene::ColdCurrentVisible,
             records,
             viewing: None,
             dismissed_notice: None,
@@ -290,9 +300,10 @@ impl MainView {
 
     /// The profile the form would test: the user's pick, else the everyday profile.
     fn stress_profile(&self) -> Option<TuningProfile> {
-        match &self.stress.profile {
-            Some(id) => self.core.resolve_profile(id),
-            None => self
+        match &self.stress.target {
+            StressTarget::Stock => Some(millivolt_desktop_core::core::stock_profile()),
+            StressTarget::Profile(id) => self.core.resolve_profile(id),
+            StressTarget::Everyday => self
                 .snapshot
                 .service_state
                 .as_ref()
@@ -302,7 +313,7 @@ impl MainView {
     }
 
     fn pick_stress_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        self.stress.profile = Some(id);
+        self.stress.target = StressTarget::Profile(id);
         cx.notify();
     }
 
@@ -313,6 +324,7 @@ impl MainView {
         let def = StressDefinition {
             profile,
             minutes: self.stress.minutes,
+            scene: self.stress.scene,
         };
         let result = self.core.start_stress_test(def);
         self.stress.viewing = None;
@@ -322,7 +334,7 @@ impl MainView {
 
     /// Opens the Stress test page with `profile` picked (Tuning page suggestion).
     pub fn open_stress_for(&mut self, profile: ProfileId, cx: &mut Context<Self>) {
-        self.stress.profile = Some(profile);
+        self.stress.target = StressTarget::Profile(profile);
         self.stress.minutes = DEFAULT_STRESS_MIN;
         self.switch_tab(NavTab::StressTest, cx);
     }
@@ -546,12 +558,26 @@ impl MainView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
-                        .child(name),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_STRONG))
+                                .child(name),
+                        )
+                        .children(caps_text(&self.snapshot).map(|caps| {
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(c(MUTED))
+                                .child(caps)
+                        })),
                 )
+                .children(window_button(&self.core, "stress-window", cx))
                 .child(button_sm(
                     "stress-stop",
                     "Stop",
@@ -638,12 +664,50 @@ impl MainView {
     fn render_stress_builder(&mut self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
         let chosen = self.stress_profile();
-        let chosen_id = chosen.as_ref().map(|p| p.id.clone());
+        let stock = chosen.as_ref().is_some_and(TuningProfile::is_stock);
+        let chosen_id = chosen.as_ref().filter(|p| !p.is_stock()).map(|p| &p.id);
         let mut rows = self.profile_picker_rows(
             "stress",
-            &|id| chosen_id.as_ref() == Some(id),
+            &|id| chosen_id == Some(id),
             MainView::pick_stress_profile,
             cx,
+        );
+        rows.insert(
+            0,
+            div()
+                .id("stress-stock")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(14.))
+                .py(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(white(0.03)))
+                .child(goal_header(
+                    icons::STOCK,
+                    "Stock",
+                    "Test the factory GPU and memory settings",
+                ))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(stock, |d| {
+                            d.bg(c(CYAN))
+                                .child(ico(icons::CHECK, 12.).text_color(c(0x06222F)))
+                        })
+                        .when(!stock, |d| {
+                            d.border_2().border_color(c(0x3A4350)).bg(c(0x1A2029))
+                        }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stress.target = StressTarget::Stock;
+                    cx.notify();
+                }))
+                .into_any_element(),
         );
         rows.push(
             div()
@@ -663,6 +727,14 @@ impl MainView {
             .iter()
             .map(|m| (*m, SharedString::from(format!("{m} min"))))
             .collect();
+        let e_scene = cx.entity();
+        let workload =
+            crate::benchmark::scene_row("stress-scene", self.stress.scene, move |scene, _, cx| {
+                e_scene.update(cx, |this, cx| {
+                    this.stress.scene = scene;
+                    cx.notify();
+                });
+            });
         let length = row(
             "Test length",
             Some(length_help(self.stress.minutes).into()),
@@ -779,8 +851,8 @@ impl MainView {
                     .map_or_else(|| "None picked".to_string(), |p| p.name.clone()),
             ))
             .child(grouped(rows))
-            .child(section_label("Length"))
-            .child(grouped(vec![length]))
+            .child(section_label("Test settings"))
+            .child(grouped(vec![workload, length]))
             .child(section_label("What it runs"))
             .child(grouped(mix))
             .child(
@@ -896,13 +968,16 @@ impl MainView {
                             .text_size(px(11.5))
                             .text_color(c(MUTED))
                             .child(format!(
-                                "{} · {} minutes",
+                                "{} · {} · {} minutes",
                                 millivolt_bench_time(r.created_unix_s),
+                                r.scene.label(),
                                 r.minutes
                             )),
                     ),
             );
-        let can_use = r.status == StressStatus::Passed && daily_id != Some(&r.profile.id);
+        let can_use = !r.profile.is_stock()
+            && r.status == StressStatus::Passed
+            && daily_id != Some(&r.profile.id);
         if can_use {
             let profile = r.profile.clone();
             header = header.child(button_sm(

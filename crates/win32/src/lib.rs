@@ -7,6 +7,7 @@
 pub mod acl;
 pub mod authenticode;
 pub mod autostart;
+pub mod bench_window;
 pub mod display_reload;
 pub mod dwm;
 pub mod error;

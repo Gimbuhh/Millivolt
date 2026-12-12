@@ -91,6 +91,8 @@ impl StressLoad {
 pub struct StressDefinition {
     pub profile: TuningProfile,
     pub minutes: u32,
+    #[serde(default)]
+    pub scene: crate::WorkloadScene,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -230,6 +232,8 @@ pub struct StressRecord {
     pub finished_unix_s: Option<u64>,
     pub profile: TuningProfile,
     pub minutes: u32,
+    #[serde(default)]
+    pub scene: crate::WorkloadScene,
     pub status: StressStatus,
     /// Seconds of load completed.
     #[serde(default)]
@@ -319,6 +323,7 @@ mod tests {
     #[test]
     fn definition_bounds() {
         let mut d = StressDefinition {
+            scene: Default::default(),
             profile: profile(),
             minutes: 30,
         };
@@ -335,6 +340,7 @@ mod tests {
             ..Default::default()
         };
         let mut r = StressRecord {
+            scene: Default::default(),
             schema_version: 1,
             id: "s".into(),
             created_unix_s: 0,

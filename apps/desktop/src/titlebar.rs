@@ -4,7 +4,7 @@
 
 use gpui::{Div, FontWeight, SharedString, Window, WindowControlArea, div, prelude::*, px};
 use millivolt_desktop_core::core::{DesktopStateSnapshot, TrayVisualState};
-use millivolt_shared::{ActiveTuningState, GpuStats, SafetyState};
+use millivolt_shared::{ActiveTuningState, GpuStats, SafetyState, SessionKind};
 
 use crate::theme::{AMBER, CLOSE_RED, CORAL, MINT, MUTED, SLATE, TEXT_SOFT, c, ca, line, white};
 use crate::tuning::preset_for_id;
@@ -154,7 +154,12 @@ fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
         return ("Safe mode · at stock".into(), CORAL);
     }
     if s.tray_state == TrayVisualState::Benchmark {
-        return ("Benchmark running".into(), AMBER);
+        let text = if s.bench.kind == SessionKind::StressTest {
+            "Stress test running"
+        } else {
+            "Benchmark running"
+        };
+        return (text.into(), AMBER);
     }
     match svc.map(|v| &v.active_tuning) {
         Some(ActiveTuningState::SessionActive { profile_id }) => (

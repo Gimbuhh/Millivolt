@@ -25,7 +25,8 @@ Millivolt is a modern alternative to MSI Afterburner + RTSS. It lowers your grap
 - **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed) and `millivolt-cli reset`.
 - **Crash protection**: if an everyday profile keeps crashing, safe mode returns the card to stock and pauses automatic tuning.
 - **Profile benchmark**: compare profiles with Stock in your own games or with Millivolt's built-in graphics load. See FPS, 1% lows, power, FPS per watt and temperature side by side.
-- **Stress test**: run one profile for 10, 30 or 60 minutes under heavy, changing, light and game-like loads. The test stops at the first driver reset, crash or wrong result. Passing is a good sign, not a guarantee: some undervolts fail only in certain games.
+- **Cold Current** shows the built-in benchmark and stress test in its own window at full resolution, up to 60 FPS. **Workload FPS** shows how fast the test runs. Press **F11** for fullscreen and **Esc** to leave fullscreen. Closing the window or choosing **Hide window** keeps the test running, and **Show window** on the Benchmark or Stress test page brings it back. **Stop** ends the test. Choose **Run in background** before starting to skip the display work. Compare results with the same display setting. Results and unfinished queues from 1.0.1 keep **Classic**.
+- **Stress test** lets you select **Stock** for factory GPU and memory settings or test a tuned profile for 10, 30 or 60 minutes under heavy, changing, light and game-like loads. The test stops at the first driver reset, crash or wrong result. Passing is a good sign, not a guarantee: some undervolts fail only in certain games.
 - **Track record**: see how many hours you have gamed with your everyday profile and which crashes happened meanwhile.
 - **In-game overlay**: FPS, frame times, a live frame time graph, and GPU and CPU readings, as a corner card or a slim top bar.
 - **Vetted updates**: the undervolt tool, sensor driver and frame-time service install only versions Millivolt has checked and signed.
@@ -102,7 +103,7 @@ Select profiles and sensors directly in the scrollable lists. Changing the selec
 
 Press a sensor key or turn a Stream Deck + dial to cycle readings. Under **History**, choose **15 s**, **30 s** (default) or **60 s** for the trend.
 
-Set **Key value** to **Top** or **Bottom** to put the graph between the name and the reading. **Middle** centers the reading with the name above and the graph below. A visible custom Stream Deck title uses its own position instead. On a key, enter **Bottom** and **Top** to fix the graph range for the selected sensor, or choose **Auto**. For example, enter 30 and 100 for GPU temperature. Values outside the range still appear in full. Missing readings show **n/a**.
+Set **Key value** to **Top** or **Bottom** to put the graph between the name and the reading. **Middle** centers the reading over the graph, with the name above. A visible custom Stream Deck title uses its own position instead. On a key, enter **Bottom** and **Top** to fix the graph range for the selected sensor, or choose **Auto**. For example, enter 30 and 100 for GPU temperature. Values outside the range still appear in full. Missing readings show **n/a**.
 
 ### Overlay and capture
 

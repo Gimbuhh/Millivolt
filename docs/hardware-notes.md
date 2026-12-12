@@ -87,6 +87,26 @@ Checked 2026-12-12 for a possible Store edition, the only free way to a Microsof
 * GPUI rebuilds its D3D11 session after a device loss and notifies every window; the benchmark job lives in the backend, not the window, so a window lost to a driver reset doesn't stop the queue. Checked live: a built-in benchmark run at 825 mV / 2850 MHz reset the driver within 2 s with the window open; the same app process kept running and responding, the profile was marked Unstable and the queue went on. A Mode A run where a driver reset hung the game kept the desktop and app alive, and the profile was marked Unstable rather than retried.
 * Quitting Millivolt mid-queue aborts it and restores the earlier tuning; killing the app mid-run leaves the queue paused, and the next start offers Resume (the interrupted run is discarded and re-run). In that test the tested profile stayed applied until Resume; the next start now puts the earlier tuning back first.
 
+## Cold Current authoring
+
+On 2026-12-12 the Windows x64 archive from [Blender 5.2.5](https://download.blender.org/release/Blender5.2/) matched the published SHA-256. Checked the background flags with blender.exe --help. Running the command in DEVELOPMENT.md saved the Induction Hall scene and rendered frame 1 in CPU Cycles. Reopening the file in background mode also rendered frame 240. The second pass uses linked meshes and procedural shader nodes. Reopening the compressed file with `tools/cold-current/check_scene.py` checked six animation frames and found 27,280 stored base faces (124,568 with instances), no external asset paths and a 695,545-byte scene. These counts exclude modifier-generated geometry. This verifies authoring only. Real-time rendering and GPU workload coverage remain untested.
+
+Glacier Station 01 reopens in Blender 5.2.5 LTS with 50,015 stored base faces, 105,678 with instances, and no external assets. The compressed scene is 1,619,128 bytes. The Blender checks verified shared helical blades, all six rotors, the forward camera path and animated snow. The terrain uses the bundled mathutils.noise functions checked through their Python docstrings and the rendered scene.
+
+For the demo videos, the 30 fps timeline maps directly to 720p30. For 1080p60, setting frame_map_old to 1 and frame_map_new to 2 maps output frames 2 through 481 to source times 1 through 240.5. Checked every frame_current_final value in both scenes. Blender detected the RTX 5070 Ti as an OptiX device. With FFmpeg 9.0.2 on Windows, the concat demuxer and stream copy joined one-second H.264 segments without re-encoding. An isolated resume test reconstructed the Glacier Station preview and verified 240 distinct decoded frames over eight seconds with ffprobe timestamps and FFmpeg framemd5.
+
+Cold Current 01 combines Glacier Station 02 and Induction Hall 02 into a 480-frame camera move. Blender 5.2.5 LTS preserved the appended mesh instances. Appending with link=False left weak source references on data blocks. The build remaps them to local copies and reuses the built-in font. The copy reopened from Downloads has no image, library or external file paths. The 2,600,930-byte file stores 87,647 base faces for 244,012 across both sets before modifiers. The background checks sampled all 480 frames for forward travel, door clearance and exclusive visibility. Frames 246 and 247 were also rendered in Cycles to inspect the switch with both doors shut. Both sets stay in the file, so these checks do not measure memory residency or real-time performance.
+
+The development example rendered the 480-frame bake on the Microsoft Basic Render Driver (wgpu 31, DX12 CPU adapter, FXC). The Blender exporter produced 261 draw groups, 4,198 instances, 253,581 vertices and 320,768 triangles across both rooms. Signed 8-bit normals and deduplication reduced the compressed file from 6,572,515 to 2,932,120 bytes. All 20 motion slots changed during the shot. The room index changed once, at frame 247. The two adjacent renders showed the same closed inner gate. FFprobe verified 480 timestamps at 30 fps over 16 seconds and FFmpeg framemd5 found 480 distinct decoded frames. Playback rate says nothing about hardware rendering speed. The example has no scoring, error-detection workload or tuning path.
+
+The second wgpu preview uses a Depth32Float shadow map with linear comparison sampling and a four-sample Rgba16Float render target. The Microsoft Basic Render Driver accepted both with the default wgpu device features. In `tools/cold-current/check_renderer.py`, frames 1, 246, 247, 355, 480 and 1 at 2560 by 1440 produced identical per-frame SHA-256 hashes for individual submissions and batches of four then two. All five distinct frame numbers had different hashes. This checks command ordering on one software adapter. It does not establish cross-driver pixel identity or validate stress-test coverage.
+
+On 2026-12-12, `route_check::software_route` rendered five selected 1440p frames on the DX12 software adapter with deliberately corrupted reference words at indices 0 and 1,048,575. The heavy pass counted two mismatches, the light pass zero, and each partial check one. Reset returned the count to zero.
+
+With the maintainer's approval, `route_check::nvidia_route` then ran once on the RTX 5070 Ti (DX12, driver 621.47) at the card's existing settings. No tuning was applied or read back. Two seconds of warm-up completed 1,451 submissions. The full route completed 8,624 in 16.008 s (538.7 FPS, median completion interval 1.505 ms, p95 3.530 ms). All 480 poses were visited. Pose selection follows elapsed time at 30 Hz, so multiple submissions can use the same pose. Every submission included the full integer check and 64 MiB copy. Both phases returned zero mismatches. This verifies execution and calculation checking under that load only. It does not measure power or clock coverage, validate an undervolt, or give a score comparable with the existing scene.
+
+The embedded Cold Current asset matches the approved preview bake (SHA-256 `6b74316dc2845aaf3e2b4d9ae0b51bd9ab0a6f6d4eedb74fd7ff190a42ab698c`). After integration the software test repeated the calculation checks through `Gpu::submit_frame`, using the route on heavy frames and the original shader on light and paced frames. The NVIDIA measurement above predates the desktop integration. No live benchmark queue or full stress test was run for this change.
+
 ## Stream Deck
 
 Checked 2026-12-12 in the SDK source (shallow clone of [elgatosf/streamdeck](https://github.com/elgatosf/streamdeck) at `3663c2c`, 2026-12-10, in `_reference/elgato-streamdeck`) and live with Stream Deck **8.0.0.24582** on Windows 11 26300 with a Stream Deck MK.2 (USB `0FD9:0080`, model `20GBA9901`, `DeviceType` 0, 5 × 3 keys), using a throwaway plugin packed with `@elgato/cli` 1.10.7 and removed afterwards.
@@ -121,3 +141,47 @@ Checked 2026-12-12 in the SDK source (shallow clone of [elgatosf/streamdeck](htt
 
 * **Clean shutdown vs crash after a reboot:** the service sets `shutdown_clean = false` at every start and `true` only in `SERVICE_CONTROL_PRESHUTDOWN`/`SHUTDOWN` (a plain service stop doesn't count), and publishes the previous value on the first start of a boot. Same boot vs reboot is decided from the boot time (`now − GetTickCount64`, which includes sleep; 10 s tolerance). Untested: Fast Startup keeps the tick count running, so a Fast Startup shutdown looks like the same boot.
 * The service is installed as automatic start (not delayed), so it is running before the user signs in and sees the logon event.
+
+### Cold Current live window
+
+- The first live window (a stderr frame pipe into a GPUI window) was replaced on 2026-12-12 by direct presentation from the workload's own window. See **Cold Current direct window** below.
+- The maintainer's stress history at 2850 MHz and 840 mV showed a driver reset five seconds into background Cold Current. The pictured Classic run was stopped at 15 seconds and has no result.
+
+### Cold Current at 60 Hz
+
+Blender 5.2.5 LTS reports `Scene.frame_set(frame, subframe=0)` in its Python runtime. Sampling the approved scene at whole and half frames produced 960 distinct camera matrices. The geometry and all 480 original pose records matched the previous bake byte for byte. The room changes between poses 492 and 493. The CC02 file is 3,020,783 bytes, SHA-256 `1b0bdda74af4eb57a8128be4685e900255066186d6197de15b18dedb72f8750e`. Camera sampling frequency does not establish display throughput.
+
+The maintainer's Stock screenshots show the original raymarch output in Light load at full boost and Game-like load. The software adapter reproduced the new timeline's six 1440p frames identically across individual and batched submissions. The full route check sampled heavy, light, checked light and paced loads with the expected calculation mismatches.
+
+For the direct window, wgpu 31.0.1 `src/api/surface.rs` documents that reconfiguring an existing surface waits for GPU idle and can conflict with concurrent submissions. The workload submits and presents from one thread, so nothing runs concurrently with a reconfigure.
+
+### Cold Current direct window
+
+Checked in the wgpu-hal 31.0.1 and wgpu 31.0.1 sources on 2026-12-12:
+
+- DX12 surfaces always offer Mailbox and Fifo, plus Immediate when tearing is supported (`src/auxil/dxgi/swapchain.rs`). Mailbox presents with sync interval 0 and no flags, Immediate with interval 0 and `DXGI_PRESENT_ALLOW_TEARING`, Fifo with interval 1.
+- The swapchain has `desired_maximum_frame_latency + 1` buffers and calls `SetMaximumFrameLatency(desired_maximum_frame_latency)` (`src/dx12/mod.rs`). `acquire_texture` waits on the frame-latency waitable object only while a present is pending. wgpu documents that DX12 Mailbox limits the rate to latency × refresh rate. The window presents at most 60 times a second with latency 2.
+- wgpu-core 31.0.1 refuses a surface when neither the instance nor the target has a display handle (`MissingDisplayHandle`, `src/instance.rs`); the software-adapter window test hit this with `SurfaceTarget::from_window_without_display`. The window therefore implements `HasDisplayHandle` with `raw-window-handle`'s `DisplayHandle::windows()`. wgpu 31.0.1 depends on `raw-window-handle` 0.6.2, the version `millivolt-win32` implements.
+- Error scopes are pushed per thread and popped with `ErrorScopeGuard::pop` (`src/api/device.rs`). Errors caught by a scope don't reach the uncaptured-error handler, which counts as a failed test.
+
+On the DX12 software adapter (Microsoft Basic Render Driver), `route_check::software_route` repeated the calculation checks for heavy, light, checked light and paced frames with the expected deliberate mismatches. After each frame it drew the window picture off screen and read it back. The HUD changed the picture at the edges but not in the middle. A unit test painted every HUD part on WARP. `display::tests::software_window_presents_hides_and_reports` opened the real window on the software adapter, configured the surface, presented with the HUD for 1.5 seconds, hid the window and kept drawing off screen, with no wgpu error and the expected window state reported. Presentation overhead, Mailbox behaviour, fullscreen and DPI changes on the reference card remain unmeasured.
+
+### Cold Current in every load
+
+Since 2026-12-12 Cold Current draws the light and game-like frames too, instead of Classic's raymarch shader behind a held picture. Light frames render at 853×480 (a third of each direction) with their own render targets; game-like frames render at full size, paced per hold. On the DX12 software adapter, `route_check::software_route` saw every load change the window's picture, the light-size frame between 0.8 and 1.25 times the full-size frame's brightness, and the same deliberate calculation mismatches as before.
+
+With the maintainer's go-ahead, `route_check::nvidia_loads` ran three times on 2026-12-12 on the RTX 5070 Ti (DX12) at stock, with no tuning applied and the card at stock afterwards. Each load ran in the stress test's way (light frames in 30/20 ms bursts, game-like frames evenly paced with the partial check and 64 MiB copy), 12 s (light) or 15 s (game-like), and NVML's median of the last 5 s was taken. Classic's loads ran first in every pass as the reference.
+
+| Load | Classic | Cold Current |
+| :--- | :--- | :--- |
+| Heavy, uncapped | 310–312 FPS, 2760–2775 MHz, 260–270 W | 715–730 FPS, 2730–2737 MHz, 286–289 W |
+| Light bursts | 2797–2805 MHz, 164–173 W | ¼ size: 2797 MHz, 144 W; ⅓: 2797–2805 MHz, 151–154 W; ½: 2782 MHz, 182 W |
+| Game-like, first hold | 96 steps: 2280–2287 MHz | 9.3 ms: 2280 MHz, 122 W |
+| Game-like, second hold | 112 steps: 2490–2505 MHz | 8.4 ms: 2542 MHz, 133 W |
+| Game-like, third hold | 128 steps: 2662–2707 MHz | 7.6 ms: 2700 MHz, 145 W |
+
+Other paces for full-size Cold Current: 2.5, 3, 4, 5, 6 and 7 ms kept the top clock (2737–2812 MHz, 39–91 % busy); 8 ms settled at 2595 MHz, 10 ms at 2130, 12 ms at 1822, 14 ms at 1500, 16 ms at 1290. The step from the top clock at 7 ms (39 % busy) to medium clocks at 7.6–8 ms (34–36 %) matches the earlier finding that the driver jumps to P0 at the cap above about 35 % utilization. The shipped values are `LIGHT_DIVISOR = 3` and `COLD_CURRENT_GAME_LIKE_US = [9300, 8400, 7600]`. These are settled clocks of single holds; in the stress cycle the holds run 8, 3.5 and 3.5 s in a row, so the clock walks between them as with Classic. The game-like holds draw about 15–25 W more than Classic's at the same clock.
+
+After the calibration, the light-size post pass changed (same day): its ambient-occlusion and bloom samples now reach a fixed distance in full-size pixels through a linear sampler, instead of a fixed number of light-size texels. Full-size frames still read exact texels and are unchanged. The sample count per pixel is the same, so the light frame's cost should barely move, but it has not been re-measured on the reference card. On the software adapter the light-size and full-size pictures of the same pose now show the same glow and shading at 1280×720; the light one is slightly softer.
+
+Running `route_check::software_route` and the software window test at the same time in one test process crashed Microsoft's software renderer with an access violation in `d3d10warp.dll` (10.0.26100.10068) in 4 of 12 runs. The Windows Application log named the module. Either test alone, two plain software renders, two HUD painters, or a HUD painter beside the window test never crashed. The two tests now take turns. The workload itself runs one hardware device and one software HUD painter per process.

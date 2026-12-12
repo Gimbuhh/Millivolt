@@ -59,7 +59,7 @@ pub fn session_to_csv(session: &BenchSession) -> String {
         session.id,
         match session.definition.mode {
             millivolt_shared::BenchMode::GameCapture => "game capture",
-            millivolt_shared::BenchMode::Workload => "efficiency & screening workload",
+            millivolt_shared::BenchMode::Workload => session.definition.scene.label(),
         },
         format_unix_utc(session.created_unix_s)
     ));

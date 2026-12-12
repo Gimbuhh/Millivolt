@@ -34,6 +34,33 @@ pub enum BenchMode {
     Workload,
 }
 
+/// Missing in pre-1.1 queues and records, which must keep the original workload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadScene {
+    #[default]
+    Classic,
+    /// The original Cold Current runs were all headless.
+    ColdCurrent,
+    ColdCurrentVisible,
+}
+
+impl WorkloadScene {
+    /// Only fixed switches select the embedded route. Older hosts
+    /// start the workload without arguments and get Classic.
+    pub const COLD_CURRENT_ARG: &'static str = "--cold-current";
+
+    pub const VISIBLE_ARG: &'static str = "--cold-current-visible";
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::ColdCurrent => "Cold Current (background)",
+            Self::ColdCurrentVisible => "Cold Current (window)",
+        }
+    }
+}
+
 /// Mode B length preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +95,8 @@ pub struct BenchQueueDefinition {
     /// Mode B length.
     #[serde(default)]
     pub workload: WorkloadPreset,
+    #[serde(default)]
+    pub scene: WorkloadScene,
 }
 
 /// Why a definition was refused.
@@ -533,6 +562,66 @@ pub enum WorkloadCommand {
     Stress { duration_ms: u32 },
     /// Stop and exit.
     Stop,
+    /// Visible scene only: the first one opens the window with this state; later ones show or
+    /// hide it. Handled beside the load, never in place of a load command.
+    Window { window: WorkloadWindow },
+    /// Visible scene only: what the window's header and status strip show.
+    Hud { hud: WorkloadHud },
+}
+
+/// The Cold Current window's state, kept by Millivolt between the workload processes of one
+/// job (a benchmark starts one per run).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkloadWindow {
+    pub visible: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+    /// Windowed position and size `[x, y, width, height]` in Windows' placement coordinates.
+    #[serde(default)]
+    pub rect: Option<[i32; 4]>,
+}
+
+impl Default for WorkloadWindow {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            fullscreen: false,
+            rect: None,
+        }
+    }
+}
+
+/// Readings and progress for the Cold Current window. The workload measures its own frame
+/// rate; everything else comes from Millivolt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkloadHud {
+    pub profile: String,
+    /// What the test is doing, for example "Sustained load".
+    pub phase: String,
+    pub elapsed_s: u32,
+    /// 0 when there is no time to show.
+    pub total_s: u32,
+    /// `total_s` is a limit, not a fixed length (the warm-up ends once the card is settled).
+    #[serde(default)]
+    pub up_to: bool,
+    pub gpu_temp_c: Option<f32>,
+    pub gpu_w: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub voltage_cap: HudVoltageCap,
+}
+
+/// The voltage cap the Cold Current window shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudVoltageCap {
+    /// Not known yet, or the card doesn't match the profile.
+    #[default]
+    Unknown,
+    /// The card runs at stock clocks and voltage.
+    Stock,
+    /// The applied profile caps the voltage at this many millivolts.
+    Capped(u32),
 }
 
 /// Workload → desktop (stdout).
@@ -540,8 +629,14 @@ pub enum WorkloadCommand {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WorkloadEvent {
     Ready {
+        #[serde(default)]
+        scene: WorkloadScene,
         adapter: String,
         backend: String,
+    },
+    /// Display only. Never enters the scored frame stream.
+    WarmUpFps {
+        fps: f32,
     },
     /// Phase 1 or 2 started.
     Phase {
@@ -564,4 +659,10 @@ pub enum WorkloadEvent {
     Error {
         message: String,
     },
+    /// The Cold Current window was shown, hidden, moved or switched to or from fullscreen.
+    Window {
+        window: WorkloadWindow,
+    },
+    /// Stop was chosen in the Cold Current window.
+    StopRequested,
 }

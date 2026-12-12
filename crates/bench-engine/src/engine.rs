@@ -111,7 +111,7 @@ pub trait BenchEnv: Send {
 
 /// The Mode B workload process.
 pub trait WorkloadHost: Send {
-    fn start(&mut self) -> Result<(), String>;
+    fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String>;
     fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String>;
     /// Ends the process (idempotent).
     fn kill(&mut self);
@@ -383,6 +383,7 @@ impl BenchEngine {
                 runs_per_profile: 1,
                 capture_s: None,
                 workload: WorkloadPreset::Standard,
+                scene: Default::default(),
             },
             gpu_name: None,
             workload_adapter: None,
@@ -1215,12 +1216,13 @@ impl BenchEngine {
         preset: WorkloadPreset,
     ) -> Result<Measure, Stop> {
         let (p1, p2) = preset.phase_durations_ms();
+        self.progress.fps = None;
         self.progress.step = BenchStep::WarmingUp {
             elapsed_s: 0,
             max_s: (self.config.warmup_max_ms / 1_000) as u32,
         };
         self.publish();
-        match self.launch_workload()? {
+        match self.launch_workload(session.definition.scene)? {
             Ok(adapter) => session.workload_adapter = Some(adapter),
             Err(reason) => return Ok(Measure::Unstable(reason)),
         }
@@ -1245,6 +1247,10 @@ impl BenchEngine {
                 break;
             }
             match self.next((now + 1_000).min(t0 + self.config.warmup_max_ms))? {
+                Some(BenchEvent::Workload(WorkloadEvent::WarmUpFps { fps })) => {
+                    self.progress.fps = Some(fps).filter(|v| v.is_finite() && *v > 0.0);
+                    self.publish();
+                }
                 Some(BenchEvent::Workload(ev)) => {
                     if let Some(m) = workload_failure(ev) {
                         return Ok(m);
@@ -1267,6 +1273,7 @@ impl BenchEngine {
             }
         }
         let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
+        self.progress.fps = None;
 
         // Measure
         if let Err(e) = self.workload.send(&WorkloadCommand::Measure {
@@ -1362,10 +1369,13 @@ impl BenchEngine {
 
     /// Starts `millivolt-bench.exe` and waits for `Ready`: `Ok(adapter)`, or the instability
     /// that stopped it (a lost device).
-    fn launch_workload(&mut self) -> Result<Result<String, UnstableReason>, Stop> {
+    fn launch_workload(
+        &mut self,
+        scene: millivolt_shared::WorkloadScene,
+    ) -> Result<Result<String, UnstableReason>, Stop> {
         // Events of an earlier workload process (e.g. its exit) may still be queued.
         self.drain_pending()?;
-        if let Err(e) = self.workload.start() {
+        if let Err(e) = self.workload.start(scene) {
             return Err(Stop::Pause(format!(
                 "The benchmark workload couldn't start: {e}"
             )));
@@ -1378,7 +1388,18 @@ impl BenchEngine {
                         "The benchmark workload didn't start within 30 seconds.".into(),
                     ));
                 }
-                Some(BenchEvent::Workload(WorkloadEvent::Ready { adapter, backend })) => {
+                Some(BenchEvent::Workload(WorkloadEvent::Ready {
+                    adapter,
+                    backend,
+                    scene: actual,
+                })) => {
+                    if actual != scene {
+                        return Err(Stop::Pause(format!(
+                            "The workload started {} instead of {}. Reinstall Millivolt.",
+                            actual.label(),
+                            scene.label()
+                        )));
+                    }
                     return Ok(Ok(format!("{adapter} ({backend})")));
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Error { message })) => {

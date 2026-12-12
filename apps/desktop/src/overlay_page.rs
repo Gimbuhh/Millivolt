@@ -10,7 +10,8 @@ use gpui::{
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
     MpoFallbackSuggestion, OverlayAnchor, OverlayBlockId, OverlayLayout, OverlayOrientation,
-    OverlayVisibilityMode, PresentMode, PresentMonStatus, default_section_order,
+    OverlayVisibilityMode, PresentMode, PresentMonStatus, built_in_overlay_presets,
+    default_section_order,
 };
 
 use crate::overlay_preview::{PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_screen_size};
@@ -573,15 +574,26 @@ impl MainView {
         let mut chips = div().flex().flex_wrap().gap(px(6.));
         for (idx, l) in self.snapshot.layouts.iter().enumerate() {
             let id = l.preset_id.clone();
-            chips = chips.child(chip(
-                ("layout", idx),
-                l.name.clone(),
-                id == active_id,
-                cx.listener(move |this, _, _, cx| {
-                    let r = this.core.select_overlay_preset(&id);
-                    this.local_result(r, cx);
+            let selected = id == active_id;
+            chips = chips.child(
+                chip(
+                    ("layout", idx),
+                    l.name.clone(),
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.select_overlay_preset(&id);
+                        this.local_result(r, cx);
+                    }),
+                )
+                .when(edited_built_in(l), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(if selected { ca(CYAN, 0.75) } else { c(FAINT) })
+                            .child("Edited"),
+                    )
                 }),
-            ));
+            );
         }
         let save_open = self.save_copy_field.is_some();
         chips = chips.child(
@@ -621,6 +633,34 @@ impl MainView {
                     cx.notify();
                 })),
         );
+        let active = &self.snapshot.active_layout;
+        if edited_built_in(active) {
+            let id = active.preset_id.clone();
+            chips = chips.child(
+                div()
+                    .id("layout-reset-chip")
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(line_strong())
+                    .text_size(px(12.))
+                    .text_color(c(SECTION))
+                    .cursor_pointer()
+                    .group(ICO_HOST)
+                    .hover(|s| s.text_color(c(TEXT)).border_color(white(0.25)))
+                    .child(ico_hover(icons::RESET, 11., SECTION, c(TEXT)))
+                    .child(format!("Reset “{}”", active.name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let r = this.core.reset_overlay_preset(&id);
+                        this.local_result(r, cx);
+                    })),
+            );
+        }
 
         group().p(px(12.)).gap(px(10.)).child(chips).when_some(
             self.save_copy_field.as_ref().map(|(f, _)| f.clone()),
@@ -1387,6 +1427,14 @@ fn stepper(
         .child(step_button("inc", "+", 1.0, cx))
 }
 
+/// Whether `layout` is a built-in layout that differs from how Millivolt ships it. Every
+/// change on this page edits the selected layout, so this shows when that happened.
+fn edited_built_in(layout: &OverlayLayout) -> bool {
+    built_in_overlay_presets()
+        .iter()
+        .any(|b| b.preset_id == layout.preset_id && b != layout)
+}
+
 /// Layout id for a "Save as new" name: lowercase `a-z0-9-`, trimmed of dashes, at most 44
 /// chars; never one of the built-in ids.
 pub fn layout_slug(name: &str) -> Option<String> {
@@ -1431,6 +1479,27 @@ mod tests {
             move_block(&order, OverlayBlockId::Gpu, OverlayBlockId::Gpu),
             order
         );
+    }
+
+    #[test]
+    fn only_changed_built_in_layouts_count_as_edited() {
+        for preset in built_in_overlay_presets() {
+            assert!(!edited_built_in(&preset), "{}", preset.preset_id);
+            // A saved copy read back from disk is unchanged too.
+            let json = preset.to_json_pretty().expect("valid preset");
+            let read = OverlayLayout::from_json_str(&json).expect("round trip");
+            assert!(!edited_built_in(&read), "{}", preset.preset_id);
+            let mut moved = read;
+            moved.orientation = match moved.orientation {
+                OverlayOrientation::Vertical => OverlayOrientation::Horizontal,
+                OverlayOrientation::Horizontal => OverlayOrientation::Vertical,
+            };
+            assert!(edited_built_in(&moved), "{}", preset.preset_id);
+        }
+        let mut copy = OverlayLayout::classic_compact();
+        copy.preset_id = "my-hud".into();
+        copy.orientation = OverlayOrientation::Horizontal;
+        assert!(!edited_built_in(&copy));
     }
 
     #[test]

@@ -158,7 +158,8 @@ test("all sensor keys share title sizing and graph bounds within each layout", (
             const [section, field] = sensor.split(".");
             const svg = key("sensor", { sensor, valuePosition, ranges: { [sensor]: { bottom: 0, top: 100 } } },
                 state, [], { [section]: { [field]: 100 } }, undefined, timed([0, 100]));
-            const [name, metric] = [...svg.matchAll(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
+            const [name, ...rest] = [...svg.matchAll(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
+            const metric = rest.at(-1)!;
             assert.equal(name[3], label);
             sizes.add(Number(name[2]));
             baselines.add(name[1]);
@@ -166,7 +167,10 @@ test("all sensor keys share title sizing and graph bounds within each layout", (
             if (sensor === "frames.fps") assert.equal(Number(metric[2]), 39);
             if (sensor === "gpu.clock_mhz") assert.ok(Number(metric[2]) < 39);
             if (valuePosition === "middle") {
-                assert.match(svg, /M132\.4 136\.0L137\.0 95\.0/);
+                // The graph reaches up to just under the name, and the value is outlined over it.
+                assert.match(svg, /M132\.4 136\.0L137\.0 38\.0/);
+                assert.equal(rest.length, 2);
+                assert.match(rest[0][0], /stroke="#080C12"/);
                 assert.ok(Math.abs(Number(metric[1]) - Number(metric[2]) * .34 - 72) < .01);
             } else assert.match(svg, /M132\.4 99\.0L137\.0 45\.0/);
         }

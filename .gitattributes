@@ -5,3 +5,6 @@ components-manifest.json.minisig -text
 # Preserve the exported profile archive and the vendored SDK asset byte for byte.
 *.streamDeckProfile binary
 apps/streamdeck-plugin/vendor/sdpi-components.js -text whitespace=cr-at-eol
+
+# Compressed Cold Current meshes and animation.
+*.ccz binary

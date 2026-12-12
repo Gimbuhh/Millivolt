@@ -474,7 +474,8 @@ pub fn disclosure(
         .on_click(on_click)
 }
 
-/// Toggleable pill used for metric choices.
+/// Toggleable pill used for metric choices. Its width doesn't change when it's selected (the
+/// check mark takes the room of the extra padding), so a row of chips never re-wraps.
 pub fn chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -499,7 +500,9 @@ pub fn chip(
                 .child(ico(icons::CHECK, 11.).text_color(c(CYAN)))
         })
         .when(!on, |d| {
-            d.border_color(line_strong())
+            // Selected: 10 + check mark 11 + gap 5 + label + 10. Unselected: 18 + label + 18.
+            d.px(px(18.))
+                .border_color(line_strong())
                 .text_color(c(SECTION))
                 .hover(|s| s.border_color(white(0.2)))
         })

@@ -8,6 +8,7 @@ mod stream_deck;
 
 pub use bench::BenchExportFormat;
 pub use components::AppInstallerLaunch;
+pub use millivolt_bench_engine::stock_profile;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -113,6 +114,9 @@ pub struct DesktopStateSnapshot {
     pub tuner_status: Option<TunerStatus>,
     /// Resolved cap voltage in mV for the active non-stock profile (never `curve[0].mv`).
     pub active_cap_mv: Option<u32>,
+    /// The clock cap the tuner read back for the active non-stock profile (the curve's highest
+    /// clock), in MHz.
+    pub active_cap_mhz: Option<u32>,
     pub reference_curve_captured: bool,
     pub reference_curve: Option<ReferenceCurveDocument>,
     pub settings: AppSettings,
@@ -466,6 +470,10 @@ impl AppCore {
             service_state: g.service_state.clone(),
             tuner_status: g.tuner_status.clone(),
             active_cap_mv,
+            active_cap_mhz: resolve_active_cap_mhz(
+                g.service_state.as_ref(),
+                g.tuner_status.as_ref(),
+            ),
             reference_curve_captured: g.reference_curve.is_some()
                 || g.service_state
                     .as_ref()
@@ -1891,6 +1899,17 @@ fn indicator_from_curve(curve: &CurveSpec) -> UndervoltIndicator {
     }
 }
 
+/// The clock cap of the active non-stock profile, from the tuner's read-back of the applied curve.
+fn resolve_active_cap_mhz(
+    state: Option<&ServiceState>,
+    tuner_status: Option<&TunerStatus>,
+) -> Option<u32> {
+    if matches!(state?.active_tuning, ActiveTuningState::Stock) {
+        return None;
+    }
+    tuner_status?.tuning.operating_point()?.1
+}
+
 /// Resolve the active undervolt cap voltage in mV without mistakenly reading the lowest curve anchor.
 fn resolve_active_cap_mv(
     state: Option<&ServiceState>,
@@ -2813,6 +2832,7 @@ mod tests {
 
         let (core, _svc, dir) = temp_core("cap-mv");
         assert_eq!(core.snapshot().active_cap_mv, None);
+        assert_eq!(core.snapshot().active_cap_mhz, None);
         assert_eq!(
             core.snapshot().overlay_visibility_mode,
             OverlayVisibilityMode::InGamesOnly
@@ -2822,6 +2842,8 @@ mod tests {
         let profile = core.resolve_profile(&pid).unwrap();
         core.apply_profile(profile, ApplyMode::Daily).unwrap();
         assert_eq!(core.snapshot().active_cap_mv, Some(975));
+        // The mock tuner's read-back curve tops out at 2745 MHz.
+        assert_eq!(core.snapshot().active_cap_mhz, Some(2745));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
