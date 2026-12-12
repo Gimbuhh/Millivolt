@@ -244,7 +244,7 @@ impl ComponentManager for RealComponentManager {
         let due = {
             let st = lock(&self.inner.state);
             // With automatic updates off, only the user's own "Check for updates" contacts
-            // GitHub (code signing policy: no data sent to systems the user didn't choose).
+            // GitHub (privacy: no data sent to systems the user didn't choose).
             st.settings.auto_update
                 && st.activity.is_none()
                 && st.last_checked_unix_s.is_none_or(|t| {

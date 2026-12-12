@@ -11,7 +11,7 @@ This file holds only what agents need beyond the project docs: how to work, the 
 | [docs/architecture.md](docs/architecture.md) | Design rules, processes and trust boundaries, tuning, Safe Mode, updates, overlay, benchmark and stress test | **Binding.** Follow it. Propose a change in the plan, never deviate silently. |
 | [docs/hardware-notes.md](docs/hardware-notes.md) | What was verified about upstream tools, Windows and NVIDIA hardware, with evidence | Code depends only on behaviour listed there as verified. |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Building, quality gates, local service testing, manifest and signing keys, releasing | Follow its procedures. |
-| [README.md](README.md) | What users are told, including the code signing policy and privacy statement | Keep it true when behaviour changes. |
+| [README.md](README.md) | What users are told, including code signing and the privacy statement | Keep it true when behaviour changes. |
 | [CHANGELOG.md](CHANGELOG.md), [release-notes/](release-notes/) | Published release text | Written per release (see Releases below). |
 
 When a design rule, a design point or a verified fact changes, update the matching document **in the same change**.
@@ -39,6 +39,7 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - Commit, push or open pull requests only when asked.
    - `main` takes changes only through pull requests (repository ruleset). Work on a branch.
    - Never force-push or rewrite published history.
+   - **Credit the agent.** A commit an AI agent writes has the agent as author, the maintainer (Gimbuhh) as committer, and a `Co-authored-by:` line for the maintainer. The approved agent emails are in the maintainer's Git identity rule: Claude `noreply@anthropic.com` and Codex `codex@openai.com`. An agent without a verified GitHub-linked email (Antigravity, for now) keeps the maintainer as author and adds a `Co-authored-by:` line naming the agent and model.
 9. **Prefer event-driven code.** React to OS events, change notifications or user actions instead of adding timers or polling loops.
 10. **Wording for users.** Short, plain, present tense. Name settings and buttons exactly as the UI shows them.
 
@@ -79,21 +80,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 **Published:**
 - 0.1.0–0.5.0: source-only pre-releases for the first five milestones (core plumbing, telemetry, overlay, desktop app, updater and installer).
 - 1.0.0 (2026-12-11): the first public release, adding the benchmark, the stress test and the track record. It is not code-signed.
-
-### 1.0.1: first signed release
-
-Status: application to SignPath Foundation submitted 2026-12-11, waiting for the reply. Items other than signing are built on branch `release/1.0.1` (2026-12-12; pushed to GitHub as a backup, no pull request until SignPath approves), with draft notes in `release-notes/1.0.1.md`. The live PawnIO removal check passed (see hardware-notes). Left: SignPath.
-
-- **Signing.** SignPath Foundation signs only projects already released in the form to be signed, which is why 1.0.0 shipped unsigned.
-  - Connect `release.yml` to SignPath once approved. Each signing request is approved by hand, and the publisher shows as "SignPath Foundation".
-  - The README's "Code signing policy" lists who commits, reviews and approves; keep it current.
-- **Version resources.** Every shipped `.exe` needs a product name and version (SignPath requires them). Done: `crates/build-support` writes them for all five binaries (none had them before, `millivolt.exe` included; only the NSIS installer did).
-- **An off switch for update checks.** SignPath requires one for data sent to systems the user didn't choose. Done: with **Install vetted updates automatically** off, `hw-service` makes no automatic manifest checks, only the ones the user starts; the README's Privacy section says so.
-- **Updates badge and centred labels.** Done: buttons, pills, chips, keycaps, segmented controls and the Updates badge use `centered_label` (`apps/desktop/src/widgets.rs`). Its box fills the control with a line height that puts the cap height's middle at the box's middle (`cap_centered_line_height` in `theme.rs`, from the font's metrics), and centres the text by alignment, because GPUI rounds a text box's width up to a whole pixel. GPUI snaps box edges and glyph baselines to whole pixels, so moving a label by a fraction of a pixel doesn't work. Measured within 0.5 px at 100 %; the badge also at 125/150 % before the final change.
-- **Remove components.** Done for the PawnIO driver and modules and for PresentMon, through `hw-service` (typed `ComponentId`, no paths), from the Updates page and `millivolt-cli components remove`. The driver is removed with the service's own vetted copy of the setup of the installed version (see the decision log). Never offer Remove for simple-nvidia-undervolt.
-  - Verified live 2026-12-12: `-uninstall -silent` exits 0 without a restart, and leaves the driver package and a stopped service entry behind, as PawnIO's own uninstaller does.
-- **Version labels.** Done: four-part Windows versions are compared and shown normalised (`display_version` in `crates/shared/src/components.rs`).
-- **Driver reload detection** (added 2026-12-12). Done: the service registers for NVIDIA display-adapter arrivals (`crates/win32/src/display_reload.rs`), reads the curve back and applies the everyday profile again only if the curve is gone and auto-apply is on; a **Try until reboot** profile is not applied again, and the state becomes Stock. Verified live (see hardware-notes); a real driver update is untested.
+- 1.0.1 (2026-12-12): the everyday profile is applied again after a graphics driver restart; the optional components can be removed; automatic update checks can be turned off; every program has version details; labels are centred. It is not code-signed. Windows Defender flagged its installer as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning false positive; the installed programs scan clean. It hasn't been reported to Microsoft, because the next release follows soon.
 
 ### 1.1.0: Stream Deck and Auto-tune
 
@@ -125,6 +112,9 @@ Status: work on branch `release/1.1.0` (from `release/1.0.1`, 2026-12-12). The S
 
 - Record the workload and driver version in benchmark results.
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
+- **Microsoft Store edition (not decided).** It would give a free Microsoft signature. A packaged SYSTEM service works when sideloaded, but Store policy blocks the PawnIO driver and PresentMon's service, and rarely approves SYSTEM services (see hardware-notes). Before any work:
+  - ask Partner Center for pre-approval of `packagedServices` and `localSystemServices`;
+  - check whether an individual account can show a chosen publisher name instead of the legal name.
 
 ## Decision log
 
@@ -150,13 +140,13 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Releases.**
   - 1.0.0 is the benchmark milestone; Stream Deck and Auto-tune ship in 1.1.0.
   - The earlier milestones are source-only pre-releases (0.n.0) that never become "latest".
-  - 1.0.0 shipped unsigned because SignPath requires a released project; 1.0.1 is the first signed release.
-- **Code signing comes from SignPath Foundation** (free for open-source projects). Azure Artifact Signing isn't open to individuals in the EU.
+  - Releases are not code-signed.
+- **No code signing for now** (2026-12-12). A publicly trusted certificate either costs money or shows the maintainer's legal name as publisher, and the maintainer wants neither. The README's **Code signing** section says so and explains how to check a download.
 - **Repository rules:** the `main` ruleset blocks deletion and force-pushes and requires pull requests, with no review needed. Dependabot alerts and security updates are on, and GitHub Actions are updated monthly. Actions may open pull requests, because the release and upstream-watch workflows need to.
 - **1.0.0 shows the Stream Deck plugin as "SOON"** instead of shipping it.
 - **Removing PawnIO runs the vetted setup, not the registered uninstaller.** The service runs only hash-checked binaries from protected storage. PawnIO's `uninstall.exe` is byte-identical to the setup of the installed version, so the service runs its own verified copy with `-uninstall -silent`; without a vetted setup of that version it sends the user to Windows Settings.
 - **Every optional component can be removed, PresentMon included** (2026-12-12). The confirmation names what stops working; simple-nvidia-undervolt is never removable.
-- **One switch for automatic checks and installs.** **Install vetted updates automatically** keeps its name; when it is off, nothing contacts GitHub until the user chooses **Check for updates** (code signing policy). The switch's description says so.
+- **One switch for automatic checks and installs.** **Install vetted updates automatically** keeps its name; when it is off, nothing contacts GitHub until the user chooses **Check for updates** (privacy). The switch's description says so.
 - **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
@@ -164,4 +154,5 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **The first public Stream Deck plugin version is `1.0.0.0`** (2026-12-12). The plugin has its own version sequence.
 - **The Stream Deck plugin's ID is `io.github.gimbuhh.millivolt`** (2026-12-12). It is permanent: Stream Deck matches upgrades and key settings by it.
 - **The MK.2 starter profile is optional** (2026-12-12). Only the combined package sets `AutoInstall` and `DontAutoSwitchWhenInstalled`. Offer standalone import after installation. The seven readings use Bottom and the Middle profile key follows Favorite 1 or Stock when empty.
+- **AI agents are commit authors** (2026-12-12), so they show in GitHub's Contributors list. `Co-authored-by` lines alone don't count there: 20 Claude co-authored commits on `main` left Contributors showing only the maintainer. GitHub only; the maintainer's GitLab work keeps its own identity.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.

@@ -25,9 +25,8 @@
 # tags, so saving one on a tag would cost minutes for nothing. Run the dry run on main now and
 # then (caches unused for 7 days are evicted) to keep the next release warm.
 #
-# Code signing (section 10.C) is not wired in yet: add it between "Build installer" and
-# "Create draft release" once a certificate exists, and set the `millivolt_app` entry's
-# authenticode_publisher.
+# Releases are not code-signed. The `millivolt_app` entry has no authenticode_publisher: the
+# service accepts the installer by the SHA-256 in the signed component list.
 name: Release
 
 on:

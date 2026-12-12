@@ -123,13 +123,13 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
 2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, checks and packs the Stream Deck plugin, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
 3. The **Estimated space** total includes embedded files and selected downloads. The build reads PresentMon and both PawnIO sizes from the verified manifest. Installed packages may use additional space.
-4. The installer is **not code-signed** yet, so SmartScreen will warn.
+4. The installer is **not code-signed**, so Windows shows **Unknown publisher** and SmartScreen may warn.
 
 Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | install-cpu-sensors [--wait] | rollback <id> [--wait] | remove <id> [--wait] | refresh [--wait] | auto-update on|off` (`remove` takes `pawnio-modules`, `pawnio-driver` or `presentmon-service`; `install-cpu-sensors` installs the PawnIO driver if needed, then the modules). With auto-update on (the default), the service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and installs tuner and PawnIO-module updates without a click; with it off, it checks only when asked.
 
 Uninstall closes the desktop and uses `millivolt-cli components remove <id> --wait` for selected shared components while the service is running. If removal fails, the wizard points to Windows Settings and continues removing Millivolt. Silent uninstall preserves shared components and optional data. To check the options page without removing anything, cancel before confirming **Uninstall**.
 
-Every shipped `.exe` carries a Windows version resource (product name "Millivolt", file description, product and file version from `[workspace.package]`), written at build time by `crates/build-support` and required for code signing. A new shipped binary calls `millivolt_build_support::embed_version_resource` from its `build.rs`.
+Every shipped `.exe` carries a Windows version resource (product name "Millivolt", file description, product and file version from `[workspace.package]`), written at build time by `crates/build-support`; Windows shows it in the file's Properties and in Task Manager. A new shipped binary calls `millivolt_build_support::embed_version_resource` from its `build.rs`.
 
 ## 6. Keeping Components Up to Date & Releasing
 
@@ -149,7 +149,7 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 3. `.github/workflows/release.yml` checks the tag matches the version and the notes match the changelog (a release without notes stops in seconds), runs the quality gates, builds the installer, creates a **draft** release with the installer, the current signed manifest pair and the notes as its text, and opens a pull request pointing the `millivolt_app` entry at the new installer.
 4. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -Tag vX.Y.Z -PublishRelease`: it signs, uploads the list to that draft and publishes it as latest. Always pass `-Tag`: without it the script picks the newest release, which can be a pre-release. Users' services download the installer and the app offers "Install now".
 
-`main` takes changes only through pull requests and can't be force-pushed or deleted (repository ruleset "main"; merging your own pull request needs no review). One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Code signing is not wired in yet; `release.yml` marks where it goes.
+`main` takes changes only through pull requests and can't be force-pushed or deleted (repository ruleset "main"; merging your own pull request needs no review). One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Releases are not code-signed.
 
 ## 7. Benchmark
 
