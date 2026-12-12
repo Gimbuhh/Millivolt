@@ -21,7 +21,7 @@ Millivolt is a modern alternative to MSI Afterburner + RTSS. It lowers your grap
 ## Features
 
 - **One-click undervolting**: pick a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength for your card family. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own.
-- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in.
+- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in and after a graphics driver restart.
 - **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed) and `millivolt-cli reset`.
 - **Crash protection**: if an everyday profile keeps crashing, safe mode returns the card to stock and pauses automatic tuning.
 - **Profile benchmark**: compare profiles with Stock in your own games or with Millivolt's built-in graphics load. See FPS, 1% lows, power, FPS per watt and temperature side by side.
@@ -68,8 +68,8 @@ Millivolt builds on these projects:
 | Component | What Millivolt uses it for | How it gets there |
 | :--- | :--- | :--- |
 | [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) | Applies, reads back and resets the graphics card's voltage and clock curve. | Installed with Millivolt. The service runs only the exact copy named in Millivolt's signed component list and checks its SHA-256 before every run. |
-| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Installed by the Millivolt installer. |
-| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional, chosen in the installer. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
+| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Installed by the Millivolt installer. You can remove it on the **Updates** page; FPS, frame times and game benchmarks then stop working. |
+| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional, chosen in the installer, and removable on the **Updates** page. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
 | NVIDIA Management Library (NVML) | Graphics card temperature, usage, clocks, power, fan speed and memory use. | Comes with the NVIDIA driver. |
 
 Millivolt installs these only in versions it has checked and listed in its signed component list. Every download is checked against the list's SHA-256, and PawnIO and PresentMon also against their publishers' signatures. The previous version is kept so an update can be rolled back. simple-nvidia-undervolt and the PawnIO modules update on their own while **Install vetted updates automatically** is on (Updates page, on by default); the PawnIO driver, PresentMon and Millivolt itself wait until you choose to update them there.
