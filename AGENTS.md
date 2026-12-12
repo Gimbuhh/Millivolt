@@ -80,18 +80,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 **Published:**
 - 0.1.0–0.5.0: source-only pre-releases for the first five milestones (core plumbing, telemetry, overlay, desktop app, updater and installer).
 - 1.0.0 (2026-12-11): the first public release, adding the benchmark, the stress test and the track record. It is not code-signed.
-
-### 1.0.1: driver reloads and removable components
-
-Status: built on branch `release/1.0.1` (2026-12-12), in a pull request to `main`, with notes in `release-notes/1.0.1.md`. Not code-signed (see the decision log). The live PawnIO removal check passed (see hardware-notes). Left: merging, then the release steps in DEVELOPMENT.md.
-
-- **Version resources.** Every shipped `.exe` has a product name and version, shown in Properties and Task Manager. Done: `crates/build-support` writes them for all five binaries (none had them before, `millivolt.exe` included; only the NSIS installer did).
-- **An off switch for update checks**, for data sent to systems the user didn't choose. Done: with **Install vetted updates automatically** off, `hw-service` makes no automatic manifest checks, only the ones the user starts; the README's Privacy section says so.
-- **Updates badge and centred labels.** Done: buttons, pills, chips, keycaps, segmented controls and the Updates badge use `centered_label` (`apps/desktop/src/widgets.rs`). Its box fills the control with a line height that puts the cap height's middle at the box's middle (`cap_centered_line_height` in `theme.rs`, from the font's metrics), and centres the text by alignment, because GPUI rounds a text box's width up to a whole pixel. GPUI snaps box edges and glyph baselines to whole pixels, so moving a label by a fraction of a pixel doesn't work. Measured within 0.5 px at 100 %; the badge also at 125/150 % before the final change.
-- **Remove components.** Done for the PawnIO driver and modules and for PresentMon, through `hw-service` (typed `ComponentId`, no paths), from the Updates page and `millivolt-cli components remove`. The driver is removed with the service's own vetted copy of the setup of the installed version (see the decision log). Never offer Remove for simple-nvidia-undervolt.
-  - Verified live 2026-12-12: `-uninstall -silent` exits 0 without a restart, and leaves the driver package and a stopped service entry behind, as PawnIO's own uninstaller does.
-- **Version labels.** Done: four-part Windows versions are compared and shown normalised (`display_version` in `crates/shared/src/components.rs`).
-- **Driver reload detection** (added 2026-12-12). Done: the service registers for NVIDIA display-adapter arrivals (`crates/win32/src/display_reload.rs`), reads the curve back and applies the everyday profile again only if the curve is gone and auto-apply is on; a **Try until reboot** profile is not applied again, and the state becomes Stock. Verified live (see hardware-notes); a real driver update is untested.
+- 1.0.1 (2026-12-12): the everyday profile is applied again after a graphics driver restart; the optional components can be removed; automatic update checks can be turned off; every program has version details; labels are centred. It is not code-signed. Windows Defender flagged its installer as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning false positive; the installed programs scan clean. It hasn't been reported to Microsoft, because the next release follows soon.
 
 ### 1.1.0: Stream Deck and Auto-tune
 
