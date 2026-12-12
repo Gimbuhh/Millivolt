@@ -104,13 +104,13 @@ try {
         $cargo = Get-CargoVersion
         if ($cargo -ne $Version) { throw "Cargo.toml says $cargo, not $Version; merge the release pull request first" }
         $changelog = [IO.File]::ReadAllText((Join-Path $Root "CHANGELOG.md"))
-        if ($changelog -match ('(?m)^## ' + [regex]::Escape($Version) + ' - Unreleased')) {
+        if ($changelog -match ('(?m)^## v' + [regex]::Escape($Version) + ' - Unreleased')) {
             throw "the $Version changelog entry still says Unreleased"
         }
         & (Join-Path $PSScriptRoot "check-release-notes.ps1") -Version $Version
 
         Write-Host "[3/3] Tagging $TagName"
-        Invoke-Git tag -a $TagName -m "Millivolt $Version"
+        Invoke-Git tag -a $TagName -m "Millivolt v$Version"
 
         Write-Host ""
         Write-Host "Ready. Push the tag to start the release workflow (draft release with $NotesFile as its text):" -ForegroundColor Green
@@ -145,10 +145,10 @@ try {
     if (Test-Path $changelogPath) {
         $changelog = [IO.File]::ReadAllText($changelogPath)
         # The lookahead keeps a Windows line ending (\r) out of the match and in the file.
-        $unreleased = '(?m)^## ' + [regex]::Escape($Version) + ' - Unreleased(?=[ \t]*\r?$)'
+        $unreleased = '(?m)^## v' + [regex]::Escape($Version) + ' - Unreleased(?=[ \t]*\r?$)'
         if ($changelog -match $unreleased) {
             $today = [DateTime]::Now.ToString("yyyy-MM-dd")
-            $changelog = [regex]::new($unreleased).Replace($changelog, "## $Version - $today", 1)
+            $changelog = [regex]::new($unreleased).Replace($changelog, "## v$Version - $today", 1)
             [IO.File]::WriteAllText($changelogPath, $changelog, (New-Object Text.UTF8Encoding $false))
             Write-Host "      CHANGELOG.md: $Version dated $today"
         }

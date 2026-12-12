@@ -6,8 +6,8 @@
     Every release needs (DEVELOPMENT.md section 6):
 
       - release-notes\<version>.md: the GitHub release text, with "##" section headings and no
-        "#" title (GitHub already shows "Millivolt <version>" above it);
-      - a "## <version> - YYYY-MM-DD" entry at the top of CHANGELOG.md with the same text, its
+        "#" title (GitHub already shows "Millivolt v<version>" above it);
+      - a "## v<version> - YYYY-MM-DD" entry at the top of CHANGELOG.md with the same text, its
         headings one level smaller ("###").
 
     Fails if a file or the entry is missing, the entry is not the newest one, appears twice, has
@@ -61,11 +61,11 @@ if ($draft.Count -gt 0) { throw "$NotesFile is still marked as a draft; finish i
 
 $log = Read-Lines $ChangelogPath
 $entryHeadings = @(for ($i = 0; $i -lt $log.Count; $i++) { if ($log[$i] -match '^## ') { $i } })
-if ($entryHeadings.Count -eq 0) { throw "CHANGELOG.md has no '## $Version - YYYY-MM-DD' entry" }
+if ($entryHeadings.Count -eq 0) { throw "CHANGELOG.md has no '## v$Version - YYYY-MM-DD' entry" }
 
-$pattern = '^## ' + [regex]::Escape($Version) + ' - (\S.*?)\s*$'
+$pattern = '^## v' + [regex]::Escape($Version) + ' - (\S.*?)\s*$'
 $matching = @($entryHeadings | Where-Object { $log[$_] -match $pattern })
-if ($matching.Count -eq 0) { throw "CHANGELOG.md has no '## $Version - YYYY-MM-DD' entry" }
+if ($matching.Count -eq 0) { throw "CHANGELOG.md has no '## v$Version - YYYY-MM-DD' entry" }
 if ($matching.Count -gt 1) { throw "CHANGELOG.md has $($matching.Count) entries for $Version" }
 if ($entryHeadings[0] -ne $matching[0]) { throw "the $Version entry is not the newest (top) entry in CHANGELOG.md" }
 

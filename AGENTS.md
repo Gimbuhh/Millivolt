@@ -74,6 +74,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - **Release command.** `tools/new-release.ps1 -Version X.Y.Z` creates a release branch for a pull request. After the merge, `-Tag` tags `main`.
 - **Never "latest" for a pre-release.** A pre-release or older release must never become "latest". Installed services fetch `releases/latest/download/components-manifest.json`, so the wrong "latest" breaks every installed copy's update check. Run `tools/publish-manifest.ps1` with an explicit `-Tag vX.Y.Z`.
 - **Re-sign the component list.** Changing `components-manifest.json` without a new signature fails the test `repository_manifest_verifies_with_compiled_in_key` until the maintainer re-signs it.
+- **Versions carry a `v`.** From 1.1.0 on, every release is titled `Millivolt vX.Y.Z`, its CHANGELOG heading is `## vX.Y.Z - YYYY-MM-DD` and its installer is `Millivolt-Setup-vX.Y.Z.exe`. The tools and the release workflow do this; check the draft release's title and installer name before publishing.
 
 ## Roadmap
 
@@ -107,6 +108,8 @@ Status: work on branch `release/1.1.0` (from `release/1.0.1`, 2026-12-12). The S
   - At the least, the disabled button says "Install the PawnIO driver first".
   - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
 - **Under consideration (not decided):** a UI redesign of the desktop app.
+- **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
+- **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 
 ### Later
 
@@ -146,6 +149,7 @@ Why things are the way they are. Add a line when the maintainer decides somethin
   - 1.0.0 is the benchmark milestone; Stream Deck and Auto-tune ship in 1.1.0.
   - The earlier milestones are source-only pre-releases (0.n.0) that never become "latest".
   - Releases are not code-signed.
+- **Versions are written with a `v`** (2026-12-12): release titles, CHANGELOG headings, release notes, the installer file name and Millivolt's version in the app and CLI read `v1.1.0`. The published releases v0.1.0–v1.0.1 were renamed the same day. Windows version properties and the uninstall entry's `DisplayVersion` stay numeric, as Windows expects. Other software keeps its own style (PresentMon 2.6.1).
 - **No code signing for now** (2026-12-12). A publicly trusted certificate either costs money or shows the maintainer's legal name as publisher, and the maintainer wants neither. The README's **Code signing** section says so and explains how to check a download.
 - **Repository rules:** the `main` ruleset blocks deletion and force-pushes and requires pull requests, with no review needed. Dependabot alerts and security updates are on, and GitHub Actions are updated monthly. Actions may open pull requests, because the release and upstream-watch workflows need to.
 - **1.0.0 shows the Stream Deck plugin as "SOON"** instead of shipping it.

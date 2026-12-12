@@ -26,7 +26,7 @@ SetCompressor /SOLID lzma
   !error "pass /DSTAGE_DIR=<staging folder>"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "Millivolt-Setup-${VERSION}.exe"
+  !define OUT_FILE "Millivolt-Setup-v${VERSION}.exe"
 !endif
 
 !define APP_NAME "Millivolt"
@@ -45,7 +45,7 @@ SetCompressor /SOLID lzma
 Name "${APP_NAME}"
 OutFile "${OUT_FILE}"
 InstallDir "$PROGRAMFILES64\Millivolt"
-BrandingText "${APP_NAME} ${VERSION}"
+BrandingText "${APP_NAME} v${VERSION}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"

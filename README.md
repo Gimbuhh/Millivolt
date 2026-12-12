@@ -49,7 +49,7 @@ Some anti-cheat systems may still react to any third-party kernel driver, includ
 
 ## Install
 
-1. Download `Millivolt-Setup-<version>.exe` from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
+1. Download `Millivolt-Setup-v<version>.exe` from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
 2. Run it. The installer sets up Millivolt and Intel PresentMon. PawnIO is an optional extra. Millivolt isn't code-signed, so Windows shows **Unknown publisher** (see [Code signing](#code-signing)).
 3. Open **Millivolt** from the Start menu. It keeps running in the tray when you close the window.
 
@@ -119,7 +119,7 @@ Set an overlay key to **Cycle visibility** to step through **Off**, **In games**
 
 Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown publisher**, and SmartScreen may show **Windows protected your PC**; choose **More info**, then **Run anyway**. If Smart App Control is on (**Windows Security** → **App & browser control**), it may block the installer, and Windows offers no way to run it anyway.
 
-- **Check your download:** the release page shows each file's SHA-256. Compare it with the output of `Get-FileHash Millivolt-Setup-<version>.exe` in PowerShell.
+- **Check your download:** the release page shows each file's SHA-256. Compare it with the output of `Get-FileHash Millivolt-Setup-v<version>.exe` in PowerShell.
 - **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository.
 - **Updates are still checked:** Millivolt installs an update only when its SHA-256 matches the signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) keep their publishers' own signatures, and Millivolt checks those too. simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy the signed list names.
 

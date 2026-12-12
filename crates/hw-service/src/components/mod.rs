@@ -336,7 +336,7 @@ impl Inner {
             && compare_versions(&self.cfg.running_version, min).is_lt()
         {
             return Err(failed(format!(
-                "{} {} requires Millivolt {min} or newer",
+                "{} {} requires Millivolt v{min} or newer",
                 component.display_name(),
                 entry.version
             )));
@@ -1347,7 +1347,7 @@ impl Inner {
     fn stage_app(&self, entry: &ComponentEntry, staged: &Path) -> Result<String, String> {
         if compare_versions(&entry.version, &self.cfg.running_version).is_le() {
             return Err(format!(
-                "Millivolt {} is not newer than the running {}",
+                "Millivolt v{} is not newer than the running v{}",
                 entry.version, self.cfg.running_version
             ));
         }
@@ -1360,7 +1360,7 @@ impl Inner {
             .create_dir_all(&root, &components_state_dir(&root))?;
         save_installers_record(&root, &rec)?;
         info!(path = %staged.display(), "staged Millivolt installer for the desktop app");
-        Ok(format!("Millivolt {} is ready to install", entry.version))
+        Ok(format!("Millivolt v{} is ready to install", entry.version))
     }
 
     // -----------------------------------------------------------------------

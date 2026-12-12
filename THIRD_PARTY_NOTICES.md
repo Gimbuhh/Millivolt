@@ -124,4 +124,4 @@ SOFTWARE.
 
 - **Website:** https://nsis.sourceforge.io/
 - **License:** zlib/libpng license (the installer stub and plug-ins; see https://nsis.sourceforge.io/License)
-- **Usage in Millivolt:** Builds `Millivolt-Setup-<version>.exe` from `installer/millivolt.nsi`. The NSIS stub, Modern UI and the bundled `nsExec` plug-in are part of every installer; the zlib license requires no attribution in the product but is recorded here.
+- **Usage in Millivolt:** Builds `Millivolt-Setup-v<version>.exe` from `installer/millivolt.nsi`. The NSIS stub, Modern UI and the bundled `nsExec` plug-in are part of every installer; the zlib license requires no attribution in the product but is recorded here.

@@ -1,9 +1,9 @@
 # Changelog
 
-## 1.1.0 - Unreleased
+## v1.1.0 - Unreleased
 
 <!-- DRAFT: Auto-tune is pending. Remove this line before release. -->
-Millivolt 1.1.0 brings profile switching, overlay controls, live readings and benchmark capture to Stream Deck. You can also add CPU sensors in one step.
+Millivolt v1.1.0 brings profile switching, overlay controls, live readings and benchmark capture to Stream Deck. You can also add CPU sensors in one step.
 
 ### Stream Deck
 
@@ -18,13 +18,13 @@ Millivolt 1.1.0 brings profile switching, overlay controls, live readings and be
 - New built-in benchmarks and stress tests show **Cold Current** in its own window at full resolution, up to 60 FPS. Watch the route through a mountain station and turbine hall, check GPU readings or press **F11** for fullscreen. The scene keeps moving in every load. **Hide window** keeps the test running, and **Show window** on the Benchmark or Stress test page brings it back. Turn on **Run in background** to skip the window.
 - **Stress test** now offers **Stock** so you can test factory GPU and memory settings without clearing your everyday profile.
 - A running benchmark or stress test shows the clock and voltage caps the card runs at, under the profile name.
-- Results distinguish windowed and background runs. Results and unfinished queues from 1.0.1 keep the original **Classic** workload.
+- Results distinguish windowed and background runs. Results and unfinished queues from v1.0.1 keep the original **Classic** workload.
 
 ### Overlay
 
 - Every change on the **Overlay** page edits the selected layout. A built-in layout you changed now shows **Edited**, and **Reset** beside the layout choices puts it back.
 
-## Keyboard shortcuts
+### Keyboard shortcuts
 
 - **Ctrl+Shift+O** still hides the overlay and restores the last enabled mode by default. **Cycle modes** under **Settings** > **Keyboard shortcuts** lets you choose a separate set of visibility modes for the shortcut.
 
@@ -32,16 +32,17 @@ Millivolt 1.1.0 brings profile switching, overlay controls, live readings and be
 
 - **Install PawnIO CPU sensors** on **Updates** installs the driver and its modules if you skipped them during setup. If the driver needs a restart, Millivolt installs the modules after Windows restarts or tells you if the driver still isn’t running. The command line offers the same action with `millivolt-cli components install-cpu-sensors`.
 - **Choose Components** shows optional download sizes and updates the space estimate as you select components. The installer and uninstaller now use the Millivolt icon.
-- **Uninstall options** lets you remove Intel PresentMon, PawnIO, settings, benchmark results and logs individually or with **Select all**. Millivolt keeps these by default because other apps may use the shared components and you may want to keep your data.
+- **Uninstall options** lets you remove Intel PresentMon, PawnIO, settings, benchmark results and logs individually or with **Select all**. Millivolt keeps these by default because other apps may use the shared components and you may want to keep your data.
+- Millivolt's version now starts with a **v**, such as **v1.1.0**, in the app, on the releases page and in the installer's name (`Millivolt-Setup-v1.1.0.exe`).
 
 ### Fixes
 
 - The title bar shows **Stress test running** during a stress test instead of **Benchmark running**.
 - The **Layout** choices on the **Overlay** page keep their size and position when you select one.
 
-## 1.0.1 - 2026-12-12
+## v1.0.1 - 2026-12-12
 
-Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
+Millivolt v1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
 
 ### Undervolting
 
@@ -69,7 +70,7 @@ Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart,
 - **Version labels** — Up-to-date components show one version, such as "Version 2.6.1", instead of "Installed 2.6.1.0 · vetted 2.6.1".
 - **Command-line presets** — A preset applied with `millivolt-cli apply --preset` keeps its name, such as "Same speed, less heat · Balanced", instead of "CLI Profile (…)".
 
-## 1.0.0 - 2026-12-11
+## v1.0.0 - 2026-12-11
 
 The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, a benchmark and stress test to check your undervolt, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.
 
@@ -166,9 +167,9 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Graphics driver updates** — A driver update or reinstall returns the card to stock until your everyday profile is applied again at the next sign-in.
 - **Anti-cheat** — Millivolt is designed to avoid known anti-cheat triggers: no injection, no hooks, no vulnerable drivers. Some anti-cheat systems may still react to any third-party kernel driver, including the optional PawnIO driver.
 
-## 0.5.0 - 2026-12-10
+## v0.5.0 - 2026-12-10
 
-Millivolt 0.5.0 adds the installer and vetted updates for every component Millivolt depends on. It is still a source-only pre-release: nothing is code-signed.
+Millivolt v0.5.0 adds the installer and vetted updates for every component Millivolt depends on. It is still a source-only pre-release: nothing is code-signed.
 
 ### Highlights
 
@@ -194,9 +195,9 @@ Millivolt 0.5.0 adds the installer and vetted updates for every component Milliv
 - **Updates keep your undervolt** — Updating or restarting the service keeps the current profile active instead of reapplying or dropping it.
 - **Sign-in timing** — The service starts with Windows and still applies the everyday profile when a fast automatic sign-in beats it, but never again later in the same boot.
 
-## 0.4.0 - 2026-12-10
+## v0.4.0 - 2026-12-10
 
-Millivolt 0.4.0 adds the desktop app: undervolting, the overlay and settings in one window that lives in the tray. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.4.0 adds the desktop app: undervolting, the overlay and settings in one window that lives in the tray. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -228,9 +229,9 @@ Millivolt 0.4.0 adds the desktop app: undervolting, the overlay and settings in 
 - **Loopback API** — A local, token-protected WebSocket API that only accepts connections from this PC, ready for the Stream Deck plugin.
 - **Mock mode** — `millivolt.exe --mock` runs the whole app with animated test data and no service or graphics card.
 
-## 0.3.0 - 2026-12-07
+## v0.3.0 - 2026-12-07
 
-Millivolt 0.3.0 adds the in-game overlay. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.3.0 adds the in-game overlay. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -247,9 +248,9 @@ Millivolt 0.3.0 adds the in-game overlay. Source only: there is no installer yet
 
 - **`millivolt-cli overlay-test`** — Runs the overlay with live telemetry (or animated mock data) and keyboard shortcuts to show, hide and switch layouts.
 
-## 0.2.0 - 2026-12-07
+## v0.2.0 - 2026-12-07
 
-Millivolt 0.2.0 adds live sensor readings and frame-time capture. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.2.0 adds live sensor readings and frame-time capture. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -263,7 +264,7 @@ Millivolt 0.2.0 adds live sensor readings and frame-time capture. Source only: t
 - **Frame rate and frame times** — FPS, frame times and 1% lows come from Intel PresentMon for the game in the foreground, along with its graphics API.
 - **No made-up numbers** — Readings a card or driver doesn't report show as n/a, never as zero.
 
-## 0.1.0 - 2026-12-07
+## v0.1.0 - 2026-12-07
 
 The first Millivolt pre-release: the hardware service that applies and resets NVIDIA undervolts, with a command-line tool to drive it. Source only: there is no installer yet, and nothing is code-signed.
 

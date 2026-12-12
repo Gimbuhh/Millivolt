@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds the Millivolt installer (target\installer\Millivolt-Setup-<version>.exe).
+    Builds the Millivolt installer (target\installer\Millivolt-Setup-v<version>.exe).
 
 .DESCRIPTION
     1. Builds the release binaries (unless -SkipBuild).
@@ -127,7 +127,7 @@ try {
     }
 
     Write-Host "[5/5] makensis"
-    $outFile = Join-Path $Out "Millivolt-Setup-$Version.exe"
+    $outFile = Join-Path $Out "Millivolt-Setup-v$Version.exe"
     & $Makensis /V2 /INPUTCHARSET UTF8 @sizeArgs "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 

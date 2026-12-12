@@ -96,7 +96,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
-          name: Millivolt-Setup-${{ steps.version.outputs.version }}
+          name: Millivolt-Setup-v${{ steps.version.outputs.version }}
           path: target/installer/Millivolt-Setup-*.exe
 
       - name: Create draft release
@@ -105,9 +105,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $installer = "target\installer\Millivolt-Setup-$env:VERSION.exe"
+          $installer = "target\installer\Millivolt-Setup-v$env:VERSION.exe"
           gh release create $env:TAG $installer components-manifest.json components-manifest.json.minisig `
-            --draft --title "Millivolt $env:VERSION" --notes-file "release-notes/$env:VERSION.md"
+            --draft --title "Millivolt v$env:VERSION" --notes-file "release-notes/$env:VERSION.md"
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 
       - name: Propose the millivolt_app manifest entry
@@ -117,7 +117,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $version = $env:VERSION
-          $file = "Millivolt-Setup-$version.exe"
+          $file = "Millivolt-Setup-v$version.exe"
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
           $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
           cargo run -q -p millivolt-manifest-tool -- set-component --manifest components-manifest.json --id millivolt_app --version $version --url $url --file "target\installer\$file"
@@ -130,7 +130,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c $branch
           git add components-manifest.json
-          git commit -m "chore(manifest): vet Millivolt $version"
+          git commit -m "chore(manifest): vet Millivolt v$version"
           git push --force origin $branch
           if ($LASTEXITCODE -ne 0) { throw "push failed" }
           $body = @"
@@ -139,5 +139,5 @@ jobs:
           - [ ] Install the draft's installer on a test PC and check it works.
           - [ ] Merge, pull, then run ``tools\publish-manifest.ps1 -KeyPath <release key> -PublishRelease`` to sign the list, upload it to $env:TAG and publish the release.
           "@
-          gh pr create --base main --head $branch --title "Vet Millivolt $version" --body $body
+          gh pr create --base main --head $branch --title "Vet Millivolt v$version" --body $body
           if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }

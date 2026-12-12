@@ -582,7 +582,7 @@ fn describe_state(state: &ComponentState) -> String {
         ComponentState::NewerThanVetted => "newer than vetted".into(),
         ComponentState::NotInManifest => "not in manifest".into(),
         ComponentState::RequiresNewerMillivolt { min_version } => {
-            format!("requires Millivolt {min_version}")
+            format!("requires Millivolt v{min_version}")
         }
         ComponentState::Unhealthy { reason } => format!("unhealthy: {reason}"),
         ComponentState::ManagedByDesktop => "managed by the desktop app".into(),
@@ -646,7 +646,7 @@ fn print_overview(o: &ComponentsOverview) {
     }
     if let Some(app) = &o.staged_app_installer {
         println!(
-            "Ready         : Millivolt {} installer downloaded",
+            "Ready         : Millivolt v{} installer downloaded",
             app.version
         );
     }

@@ -16,7 +16,7 @@ struct ExportDocument<'a> {
 /// Full session plus raw run data as pretty JSON.
 pub fn session_to_json(session: &BenchSession, runs: &[RunSamples]) -> String {
     serde_json::to_string_pretty(&ExportDocument {
-        exported_by: concat!("Millivolt ", env!("CARGO_PKG_VERSION")),
+        exported_by: concat!("Millivolt v", env!("CARGO_PKG_VERSION")),
         session,
         runs,
     })

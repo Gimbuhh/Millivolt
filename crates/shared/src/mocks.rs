@@ -844,7 +844,7 @@ impl MockComponentManager {
                                 sha256: "0".repeat(64),
                                 authenticode_publisher: None,
                             });
-                            text = format!("Millivolt {version} is ready to install");
+                            text = format!("Millivolt v{version} is ready to install");
                         }
                         ComponentOperation::Install => {
                             row.rollback_version = row.installed_version.clone();

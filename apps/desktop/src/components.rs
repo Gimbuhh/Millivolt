@@ -123,15 +123,24 @@ fn state_badge(status: &ComponentStatus) -> Div {
 }
 
 fn version_line(status: &ComponentStatus) -> String {
-    let installed = status.installed_version.as_deref().map(display_version);
-    let vetted = status.vetted_version.as_deref().map(display_version);
+    // Millivolt's own versions read "v1.1.0", as on its releases; other software keeps its own style.
+    let shown = |v: &str| {
+        let v = display_version(v);
+        if status.id == ComponentId::MillivoltApp {
+            format!("v{v}")
+        } else {
+            v.to_string()
+        }
+    };
+    let installed = status.installed_version.as_deref().map(shown);
+    let vetted = status.vetted_version.as_deref().map(shown);
     let mut line = match (&status.state, installed, vetted) {
         (ComponentState::Unhealthy { reason }, _, _) => reason.clone(),
         (ComponentState::RequiresNewerMillivolt { min_version }, _, Some(v)) => {
-            format!("{v} needs Millivolt {min_version} or newer")
+            format!("{v} needs Millivolt v{min_version} or newer")
         }
         // Same comparison as the service's state (`2.6.1.0` equals `2.6.1`).
-        (_, Some(i), Some(v)) if compare_versions(i, v).is_ne() => {
+        (_, Some(i), Some(v)) if compare_versions(&i, &v).is_ne() => {
             format!("Installed {i} · vetted {v}")
         }
         (_, Some(i), _) => format!("Version {i}"),
@@ -139,7 +148,7 @@ fn version_line(status: &ComponentStatus) -> String {
         (_, None, None) => "No vetted version yet".into(),
     };
     if let Some(prev) = &status.rollback_version {
-        line.push_str(&format!(" · {} kept for rollback", display_version(prev)));
+        line.push_str(&format!(" · {} kept for rollback", shown(prev)));
     }
     line
 }
@@ -411,7 +420,7 @@ impl MainView {
                 banner(CYAN)
                     .mt(px(16.))
                     .child(banner_text(
-                        format!("Millivolt {} is ready to install", app.version),
+                        format!("Millivolt v{} is ready to install", app.version),
                         "Downloaded and verified. Windows asks for permission, then Millivolt \
                          closes while the installer runs.",
                         0xE4F4FD,
@@ -590,7 +599,7 @@ impl MainView {
             return grouped(vec![
                 row(
                     "Millivolt",
-                    Some(format!("Version {}", ov.service_version).into()),
+                    Some(format!("Version v{}", ov.service_version).into()),
                     badge("Up to date", MINT),
                 )
                 .into_any_element(),
@@ -820,6 +829,21 @@ mod tests {
         assert_eq!(
             version_line(&s),
             "Version 1.0.11 · 1.0.10 kept for rollback"
+        );
+        // Millivolt's own versions carry a "v".
+        let mut app = status(
+            ComponentState::UpdateAvailable,
+            Some("1.0.1"),
+            Some("1.1.0"),
+        );
+        app.id = ComponentId::MillivoltApp;
+        assert_eq!(version_line(&app), "Installed v1.0.1 · vetted v1.1.0");
+        app.state = ComponentState::UpToDate;
+        app.installed_version = Some("1.1.0".into());
+        app.rollback_version = Some("1.0.1".into());
+        assert_eq!(
+            version_line(&app),
+            "Version v1.1.0 · v1.0.1 kept for rollback"
         );
     }
 
