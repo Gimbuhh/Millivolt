@@ -88,6 +88,15 @@ impl ComponentId {
         !matches!(self, ComponentId::StreamDeckPlugin)
     }
 
+    /// Whether the Updates page may offer **Remove**: the optional components only. Millivolt
+    /// needs simple-nvidia-undervolt, and removes itself through its own uninstaller.
+    pub fn removable(self) -> bool {
+        matches!(
+            self,
+            ComponentId::PawnIoDriver | ComponentId::PawnIoModules | ComponentId::PresentMonService
+        )
+    }
+
     /// Short, filesystem-safe identifier used for staging folders and CLI arguments.
     pub fn slug(self) -> &'static str {
         match self {
@@ -551,6 +560,15 @@ pub fn validate_download_url(url: &str) -> Result<String, ManifestError> {
 /// Compare dotted versions numerically (`2.2.0.0 == 2.2.0`, `1.0.10 > 1.0.9`). A pre-release
 /// suffix (`-rc1`) sorts before the release; build metadata (`+abc`) is ignored. Non-numeric
 /// segments compare as text.
+/// A version as users read it: Windows' four-part `2.6.1.0` (registry `DisplayVersion`) shows as
+/// `2.6.1`, like the manifest's own versions. Other versions are returned unchanged.
+pub fn display_version(v: &str) -> &str {
+    match v.strip_suffix(".0") {
+        Some(three) if v.split('.').count() == 4 => three,
+        _ => v,
+    }
+}
+
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn split(v: &str) -> (Vec<&str>, Option<&str>) {
         let v = v.split('+').next().unwrap_or(v);
@@ -649,6 +667,8 @@ pub enum ComponentOperation {
     Install,
     Rollback,
     RefreshManifest,
+    /// Uninstall an optional component (PawnIO driver or modules, PresentMon).
+    Remove,
 }
 
 /// Progress phase of the running operation.
@@ -662,6 +682,7 @@ pub enum InstallPhase {
     Installing,
     SmokeTest,
     RollingBack,
+    Removing,
     Finalizing,
 }
 
@@ -751,11 +772,15 @@ impl ComponentsOverview {
         pending + usize::from(self.staged_app_installer.is_some())
     }
 
-    /// Whether an event-driven check is due at `now_unix_s` (never checked successfully, or the
-    /// last success is at least [`AUTO_CHECK_MIN_INTERVAL_S`] old).
+    /// Whether an automatic (event-driven) check is due at `now_unix_s`: automatic updates are
+    /// on, and the list was never checked successfully or the last success is at least
+    /// [`AUTO_CHECK_MIN_INTERVAL_S`] old. With automatic updates off, Millivolt contacts GitHub
+    /// only when the user chooses **Check for updates**.
     pub fn check_due(&self, now_unix_s: u64) -> bool {
-        self.last_checked_unix_s
-            .is_none_or(|t| now_unix_s.saturating_sub(t) >= AUTO_CHECK_MIN_INTERVAL_S)
+        self.auto_update
+            && self
+                .last_checked_unix_s
+                .is_none_or(|t| now_unix_s.saturating_sub(t) >= AUTO_CHECK_MIN_INTERVAL_S)
     }
 }
 
@@ -844,10 +869,28 @@ pub(crate) mod tests {
     #[test]
     fn check_is_due_when_never_checked_or_an_hour_has_passed() {
         let mut ov = overview_with(&[]);
+        ov.auto_update = true;
         assert!(ov.check_due(1_000));
         ov.last_checked_unix_s = Some(1_000);
         assert!(!ov.check_due(1_000 + AUTO_CHECK_MIN_INTERVAL_S - 1));
         assert!(ov.check_due(1_000 + AUTO_CHECK_MIN_INTERVAL_S));
+    }
+
+    #[test]
+    fn display_version_drops_only_a_fourth_zero_part() {
+        assert_eq!(display_version("2.6.1.0"), "2.6.1");
+        assert_eq!(display_version("2.6.1.3"), "2.6.1.3");
+        assert_eq!(display_version("1.0"), "1.0");
+        assert_eq!(display_version("2.6.0"), "2.6.0");
+    }
+
+    #[test]
+    fn no_automatic_check_while_automatic_updates_are_off() {
+        let mut ov = overview_with(&[]);
+        ov.auto_update = false;
+        assert!(!ov.check_due(1_000), "never checked, but the switch is off");
+        ov.last_checked_unix_s = Some(1_000);
+        assert!(!ov.check_due(1_000 + 10 * AUTO_CHECK_MIN_INTERVAL_S));
     }
 
     #[test]

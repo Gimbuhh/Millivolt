@@ -3,6 +3,7 @@ name = "millivolt-overlay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [lib]
 name = "millivolt_overlay"
@@ -37,3 +38,6 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+millivolt-build-support = { workspace = true }

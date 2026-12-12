@@ -17,7 +17,8 @@ use crate::types::{
 /// `ServiceState::component_activity`.
 /// v3 (M6): `VerifyActiveTuning` (→ `TuningVerified`), `ServiceState::last_driver_reset_unix_s`
 /// and `ServiceState::previous_boot_clean` for the benchmark engine's crash detection.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// v4 (1.0.1): `RemoveComponent`, `ComponentOperation::Remove` and `InstallPhase::Removing`.
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -67,6 +68,11 @@ pub enum ServiceRequest {
     RollbackComponent {
         component: ComponentId,
     },
+    /// Uninstalls an optional component (`ComponentId::removable`) on a worker thread, like
+    /// `InstallComponent`. Removing the PawnIO driver removes the PawnIO modules first.
+    RemoveComponent {
+        component: ComponentId,
+    },
     /// Fetches the latest signed manifest from Millivolt's GitHub Releases.
     RefreshComponentManifest,
     /// Turns automatic installation of vetted tuner / PawnIO-module updates on or off
@@ -97,6 +103,7 @@ impl ServiceRequest {
                 | Self::ClearSafeMode
                 | Self::InstallComponent { .. }
                 | Self::RollbackComponent { .. }
+                | Self::RemoveComponent { .. }
                 | Self::RefreshComponentManifest
                 | Self::SetAutoUpdate { .. }
                 | Self::VerifyActiveTuning { .. }
@@ -320,6 +327,12 @@ mod tests {
         assert!(install.is_mutating());
         assert!(ServiceRequest::RefreshComponentManifest.is_mutating());
         assert!(ServiceRequest::SetAutoUpdate { enabled: false }.is_mutating());
+        assert!(
+            ServiceRequest::RemoveComponent {
+                component: ComponentId::PawnIoDriver
+            }
+            .is_mutating()
+        );
         assert!(!ServiceRequest::GetComponentStatuses.is_mutating());
         let mut buf = Vec::new();
         write_frame(&mut buf, &install).unwrap();
@@ -328,6 +341,13 @@ mod tests {
 
         // A URL smuggled next to the typed id is rejected by the decoder.
         let bad = br#"{"op":"install_component","component":"pawn_io_driver","url":"https://evil.com/x.exe"}"#;
+        let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(bad);
+        assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());
+
+        // Remove carries the typed id only, too: no uninstall command or path.
+        let bad =
+            br#"{"op":"remove_component","component":"pawn_io_driver","command":"uninstall.exe"}"#;
         let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(bad);
         assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());

@@ -94,10 +94,10 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 
 Millivolt doesn't collect personal data, usage statistics or crash reports, and doesn't send anything about you or your PC anywhere. It connects only to GitHub, for updates:
 
-- The Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up (at most once an hour), and when you choose **Check for updates**.
+- While **Install vetted updates automatically** (Updates page, on by default) is on, the Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up, and the app checks when it starts and when you open the Updates page (at most once an hour). With it off, Millivolt checks only when you choose **Check for updates**.
 - It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
 
-These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** on the Updates page stops automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
+These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the upcoming Stream Deck plugin) accepts connections only from this PC.
 
 PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
 

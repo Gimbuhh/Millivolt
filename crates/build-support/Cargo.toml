@@ -1,0 +1,10 @@
+[package]
+name = "millivolt-build-support"
+description = "Build-script helper: embeds the Windows version resource (product name, version, description) in every shipped Millivolt executable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+embed-resource = "3"

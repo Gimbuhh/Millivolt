@@ -29,4 +29,4 @@ tracing-subscriber = { workspace = true }
 tray-icon = { version = "0.27", default-features = false }
 
 [build-dependencies]
-embed-resource = "3"
+millivolt-build-support = { workspace = true }

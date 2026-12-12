@@ -551,6 +551,7 @@ impl TelemetrySource for MockTelemetry {
 pub enum MockComponentCall {
     Install(ComponentId),
     Rollback(ComponentId),
+    Remove(ComponentId),
     RefreshManifest,
     SetAutoUpdate(bool),
     CheckIfDue,
@@ -787,6 +788,12 @@ impl MockComponentManager {
                             row.state = ComponentState::UpdateAvailable;
                             text = format!("Rolled back {}", id.display_name());
                         }
+                        ComponentOperation::Remove => {
+                            row.installed_version = None;
+                            row.rollback_version = None;
+                            row.state = ComponentState::NotInstalled;
+                            text = format!("Removed {}", id.display_name());
+                        }
                         ComponentOperation::RefreshManifest => {}
                     }
                 }
@@ -832,6 +839,18 @@ impl MockComponentManager {
                     message: format!("no previous {} version is kept", id.display_name()),
                 });
             }
+            if operation == ComponentOperation::Remove {
+                if !id.removable() {
+                    return Err(ServiceError::ComponentFailed {
+                        message: format!("{} can't be removed", id.display_name()),
+                    });
+                }
+                if row.is_none_or(|r| r.installed_version.is_none()) {
+                    return Err(ServiceError::ComponentFailed {
+                        message: format!("{} is not installed", id.display_name()),
+                    });
+                }
+            }
         }
         let bytes_total = component.and_then(|id| {
             g.overview
@@ -843,6 +862,7 @@ impl MockComponentManager {
         let first = match operation {
             ComponentOperation::RefreshManifest => InstallPhase::FetchingManifest,
             ComponentOperation::Rollback => InstallPhase::RollingBack,
+            ComponentOperation::Remove => InstallPhase::Removing,
             ComponentOperation::Install => InstallPhase::Downloading,
         };
         g.remaining_phases = match operation {
@@ -896,6 +916,14 @@ impl ComponentManager for MockComponentManager {
             ComponentOperation::Rollback,
             Some(component),
             MockComponentCall::Rollback(component),
+        )
+    }
+
+    fn start_remove(&self, component: ComponentId) -> Result<(), ServiceError> {
+        self.start(
+            ComponentOperation::Remove,
+            Some(component),
+            MockComponentCall::Remove(component),
         )
     }
 

@@ -58,6 +58,12 @@ impl AppCore {
         )
     }
 
+    /// Uninstall an optional component (PawnIO driver or modules, PresentMon). The PresentMon
+    /// client is paused first, like for an install.
+    pub fn remove_component(&self, id: ComponentId) -> Result<ComponentsOverview, ServiceError> {
+        self.start_component_operation(ServiceRequest::RemoveComponent { component: id }, Some(id))
+    }
+
     pub fn refresh_component_manifest(&self) -> Result<ComponentsOverview, ServiceError> {
         self.start_component_operation(ServiceRequest::RefreshComponentManifest, None)
     }
@@ -163,9 +169,10 @@ impl AppCore {
         result
     }
 
-    /// Ask the service for the newest signed manifest when its last successful check is over an
-    /// hour old (app start, opening the Updates page). Runs on its own thread; event-driven, no
-    /// timer. The service itself also checks after start, logon and resume.
+    /// Ask the service for the newest signed manifest when automatic updates are on and its last
+    /// successful check is over an hour old (app start, opening the Updates page). Runs on its
+    /// own thread; event-driven, no timer. The service itself also checks after start, logon and
+    /// resume. With automatic updates off, only **Check for updates** asks.
     pub fn refresh_manifest_if_due_in_background(self: &std::sync::Arc<Self>) {
         let core = std::sync::Arc::clone(self);
         let spawned = thread::Builder::new()

@@ -2885,9 +2885,17 @@ dependencies = [
 name = "millivolt-bench-workload"
 version = "1.0.0"
 dependencies = [
+ "millivolt-build-support",
  "millivolt-shared",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "millivolt-build-support"
+version = "1.0.0"
+dependencies = [
+ "embed-resource",
 ]
 
 [[package]]
@@ -2896,6 +2904,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "millivolt-build-support",
  "millivolt-shared",
  "millivolt-telemetry",
  "millivolt-win32",
@@ -2907,11 +2916,11 @@ name = "millivolt-desktop"
 version = "1.0.0"
 dependencies = [
  "anyhow",
- "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
  "image",
+ "millivolt-build-support",
  "millivolt-desktop-core",
  "millivolt-overlay",
  "millivolt-shared",
@@ -2952,6 +2961,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "millivolt-build-support",
  "millivolt-shared",
  "millivolt-tuner",
  "millivolt-win32",
@@ -2982,6 +2992,7 @@ dependencies = [
 name = "millivolt-overlay"
 version = "1.0.0"
 dependencies = [
+ "millivolt-build-support",
  "millivolt-shared",
  "millivolt-win32",
  "thiserror",

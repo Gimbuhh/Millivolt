@@ -5,9 +5,9 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    Bounds, Context, Div, FontWeight, Image, ImageFormat, IntoElement, MouseMoveEvent, PathBuilder,
-    Pixels, SharedString, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient,
-    point, prelude::*, px,
+    Bounds, Context, Div, Font, FontWeight, Image, ImageFormat, IntoElement, MouseMoveEvent,
+    PathBuilder, Pixels, SharedString, WindowControlArea, canvas, div, font, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, favorite_entries};
 use millivolt_desktop_core::trend::{GpuTrend, TREND_WINDOW_MS};
@@ -20,6 +20,26 @@ use crate::titlebar::profile_short;
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab, short_gpu_name};
 use crate::widgets::{ico, icons, soon_pill, switch};
+
+const BADGE_TEXT_SIZE: Pixels = px(11.);
+
+/// How far to lift digits so they look centred in a pill.
+///
+/// GPUI centres a line on the font's ascent + descent, but digits span only the baseline to the
+/// cap height, so they sit `(ascent - descent - cap height) / 2` below the box's centre (about
+/// 1 px for an 11 px count in Segoe UI). Read from the font's own metrics, so it holds for
+/// either UI font and every display scale.
+fn digit_centering_lift(cx: &Context<MainView>, size: Pixels, weight: FontWeight) -> Pixels {
+    let ts = cx.text_system();
+    let font_id = ts.resolve_font(&Font {
+        weight,
+        ..font(crate::theme::ui_font())
+    });
+    let ascent = ts.ascent(font_id, size);
+    let descent = ts.descent(font_id, size).abs();
+    let cap = ts.cap_height(font_id, size);
+    ((ascent - descent - cap) / 2.).max(px(0.))
+}
 
 /// Below this window height the graph is left out so the sidebar doesn't feel crowded.
 const TREND_MIN_WINDOW_HEIGHT: f32 = 700.;
@@ -252,6 +272,7 @@ impl MainView {
                 )
             })
             .when(badge > 0, |d| {
+                let lift = digit_centering_lift(cx, BADGE_TEXT_SIZE, FontWeight::SEMIBOLD);
                 d.child(
                     div()
                         .flex_none()
@@ -264,9 +285,10 @@ impl MainView {
                         .justify_center()
                         .bg(ca(CYAN, 0.18))
                         .text_color(c(CYAN))
-                        .text_size(px(11.))
+                        .text_size(BADGE_TEXT_SIZE)
+                        .line_height(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(badge.to_string()),
+                        .child(div().relative().top(-lift).child(badge.to_string())),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))

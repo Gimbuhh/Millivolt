@@ -82,22 +82,18 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 
 ### 1.0.1: first signed release
 
-Status: application to SignPath Foundation submitted 2026-12-11, waiting for the reply.
+Status: application to SignPath Foundation submitted 2026-12-11, waiting for the reply. Items other than signing are built on branch `release/1.0.1` (2026-12-12; pushed to GitHub as a backup, no pull request until SignPath approves), with draft notes in `release-notes/1.0.1.md`. The live PawnIO removal check passed (see hardware-notes). Left: driver reload detection, then SignPath.
 
 - **Signing.** SignPath Foundation signs only projects already released in the form to be signed, which is why 1.0.0 shipped unsigned.
   - Connect `release.yml` to SignPath once approved. Each signing request is approved by hand, and the publisher shows as "SignPath Foundation".
   - The README's "Code signing policy" lists who commits, reviews and approves; keep it current.
-- **Version resources.** Every shipped `.exe` needs a product name and version (SignPath requires them). Only the installer and `millivolt.exe` have them today.
-- **An off switch for update checks.** SignPath requires one for data sent to systems the user didn't choose.
-  - With **Install vetted updates automatically** (Updates page) off, `hw-service` makes no automatic manifest checks, only the ones the user starts. Today the setting stops only automatic installs (`check_if_due` in `crates/hw-service/src/components/mod.rs`).
-  - Update the README's Privacy section when this lands.
-- **Updates badge.** The sidebar's Updates count badge (`apps/desktop/src/sidebar.rs`) draws its digit off-centre. The text's line height is the likely cause. Check at 100/125/150 % scaling.
-- **Remove components.** The Updates page can install, update, repair and roll back components but never remove one, so a user who added PawnIO can't take it out without uninstalling Millivolt.
-  - Add **Remove** for the PawnIO driver and modules: modules first, then the driver through its registered `QuietUninstallString` (`-uninstall -silent`), as the uninstaller's opt-in removal does. Handle a pending restart.
-  - Decide whether PresentMon gets Remove; it would turn off FPS and frame times, so the button must say so.
-  - Never offer Remove for simple-nvidia-undervolt.
-  - Removal goes through `hw-service` like installs (typed `ComponentId`, no paths).
-- **Version labels.** PresentMon and the PawnIO driver show "Installed 2.6.1.0 · vetted 2.6.1" while up to date, because Windows' four-part version is compared as text with the manifest's three-part one (`apps/desktop/src/components.rs`). Compare and show them normalised.
+- **Version resources.** Every shipped `.exe` needs a product name and version (SignPath requires them). Done: `crates/build-support` writes them for all five binaries (none had them before, `millivolt.exe` included; only the NSIS installer did).
+- **An off switch for update checks.** SignPath requires one for data sent to systems the user didn't choose. Done: with **Install vetted updates automatically** off, `hw-service` makes no automatic manifest checks, only the ones the user starts; the README's Privacy section says so.
+- **Updates badge.** Done: the digit is lifted by half the gap between the font's ink and its line box (`apps/desktop/src/sidebar.rs`). Checked at 100 % scaling only.
+- **Remove components.** Done for the PawnIO driver and modules and for PresentMon, through `hw-service` (typed `ComponentId`, no paths), from the Updates page and `millivolt-cli components remove`. The driver is removed with the service's own vetted copy of the setup of the installed version (see the decision log). Never offer Remove for simple-nvidia-undervolt.
+  - Verified live 2026-12-12: `-uninstall -silent` exits 0 without a restart, and leaves the driver package and a stopped service entry behind, as PawnIO's own uninstaller does.
+- **Version labels.** Done: four-part Windows versions are compared and shown normalised (`display_version` in `crates/shared/src/components.rs`).
+- **Driver reload detection** (added 2026-12-12). A display-driver reload or update resets the curve. The service notices it, reads the curve back and re-applies the everyday profile only if the curve is gone; a **Try until reboot** profile is not re-applied, and the app shows the card at stock. Verify on hardware first which notification the service gets (see hardware-notes).
 
 ### 1.1.0: Stream Deck and Auto-tune
 
@@ -123,7 +119,6 @@ Status: application to SignPath Foundation submitted 2026-12-11, waiting for the
 
 ### Later
 
-- Detect a display-driver reload or update, which resets the curve. This is still open; see hardware-notes.
 - Record the workload and driver version in benchmark results.
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
 
@@ -150,4 +145,9 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Code signing comes from SignPath Foundation** (free for open-source projects). Azure Artifact Signing isn't open to individuals in the EU.
 - **Repository rules:** the `main` ruleset blocks deletion and force-pushes and requires pull requests, with no review needed. Dependabot alerts and security updates are on, and GitHub Actions are updated monthly. Actions may open pull requests, because the release and upstream-watch workflows need to.
 - **1.0.0 shows the Stream Deck plugin as "SOON"** instead of shipping it.
+- **Removing PawnIO runs the vetted setup, not the registered uninstaller.** The service runs only hash-checked binaries from protected storage. PawnIO's `uninstall.exe` is byte-identical to the setup of the installed version, so the service runs its own verified copy with `-uninstall -silent`; without a vetted setup of that version it sends the user to Windows Settings.
+- **Every optional component can be removed, PresentMon included** (2026-12-12). The confirmation names what stops working; simple-nvidia-undervolt is never removable.
+- **One switch for automatic checks and installs.** **Install vetted updates automatically** keeps its name; when it is off, nothing contacts GitHub until the user chooses **Check for updates** (code signing policy). The switch's description says so.
+- **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
+- **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.

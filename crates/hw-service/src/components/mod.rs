@@ -22,7 +22,7 @@ use millivolt_shared::{
     ComponentOperation, ComponentOutcome, ComponentState, ComponentStatus, ComponentsManifest,
     ComponentsOverview, InstallMethod, InstallPhase, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
     ManifestSource, ManifestSummary, ServiceError, StagedAppInstaller, check_manifest_not_rollback,
-    compare_versions, derive_component_state, verify_signed_manifest_with_any,
+    compare_versions, derive_component_state, display_version, verify_signed_manifest_with_any,
 };
 use millivolt_tuner::{
     ActiveTunerRecord, TUNER_EXE_NAME, TunerVersionRef, active_record_path, load_active_record,
@@ -210,6 +210,27 @@ impl ComponentManager for RealComponentManager {
         Inner::start(&self.inner, ComponentOperation::Rollback, Some(component))
     }
 
+    fn start_remove(&self, component: ComponentId) -> Result<(), ServiceError> {
+        if component == ComponentId::SimpleNvidiaUndervolt {
+            return Err(failed(
+                "Millivolt needs simple-nvidia-undervolt, so it can't be removed",
+            ));
+        }
+        if !component.removable() {
+            return Err(failed(format!(
+                "{} can't be removed here",
+                component.display_name()
+            )));
+        }
+        if self.inner.installed_version(component).is_none() {
+            return Err(failed(format!(
+                "{} is not installed",
+                component.display_name()
+            )));
+        }
+        Inner::start(&self.inner, ComponentOperation::Remove, Some(component))
+    }
+
     fn start_refresh_manifest(&self) -> Result<(), ServiceError> {
         Inner::start(&self.inner, ComponentOperation::RefreshManifest, None)
     }
@@ -228,7 +249,10 @@ impl ComponentManager for RealComponentManager {
     fn check_if_due(&self) -> bool {
         let due = {
             let st = lock(&self.inner.state);
-            st.activity.is_none()
+            // With automatic updates off, only the user's own "Check for updates" contacts
+            // GitHub (code signing policy: no data sent to systems the user didn't choose).
+            st.settings.auto_update
+                && st.activity.is_none()
                 && st.last_checked_unix_s.is_none_or(|t| {
                     self.inner.now().saturating_sub(t)
                         >= millivolt_shared::AUTO_CHECK_MIN_INTERVAL_S
@@ -298,6 +322,7 @@ impl Inner {
                 phase: match operation {
                     ComponentOperation::Install => InstallPhase::Downloading,
                     ComponentOperation::Rollback => InstallPhase::RollingBack,
+                    ComponentOperation::Remove => InstallPhase::Removing,
                     ComponentOperation::RefreshManifest => InstallPhase::FetchingManifest,
                 },
                 bytes_done: 0,
@@ -319,6 +344,7 @@ impl Inner {
         let result = match (operation, component) {
             (ComponentOperation::Install, Some(id)) => self.do_install(id),
             (ComponentOperation::Rollback, Some(id)) => self.do_rollback(id),
+            (ComponentOperation::Remove, Some(id)) => self.do_remove(id),
             (ComponentOperation::RefreshManifest, _) => self.do_refresh(),
             _ => Err("invalid component operation".to_string()),
         };
@@ -1410,6 +1436,213 @@ impl Inner {
     }
 
     // -----------------------------------------------------------------------
+    // Remove
+    // -----------------------------------------------------------------------
+
+    /// Uninstall an optional component. Only vetted binaries run as SYSTEM: the PawnIO driver
+    /// is removed by the hash-checked PawnIO setup of the installed version (never the
+    /// uninstaller path in the registry), PresentMon by Windows Installer with its product code.
+    fn do_remove(&self, id: ComponentId) -> Result<String, String> {
+        self.ensure_storage_healthy()?;
+        self.set_phase(InstallPhase::Removing, None);
+        let result = match id {
+            ComponentId::PawnIoModules => self.remove_modules(),
+            ComponentId::PawnIoDriver => self.remove_pawnio_driver(),
+            ComponentId::PresentMonService => self.remove_presentmon(),
+            other => Err(format!("{} can't be removed here", other.display_name())),
+        };
+        if result.is_ok() {
+            lock(&self.state).unhealthy.remove(&id);
+        }
+        result
+    }
+
+    /// Delete the active and kept module sets and their record. The `pawnio-modules\` folder
+    /// itself stays (protected storage layout); the CPU sensors fall back to Windows counters.
+    fn remove_modules(&self) -> Result<String, String> {
+        let root = self.root().to_path_buf();
+        let version = self.current_module_set().map(|s| s.version);
+        self.set_phase(InstallPhase::StoppingDependants, None);
+        self.deps.dependants.suspend_pawnio();
+        let removed = (|| -> Result<(), String> {
+            self.set_phase(InstallPhase::Removing, None);
+            let dir = self.modules_dir();
+            if dir.is_dir() {
+                for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+                    let path = entry.map_err(|e| e.to_string())?.path();
+                    if path.is_file() {
+                        std::fs::remove_file(&path)
+                            .map_err(|e| format!("could not delete {}: {e}", path.display()))?;
+                    }
+                }
+            }
+            for extra in [
+                self.previous_modules_dir(),
+                root.join("pawnio-modules-swap"),
+                root.join("pawnio-modules-reinstall"),
+            ] {
+                if extra.exists() {
+                    std::fs::remove_dir_all(&extra)
+                        .map_err(|e| format!("could not delete {}: {e}", extra.display()))?;
+                }
+            }
+            let record = records::modules_record_path(&root);
+            if record.exists() {
+                std::fs::remove_file(&record).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        self.deps.dependants.resume_pawnio();
+        removed?;
+        Ok(match version {
+            Some(v) => format!("Removed PawnIO modules {v}"),
+            None => "Removed PawnIO modules".into(),
+        })
+    }
+
+    /// A vetted PawnIO setup of exactly the installed version: a kept download if there is one,
+    /// else the manifest's entry when it vets that version. PawnIO's registered uninstaller is a
+    /// copy of the same signed setup, so this is the same program, checked first.
+    fn pawnio_uninstaller(
+        &self,
+        installed: &str,
+    ) -> Result<(PathBuf, String, Option<String>), String> {
+        let rec = load_installers_record(self.root())?;
+        let kept = [rec.pawnio_driver.current, rec.pawnio_driver.previous]
+            .into_iter()
+            .flatten()
+            .filter(|r| compare_versions(&r.version, installed).is_eq())
+            .map(|r| {
+                let path = self
+                    .staging_dir(ComponentId::PawnIoDriver, &r.version)
+                    .join(&r.file);
+                (path, r.sha256, r.authenticode_publisher)
+            })
+            .find(|(path, sha, _)| sha256_file(path).is_ok_and(|h| h == *sha));
+        if let Some(found) = kept {
+            return Ok(found);
+        }
+        let entry = self
+            .vetted_entry(ComponentId::PawnIoDriver)
+            .ok()
+            .filter(|e| compare_versions(&e.version, installed).is_eq())
+            .ok_or_else(|| {
+                format!(
+                    "Millivolt has no vetted PawnIO setup for the installed version {installed}. \
+                     Remove PawnIO in Windows Settings > Apps > Installed apps"
+                )
+            })?;
+        let path = self.stage_artifact(ComponentId::PawnIoDriver, &entry)?;
+        let artifact = &entry.artifacts[0];
+        Ok((
+            path,
+            artifact.sha256.clone(),
+            entry.authenticode_publisher.clone(),
+        ))
+    }
+
+    fn remove_pawnio_driver(&self) -> Result<String, String> {
+        let installed = self
+            .deps
+            .probe
+            .pawnio_installed_version()
+            .ok_or_else(|| "PawnIO is not installed".to_string())?;
+        let (setup, sha, publisher) = self.pawnio_uninstaller(&installed)?;
+        // The modules are useless without the driver: remove them first.
+        if self.current_module_set().is_some() {
+            self.remove_modules()?;
+        }
+        self.set_phase(InstallPhase::StoppingDependants, None);
+        self.deps.dependants.suspend_pawnio();
+        let result = (|| {
+            self.set_phase(InstallPhase::Removing, None);
+            self.verify_staged(&setup, &sha, publisher.as_deref())?;
+            let code = self.deps.installer.run(
+                &setup,
+                &["-uninstall".into(), "-silent".into()],
+                INSTALLER_TIMEOUT,
+            )?;
+            let reboot = match code {
+                0 => false,
+                EXIT_REBOOT_REQUIRED | EXIT_REBOOT_INITIATED => {
+                    lock(&self.state).pending_reboot = true;
+                    true
+                }
+                other => return Err(format!("PawnIO setup (uninstall) exited with code {other}")),
+            };
+            if !reboot && let Some(still) = self.deps.probe.pawnio_installed_version() {
+                return Err(format!(
+                    "PawnIO setup finished, but PawnIO {still} is still installed. Remove it in \
+                     Windows Settings > Apps > Installed apps"
+                ));
+            }
+            // Nothing is left to roll back to.
+            self.clear_installer_record(|r| &mut r.pawnio_driver)?;
+            let shown = display_version(&installed);
+            Ok(if reboot {
+                format!("Removed PawnIO {shown}; restart Windows to finish")
+            } else {
+                format!("Removed PawnIO {shown}")
+            })
+        })();
+        self.deps.dependants.resume_pawnio();
+        result
+    }
+
+    fn remove_presentmon(&self) -> Result<String, String> {
+        let installed = self
+            .deps
+            .probe
+            .presentmon_installed()
+            .ok_or_else(|| "PresentMon is not installed".to_string())?;
+        if !is_msi_product_code(&installed.product_code) {
+            return Err(format!(
+                "unexpected PresentMon product code '{}'",
+                installed.product_code
+            ));
+        }
+        let code = self.deps.installer.run(
+            Path::new(MSIEXEC),
+            &[
+                "/x".into(),
+                installed.product_code,
+                "/qn".into(),
+                "/norestart".into(),
+            ],
+            INSTALLER_TIMEOUT,
+        )?;
+        let reboot = match code {
+            0 | EXIT_UNKNOWN_PRODUCT => false,
+            EXIT_REBOOT_REQUIRED | EXIT_REBOOT_INITIATED => {
+                lock(&self.state).pending_reboot = true;
+                true
+            }
+            other => return Err(format!("PresentMon uninstall exited with code {other}")),
+        };
+        self.clear_installer_record(|r| &mut r.presentmon_service)?;
+        let shown = display_version(&installed.version);
+        Ok(if reboot {
+            format!("Removed PresentMon {shown}; restart Windows to finish")
+        } else {
+            format!("Removed PresentMon {shown}")
+        })
+    }
+
+    fn clear_installer_record(
+        &self,
+        select: fn(&mut records::InstallersRecord) -> &mut InstallerPair,
+    ) -> Result<(), String> {
+        let root = self.root().to_path_buf();
+        let mut rec = load_installers_record(&root)?;
+        let pair = select(&mut rec);
+        if *pair == InstallerPair::default() {
+            return Ok(());
+        }
+        *pair = InstallerPair::default();
+        save_installers_record(&root, &rec)
+    }
+
+    // -----------------------------------------------------------------------
     // Status
     // -----------------------------------------------------------------------
 
@@ -1595,6 +1828,9 @@ impl ComponentManager for NoComponentManager {
         Err(failed("Component Manager is not available in this mode"))
     }
     fn start_rollback(&self, _: ComponentId) -> Result<(), ServiceError> {
+        Err(failed("Component Manager is not available in this mode"))
+    }
+    fn start_remove(&self, _: ComponentId) -> Result<(), ServiceError> {
         Err(failed("Component Manager is not available in this mode"))
     }
     fn start_refresh_manifest(&self) -> Result<(), ServiceError> {

@@ -760,6 +760,13 @@ where
                     overview: Box::new(self.components.overview()),
                 })
             }
+            ServiceRequest::RemoveComponent { component } => {
+                self.require_healthy_storage()?;
+                self.components.start_remove(component)?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
             ServiceRequest::RefreshComponentManifest => {
                 self.require_healthy_storage()?;
                 self.components.start_refresh_manifest()?;

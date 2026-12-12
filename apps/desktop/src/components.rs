@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use millivolt_desktop_core::core::AppInstallerLaunch;
 use millivolt_shared::{
     ComponentActivity, ComponentId, ComponentOperation, ComponentState, ComponentStatus,
-    ComponentsOverview, InstallPhase, ManifestSource,
+    ComponentsOverview, InstallPhase, ManifestSource, compare_versions, display_version,
 };
 
 use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, c};
@@ -66,6 +66,7 @@ fn phase_text(a: &ComponentActivity) -> String {
         InstallPhase::Installing => "Installing…".into(),
         InstallPhase::SmokeTest => "Testing…".into(),
         InstallPhase::RollingBack => "Rolling back…".into(),
+        InstallPhase::Removing => "Removing…".into(),
         InstallPhase::Finalizing => "Finishing…".into(),
     }
 }
@@ -85,20 +86,23 @@ fn state_badge(status: &ComponentStatus) -> Div {
 }
 
 fn version_line(status: &ComponentStatus) -> String {
-    let installed = status.installed_version.as_deref();
-    let vetted = status.vetted_version.as_deref();
+    let installed = status.installed_version.as_deref().map(display_version);
+    let vetted = status.vetted_version.as_deref().map(display_version);
     let mut line = match (&status.state, installed, vetted) {
         (ComponentState::Unhealthy { reason }, _, _) => reason.clone(),
         (ComponentState::RequiresNewerMillivolt { min_version }, _, Some(v)) => {
             format!("{v} needs Millivolt {min_version} or newer")
         }
-        (_, Some(i), Some(v)) if i != v => format!("Installed {i} · vetted {v}"),
+        // Same comparison as the service's state (`2.6.1.0` equals `2.6.1`).
+        (_, Some(i), Some(v)) if compare_versions(i, v).is_ne() => {
+            format!("Installed {i} · vetted {v}")
+        }
         (_, Some(i), _) => format!("Version {i}"),
         (_, None, Some(v)) => format!("Vetted version {v}"),
         (_, None, None) => "No vetted version yet".into(),
     };
     if let Some(prev) = &status.rollback_version {
-        line.push_str(&format!(" · {prev} kept for rollback"));
+        line.push_str(&format!(" · {} kept for rollback", display_version(prev)));
     }
     line
 }
@@ -127,6 +131,16 @@ impl MainView {
                 core.install_component(id)
             };
             r.map(|_| ()).map_err(|e| e.to_string())
+        });
+    }
+
+    /// Uninstall a component after the user confirmed it (`confirm_remove`).
+    fn remove_component(&mut self, id: ComponentId, cx: &mut Context<Self>) {
+        self.confirm_remove = None;
+        self.run_action("component", None, cx, move |core| {
+            core.remove_component(id)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         });
     }
 
@@ -206,6 +220,7 @@ impl MainView {
                     .map(|st| self.render_component_row(st, &ov, cx))
                     .collect(),
             ))
+            .children(self.render_remove_confirmation(&ov, cx))
             .child(section_label("Stream Deck"))
             .child(grouped(vec![
                 row(
@@ -241,7 +256,7 @@ impl MainView {
                     .mt(px(16.))
                     .child(banner_text(
                         "Restart Windows to finish",
-                        "A component was installed and needs a restart before it is used.",
+                        "A component change needs a restart to take effect.",
                         AMBER_TEXT,
                     ))
                     .into_any_element(),
@@ -275,18 +290,61 @@ impl MainView {
             .as_ref()
             .filter(|o| !o.success && o.operation != ComponentOperation::RefreshManifest)
         {
+            let title = match (out_msg.operation, out_msg.component) {
+                (ComponentOperation::Remove, Some(id)) => {
+                    format!("{} wasn’t removed", id.display_name())
+                }
+                _ => "The last update didn’t finish".into(),
+            };
             out.push(
                 banner(CORAL)
                     .mt(px(16.))
-                    .child(banner_text(
-                        "The last update didn’t finish",
-                        out_msg.message.clone(),
-                        CORAL_SOFT,
-                    ))
+                    .child(banner_text(title, out_msg.message.clone(), CORAL_SOFT))
                     .into_any_element(),
             );
         }
         out
+    }
+
+    /// Asks before **Remove** runs, right under the component list, and says what stops working.
+    fn render_remove_confirmation(
+        &mut self,
+        ov: &ComponentsOverview,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = self.confirm_remove?;
+        // Gone already (removed elsewhere) or an operation started meanwhile: nothing to confirm.
+        if ov.status(id).is_none_or(|s| s.installed_version.is_none()) {
+            return None;
+        }
+        let can = self.busy.is_none() && ov.activity.is_none();
+        Some(
+            banner(CORAL)
+                .mt(px(10.))
+                .child(banner_text(
+                    format!("Remove {}?", id.display_name()),
+                    remove_consequences(id),
+                    CORAL_SOFT,
+                ))
+                .child(button_sm(
+                    "component-remove-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.confirm_remove = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "component-remove-confirm",
+                    "Remove",
+                    Btn::Danger,
+                    can,
+                    cx.listener(move |this, _, _, cx| this.remove_component(id, cx)),
+                ))
+                .into_any_element(),
+        )
     }
 
     fn render_manifest(&mut self, ov: &ComponentsOverview, cx: &mut Context<Self>) -> Div {
@@ -366,7 +424,8 @@ impl MainView {
                     "Undervolt tool and CPU sensor module updates install by themselves, and a \
                      new Millivolt version is downloaded for you. Millivolt checks when Windows \
                      starts, when you sign in and when the PC wakes, at most once an hour. \
-                     PresentMon and the PawnIO driver always wait for your click."
+                     PresentMon and the PawnIO driver always wait for your click. When this is \
+                     off, Millivolt checks only when you click Check for updates."
                         .into(),
                 ),
                 switch(
@@ -445,6 +504,18 @@ impl MainView {
                 !(st.state == ComponentState::UpdateAvailable
                     && st.vetted_version.as_deref() == Some(prev.as_str()))
             });
+            if id.removable() && st.installed_version.is_some() {
+                controls = controls.child(button_sm(
+                    ("component-remove", id as usize),
+                    "Remove",
+                    Btn::Secondary,
+                    idle && self.confirm_remove != Some(id),
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_remove = Some(id);
+                        cx.notify();
+                    }),
+                ));
+            }
             if let Some(prev) = rollback {
                 controls = controls.child(button_sm(
                     ("component-rollback", id as usize),
@@ -480,6 +551,26 @@ impl MainView {
         }
         let subtitle = format!("{} {}", purpose(id), version_line(st));
         row(id.display_name(), Some(subtitle.into()), controls).into_any_element()
+    }
+}
+
+/// What stops working when a component is removed (the confirmation's body).
+fn remove_consequences(id: ComponentId) -> &'static str {
+    match id {
+        ComponentId::PawnIoDriver => {
+            "Removes the PawnIO driver and its modules. CPU temperature and power show as n/a; \
+             usage and clock still work. Other apps that use PawnIO lose it too. You can install \
+             it again from this page."
+        }
+        ComponentId::PawnIoModules => {
+            "CPU temperature and power show as n/a until you install the modules again. The \
+             PawnIO driver stays installed."
+        }
+        ComponentId::PresentMonService => {
+            "FPS, frame times, the overlay's frame graph and game benchmarks stop working until \
+             you install PresentMon again from this page."
+        }
+        _ => "",
     }
 }
 
@@ -534,6 +625,23 @@ mod tests {
         assert_eq!(
             version_line(&status(ComponentState::NotInstalled, None, Some("2.2.0"))),
             "Vetted version 2.2.0"
+        );
+        // Windows reports four parts; an up-to-date component shows one version.
+        assert_eq!(
+            version_line(&status(
+                ComponentState::UpToDate,
+                Some("2.6.1.0"),
+                Some("2.6.1")
+            )),
+            "Version 2.6.1"
+        );
+        assert_eq!(
+            version_line(&status(
+                ComponentState::UpdateAvailable,
+                Some("2.2.0.0"),
+                Some("2.3.0")
+            )),
+            "Installed 2.2.0 · vetted 2.3.0"
         );
         let mut s = status(ComponentState::UpToDate, Some("1.0.11"), Some("1.0.11"));
         s.rollback_version = Some("1.0.10".into());
