@@ -85,7 +85,17 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 
 ### 1.1.0: Stream Deck and Auto-tune
 
-Status: work on branch `release/1.1.0` (from `release/1.0.1`, 2026-12-12). The Stream Deck "verify first" checks are recorded in hardware-notes (Stream Deck 8.0, MK.2). The four actions, API v2, desktop controls and installer packaging are implemented and mock-tested. The approved eight-key MK.2 starter layout is optional at install and available for later import. The maintainer verified both installation paths, later import, reconnection, unavailable sensors and the inline selectors. The maintainer confirmed profile cycling and switching feedback. Stream Deck is complete. Sensor history has automated coverage only. Cold Current is integrated into the benchmark and stress test. The standalone rendering check passed on the reference card. The maintainer observed a driver reset in a background stress test. The maintainer confirmed the full-resolution window displays the light and paced shaders. The maintainer confirmed (2026-12-12) the new 60 Hz bake, the direct-presentation window (the workload's own window, which replaced the frame pipe), and Cold Current in the light and game-like loads through a full benchmark and stress test, after the load calibration on the reference card. The light frame's cost after the post-pass change is not re-measured. Auto-tune remains open.
+Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; details in hardware-notes):
+
+- **Done and confirmed by the maintainer on hardware:**
+  - Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback.
+  - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
+  - **Install PawnIO CPU sensors.**
+- **Software coverage only:**
+  - Stream Deck sensor history.
+  - Installing the PawnIO modules after a restart.
+  - The light frame's cost since the post-pass change.
+- **Open:** Auto-tune.
 
 - **Stream Deck plugin.** `@elgato/streamdeck` with TypeScript, packed with `@elgato/cli`, in `apps/streamdeck-plugin`.
   - The first public plugin version is `1.0.0.0`. Keep `apps/streamdeck-plugin/version.txt` independent of the app version. See DEVELOPMENT.md.

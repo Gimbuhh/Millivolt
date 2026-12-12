@@ -123,28 +123,28 @@ fn state_badge(status: &ComponentStatus) -> Div {
 }
 
 fn version_line(status: &ComponentStatus) -> String {
-    // Millivolt's own versions read "v1.1.0", as on its releases; other software keeps its own style.
+    // Millivolt's own versions read "v1.1.0", as on its releases, so they need no "Version" in
+    // front. Other software keeps its own style ("Version 2.6.1").
+    let app = status.id == ComponentId::MillivoltApp;
     let shown = |v: &str| {
         let v = display_version(v);
-        if status.id == ComponentId::MillivoltApp {
-            format!("v{v}")
-        } else {
-            v.to_string()
-        }
+        if app { format!("v{v}") } else { v.to_string() }
     };
-    let installed = status.installed_version.as_deref().map(shown);
-    let vetted = status.vetted_version.as_deref().map(shown);
+    let installed = status.installed_version.as_deref();
+    let vetted = status.vetted_version.as_deref();
     let mut line = match (&status.state, installed, vetted) {
         (ComponentState::Unhealthy { reason }, _, _) => reason.clone(),
         (ComponentState::RequiresNewerMillivolt { min_version }, _, Some(v)) => {
-            format!("{v} needs Millivolt v{min_version} or newer")
+            format!("{} needs Millivolt v{min_version} or newer", shown(v))
         }
         // Same comparison as the service's state (`2.6.1.0` equals `2.6.1`).
-        (_, Some(i), Some(v)) if compare_versions(&i, &v).is_ne() => {
-            format!("Installed {i} · vetted {v}")
+        (_, Some(i), Some(v)) if compare_versions(i, v).is_ne() => {
+            format!("Installed {} · vetted {}", shown(i), shown(v))
         }
-        (_, Some(i), _) => format!("Version {i}"),
-        (_, None, Some(v)) => format!("Vetted version {v}"),
+        (_, Some(i), _) if app => shown(i),
+        (_, Some(i), _) => format!("Version {}", shown(i)),
+        (_, None, Some(v)) if app => format!("Vetted {}", shown(v)),
+        (_, None, Some(v)) => format!("Vetted version {}", shown(v)),
         (_, None, None) => "No vetted version yet".into(),
     };
     if let Some(prev) = &status.rollback_version {
@@ -599,7 +599,7 @@ impl MainView {
             return grouped(vec![
                 row(
                     "Millivolt",
-                    Some(format!("Version v{}", ov.service_version).into()),
+                    Some(format!("v{}", ov.service_version).into()),
                     badge("Up to date", MINT),
                 )
                 .into_any_element(),
@@ -841,10 +841,11 @@ mod tests {
         app.state = ComponentState::UpToDate;
         app.installed_version = Some("1.1.0".into());
         app.rollback_version = Some("1.0.1".into());
-        assert_eq!(
-            version_line(&app),
-            "Version v1.1.0 · v1.0.1 kept for rollback"
-        );
+        assert_eq!(version_line(&app), "v1.1.0 · v1.0.1 kept for rollback");
+        // Windows' four-part form matches the vetted version.
+        app.installed_version = Some("1.1.0.0".into());
+        app.rollback_version = None;
+        assert_eq!(version_line(&app), "v1.1.0");
     }
 
     fn pawnio_overview(driver: Option<&str>, after_restart: bool) -> ComponentsOverview {
