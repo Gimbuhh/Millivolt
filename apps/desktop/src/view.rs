@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
+    SharedString, Subscription, Window, div, point, prelude::*, px,
 };
 use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
@@ -39,6 +39,10 @@ pub enum NavTab {
     Components,
 }
 
+impl NavTab {
+    const COUNT: usize = 7;
+}
+
 /// Slider identities, used to remember each track's on-screen bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SliderKey {
@@ -52,6 +56,8 @@ pub struct MainView {
     pub core: Arc<AppCore>,
     pub snapshot: DesktopStateSnapshot,
     pub tab: NavTab,
+    /// One scroll handle per sidebar page so each tab remembers its own scroll offset.
+    scroll_handles: [ScrollHandle; NavTab::COUNT],
     /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
     pub mica: bool,
     pub slider_bounds: HashMap<SliderKey, Rc<Cell<Bounds<Pixels>>>>,
@@ -113,6 +119,8 @@ pub struct MainView {
     pub tune_history_open: bool,
     /// Expanded run ID in **Past runs** on the Auto-tune page.
     pub expanded_tune_run: Option<String>,
+    /// Which verified result is highlighted on the Stock vs Target clock curve.
+    pub tune_curve_goal: usize,
     // Stress test page
     pub stress: crate::stress::StressForm,
 
@@ -191,6 +199,7 @@ impl MainView {
         Self {
             core,
             tab: NavTab::Tuning,
+            scroll_handles: std::array::from_fn(|_| ScrollHandle::new()),
             mica,
             slider_bounds,
             dragging_slider: None,
@@ -228,6 +237,7 @@ impl MainView {
             tune_history,
             tune_history_open: false,
             expanded_tune_run: None,
+            tune_curve_goal: 0,
             stress: crate::stress::StressForm::new(stress_records),
             snapshot,
             _subscriptions: vec![visibility, appearance, pid_submit],
@@ -338,7 +348,13 @@ impl MainView {
         self.refresh(cx);
     }
 
+    pub fn scroll_tab_to_top(&self, tab: NavTab) {
+        self.scroll_handles[tab as usize].set_offset(point(px(0.), px(0.)));
+    }
+
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let same_tab = self.tab == tab;
+        let leaving_tune_history = self.tab == NavTab::AutoTune && self.tune_history_open;
         self.cancel_recording();
         self.family_menu_open = false;
         self.display_menu_open = false;
@@ -351,6 +367,9 @@ impl MainView {
         self.tune_confirm = None;
         self.tune_history_open = false;
         self.tab = tab;
+        if same_tab || leaving_tune_history {
+            self.scroll_tab_to_top(tab);
+        }
         self.hud_preview.invalidate();
         if tab == NavTab::Components {
             self.load_components(cx);
@@ -531,8 +550,10 @@ impl Render for MainView {
                             .h_full()
                             .child(
                                 div()
-                                    // One scroll state per page, so switching tabs starts at the top.
+                                    // One tracked scroll handle per page: switching tabs keeps
+                                    // each page's own position without leaking offsets across tabs.
                                     .id(("main-scroll", self.tab as usize))
+                                    .track_scroll(&self.scroll_handles[self.tab as usize])
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()

@@ -246,8 +246,19 @@ fn session_title(s: &BenchSession) -> String {
     format!("{when} · {what}{status}")
 }
 
-/// `YYYY-MM-DD HH:MM` (UTC) without pulling a time zone database into the UI.
+/// `YYYY-MM-DD HH:MM` in the PC's local time zone, falling back to UTC if Windows
+/// cannot convert the timestamp.
 pub(crate) fn millivolt_bench_time(unix_s: u64) -> String {
+    if let Some(t) = millivolt_win32::time::unix_to_local_time(unix_s) {
+        return format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        );
+    }
+    format_utc_time(unix_s)
+}
+
+fn format_utc_time(unix_s: u64) -> String {
     let days = unix_s / 86_400;
     let secs = unix_s % 86_400;
     // Howard Hinnant's civil-from-days.
@@ -1712,8 +1723,12 @@ mod tests {
     }
 
     #[test]
-    fn session_time_is_utc() {
-        assert_eq!(millivolt_bench_time(1_796_906_096), "2026-12-10 12:34 UTC");
+    fn session_time_uses_local_pc_time_with_utc_fallback() {
+        assert_eq!(format_utc_time(1_796_906_096), "2026-12-10 12:34 UTC");
+        let local = millivolt_bench_time(1_796_906_096);
+        assert_eq!(local.len(), 16, "expected YYYY-MM-DD HH:MM, got {local}");
+        assert!(!local.ends_with("UTC"));
+        assert!(local.starts_with("2026-12-"));
     }
 }
 

@@ -5,70 +5,108 @@
 <h1 align="center">Millivolt</h1>
 
 <p align="center">
-  Tune your NVIDIA GPU, compare power and frame rates, and monitor games on Windows.
+  Undervolt your NVIDIA GPU, compare FPS and power, and monitor games on Windows.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Gimbuhh/Millivolt/releases/latest">Download the latest release</a> ·
+  <a href="https://github.com/Gimbuhh/Millivolt/releases/latest">Download</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#auto-tune">Auto-tune</a> ·
+  <a href="#stream-deck">Stream Deck</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="DEVELOPMENT.md">Build from source</a>
 </p>
 
 ![Millivolt’s Tuning page in Glacial with Stock active and Balanced selected](docs/images/tuning.webp)
 
-Millivolt helps you find out how much power your graphics card can save while keeping the frame rate you care about. Try a preset, let [Auto-tune](#auto-tune) search your card, or create a custom profile.
+Millivolt helps your NVIDIA graphics card run cooler and draw less power while keeping the frame rate you care about.
 
-> This guide covers **v1.1.0**. [Check the release notes](CHANGELOG.md) for what’s in your installed version. The images use simulated readings.
+- **Undervolt safely:** Pick a preset, let [Auto-tune](#auto-tune) find settings for your card, or create a custom profile. Safe Mode catches repeated crashes automatically.
+- **Measure real gains:** Compare FPS, 1% lows, power and temperature against **Stock** in your own games or in **Cold Current**, Millivolt’s built-in workload.
+- **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
+- **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-## Requirements
+> This guide covers **v1.1.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Screenshots use simulated readings.
 
-- Windows 11, or Windows 10 22H2, 64-bit
-- A desktop NVIDIA graphics card supported by [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt)
-- Laptops with switchable graphics are best effort.
+---
 
-## Install
+## Getting started
 
-1. Download the Millivolt installer from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
-2. Run it. **Choose Components** shows the fixed installation folder (`Program Files\Millivolt`) and optional download sizes. Keep Intel PresentMon selected for FPS and frame times. Select PawnIO for CPU temperature and power, or add it later with **Updates** → **Install PawnIO CPU sensors**. Millivolt isn't code-signed, so Windows shows **Unknown publisher** (see [Code signing](#code-signing)).
-3. Open **Millivolt** from the Start menu. It keeps running in the tray when you close the window.
+### Requirements
 
-Uninstalling resets the GPU to stock. **Uninstall options** lets you remove Intel PresentMon, the PawnIO driver, your settings and profiles, logs, and results from benchmarks, stress tests and Auto-tune. **Select all** checks every available option. Other apps may use PresentMon or PawnIO, so leave those unchecked if you need them. All options start unchecked.
+- **OS:** Windows 11, or Windows 10 22H2 (64-bit)
+- **GPU:** A desktop NVIDIA graphics card supported by [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt)
+- **Laptops:** Switchable graphics are best effort
 
-If you installed the Millivolt plugin, open **Stream Deck > Preferences > Plugins**, right-click **Millivolt** and choose **Uninstall**. Your Stream Deck profiles stay under your control.
+### Install
 
-## Your first undervolt
+1. Download `Millivolt-Setup-v<version>.exe` from the [latest release](https://github.com/Gimbuhh/Millivolt/releases/latest).
+2. Run the installer. Millivolt isn't code-signed, so Windows shows **Unknown publisher** (see [Code signing](#code-signing)).
+   - **Choose Components** shows the fixed install folder (`Program Files\Millivolt`) and download sizes.
+   - Keep **Intel PresentMon** selected for FPS and frame times.
+   - Select **PawnIO** for CPU temperature and power—or add it later under **Updates** → **Install PawnIO CPU sensors**.
+3. Open **Millivolt** from the Start menu. Closing the window keeps Millivolt running in the system tray.
 
-1. Open **Tuning**. **Balanced** aims for similar FPS with less power. **Efficiency** trades a little speed for lower power, and **Performance** favors higher FPS. **Strength** starts at **Standard**.
-2. Choose **Try until reboot**. Play a game you know well. Use **Benchmark** to compare FPS, 1% lows, power and temperature against **Stock**.
-3. Choose **Use every day** to reapply the profile at sign-in and after a graphics driver restart. **Track record** shows gaming time and crashes with that profile.
+### Your first undervolt
 
-**Reset to Stock** pauses your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck or `millivolt-cli reset`. Safe Mode pauses automatic tuning if your everyday profile repeatedly crashes.
+1. Open **Tuning** and choose a goal:
+   - **Balanced** aims for similar FPS with less power.
+   - **Efficiency** trades a little speed for lower power.
+   - **Performance** favors higher FPS.
+   - **Strength** starts at **Standard**; expand it if you want milder or stronger presets.
+2. Click **Try until reboot** and play a game you know well. Use **Benchmark** to compare FPS, 1% lows, power and temperature against **Stock**.
+3. When you’re happy with a profile, click **Use every day**. Millivolt reapplies it at sign-in and after a graphics driver restart, and tracks gaming time and crashes under **Track record**.
+
+> **Quick reset to Stock:** Click **Reset to Stock** (or switch **Undervolt** off in the sidebar) to pause your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck or `millivolt-cli reset`. If your everyday profile crashes repeatedly, **Safe Mode** pauses automatic tuning until you review it.
+
+---
 
 ## Auto-tune
 
-**Save your work and close games before testing.** Auto-tune deliberately searches for the limits of your card. The graphics driver can reset, and a freeze may require a restart. If testing is interrupted, open Millivolt and choose **Resume** when you’re ready.
+![Millivolt Auto-tune Past runs showing Balanced, Efficiency and Performance results compared with Stock alongside the Stock vs. Target clock curve](docs/images/auto-tune.webp)
 
-Choose one, two or all three results before pressing **Start Auto-tune** → **Begin testing**. The estimate changes with your selection. On our RTX 5070 Ti, a run with all three took 49 minutes. Your card may take longer.
+*All three verified Auto-tune results from one run (shown side by side for overview; stacked vertically in the app), comparing FPS, GPU power and the target voltage/clock curve against Stock.*
 
-| Result | What Auto-tune looks for |
-| --- | --- |
-| **Balanced** | Higher FPS while keeping part of the power savings |
-| **Efficiency** | The lowest tested voltage that keeps up with Stock and saves power |
-| **Performance** | The highest FPS within Stock’s power budget |
+Don't want to guess voltage and clock values? Auto-tune searches your card automatically and verifies each result against **Stock**.
 
-Cold Current measures Stock in the background. Auto-tune tests voltage and clock speed together and leaves a margin above settings that fail. For Balanced and Performance it also tests memory bandwidth if it can verify the card’s memory limit. Each result passes a five-minute stress test and a benchmark comparison. Borderline results get a second comparison.
+> [!WARNING]
+> **Save your work and close games before starting.** Auto-tune deliberately pushes your card to find its limit. The screen may go black during a driver reset, and a freeze may require a restart. If interrupted, reopen Millivolt and choose **Resume** when you’re ready.
 
-Review the results before applying anything. **Save profile** keeps a result under **Tuning** → **Custom profiles**. **Favorite** also adds it to your shortcuts. **Make it my everyday profile** applies it at sign-in. If a game later crashes, **Improve stability** tests a larger voltage margin.
+1. Open **Auto-tune** and pick one, two or all three results:
 
-**Past runs** lets you review completed searches and export the verified profiles from one run. Importing those profiles does not recreate the run history. Use **Export** on **Tuning** or **Auto-tune** to back up custom profiles and favorites. **Import** adds profiles without replacing existing ones. Test imported settings on the card you plan to use.
+   | Result | What Auto-tune looks for |
+   | :--- | :--- |
+   | **Balanced** | Higher FPS while keeping solid power savings |
+   | **Efficiency** | The lowest tested voltage that keeps up with Stock and saves the most power |
+   | **Performance** | The highest FPS within Stock’s power budget |
+
+2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection—on our RTX 5070 Ti, all three took **49 minutes** (your card may take longer).
+3. Review the results before anything is applied:
+   - **Save profile** saves a result under **Tuning** → **Custom profiles**.
+   - **Favorite** also adds it to your sidebar and Stream Deck shortcuts.
+   - **Make it my everyday profile** applies it now and at sign-in.
+   - **Improve stability** tests a larger voltage margin if a game ever crashes later.
+
+Completed searches are archived automatically under **Past runs**, where you can view the full comparison charts and voltage curve again, save or favorite any result, or **Export** one run’s profiles. Use **Export** and **Import** on **Tuning** or **Auto-tune** to back up profiles and favorites. Importing adds profiles without overwriting existing ones—always test imported settings on the card you plan to use.
+
+<details>
+<summary>How Auto-tune tests your card</summary>
+
+Cold Current measures **Stock** in the background first. Auto-tune then tests voltage and clock speed together, leaving a safety margin above settings that fail. For **Balanced** and **Performance**, it also tests memory bandwidth when it can verify your card’s memory limit. Every result passes a five-minute stress test and a benchmark comparison, with a second confirmation run for borderline results. Importing exported profiles does not recreate **Past runs** history.
+
+</details>
+
+---
 
 ## Benchmark and stress test
 
-Compare profiles in your own game or use **Cold Current**, Millivolt’s built-in graphics workload. The window shows up to 60 FPS. **Workload FPS** measures the test itself. Press **F11** for fullscreen and **Esc** to leave it.
+- **Benchmark:** Compare profiles in your own game or with **Cold Current**, Millivolt’s built-in graphics workload.
+  - The Cold Current window previews at up to 60 FPS (**Workload FPS** shows the test’s real speed). Press **F11** for fullscreen and **Esc** to leave it.
+  - Closing the window keeps the test running—use **Show window** to bring it back or **Stop** to cancel.
+  - Select **Run in background** before starting to skip window rendering. Only compare runs that used the same display setting. Older queues and results keep the **Classic** workload.
+- **Stress test:** Test **Stock** or any profile for **10**, **30** or **60 minutes** under changing loads. It stops immediately on a driver reset, crash or calculation error. A pass catches obvious instability quickly, though games can still uncover edge cases.
 
-Closing the window keeps the test running. **Show window** brings it back and **Stop** ends the test. Choose **Run in background** before starting to skip display work. Compare runs with the same display setting. Older results and unfinished queues keep the **Classic** workload.
-
-**Stress test** checks Stock or a profile for 10, 30 or 60 minutes under changing loads. It stops on a driver reset, crash or incorrect calculation. A pass cannot guarantee stability in every game.
+---
 
 ## In-game overlay
 
@@ -76,104 +114,125 @@ Closing the window keeps the test running. **Show window** brings it back and **
 
 *Two layouts shown together for comparison. Choose one at a time on the Overlay page.*
 
-Use **Classic Compact** for detailed readings, a top bar to keep the middle of the screen clear, or **+ Minimal** for FPS, frame time and its graph. By default, **Ctrl+Shift+O** switches the overlay off or restores its previous mode. **Ctrl+Shift+P** cycles presets.
+- **Layouts:** Pick **Classic Compact** for detailed GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
+- **Themes:** Under **Settings** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
 
-Under **Settings** → **Appearance**, pick **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette. Classic pairs with Obsidian.
+---
 
 ## Stream Deck
 
 ![Millivolt keys for a Balanced profile, overlay visibility, GPU temperature, CPU load, FPS and capture](docs/images/keys.webp)
 
-*The plugin’s actual key artwork with sample readings. From left to right, the three sensor keys use Graph, Gauge and Full graph.*
+*Actual plugin artwork with sample readings. The three sensor keys show Graph, Gauge and Full graph.*
 
-You need Stream Deck 7.1 or later. **Get Stream Deck** opens Elgato’s download page. Keep Millivolt running in the tray. Keys show **Millivolt Offline** while disconnected and reconnect automatically.
+Requires **Stream Deck 7.1 or later** (**Get Stream Deck** opens Elgato’s download page). Keep Millivolt running in the tray—keys show **Millivolt Offline** when disconnected and reconnect automatically.
 
-Open **Updates** or **Settings**, choose **Plugin only** or **Plugin + profile** (Stream Deck MK.2), then click **Install** in Stream Deck. If the plugin is already installed, choose **Import profile** to add the MK.2 layout later. The layout has seven sensor keys and a **Favorite 1 or Stock** key. Pressing that key applies Favorite 1 if assigned or resets the GPU to Stock otherwise. To upgrade an older plugin, choose **Update in Stream Deck**.
+**Setup:** Open **Updates** or **Settings**, choose **Plugin only** or **Plugin + profile** (Stream Deck MK.2), then click **Install** in Stream Deck. Pairing is automatic. Already have the plugin? Click **Import profile** to add the MK.2 starter layout (six GPU/CPU gauges, a Full graph FPS key and a **Favorite 1 or Stock** key), or **Update in Stream Deck** to upgrade an older plugin.
 
-### Profile Switcher
+| Action | What it does |
+| :--- | :--- |
+| **Profile Switcher** | Apply a favorite, saved profile, preset or **Stock**, cycle through chosen profiles, or show the active profile |
+| **Live Sensor Readout** | Show live GPU, CPU or FPS stats as a **Graph**, **Full graph** or **Gauge** (press a key or turn a Stream Deck + dial to switch sensors) |
+| **Overlay Toggle & Preset Cycler** | Cycle overlay visibility (**Off**, **In games**, **Always on**) or switch overlay presets |
+| **Benchmark Capture Trigger** | Start or stop an in-game benchmark capture |
 
-Drag **Profile Switcher** onto a key and choose a mode.
+<details>
+<summary>Stream Deck action options and settings</summary>
 
-- **Fixed profile** applies a favorite, saved profile, preset or **Stock**. New keys default to **Favorite 1 or Stock**. An explicitly selected empty favorite shows a star and does nothing.
-- **Current profile** shows the active profile. Pressing the key does nothing.
-- **Cycle profiles** shows the active profile. Under **Include**, choose any combination of favorites, **Stock**, saved profiles and compatible presets. Each press advances in list order. You need two distinct available choices. Empty favorites, unavailable profiles and duplicates are skipped. Use **Refresh** after editing profiles in Millivolt. A spinner appears while switching. A checkmark confirms the new profile is active.
+#### Profile Switcher
+- **Fixed profile** applies a favorite, saved profile, preset or **Stock**. New keys default to **Favorite 1 or Stock** (applies Favorite 1 if set, or resets to Stock if empty). An explicitly selected empty favorite shows a star and does nothing.
+- **Current profile** shows the active profile (pressing does nothing).
+- **Cycle profiles** shows the active profile and steps through any combination of favorites, **Stock**, saved profiles and compatible presets chosen under **Include** (at least two distinct available choices). Empty favorites, unavailable profiles and duplicates are skipped. Click **Refresh** after editing profiles in Millivolt. A spinner shows while switching and a checkmark confirms the change.
+- Live modes show **Unknown** if Millivolt cannot confirm the active profile; update the desktop app and plugin together.
+- Under **Settings → When a key applies a profile**, choose **Every day** (updates your sign-in profile; choosing Stock pauses it) or **Until reboot** (temporary changes; cycling through Stock keeps your sign-in profile).
+- Select profiles and sensors directly in the scrollable lists—changing a selection only configures the key until you press it. Under **Profile name**, choose **Top**, **Middle** or **Bottom**. A visible custom title replaces the automatic label (enable title visibility in Stream Deck’s **T** menu if hidden).
 
-Live modes show **Unknown** when Millivolt cannot confirm the active profile. Update the desktop app and plugin together.
+#### Live Sensor Readout
+- Each key remembers its own **Style** and **Color**. **Auto** uses blue for GPU readings, purple for CPU readings and amber for frame statistics.
+- **Graph** places the reading at **Top**, **Middle** or **Bottom** (**Key value**). **Full graph** fills the key with a soft graph behind a centered reading and top sensor name. **Gauge** draws an upright dial with **Gauge title** above or below.
+- Both graphs show **30 seconds** by default (**History** also offers **15** and **60 seconds**). Set custom **Bottom** and **Top** limits to keep multiple keys on the same scale—only the drawing clips at the limits; the number always shows the real reading. Missing readings show **n/a**.
 
-Under **Settings → When a key applies a profile**, **Every day** makes that profile your everyday profile. Use **Until reboot** for temporary changes. Cycling through Stock in this mode keeps your sign-in settings. With **Every day**, choosing Stock pauses your everyday profile.
+#### Overlay and capture
+- **Cycle visibility** steps through any two or all three of **Off**, **In games** and **Always on** (**Visibility modes**). Each key keeps its own cycle.
+- **Ctrl+Shift+O** hides and restores the last enabled mode by default; to cycle modes with the shortcut instead, open **Settings** → **Keyboard shortcuts** → **Overlay visibility** → **Cycle modes**.
+- Use **Cycle presets** on a separate key to switch overlay layouts, and **Benchmark Capture Trigger** to start or stop an in-game capture.
 
-Select profiles and sensors directly in the scrollable lists. Changing the selection only configures the key. Press the profile key to apply it. Under **Profile name**, choose **Top**, **Middle** or **Bottom**. A visible custom title replaces the automatic label. If an older key hides your title, enable title visibility in Stream Deck’s **T** menu.
+</details>
 
-### Live Sensor Readout
+---
 
-Press a key or turn a Stream Deck + dial to change sensors. Each key remembers its own **Style** and **Color**. **Auto** uses blue for GPU readings, purple for CPU readings and amber for frame statistics.
+## Anti-cheat and game compatibility
 
-- **Graph** puts the reading above, over or below the graph. Use **Key value** to choose **Top**, **Middle** or **Bottom**.
-- **Full graph** fills the key with a soft graph behind the reading. The value stays in the center and the sensor name sits at the top.
-- **Gauge** shows the reading inside an upright dial. **Gauge title** moves the sensor name above or below it.
+Millivolt is built to stay out of games’ way: the overlay is a separate click-through window that **never injects code into games, hooks graphics APIs or reads game memory**. It identifies game processes and reads frame times through Intel PresentMon (Windows ETW). Because game and tournament rules vary—even in single-player modes—Millivolt gives you clear controls:
 
-Both graphs show 30 seconds by default. **History** also offers 15 and 60 seconds. To compare several keys on the same scale, enter **Bottom** and **Top** for each sensor, for example 30 and 100 for GPU temperature in °C. Only the drawing stops at the limits. The number still shows the actual reading. Missing readings show **n/a**.
+- **Overlay → Off** stops the overlay process completely (game detection and frame readings continue). Visible overlays can appear in recordings, even with older layouts that previously tried to hide them.
+- **Settings → Games → Tuning only** stops game identification, frame monitoring, in-game capture and the overlay while keeping GPU tuning, hardware sensors and built-in tests working. Finish any active test first. Shortcuts and Stream Deck keys cannot re-enable the overlay until you turn **Tuning only** off, which restores your previous overlay mode.
+- **Tray → Quit** stops desktop monitoring completely. Neither option stops shared services or unloads drivers.
+- **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power.
 
-### Overlay and capture
+Read [Games and anti-cheat compatibility](docs/anti-cheat.md) for publisher guidance, technical findings and remaining checks. No review can guarantee every game will accept every configuration.
 
-Set an overlay key to **Cycle visibility** to step through **Off**, **In games** and **Always on**. Under **Visibility modes**, keep any two or all three selected. Each key remembers its own choices. **Ctrl+Shift+O** hides the overlay and restores the last enabled mode by default. To choose a separate cycle for the shortcut, go to **Settings** > **Keyboard shortcuts** > **Overlay visibility** and select **Cycle modes**. Use **Cycle presets** on a separate key to switch layouts.
-
-**Benchmark Capture Trigger** starts or stops an in-game capture.
-
-## Designed to stay out of the game's way
-
-Millivolt uses a separate click-through window. It does not inject code into games, hook graphics APIs or read game memory. It identifies game processes and uses Intel PresentMon for frame times. Game and tournament rules vary, even in single-player modes.
-
-- Set the overlay to **Off** to stop its process. Game identification and frame readings continue. Visible overlays can appear in recordings, even with layouts that previously hid them.
-- Finish any active test before turning on **Settings** > **Games** > **Tuning only** to stop game identification, frame monitoring, in-game capture and the overlay. You can still tune the GPU, read hardware sensors and run built-in tests. Overlay shortcuts and Stream Deck keys cannot turn the overlay back on until you disable **Tuning only**. Disabling it restores the previous overlay mode.
-- Choose **Quit** from the tray to stop desktop monitoring entirely. Neither option stops shared services or unloads drivers.
-- PawnIO is optional. [FACEIT's driver guidance](https://support.faceit.com/hc/en-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if it reports a conflict. You can skip it or remove it on **Updates** if you don't need CPU temperature and power.
-
-See [Games and anti-cheat compatibility](docs/anti-cheat.md) for publisher guidance, technical findings and remaining checks. No review can guarantee that a game will accept every configuration.
-
-## How it works
-
-Millivolt is split into small programs, and only one of them has administrator rights:
-
-- **Millivolt** (`millivolt.exe`) is the window and the tray icon. It runs as your normal user, collects the sensor readings and frame times, and starts the overlay and the benchmark.
-- **The overlay** (`millivolt-overlay.exe`) is a separate click-through window. It only draws what the app sends it.
-- **The benchmark load** (`millivolt-bench.exe`) draws the built-in graphics load for the benchmark and the stress test as your normal user, in its own Cold Current window by default or headless in background / Auto-tune mode.
-- **The Millivolt service** (`MillivoltHwService`) is the only part that runs with full rights. It applies and resets undervolts, restores your everyday profile at sign-in when enabled, runs crash protection, reads the CPU sensors and installs vetted updates. The app can ask it only for a fixed set of actions, and it checks every value it receives.
-
-Millivolt builds on these projects:
-
-| Component | What Millivolt uses it for | How it gets there |
-| :--- | :--- | :--- |
-| [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) | Applies, reads back and resets the graphics card's voltage and clock curve. | Installed with Millivolt. The service runs only the exact copy named in Millivolt's signed component list and checks its SHA-256 before every run. |
-| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times for the overlay and the benchmark, read from Windows' own event tracing instead of from inside the game. | Selected by default on a fresh install. You can remove it on the **Updates** page; FPS, frame times and game benchmarks then stop working. |
-| [PawnIO](https://github.com/namazso/PawnIO.Setup) and [its modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1 to Zen 5) and Intel processors. PawnIO is a signed kernel driver that only runs signed modules, which read the processor's own sensor registers. | Optional: chosen in the installer, or added later with **Install PawnIO CPU sensors** on the **Updates** page, where it can also be removed. Without it, CPU temperature and power show as n/a; CPU usage and clock still come from Windows. |
-| NVIDIA Management Library (NVML) | Graphics card temperature, usage, clocks, power, fan speed and memory use. | Comes with the NVIDIA driver. |
-
-Millivolt checks the components it installs against a signed list. Every download is checked against the list's SHA-256, and PawnIO and PresentMon also against their publishers' signatures. The previous version is kept so an update can be rolled back. simple-nvidia-undervolt and the PawnIO modules update on their own while **Install vetted updates automatically** is on (Updates page, on by default); the PawnIO driver, PresentMon and Millivolt itself wait until you choose to update them there.
-
-More detail is in [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
+---
 
 ## Code signing
 
-Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown publisher**, and SmartScreen may show **Windows protected your PC**; choose **More info**, then **Run anyway**. If Smart App Control is on (**Windows Security** → **App & browser control**), it may block the installer, and Windows offers no way to run it anyway.
+Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown publisher**, and SmartScreen may show **Windows protected your PC**—choose **More info**, then **Run anyway**. If **Smart App Control** is turned on (**Windows Security** → **App & browser control**), it may block unsigned installers without an override.
 
-- **Check your download:** the release page shows each file's SHA-256. Compare it with the output of `Get-FileHash Millivolt-Setup-v<version>.exe` in PowerShell.
-- **How builds are made:** every release is built by the [release workflow](.github/workflows/release.yml) on GitHub Actions from the tagged source in this repository.
-- **Updates are still checked:** Millivolt installs an update only when its SHA-256 matches the signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) keep their publishers' own signatures, and Millivolt checks those too. simple-nvidia-undervolt is not signed upstream; Millivolt runs only the exact copy the signed list names.
+- **Verify your download:** Compare the release page’s SHA-256 hash with `Get-FileHash Millivolt-Setup-v<version>.exe` in PowerShell.
+- **Public builds:** Every release is built from tagged source by the [release workflow](.github/workflows/release.yml) on GitHub Actions.
+- **Verified updates:** Millivolt only installs updates whose SHA-256 matches its signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) are also checked against their publishers’ own signatures. `simple-nvidia-undervolt` is unsigned upstream; Millivolt runs only the exact SHA-256-verified copy named in the signed list.
+
+---
 
 ## Privacy
 
-Millivolt doesn't collect personal data, usage statistics or crash reports, and doesn't send anything about you or your PC anywhere. It connects only to GitHub, for updates:
+Millivolt collects **no personal data, usage statistics or crash reports**, and sends nothing about you or your PC anywhere. Its only internet connection is to GitHub for updates:
 
-- While **Install vetted updates automatically** (Updates page, on by default) is on, the Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up, and the app checks when it starts and when you open the Updates page (at most once an hour). With it off, Millivolt checks only when you choose **Check for updates**.
-- It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
+- While **Install vetted updates automatically** (**Updates** page, on by default) is enabled, the service checks Millivolt’s [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed component list after startup, sign-in and wake, and the app checks on launch and when opening **Updates** (at most once per hour). With it off, Millivolt checks only when you click **Check for updates**.
+- Downloads of vetted components (`simple-nvidia-undervolt`, PawnIO, Intel PresentMon and Millivolt’s installer) come from GitHub and carry only standard request metadata (IP address and Millivolt version), subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- Turning off **Install vetted updates automatically** stops both automatic checks and automatic installs.
+- Settings, profiles and test results stay local on your PC. **Export** writes your profiles, favorites and GPU name only to the file you pick. The local Stream Deck API accepts connections only from your PC.
+- PawnIO and Intel PresentMon are separate programs installed with your consent; their own terms apply.
 
-These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally. **Export** writes your profiles, favorites and your graphics card's name to a file where you choose; Millivolt never uploads it. Millivolt's local control interface (for the Stream Deck plugin) accepts connections only from this PC.
+---
 
-PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
+## Uninstall
+
+Uninstalling resets your GPU to **Stock**. On **Uninstall options**, everything starts unchecked so nothing shared is removed by surprise:
+
+- Remove **Intel PresentMon**, the **PawnIO** driver, settings and profiles, logs, or saved test results (benchmarks, stress tests and Auto-tune) individually or with **Select all**. Leave PresentMon or PawnIO unchecked if other apps use them.
+- To remove the Stream Deck plugin, open **Stream Deck → Preferences → Plugins**, right-click **Millivolt** and choose **Uninstall**. Your Stream Deck profiles stay untouched.
+
+---
+
+## Under the hood
+
+<details>
+<summary>Processes, third-party components and update verification</summary>
+
+Millivolt splits its work into four small programs so only one runs with administrator rights:
+
+- **`millivolt.exe`** — Desktop window and tray icon (normal user). Reads sensors and frame times and launches the overlay and benchmark.
+- **`millivolt-overlay.exe`** — Click-through overlay window (normal user). Draws only what the app sends it.
+- **`millivolt-bench.exe`** — Built-in graphics workload for benchmarks, stress tests and Auto-tune (normal user). Runs in its own Cold Current window by default, or headless in background / Auto-tune mode.
+- **`MillivoltHwService`** — Windows service (the only elevated part). Applies and resets undervolts, restores your everyday profile at sign-in, runs Safe Mode crash protection, reads CPU sensors and installs vetted updates. It accepts only a fixed set of validated requests.
+
+| Component | Used for | How it gets installed |
+| :--- | :--- | :--- |
+| [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt) | Applies, reads back and resets the GPU voltage/clock curve | Bundled with Millivolt; SHA-256 verified against the signed list before every run |
+| [Intel PresentMon](https://github.com/GameTechDev/PresentMon) | FPS and frame times via Windows ETW (no game injection) | Selected by default on fresh install; removable on **Updates** (disables FPS/frame times and game benchmarks) |
+| [PawnIO](https://github.com/namazso/PawnIO.Setup) & [modules](https://github.com/namazso/PawnIO.Modules) | CPU temperature and package power on AMD Ryzen (Zen 1–5) and Intel CPUs via signed kernel modules | Optional during install or via **Updates** → **Install PawnIO CPU sensors**; removable on **Updates** (CPU usage and clock still come from Windows) |
+| NVIDIA Management Library (NVML) | GPU temperature, usage, clocks, power, fan speed and VRAM | Included with the NVIDIA driver |
+
+Millivolt verifies every download against its signed component list (SHA-256, plus publisher signatures for PawnIO and PresentMon) and keeps the previous version for rollback. While **Install vetted updates automatically** is on, `simple-nvidia-undervolt` and PawnIO modules update automatically; the PawnIO driver, PresentMon and Millivolt itself wait for you on **Updates**.
+
+See [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.md](DEVELOPMENT.md) for full details.
+
+</details>
+
+---
 
 ## License
 
-Millivolt is released under the [MIT License](LICENSE). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-To report a security issue, see [SECURITY.md](SECURITY.md).
+Released under the [MIT License](LICENSE). Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). To report a security issue, see [SECURITY.md](SECURITY.md).

@@ -81,7 +81,7 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     }
 }
 
-/// `YYYY-MM-DD` (UTC).
+/// `YYYY-MM-DD` (local PC time).
 fn day(unix_s: u64) -> String {
     millivolt_bench_time(unix_s).chars().take(10).collect()
 }

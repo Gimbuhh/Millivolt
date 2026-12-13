@@ -27,6 +27,7 @@ pub mod service;
 pub mod shell;
 pub mod single_instance;
 pub mod tdr;
+pub mod time;
 pub mod tray_menu;
 pub mod window;
 

@@ -8,8 +8,7 @@ use crate::{
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icon_button, icons, page_header, row, section_label_with, star_button, star_button_sm,
-        switch,
+        icon_button, icons, page_header, row, section_label_with, star_button, switch,
     },
 };
 use gpui::{
@@ -17,8 +16,9 @@ use gpui::{
     relative,
 };
 use millivolt_desktop_core::core::{
-    AutoTuneDecision as Decision, AutoTuneGoal as Goal, AutoTuneRecord, AutoTuneStage as Stage,
-    AutoTuneState as State, AutoTuneTrial as Trial, auto_tune_minutes, saved_with_settings,
+    AutoTuneDecision as Decision, AutoTuneGoal as Goal, AutoTuneRecommendation, AutoTuneRecord,
+    AutoTuneStage as Stage, AutoTuneState as State, AutoTuneTrial as Trial, auto_tune_minutes,
+    saved_with_settings,
 };
 use millivolt_shared::{
     ActiveTuningState, CurveSpec, MemorySpec, SafetyState, SessionKind, StorageHealth,
@@ -101,35 +101,6 @@ fn format_run_duration(secs: u32) -> String {
     } else {
         format!("{} h {} min", mins / 60, mins % 60)
     }
-}
-fn signed_delta(stock: f64, value: f64) -> Option<String> {
-    if !(stock > 0.0 && stock.is_finite() && value.is_finite()) {
-        return None;
-    }
-    let pct = (value - stock) / stock * 100.0;
-    Some(if pct.abs() < 0.05 {
-        "0.0%".into()
-    } else if pct < 0.0 {
-        format!("\u{2212}{:.1}%", -pct)
-    } else {
-        format!("+{pct:.1}%")
-    })
-}
-fn compact_settings(p: &TuningProfile) -> String {
-    let mut parts = Vec::new();
-    if let CurveSpec::Custom { max_mv, mhz_at_max } = p.curve {
-        let mut core = format!("{max_mv} mV cap");
-        if let Some(mhz) = mhz_at_max {
-            core.push_str(&format!(" @ {mhz} MHz"));
-        }
-        parts.push(core);
-    }
-    match p.memory {
-        MemorySpec::Stock => parts.push("Stock memory".into()),
-        MemorySpec::OffsetMhz(mhz) => parts.push(format!("{mhz:+} MHz VRAM")),
-        MemorySpec::OffsetPct(pct) => parts.push(format!("{pct:+.0}% VRAM")),
-    }
-    parts.join(" \u{b7} ")
 }
 fn goals_heading(goals: &[Goal]) -> String {
     if goals.is_empty() {
@@ -441,13 +412,17 @@ fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, 
 
 impl MainView {
     fn curve(&self, p: Option<&TuningProfile>) -> Div {
+        panel().child(self.curve_body(p))
+    }
+
+    fn curve_body(&self, p: Option<&TuningProfile>) -> Div {
         let Some(reference) = &self.snapshot.reference_curve else {
-            return panel().child(note("Waiting for the Stock curve…"));
+            return div().child(note("Waiting for the Stock curve…"));
         };
         let mut points: Vec<_> = reference.curve.iter().map(|v| (v.mv, v.mhz)).collect();
         points.sort_unstable();
         if points.len() < 2 {
-            return panel().child(note("Stock curve unavailable."));
+            return div().child(note("Stock curve unavailable."));
         }
         let selected = p.and_then(target);
         let (lo, hi) = (points[0].0, points.last().unwrap().0);
@@ -472,7 +447,10 @@ impl MainView {
             )
         };
         let data = points.into_iter().map(normalize).collect();
-        panel()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .child(
                 line_up().child(title("Clock speed (MHz)")).child(
                     line_up()
@@ -510,6 +488,106 @@ impl MainView {
                     .child(note(format!("{} mV", lo.midpoint(hi))))
                     .child(note(format!("{hi} mV"))),
             )
+    }
+
+    fn curve_for_results_body(
+        &self,
+        results: &[AutoTuneRecommendation],
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let selected_idx = self.tune_curve_goal.min(results.len().saturating_sub(1));
+        let selected = results.get(selected_idx).map(|r| &r.profile);
+        let mut body = self.curve_body(selected);
+        if results.len() > 1 {
+            let switcher = div().flex().items_center().gap(px(6.)).mt(px(4.)).children(
+                results.iter().enumerate().map(|(i, r)| {
+                    button_sm(
+                        SharedString::from(format!("{id_prefix}-{i}")),
+                        goals_heading(&r.goals),
+                        if i == selected_idx {
+                            Btn::Primary
+                        } else {
+                            Btn::Secondary
+                        },
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            this.tune_curve_goal = i;
+                            cx.notify();
+                        }),
+                    )
+                }),
+            );
+            body = body.child(switcher);
+        }
+        body
+    }
+
+    fn curve_for_results(
+        &self,
+        results: &[AutoTuneRecommendation],
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        panel().child(self.curve_for_results_body(results, id_prefix, cx))
+    }
+
+    /// Full visual results body for a verified Auto-tune recommendation (shared between
+    /// standalone finished cards and sections inside an expanded **Past runs** card).
+    fn tune_result_body(
+        &self,
+        result: &AutoTuneRecommendation,
+        stock_fps: f64,
+        stock_watts: f64,
+        everyday: Option<&TuningProfile>,
+        actions: Div,
+    ) -> Div {
+        let heading = goals_heading(&result.goals);
+        let detail = result
+            .goals
+            .first()
+            .map_or("A larger voltage margin with Stock memory.", |&g| {
+                goal_note(g)
+            });
+        let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                line_up()
+                    .child(title(heading).text_size(px(19.)))
+                    .child(badge("Verification passed", mint())),
+            )
+            .child(note(detail))
+            .child(settings(&result.profile))
+            .when_some(diff, |d, text| d.child(note(text)))
+            .child(comparison(
+                "Performance",
+                "FPS",
+                stock_fps,
+                result.measured.fps,
+                cyan(),
+            ))
+            .child(comparison(
+                "GPU power",
+                "W",
+                stock_watts,
+                result.measured.watts,
+                mint(),
+            ))
+            .child(line_up().child(div()).child(actions))
+    }
+
+    fn tune_result_card(
+        &self,
+        result: &AutoTuneRecommendation,
+        stock_fps: f64,
+        stock_watts: f64,
+        everyday: Option<&TuningProfile>,
+        actions: Div,
+    ) -> Div {
+        panel().child(self.tune_result_body(result, stock_fps, stock_watts, everyday, actions))
     }
 
     pub fn tune_notice(&self, cx: &mut Context<Self>) -> Div {
@@ -568,6 +646,7 @@ impl MainView {
     fn launch_tune(&mut self, action: Confirm, cx: &mut Context<Self>) {
         self.tune_confirm = None;
         self.tune_history_open = false;
+        self.scroll_tab_to_top(NavTab::AutoTune);
         let result = match action {
             Confirm::Start => self.core.start_auto_tune(self.tune_goal_list()),
             Confirm::Resume => self.core.resume_auto_tune(),
@@ -641,8 +720,8 @@ impl MainView {
         cx.notify();
     }
 
-    /// Completed Auto-tune runs archived on disk. Each run expands to show its verified goals,
-    /// with per-result Save/Favorite and per-run Export/Delete.
+    /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
+    /// comparison cards and Stock vs Target clock curve, with Save/Favorite and Export/Delete.
     fn tune_past_runs(&self, cx: &mut Context<Self>) -> Div {
         if self.tune_history.is_empty() {
             return panel()
@@ -654,6 +733,12 @@ impl MainView {
         let s = &self.snapshot;
         let favorites = &s.settings.favorite_profiles;
         let favorites_full = favorites.iter().all(Option::is_some);
+        let everyday = s
+            .service_state
+            .as_ref()
+            .and_then(|v| v.daily_profile.as_ref());
+        let current_gpu =
+            short_gpu_name(s.tuner_status.as_ref().and_then(|g| g.gpu_name.as_deref()));
         let count_label = if self.tune_history.len() == 1 {
             "1 saved".to_owned()
         } else {
@@ -663,7 +748,7 @@ impl MainView {
             .mt(px(16.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(section_label_with("Past runs", count_label));
         for record in &self.tune_history {
             let id = record.id.clone();
@@ -702,6 +787,7 @@ impl MainView {
                                 this.expanded_tune_run = None;
                             } else {
                                 this.expanded_tune_run = Some(toggle_id.clone());
+                                this.tune_curve_goal = 0;
                             }
                             cx.notify();
                         }))
@@ -755,28 +841,23 @@ impl MainView {
                         )),
                 );
 
-            let mut card = group().px(px(14.)).py(px(12.)).gap(px(10.)).child(header);
+            let mut card = group()
+                .overflow_hidden()
+                .child(div().px(px(16.)).py(px(13.)).child(header));
             if expanded {
                 card = card.child(
                     div()
-                        .pt(px(8.))
+                        .px(px(17.))
+                        .py(px(9.))
                         .border_t_1()
                         .border_color(line())
+                        .bg(white(0.02))
                         .child(note(format!(
                             "Stock baseline: {:.1} FPS \u{b7} {:.1} W",
                             record.stock.fps, record.stock.watts
                         ))),
                 );
                 for (index, result) in record.results.iter().enumerate() {
-                    let heading = goals_heading(&result.goals);
-                    let fps_delta = signed_delta(record.stock.fps, result.measured.fps)
-                        .map_or_else(String::new, |d| format!(" ({d})"));
-                    let watts_delta = signed_delta(record.stock.watts, result.measured.watts)
-                        .map_or_else(String::new, |d| format!(" ({d})"));
-                    let stats = format!(
-                        "{:.1} FPS{fps_delta} \u{b7} {:.1} W{watts_delta}",
-                        result.measured.fps, result.measured.watts
-                    );
                     let saved = saved_with_settings(&s.settings.custom_profiles, &result.profile)
                         .map(|p| p.id.clone());
                     let is_saved = saved.is_some();
@@ -785,7 +866,7 @@ impl MainView {
                         .is_some_and(|sid| favorites.iter().flatten().any(|f| f == sid));
                     let save_rec_id = id.clone();
                     let star_rec_id = id.clone();
-                    let save_btn = button_sm(
+                    let save_btn = button(
                         SharedString::from(format!("tune-hist-save-{id}-{index}")),
                         if is_saved { "Saved" } else { "Save profile" },
                         Btn::Secondary,
@@ -801,7 +882,7 @@ impl MainView {
                             this.refresh(cx);
                         }),
                     );
-                    let fav_btn = star_button_sm(
+                    let fav_btn = star_button(
                         SharedString::from(format!("tune-hist-star-{id}-{index}")),
                         Some(if favorites_full && !starred {
                             "Favorites full"
@@ -826,39 +907,41 @@ impl MainView {
                             this.refresh(cx);
                         }),
                     );
+                    let actions = div().flex().gap(px(8.)).child(save_btn).child(fav_btn);
                     card = card.child(
                         div()
-                            .pt(px(8.))
+                            .px(px(17.))
+                            .py(px(16.))
                             .border_t_1()
                             .border_color(line())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(text_strong()))
-                                            .child(heading),
-                                    )
-                                    .child(note(compact_settings(&result.profile)))
-                                    .child(
-                                        div().text_size(px(12.)).text_color(c(text())).child(stats),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(save_btn)
-                                    .child(fav_btn),
-                            ),
+                            .child(self.tune_result_body(
+                                result,
+                                record.stock.fps,
+                                record.stock.watts,
+                                everyday,
+                                actions,
+                            )),
+                    );
+                }
+                if !record.results.is_empty() {
+                    let curve_section = if current_gpu == gpu {
+                        self.curve_for_results_body(
+                            &record.results,
+                            &format!("tune-hist-curve-{id}"),
+                            cx,
+                        )
+                    } else {
+                        div().child(note(
+                            "The Stock voltage curve is only shown for the graphics card currently installed.",
+                        ))
+                    };
+                    card = card.child(
+                        div()
+                            .px(px(17.))
+                            .py(px(16.))
+                            .border_t_1()
+                            .border_color(line())
+                            .child(curve_section),
                     );
                 }
             }
@@ -1069,8 +1152,14 @@ impl MainView {
                 cx.listener(|this, _, _, cx| {
                     this.tune_confirm = None;
                     this.tune_history_open = !this.tune_history_open;
+                    this.scroll_tab_to_top(NavTab::AutoTune);
                     if this.tune_history_open {
                         this.load_tune_history();
+                        if this.expanded_tune_run.is_none() {
+                            this.expanded_tune_run =
+                                this.tune_history.first().map(|r| r.id.clone());
+                            this.tune_curve_goal = 0;
+                        }
                     }
                     cx.notify();
                 }),
@@ -1343,14 +1432,6 @@ impl MainView {
                     .as_ref()
                     .and_then(|v| v.daily_profile.as_ref());
                 for (index, result) in results.iter().enumerate() {
-                    let heading = goals_heading(&result.goals);
-                    let detail = result
-                        .goals
-                        .first()
-                        .map_or("A larger voltage margin with Stock memory.", |&g| {
-                            goal_note(g)
-                        });
-                    let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
                     let shown = result.profile.clone();
                     let to_save = result.profile.clone();
                     let to_favorite = result.profile.clone();
@@ -1395,60 +1476,35 @@ impl MainView {
                             this.refresh(cx);
                         }),
                     );
-                    page = page.child(
-                        panel()
-                            .child(
-                                line_up()
-                                    .child(title(heading).text_size(px(19.)))
-                                    .child(badge("Verification passed", mint())),
-                            )
-                            .child(note(detail))
-                            .child(settings(&result.profile))
-                            .when_some(diff, |d, text| d.child(note(text)))
-                            .child(comparison(
-                                "Performance",
-                                "FPS",
-                                stock.fps,
-                                result.measured.fps,
-                                cyan(),
-                            ))
-                            .child(comparison(
-                                "GPU power",
-                                "W",
-                                stock.watts,
-                                result.measured.watts,
-                                mint(),
-                            ))
-                            .child(
-                                line_up().child(div()).child(
-                                    div()
-                                        .flex()
-                                        .gap(px(8.))
-                                        .child(save_btn)
-                                        .child(favorite)
-                                        .child(button(
-                                            SharedString::from(format!("adopt-tune-{index}")),
-                                            "Make it my everyday profile",
-                                            if index == 0 {
-                                                Btn::Primary
-                                            } else {
-                                                Btn::Secondary
-                                            },
-                                            enabled,
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Err(e) =
-                                                    this.core.make_auto_tune_everyday(shown.clone())
-                                                {
-                                                    this.toast_error = Some(e);
-                                                }
-                                                this.refresh(cx);
-                                            }),
-                                        )),
-                                ),
-                            ),
-                    );
+                    let actions = div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(save_btn)
+                        .child(favorite)
+                        .child(button(
+                            SharedString::from(format!("adopt-tune-{index}")),
+                            "Make it my everyday profile",
+                            if index == 0 {
+                                Btn::Primary
+                            } else {
+                                Btn::Secondary
+                            },
+                            enabled,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Err(e) = this.core.make_auto_tune_everyday(shown.clone()) {
+                                    this.toast_error = Some(e);
+                                }
+                                this.refresh(cx);
+                            }),
+                        ));
+                    page = page.child(self.tune_result_card(
+                        result,
+                        stock.fps,
+                        stock.watts,
+                        everyday,
+                        actions,
+                    ));
                 }
-                let first = results.first().map(|r| &r.profile);
                 let already_archived = self
                     .tune_history
                     .iter()
@@ -1480,7 +1536,7 @@ impl MainView {
                     "Save or star the results you want, then Export saves them with your other profiles and favorites to a file you can back up. Import brings them back on this or another PC.",
                     cx,
                 ))
-                .child(self.curve(first))
+                .child(self.curve_for_results(&results, "tune-curve", cx))
                 .child(footer)
             }
             State::Finished { .. } => {

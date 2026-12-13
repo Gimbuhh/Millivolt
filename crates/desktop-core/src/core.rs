@@ -1487,6 +1487,7 @@ impl AppCore {
                     })
                     .unwrap_or(false);
 
+                let ref_stored = state.reference_curve_stored;
                 self.update_service_cache(*state, None);
                 self.on_component_activity(activity.as_ref());
                 if reconnected {
@@ -1494,10 +1495,27 @@ impl AppCore {
                     self.emit_state_changed();
                 }
 
+                let need_ref_curve = ref_stored
+                    && (reconnected
+                        || self
+                            .state
+                            .read()
+                            .ok()
+                            .is_some_and(|g| g.reference_curve.is_none()));
+                if need_ref_curve
+                    && let Ok(ServiceResponse::ReferenceCurve { curve }) =
+                        self.service.send(ServiceRequest::GetReferenceCurve {
+                            gpu: GpuSelector::Index(0),
+                        })
+                    && let Ok(mut g) = self.state.write()
+                {
+                    g.reference_curve = Some(*curve);
+                }
+
                 if include_tuner_status || tuning_changed {
                     self.refresh_tuner_status_only(GpuSelector::Index(0));
                 }
-                if state_changed {
+                if state_changed || need_ref_curve {
                     self.emit_state_changed();
                 }
             }
