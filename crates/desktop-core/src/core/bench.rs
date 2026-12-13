@@ -30,6 +30,8 @@ use millivolt_win32::job::KillOnCloseJob;
 use tracing::{info, warn};
 
 use super::{AppCore, CoreEvent};
+mod tune;
+pub use tune::*;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BENCH_EXE: &str = "millivolt-bench.exe";
@@ -71,6 +73,9 @@ pub(super) struct BenchController {
     /// A queue was interrupted mid-run (app crash, Windows restart): the tuning from before it
     /// is put back as soon as the job slot is free, and the queue stays paused.
     queue_restore: AtomicBool,
+    tune_recovery: AtomicBool,
+    tune: RwLock<AutoTuneState>,
+    started: Mutex<Option<std::time::Instant>>,
     /// Reset GPU to Stock was chosen while a job ran: the job must not apply anything after
     /// that (its restore included), even if it stops later than the reset waits for.
     stock_requested: AtomicBool,
@@ -93,6 +98,9 @@ impl BenchController {
             recovered: AtomicBool::new(false),
             stress_recovery: AtomicBool::new(false),
             queue_restore: AtomicBool::new(false),
+            tune_recovery: AtomicBool::new(false),
+            tune: RwLock::default(),
+            started: Mutex::default(),
             stock_requested: AtomicBool::new(false),
         }
     }
@@ -194,7 +202,9 @@ pub(super) fn capture_indicator(p: &BenchProgress) -> Option<CaptureIndicator> {
         return None;
     }
     let step = match p.kind {
-        SessionKind::QuickCapture | SessionKind::StressTest => String::new(),
+        SessionKind::QuickCapture | SessionKind::StressTest | SessionKind::AutoTune => {
+            String::new()
+        }
         SessionKind::Queue => format!(
             "{}/{} · run {}/{}",
             p.profile_index, p.profile_count, p.run_number, p.runs_per_profile
@@ -261,7 +271,16 @@ impl AppCore {
         self.bench.progress()
     }
 
-    /// A benchmark job (queue, resume, discard or quick capture) is running.
+    /// Time since the current job started, including preparation.
+    pub fn bench_elapsed(&self) -> Duration {
+        self.bench
+            .started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(Duration::ZERO, |start| start.elapsed())
+    }
+
+    /// Whether a benchmark, stress test or Auto-tune job owns the worker.
     pub fn bench_running(&self) -> bool {
         self.bench.is_running()
     }
@@ -303,6 +322,11 @@ impl AppCore {
         if self.bench.recovered.swap(true, Ordering::SeqCst) || self.bench.is_running() {
             return;
         }
+        self.bench.tune_recovery.store(
+            millivolt_bench_engine::auto_tune::recovery::Job::exists(&self.bench.store)
+                .unwrap_or(true),
+            Ordering::SeqCst,
+        );
         match recover_interrupted(&self.bench.store, Some(state), boot_time_unix_s()) {
             Ok(Some(recovered)) => {
                 info!(reason = %recovered.reason, "paused benchmark found at startup");
@@ -460,10 +484,10 @@ impl AppCore {
         })
     }
 
-    fn spawn_bench_job(
+    fn spawn_bench_job<R: std::fmt::Debug>(
         self: &Arc<Self>,
         kind: SessionKind,
-        job: impl FnOnce(&mut BenchEngine) -> BenchOutcome + Send + 'static,
+        job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
         let mut slot = self
             .bench
@@ -475,7 +499,7 @@ impl AppCore {
         }
         let (tx, rx) = mpsc::channel::<BenchEvent>();
         let workload: Box<dyn WorkloadHost> = if self.mock_mode {
-            Box::new(MockWorkload::new(tx.clone()))
+            Box::new(MockWorkload::new(tx.clone(), Arc::clone(self)))
         } else {
             // Each job's window opens shown, where the last one was.
             self.bench.workload.reset_visibility();
@@ -506,6 +530,8 @@ impl AppCore {
             config,
         );
         // Visible right away, before the engine's own first publish (and before it can end).
+        *self.bench.started.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(std::time::Instant::now());
         self.bench.active.store(true, Ordering::SeqCst);
         self.on_bench_progress(BenchProgress {
             kind,
@@ -804,6 +830,13 @@ impl BenchEnv for ChannelEnv {
         }
     }
 
+    fn tuning_trial(&mut self, trial: Option<&AutoTuneTrial>, memory_limit: Option<i32>) {
+        self.core.set_tune_state(AutoTuneState::Running {
+            trial: trial.cloned(),
+            memory_limit,
+        });
+    }
+
     fn publish(&mut self, progress: &BenchProgress) {
         self.core.on_bench_progress(progress.clone());
     }
@@ -1021,14 +1054,16 @@ impl Drop for ProcessWorkload {
 
 /// Mock mode: simulated phases, frames and passing calculation checks.
 struct MockWorkload {
+    core: Arc<AppCore>,
     events: Sender<BenchEvent>,
     commands: Option<Sender<WorkloadCommand>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl MockWorkload {
-    fn new(events: Sender<BenchEvent>) -> Self {
+    fn new(events: Sender<BenchEvent>, core: Arc<AppCore>) -> Self {
         Self {
+            core,
             events,
             commands: None,
             worker: None,
@@ -1041,9 +1076,13 @@ impl WorkloadHost for MockWorkload {
         self.kill();
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkloadCommand>();
         let tx = self.events.clone();
+        let tuned = matches!(
+            self.core.auto_tune_state(),
+            AutoTuneState::Running { trial: Some(_), .. }
+        );
         let worker = thread::Builder::new()
             .name("millivolt-bench-mock".into())
-            .spawn(move || run_mock_workload(&tx, &cmd_rx, scene))
+            .spawn(move || run_mock_workload(&tx, &cmd_rx, scene, tuned))
             .map_err(|e| e.to_string())?;
         self.commands = Some(cmd_tx);
         self.worker = Some(worker);
@@ -1078,11 +1117,14 @@ fn run_mock_workload(
     tx: &Sender<BenchEvent>,
     commands: &Receiver<WorkloadCommand>,
     scene: millivolt_shared::WorkloadScene,
+    tuned: bool,
 ) {
+    // Simulate a measurable improvement for an Auto-tune trial in mock mode.
+    let sustained = if tuned { 3.0 } else { 3.2 };
     let send = |ev: WorkloadEvent| tx.send(BenchEvent::Workload(ev)).is_ok();
     if !send(WorkloadEvent::Ready {
         scene,
-        adapter: "Mock GPU".into(),
+        adapter: "NVIDIA GeForce RTX 5070 Ti (Mock)".into(),
         backend: "Mock".into(),
     }) {
         return;
@@ -1115,7 +1157,7 @@ fn run_mock_workload(
                         let mut samples = Vec::new();
                         let end = t_ms + 250.0;
                         while t_ms < end {
-                            let ft = 3.2 + ((frame as f32) * 0.31).sin() * 0.2;
+                            let ft = sustained + ((frame as f32) * 0.31).sin() * 0.2;
                             t_ms += f64::from(ft);
                             frame += 1;
                             samples.push(FrameSample {
@@ -1131,7 +1173,10 @@ fn run_mock_workload(
                 let _ = tx.send(BenchEvent::WorkloadExited);
                 return;
             }
-            Ok(WorkloadCommand::Stress { duration_ms }) => {
+            Ok(WorkloadCommand::Stress {
+                duration_ms,
+                bandwidth_ms,
+            }) => {
                 let mut elapsed = 0u64;
                 let mut current: Option<StressLoad> = None;
                 while elapsed < u64::from(duration_ms) {
@@ -1150,7 +1195,7 @@ fn run_mock_workload(
                     }
                     elapsed += 250;
                     let base = match load {
-                        StressLoad::Sustained => 3.2,
+                        StressLoad::Sustained => sustained,
                         StressLoad::Steps => 2.0,
                         StressLoad::LightBoost => 0.4,
                         StressLoad::GameLike => 4.0,
@@ -1176,6 +1221,12 @@ fn run_mock_workload(
                             ok: true,
                         });
                     }
+                }
+                if bandwidth_ms > 0 {
+                    send(WorkloadEvent::Bandwidth {
+                        gbs: 900.0,
+                        ok: true,
+                    });
                 }
                 send(WorkloadEvent::Finished);
                 let _ = tx.send(BenchEvent::WorkloadExited);
@@ -1208,6 +1259,8 @@ mod tests {
     use crate::core::AppCoreConfig;
     use crate::service_bridge::MockServiceBridge;
     use crate::storage::DesktopPaths;
+
+    mod auto_tune;
 
     fn temp_core(tag: &str) -> (Arc<AppCore>, Arc<MockServiceBridge>, PathBuf) {
         let dir =

@@ -15,8 +15,10 @@
 //! after each phase) → `Finished` → exit. A stress test instead sends `Stress`: the one-minute
 //! load mix of `STRESS_CYCLE` (sustained load, load steps, light load at full boost, game-like
 //! paced frames at medium clocks) repeated for the whole test, with the calculation check read
-//! back every few seconds.
+//! back every few seconds. Auto-tune's memory trials add the memory bandwidth load after it
+//! (`bandwidth.rs`).
 
+mod bandwidth;
 mod check;
 mod cold_current;
 mod display;
@@ -46,6 +48,8 @@ const BATCH_INTERVAL: Duration = Duration::from_millis(250);
 const IN_FLIGHT: usize = 2;
 /// Longest stress test the workload accepts (the UI offers up to 60 minutes).
 const MAX_STRESS_MS: u32 = 60 * 60_000;
+/// Longest memory bandwidth load the workload accepts (Auto-tune asks for 5 s).
+const MAX_BANDWIDTH_MS: u32 = 60_000;
 /// Stress test light load: uncapped light frames for this long, then [`LIGHT_GAP`] idle.
 /// Measured 2026-12-11 (RTX 5070 Ti, driver 621.47, stock): uncapped light frames kept the GPU
 /// 99 % busy at 245 W (heavy: 261 W, 2767 MHz); evenly paced frames let the driver drop to
@@ -244,8 +248,14 @@ impl<'a> Runner<'a> {
                 send(&WorkloadEvent::Finished)?;
                 Ok(true)
             }
-            WorkloadCommand::Stress { duration_ms } => {
+            WorkloadCommand::Stress {
+                duration_ms,
+                bandwidth_ms,
+            } => {
                 self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+                if bandwidth_ms > 0 {
+                    self.bandwidth(bandwidth_ms.min(MAX_BANDWIDTH_MS), commands)?;
+                }
                 send(&WorkloadEvent::Finished)?;
                 Ok(true)
             }
@@ -469,6 +479,46 @@ impl<'a> Runner<'a> {
             })?;
         }
         self.stress_check(load)
+    }
+
+    /// Memory bandwidth load: whole-buffer copies for `duration_ms`, then the data check.
+    /// Exits early (without a result) on `Stop` or a closed stdin.
+    fn bandwidth(
+        &mut self,
+        duration_ms: u32,
+        commands: &Receiver<Option<WorkloadCommand>>,
+    ) -> Result<(), i32> {
+        self.drain()?;
+        self.gpu.reset_errors();
+        self.last_done = None;
+        let total = Duration::from_millis(u64::from(duration_ms));
+        let t0 = Instant::now();
+        let mut frames = Vec::new();
+        while t0.elapsed() < total {
+            match commands.try_recv() {
+                Ok(Some(WorkloadCommand::Stop)) | Ok(None) | Err(TryRecvError::Disconnected) => {
+                    return Err(0);
+                }
+                _ => {}
+            }
+            let index = self.gpu.submit_bandwidth();
+            if let Some(ft) = self.track(index).map_err(fail)? {
+                frames.push(ft);
+            }
+            self.after_frame(None);
+        }
+        self.drain()?;
+        let errors = self.gpu.read_bandwidth_errors().map_err(fail)?;
+        self.last_done = None;
+        let Some(gbs) = bandwidth::throughput_gbs(&frames) else {
+            return Err(fail(GpuFailure::Error(
+                "The memory bandwidth load completed no frames.".into(),
+            )));
+        };
+        send(&WorkloadEvent::Bandwidth {
+            gbs,
+            ok: errors == 0,
+        })
     }
 
     /// Reads the calculation check, reports it and starts counting again.

@@ -169,7 +169,7 @@ impl DesktopPaths {
     }
 }
 
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = target.with_extension("json.tmp");
     fs::write(&tmp, bytes).with_context(|| format!("failed writing {}", tmp.display()))?;
     // On Windows, `fs::rename` fails if the destination exists; copy-replace or remove+rename.

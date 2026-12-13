@@ -342,6 +342,8 @@ pub enum SessionKind {
     QuickCapture,
     /// A stress test (progress only; its results are a `StressRecord`, not a session).
     StressTest,
+    /// Progress only. The recommendation lives in the Auto-tune checkpoint.
+    AutoTune,
 }
 
 /// Session-wide analysis notes.
@@ -558,8 +560,13 @@ pub enum WorkloadCommand {
     /// Measure Phase 1 then Phase 2, then report `Finished` and exit.
     Measure { phase1_ms: u32, phase2_ms: u32 },
     /// Stress test: repeat `STRESS_CYCLE` for `duration_ms`, reading the calculation check every
-    /// `STRESS_CHECK_INTERVAL_MS`, then report `Finished` and exit.
-    Stress { duration_ms: u32 },
+    /// `STRESS_CHECK_INTERVAL_MS`, then report `Finished` and exit. With `bandwidth_ms`, the
+    /// memory bandwidth load follows for that long and reports `Bandwidth` before `Finished`.
+    Stress {
+        duration_ms: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        bandwidth_ms: u32,
+    },
     /// Stop and exit.
     Stop,
     /// Visible scene only: the first one opens the window with this state; later ones show or
@@ -624,6 +631,10 @@ pub enum HudVoltageCap {
     Capped(u32),
 }
 
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
 /// Workload → desktop (stdout).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -650,6 +661,11 @@ pub enum WorkloadEvent {
     /// The check calculation of a phase matched (or not) the CPU reference.
     Checksum {
         phase: u8,
+        ok: bool,
+    },
+    /// The memory bandwidth load's median throughput, and whether its data check matched.
+    Bandwidth {
+        gbs: f64,
         ok: bool,
     },
     Finished,

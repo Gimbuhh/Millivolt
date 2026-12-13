@@ -1,14 +1,14 @@
 //! Tuning page: what is applied now, a goal picker, a four-step "how far" control over the
-//! vetted preset risk tiers, Try/Every-day apply buttons, and an Advanced section for the card
-//! family, the stock reference curve and custom profiles.
-
-use std::collections::HashSet;
+//! vetted preset risk tiers, Try/Every-day apply buttons, custom profiles with Import and Export,
+//! and an Advanced section for the card family and the stock reference curve.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, SharedString,
-    Subscription, deferred, div, prelude::*, px, relative,
+    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, PathPromptOptions,
+    SharedString, Subscription, deferred, div, prelude::*, px, relative,
 };
-use millivolt_desktop_core::core::{DesktopStateSnapshot, VettedPresetDto};
+use millivolt_desktop_core::core::{
+    DesktopStateSnapshot, VettedPresetDto, free_profile_id, taken_profile_ids,
+};
 use millivolt_desktop_core::preset_families::{
     guess_family_for_gpu, preset_families, short_family_label,
 };
@@ -109,7 +109,8 @@ impl MainView {
         // favorites, results and the everyday profile.
         let id_text = editing.as_ref().map_or_else(
             || {
-                let taken = taken_profile_ids(&self.snapshot);
+                let s = &self.snapshot;
+                let taken = taken_profile_ids(&s.settings, s.service_state.as_ref());
                 profile_id_from_name(form.name.read(cx).text(), |id| taken.contains(id))
             },
             |id| id.as_str().to_string(),
@@ -166,6 +167,87 @@ impl MainView {
         });
     }
 
+    /// Save the custom profiles and favorites to a file the user picks (any folder, such as
+    /// one a cloud drive syncs).
+    pub(crate) fn export_profiles(&mut self, cx: &mut Context<Self>) {
+        let suggested = self.core.default_profiles_export_path();
+        let dir = suggested
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let name = suggested
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = prompt.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match this.core.export_profiles(&path) {
+                    Ok(message) => this.show_notice(message, cx),
+                    Err(e) => this.toast_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Add the profiles and favorites from an exported file. Nothing saved is replaced.
+    pub(crate) fn import_profiles(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = prompt.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match this.core.import_profiles(&path) {
+                    Ok(message) => {
+                        this.toast_error = None;
+                        this.show_notice(message, cx);
+                    }
+                    Err(e) => this.toast_error = Some(e),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// **Import** and **Export** for the custom profiles and favorites. The Tuning and
+    /// Auto-tune pages both offer them.
+    pub(crate) fn profile_backup_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let anything = !s.settings.custom_profiles.is_empty()
+            || s.settings.favorite_profiles.iter().any(Option::is_some);
+        div()
+            .flex()
+            .gap(px(6.))
+            .child(button_sm(
+                "import-profiles",
+                "Import",
+                Btn::Secondary,
+                self.busy.is_none(),
+                cx.listener(|this, _, _, cx| this.import_profiles(cx)),
+            ))
+            .child(button_sm(
+                "export-profiles",
+                "Export",
+                Btn::Secondary,
+                self.busy.is_none() && anything,
+                cx.listener(|this, _, _, cx| this.export_profiles(cx)),
+            ))
+    }
+
     pub(crate) fn active_family(&self) -> String {
         let s = &self.snapshot;
         let families = preset_families(&s.vetted_presets);
@@ -193,6 +275,8 @@ impl MainView {
             .child(section_label("How far to push it"))
             .child(self.render_strength(cx))
             .child(self.render_apply_row(cx))
+            .child(section_label("Custom profiles"))
+            .child(self.render_custom_profiles(cx))
             .child(disclosure(
                 "tuning-advanced",
                 "Advanced",
@@ -879,10 +963,7 @@ impl MainView {
             (false, false) => "Not captured yet. Return to stock first, then capture it.".into(),
         };
         let capturing = self.busy == Some("capture-ref");
-
-        let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
-        let new_open = new_form.is_some();
-        let mut rows: Vec<AnyElement> = vec![
+        grouped(vec![
             row("Card family", None, picker).into_any_element(),
             row(
                 "Stock reference",
@@ -907,10 +988,25 @@ impl MainView {
                 ),
             )
             .into_any_element(),
+        ])
+    }
+
+    /// Your own and Auto-tuned profiles, always visible, with backup and **New profile**.
+    fn render_custom_profiles(&self, cx: &mut Context<Self>) -> Div {
+        let s = &self.snapshot;
+        let svc = s.service_state.as_ref();
+        let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
+        let new_open = new_form.is_some();
+        let saved = s.settings.custom_profiles.len();
+        let mut rows: Vec<AnyElement> = vec![
             row(
-                "Custom profiles",
-                None,
-                button_sm(
+                match saved {
+                    0 => "No saved profiles yet".to_owned(),
+                    1 => "1 saved profile".to_owned(),
+                    n => format!("{n} saved profiles"),
+                },
+                Some("Export saves your profiles and favorites to a file you can back up.".into()),
+                self.profile_backup_buttons(cx).child(button_sm(
                     "new-custom",
                     div()
                         .flex()
@@ -919,11 +1015,12 @@ impl MainView {
                         .child(ico(icons::PLUS, 12.).text_color(c(TEXT_SOFT)))
                         .child("New profile"),
                     Btn::Secondary,
-                    // Greyed out while the blank form is open right under it (its own Cancel
-                    // closes it). While a profile is being edited it switches to a blank form.
+                    // Greyed out while the blank form is open right under it (its own
+                    // Cancel closes it). While a profile is being edited it switches to a
+                    // blank form.
                     !new_open,
                     cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
-                ),
+                )),
             )
             .into_any_element(),
         ];
@@ -1034,7 +1131,6 @@ impl MainView {
                     Some(profile.description.clone().into()),
                     control,
                 )
-                .pl(px(28.))
                 .into_any_element(),
             );
             if let Some(form) = self
@@ -1440,44 +1536,6 @@ pub fn preset_to_profile(preset: &VettedPresetDto) -> Option<TuningProfile> {
     })
 }
 
-/// Every profile ID in use or remembered anywhere (custom profiles, vetted presets, favorites,
-/// the service's everyday and applied profiles), so a new profile never takes over another
-/// profile's favorites, results or everyday slot.
-fn taken_profile_ids(s: &DesktopStateSnapshot) -> HashSet<String> {
-    let mut taken: HashSet<String> = s
-        .settings
-        .custom_profiles
-        .iter()
-        .map(|p| p.id.as_str().to_string())
-        .chain(s.vetted_presets.iter().map(|p| p.id.clone()))
-        .chain(
-            s.settings
-                .favorite_profiles
-                .iter()
-                .flatten()
-                .map(|id| id.as_str().to_string()),
-        )
-        .collect();
-    taken.insert("stock".into());
-    if let Some(svc) = &s.service_state {
-        if let Some(daily) = &svc.daily_profile {
-            taken.insert(daily.id.as_str().to_string());
-        }
-        match &svc.active_tuning {
-            ActiveTuningState::Stock => {}
-            ActiveTuningState::SessionActive { profile_id }
-            | ActiveTuningState::DailyActive { profile_id }
-            | ActiveTuningState::ApplyMismatch { profile_id, .. } => {
-                taken.insert(profile_id.as_str().to_string());
-            }
-        }
-    }
-    taken
-}
-
-/// The longest profile ID (`ProfileId`: `[a-z0-9-]{1,48}`).
-const PROFILE_ID_MAX: usize = 48;
-
 /// A new custom profile's ID, made from its name: ASCII letters (lowercased) and digits are
 /// kept, every other run of characters becomes one hyphen. `-2`, `-3`, … are added until
 /// `taken` says no, and a name with no usable characters gives `custom`.
@@ -1491,20 +1549,7 @@ pub fn profile_id_from_name(name: &str, taken: impl Fn(&str) -> bool) -> String 
         }
     }
     let slug = slug.trim_end_matches('-');
-    let base = if slug.is_empty() { "custom" } else { slug };
-    let fit = |suffix: &str| {
-        let room = PROFILE_ID_MAX - suffix.len();
-        let head = base[..base.len().min(room)].trim_end_matches('-');
-        format!("{head}{suffix}")
-    };
-    let first = fit("");
-    if !taken(&first) {
-        return first;
-    }
-    (2u32..)
-        .map(|n| fit(&format!("-{n}")))
-        .find(|id| !taken(id))
-        .unwrap_or(first)
+    free_profile_id(if slug.is_empty() { "custom" } else { slug }, taken)
 }
 
 /// Validate the custom-profile form (the backend and service validate again).
@@ -1691,9 +1736,9 @@ mod tests {
 
         let long = "a".repeat(60);
         let id = profile_id_from_name(&long, none);
-        assert_eq!(id.len(), PROFILE_ID_MAX);
+        assert_eq!(id.len(), ProfileId::MAX_LEN);
         let next = profile_id_from_name(&long, |s| s == id);
-        assert_eq!(next, format!("{}-2", "a".repeat(PROFILE_ID_MAX - 2)));
+        assert_eq!(next, format!("{}-2", "a".repeat(ProfileId::MAX_LEN - 2)));
         // A cut that ends on a hyphen doesn't leave two in a row.
         let hyphen_at_cut = format!("{} b", "a".repeat(45));
         let id = profile_id_from_name(&hyphen_at_cut, none);

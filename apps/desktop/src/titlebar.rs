@@ -156,6 +156,8 @@ fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
     if s.tray_state == TrayVisualState::Benchmark {
         let text = if s.bench.kind == SessionKind::StressTest {
             "Stress test running"
+        } else if s.bench.kind == SessionKind::AutoTune {
+            "Auto-tune running"
         } else {
             "Benchmark running"
         };

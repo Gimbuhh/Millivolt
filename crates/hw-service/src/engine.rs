@@ -771,6 +771,17 @@ where
             ServiceRequest::GetState => Ok(ServiceResponse::State {
                 state: Box::new(self.state()),
             }),
+            ServiceRequest::GetReferenceCurve { gpu } => {
+                validate_gpu_selector(gpu).map_err(validation_err)?;
+                self.require_healthy_storage()?;
+                let stored = self.storage.load_reference_curve(gpu)?;
+                let curve = stored.ok_or_else(|| ServiceError::Validation {
+                    message: "No saved reference curve for this graphics card.".into(),
+                })?;
+                Ok(ServiceResponse::ReferenceCurve {
+                    curve: Box::new(curve),
+                })
+            }
             ServiceRequest::GetTunerStatus { gpu } => {
                 validate_gpu_selector(gpu).map_err(validation_err)?;
                 self.require_healthy_storage()?;
@@ -954,6 +965,9 @@ where
 
         if profile.is_stock() {
             let status = self.reset_to_confirmed_stock(profile.gpu)?;
+            // A Stock baseline can start while the previous Daily apply is settling.
+            self.storage.remove_applying_lock()?;
+            self.pending_lock_clear_at_unix_s = None;
             if mode == ApplyMode::Daily {
                 self.daily.profile = None;
                 self.storage.save_daily(&self.daily)?;
@@ -976,10 +990,20 @@ where
                 // Benchmarks/Session runs never count toward Daily safety counters. A Daily
                 // apply still in its settle window was already confirmed by its read-back, so its
                 // lock goes too: a crash under the Session profile must not count against it.
+                self.storage.remove_applying_lock()?;
                 self.pending_lock_clear_at_unix_s = None;
-                let _ = self.storage.remove_applying_lock();
                 self.close_daily_run_cleanly()?;
-                let res = self.tuner.apply(&profile)?;
+                // A failed tuner call may have written the curve before losing
+                // its read-back. The previous state is no longer trustworthy.
+                let res = self.tuner.apply(&profile).inspect_err(|error| {
+                    self.set_active_tuning(
+                        ActiveTuningState::ApplyMismatch {
+                            profile_id: profile.id.clone(),
+                            detail: error.to_string(),
+                        },
+                        None,
+                    );
+                })?;
                 if res.readback_matched {
                     self.session_profile = Some(profile.clone());
                     self.set_active_tuning(
@@ -1284,8 +1308,12 @@ where
 
     fn close_daily_run_cleanly(&mut self) -> Result<(), ServiceError> {
         self.advance_daily_uptime();
-        if self.journal.active_run.take().is_some() {
-            self.storage.save_journal(&self.journal)?;
+        if let Some(run) = self.journal.active_run.take()
+            && let Err(error) = self.storage.save_journal(&self.journal)
+        {
+            // A retry must still close the on-disk run before starting a trial.
+            self.journal.active_run = Some(run);
+            return Err(error);
         }
         Ok(())
     }
@@ -2397,6 +2425,47 @@ mod tests {
     }
 
     #[test]
+    fn session_apply_error_invalidates_the_previous_stock_readback() {
+        let mut h = TestHarness::new();
+        let profile = daily_uv_profile();
+        h.tuner.set_next_apply_error(ServiceError::ApplyMismatch {
+            detail: "lost readback".into(),
+        });
+        assert!(
+            h.engine
+                .handle_apply_profile(profile.clone(), ApplyMode::Session)
+                .is_err()
+        );
+        assert!(matches!(h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { profile_id, .. } if profile_id == profile.id));
+    }
+
+    #[test]
+    fn stock_session_during_daily_settle_cannot_charge_a_crash_to_daily() {
+        let mut h = TestHarness::new();
+        let daily = daily_uv_profile();
+        let mut stock = daily.clone();
+        stock.curve = CurveSpec::Stock;
+        stock.id = ProfileId::new("stock").unwrap();
+        for (profile, mode) in [
+            (daily.clone(), ApplyMode::Daily),
+            (stock, ApplyMode::Session),
+        ] {
+            let response = h
+                .engine
+                .handle_request(ServiceRequest::ApplyProfile { profile, mode }, true);
+            assert!(matches!(response, ServiceResponse::ApplyResult { .. }));
+        }
+        assert!(h.engine.pending_lock_clear_at_unix_s.is_none());
+        assert!(h.engine.journal.active_run.is_none());
+        h.reboot();
+        let state = h.engine.state();
+        assert_eq!(state.daily_profile, Some(daily));
+        assert_eq!(state.unclean_stops_24h, 0);
+        assert_eq!(state.safety, SafetyState::Normal);
+    }
+
+    #[test]
     fn reset_that_does_not_read_back_stock_is_never_recorded_as_stock() {
         let mut h = TestHarness::new();
         h.engine.handle_request(
@@ -2521,6 +2590,13 @@ mod tests {
             true,
         );
         assert!(matches!(ref_ok, ServiceResponse::ReferenceCurve { .. }));
+        let read = h.engine.handle_request(
+            ServiceRequest::GetReferenceCurve {
+                gpu: GpuSelector::Index(0),
+            },
+            false,
+        );
+        assert_eq!(read, ref_ok);
 
         // Weak storage ACL -> refuses tuner launch and reports StorageInsecure.
         h.acl.set(StorageHealth::Insecure {

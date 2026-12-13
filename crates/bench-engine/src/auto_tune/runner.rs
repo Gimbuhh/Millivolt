@@ -1,0 +1,568 @@
+//! Runs under the desktop's exclusive benchmark job slot. The caller supplies
+//! a freshly verified reference and capability limit, never a saved trial.
+use super::*;
+use crate::auto_tune::{
+    Decision, Evidence, Goal, Score, SearchError,
+    recovery::{self, Baseline, Device, Job},
+};
+use millivolt_shared::{STRESS_CYCLE, StressLoad, WorkloadScene};
+use tracing::info;
+
+pub enum TuneRequest {
+    /// `goals` are the results to verify. Improve stability ignores them.
+    Start {
+        improve: Option<TuningProfile>,
+        goals: Vec<Goal>,
+    },
+    Resume,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TuneError {
+    #[error("Auto-tune stopped")]
+    Stopped,
+    #[error("{0}")]
+    Paused(String),
+    #[error(transparent)]
+    Recovery(#[from] recovery::Error),
+    #[error(transparent)]
+    Service(#[from] ServiceError),
+}
+
+impl From<Stop> for TuneError {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Abort => Self::Stopped,
+            Stop::Pause(reason) => Self::Paused(reason),
+            Stop::Changed => Self::Recovery(recovery::Error::Changed),
+        }
+    }
+}
+
+impl BenchEngine {
+    /// First-time preparation only. Never recapture over an interrupted search.
+    pub fn prepare_auto_tune(&mut self) -> Result<(), TuneError> {
+        if Job::exists(&self.store)?
+            || self
+                .store
+                .load_queue()
+                .map_err(recovery::Error::from)?
+                .is_some()
+            || self.store.running_stress().is_some()
+        {
+            return Err(TuneError::Paused(
+                "Finish or discard the previous job first.".into(),
+            ));
+        }
+        let state = self.service.state()?;
+        if state.reference_curve_stored {
+            return Ok(());
+        }
+        if state.active_tuning != ActiveTuningState::Stock || state.pending_reboot {
+            return Err(TuneError::Paused(
+                "Return to Stock to capture the first reference curve.".into(),
+            ));
+        }
+        self.progress = BenchProgress {
+            kind: SessionKind::AutoTune,
+            running: true,
+            mode: Some(BenchMode::Workload),
+            ..Default::default()
+        };
+        self.drain_pending()?;
+        self.preflight(BenchMode::Workload)
+            .map_err(TuneError::Paused)?;
+        let check = self.service.verify()?;
+        if !check.matched || check.active != ActiveTuningState::Stock {
+            return Err(recovery::Error::Changed.into());
+        }
+        self.ensure_reference_curve()?;
+        Ok(())
+    }
+
+    /// Start or explicitly continue one search. The caller retains the checkpoint
+    /// until the result is dismissed. No proposal is automatically adopted.
+    pub fn auto_tune(
+        &mut self,
+        device: &Device,
+        request: TuneRequest,
+    ) -> Result<Decision, TuneError> {
+        self.progress = BenchProgress {
+            kind: SessionKind::AutoTune,
+            running: true,
+            mode: Some(BenchMode::Workload),
+            ..Default::default()
+        };
+        self.publish();
+        let result = self.tune_inner(device, request);
+        match &result {
+            Ok(_) => self.finish_routine("Auto-tune finished."),
+            Err(TuneError::Stopped) => self.finish_routine("Auto-tune stopped."),
+            Err(e) => self.finish_progress(Some(e.to_string())),
+        }
+        result
+    }
+
+    fn tune_inner(&mut self, device: &Device, request: TuneRequest) -> Result<Decision, TuneError> {
+        let gpu = device
+            .reference
+            .gpu_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(recovery::Error::Invalid)?;
+        if device
+            .reference
+            .gpu_pci_ids
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(recovery::Error::Invalid.into());
+        }
+        if self
+            .store
+            .load_queue()
+            .map_err(recovery::Error::from)?
+            .is_some()
+            || self.store.running_stress().is_some()
+        {
+            return Err(TuneError::Paused(
+                "Finish or discard the previous test first.".into(),
+            ));
+        }
+        self.drain_pending()?;
+        let mut saved = match request {
+            TuneRequest::Start { .. } => {
+                if Job::exists(&self.store)? {
+                    return Err(recovery::Error::Exists.into());
+                }
+                None
+            }
+            _ => Some(
+                Job::recover(&self.store, device, &*self.service)?
+                    .ok_or(recovery::Error::NotReady)?,
+            ),
+        };
+        if let Some(job) = &saved
+            && matches!(request, TuneRequest::Resume)
+            && !matches!(job.decision(), Decision::Test(_))
+        {
+            return Ok(job.decision().clone());
+        }
+        self.preflight(BenchMode::Workload)
+            .map_err(TuneError::Paused)?;
+        self.drain_pending()?;
+        let state = self.service.state()?;
+        if !recovery::normal(&state) {
+            return Err(recovery::Error::Blocked.into());
+        }
+        let prior = match &state.active_tuning {
+            ActiveTuningState::Stock => None,
+            ActiveTuningState::DailyActive { profile_id } => state
+                .daily_profile
+                .filter(|p| p.id == *profile_id)
+                .map(|p| (p, ApplyMode::Daily)),
+            ActiveTuningState::SessionActive { profile_id } => state
+                .session_profile
+                .filter(|p| p.id == *profile_id)
+                .map(|p| (p, ApplyMode::Session)),
+            _ => return Err(recovery::Error::Blocked.into()),
+        };
+        let boot = self.env.boot_time_unix_s();
+        if state.active_tuning != ActiveTuningState::Stock {
+            let check = self.service.verify()?;
+            if prior.is_none() || !check.matched || check.active != state.active_tuning {
+                return Err(recovery::Error::Changed.into());
+            }
+            self.service.apply(&stock_profile(), ApplyMode::Session)?;
+        }
+        let improving_prior = matches!((&request,&prior),
+            (TuneRequest::Start { improve: Some(old), .. }, Some((profile,_)))
+            if tuning_fingerprint(old)==tuning_fingerprint(profile));
+        let result = self.run_search(device, gpu, request, &mut saved);
+        // Keep Stock after ambiguous failures. Restore only a known, unchanged
+        // prior profile on an orderly stop or completion.
+        if (result.is_ok() || matches!(result, Err(TuneError::Stopped)))
+            && let Some((profile, mode)) = prior
+            && !improving_prior
+            && same_boot(boot, self.env.boot_time_unix_s())
+            && !saved.as_ref().is_some_and(|job| job.ruled_out(&profile))
+        {
+            let current = recovery::confirmed_stock(&*self.service)?;
+            if mode == ApplyMode::Session || current.daily_profile.as_ref() == Some(&profile) {
+                self.progress.step = BenchStep::Restoring;
+                self.publish();
+                if let Err(e) = self.service.apply(&profile, mode) {
+                    self.service.reset_to_stock()?;
+                    return Err(e.into());
+                }
+            }
+        }
+        result
+    }
+
+    fn run_search(
+        &mut self,
+        device: &Device,
+        gpu: &str,
+        request: TuneRequest,
+        saved: &mut Option<Job>,
+    ) -> Result<Decision, TuneError> {
+        let job = match request {
+            TuneRequest::Start { improve, goals } => {
+                let goals = if improve.is_some() { Vec::new() } else { goals };
+                if improve.is_none() && goals.is_empty() {
+                    return Err(recovery::Error::from(SearchError::NoGoals).into());
+                }
+                let before = recovery::confirmed_stock(&*self.service)?;
+                let limit = device.memory_limit.filter(|&mhz| {
+                    goals.iter().any(|g| g.needs_boost())
+                        && mhz >= crate::auto_tune::MEMORY_STEP_MHZ
+                });
+                self.env.tuning_trial(None, limit);
+                self.progress.profile_name = Some("Stock".into());
+                let measurement = self.tune_benchmark(gpu);
+                self.end_measurement()?;
+                let incomplete = || {
+                    TuneError::Paused(
+                        "Stock did not pass with complete clock and power readings.".into(),
+                    )
+                };
+                let (Evidence::Passed(stock), Some(sustained_mhz)) = measurement? else {
+                    return Err(incomplete());
+                };
+                // Screening points are ranked against a Stock screening measured the same
+                // way. The benchmark reads differently (605 against 663 FPS for one profile).
+                let reset = before.last_driver_reset_unix_s;
+                let at_stock = |s: &ServiceState| {
+                    recovery::normal(s)
+                        && s.active_tuning == ActiveTuningState::Stock
+                        && s.last_driver_reset_unix_s == reset
+                };
+                self.progress.run_number += 1;
+                let screening = self.tune_screen(gpu, 1, false, &at_stock);
+                self.end_measurement()?;
+                let after = recovery::confirmed_stock(&*self.service)?;
+                if after.last_driver_reset_unix_s != reset {
+                    return Err(TuneError::Paused(
+                        "The graphics driver reset at Stock.".into(),
+                    ));
+                }
+                let Evidence::Passed(screen) = screening? else {
+                    return Err(incomplete());
+                };
+                saved.insert(Job::create(
+                    &self.store,
+                    device.clone(),
+                    Baseline {
+                        stock,
+                        screen,
+                        sustained_mhz,
+                        improve,
+                        goals,
+                    },
+                )?)
+            }
+            TuneRequest::Resume => {
+                let job = saved.as_mut().ok_or(recovery::Error::NotReady)?;
+                job.resume(device, &*self.service)?;
+                job
+            }
+        };
+        while matches!(job.decision(), Decision::Test(_)) {
+            self.drain_pending()?;
+            let trial = job.begin(&*self.service, self.now_s())?;
+            self.env.tuning_trial(Some(&trial), job.memory_limit());
+            self.progress.profile_name = Some(trial.profile.name.clone());
+            self.progress.fps = None;
+            self.progress.run_number += 1;
+            let measurement = match trial.stress_minutes() {
+                Some(minutes) => {
+                    let owns = |s: &ServiceState| job.still_running(s);
+                    self.tune_screen(gpu, minutes, trial.measures_bandwidth(), &owns)
+                }
+                None => self.tune_benchmark(gpu).map(|(e, _)| e),
+            };
+            let evidence = match self.end_measurement().and(measurement) {
+                Ok(e) => e,
+                Err(stop) => {
+                    job.pause(&*self.service)?;
+                    return Err(stop.into());
+                }
+            };
+            if let Err(error) = job.finish(&*self.service, &trial, evidence) {
+                // A failed state query can leave the pending trial applied.
+                // Retry cleanup and preserve the checkpoint if still unreachable.
+                job.pause(&*self.service)?;
+                return Err(error.into());
+            }
+            if job.paused() {
+                return Err(TuneError::Paused(
+                    "Cold Current did not return a complete measurement.".into(),
+                ));
+            }
+            self.progress.completed_runs += 1;
+        }
+        Ok(job.decision().clone())
+    }
+
+    fn end_measurement(&mut self) -> Result<(), Stop> {
+        self.workload.kill();
+        self.progress.step = BenchStep::Checking;
+        self.publish();
+        self.wait_quietly(POST_RUN_SETTLE_MS)
+    }
+
+    fn tune_benchmark(&mut self, gpu: &str) -> Result<(Evidence, Option<u32>), Stop> {
+        let preset = WorkloadPreset::Standard;
+        let measurement =
+            self.measure_workload(WorkloadScene::ColdCurrent, preset, &mut None, Some(gpu))?;
+        Ok(match measurement {
+            Measure::Done(m) => {
+                let mut score = Sustained::default();
+                score.frames(&m.frames);
+                for sample in &m.avg_telemetry {
+                    score.power(sample.gpu_w);
+                    if let Some(t) = sample.gpu_temp_c.filter(|t| t.is_finite()) {
+                        score.temp_c = Some(score.temp_c.map_or(t, |m| m.max(t)));
+                    }
+                }
+                let mut clocks: Vec<_> = m
+                    .avg_telemetry
+                    .iter()
+                    .filter_map(|s| s.gpu_clock_mhz.filter(|c| *c > 0))
+                    .collect();
+                clocks.sort_unstable();
+                let clock = (clocks.len() >= m.avg_telemetry.len().div_ceil(2))
+                    .then(|| clocks.get(clocks.len() / 2).copied())
+                    .flatten();
+                (score.evidence(preset.phase_durations_ms().1, clock), clock)
+            }
+            Measure::Unstable(_) => (Evidence::Unstable, None),
+            Measure::Failed(_) | Measure::Discard(_) => (Evidence::Inconclusive, None),
+        })
+    }
+
+    /// Validate every minute's load order and frame coverage. Only sustained
+    /// frames contribute to ranking. Keep bounded sums even for verification.
+    /// `owns` rechecks the card's state at each calculation check.
+    fn tune_screen(
+        &mut self,
+        gpu: &str,
+        minutes: u32,
+        bandwidth: bool,
+        owns: &dyn Fn(&ServiceState) -> bool,
+    ) -> Result<Evidence, Stop> {
+        let duration_ms = minutes * 60_000;
+        let mut load = StressLoad::Sustained;
+        let mut checks = 0;
+        self.progress.step = BenchStep::Stressing {
+            elapsed_s: 0,
+            total_s: duration_ms / 1000,
+            load,
+            checks_passed: checks,
+        };
+        self.publish();
+        if self
+            .launch_workload(WorkloadScene::ColdCurrent, Some(gpu))?
+            .is_err()
+        {
+            return Ok(Evidence::Unstable);
+        }
+        if self
+            .workload
+            .send(&WorkloadCommand::Stress {
+                duration_ms,
+                bandwidth_ms: if bandwidth {
+                    crate::auto_tune::BANDWIDTH_MS
+                } else {
+                    0
+                },
+            })
+            .is_err()
+        {
+            return Ok(Evidence::Inconclusive);
+        }
+        let start = self.env.now_ms();
+        let extra = if bandwidth {
+            crate::auto_tune::BANDWIDTH_MS
+        } else {
+            0
+        };
+        let deadline = start + u64::from(duration_ms + extra) + stress::STRESS_GRACE_MS;
+        let mut expected = STRESS_CYCLE
+            .into_iter()
+            .cycle()
+            .take(minutes as usize * STRESS_CYCLE.len());
+        let mut score = Sustained::default();
+        // Per minute, for how long the card keeps warming up during verification.
+        let mut minute = Sustained::default();
+        let mut minute_no = 0;
+        let mut bandwidth_gbs = None;
+        let mut frames_seen = false;
+        let mut started = false;
+        while self.env.now_ms() < deadline {
+            match self.next(deadline)? {
+                Some(BenchEvent::Workload(WorkloadEvent::Phase { phase })) => {
+                    let Some((next, _)) = expected.next() else {
+                        return Ok(Evidence::Inconclusive);
+                    };
+                    if next.phase() != phase || (started && !frames_seen) {
+                        return Ok(Evidence::Inconclusive);
+                    }
+                    started = true;
+                    frames_seen = false;
+                    load = next;
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Frames { phase, samples })) => {
+                    if !started || phase != load.phase() {
+                        return Ok(Evidence::Inconclusive);
+                    }
+                    frames_seen |= !samples.is_empty();
+                    if load == StressLoad::Sustained {
+                        score.frames(&samples);
+                    }
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Checksum { ok: true, .. })) => {
+                    checks += 1;
+                    if !owns(&self.service_state()?) {
+                        // finish() classifies a reset after the driver settling period.
+                        return Ok(Evidence::Inconclusive);
+                    }
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Bandwidth { gbs, ok })) => {
+                    if !ok {
+                        return Ok(Evidence::Unstable);
+                    }
+                    bandwidth_gbs = Some(gbs).filter(|g| g.is_finite() && *g > 0.0);
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Finished)) => {
+                    // Check read-backs take time. Allow one delayed check per minute.
+                    if expected.next().is_some()
+                        || !frames_seen
+                        || checks
+                            < duration_ms / millivolt_shared::STRESS_CHECK_INTERVAL_MS - minutes
+                        || self.env.now_ms().saturating_sub(start) < u64::from(duration_ms)
+                        || bandwidth && bandwidth_gbs.is_none()
+                    {
+                        return Ok(Evidence::Inconclusive);
+                    }
+                    if minutes > 1 && minute_no < minutes {
+                        minute.log_minute(minutes);
+                    }
+                    return Ok(match score.evidence(minutes * STRESS_CYCLE[0].1, None) {
+                        Evidence::Passed(s) => Evidence::Passed(Score { bandwidth_gbs, ..s }),
+                        other => other,
+                    });
+                }
+                Some(BenchEvent::Workload(ev)) => match workload_failure(ev) {
+                    Some(Measure::Unstable(_)) => return Ok(Evidence::Unstable),
+                    Some(_) => return Ok(Evidence::Inconclusive),
+                    None => {}
+                },
+                Some(BenchEvent::Telemetry(snap)) => {
+                    if started && load == StressLoad::Sustained {
+                        score.power(snap.gpu.power_w);
+                        score.sensors(&snap.gpu);
+                    }
+                    let elapsed = self.env.now_ms().saturating_sub(start);
+                    if minutes > 1 && elapsed / 60_000 > u64::from(minute_no) && minute_no < minutes
+                    {
+                        minute_no += 1;
+                        minute.log_minute(minute_no);
+                        minute = Sustained::default();
+                    }
+                    if started {
+                        minute.power(snap.gpu.power_w);
+                        minute.sensors(&snap.gpu);
+                    }
+                    self.progress.step = BenchStep::Stressing {
+                        elapsed_s: (self.env.now_ms().saturating_sub(start) / 1000) as u32,
+                        total_s: duration_ms / 1000,
+                        load,
+                        checks_passed: checks,
+                    };
+                    self.publish();
+                }
+                Some(BenchEvent::WorkloadExited) | None => break,
+                _ => {}
+            }
+        }
+        Ok(Evidence::Inconclusive)
+    }
+}
+
+#[derive(Default)]
+struct Sustained {
+    count: u64,
+    ms: f64,
+    watts: f64,
+    readings: u32,
+    clocks: Vec<u32>,
+    temp_c: Option<f32>,
+}
+
+impl Sustained {
+    fn frames(&mut self, samples: &[FrameSample]) {
+        self.count += samples.len() as u64;
+        for frame in samples {
+            if frame.frametime_ms <= 0.0 {
+                self.ms = f64::NAN;
+            }
+            self.ms += f64::from(frame.frametime_ms);
+        }
+    }
+
+    fn power(&mut self, watts: Option<f32>) {
+        if let Some(w) = watts.filter(|w| w.is_finite() && *w > 0.0) {
+            self.watts += f64::from(w);
+            self.readings += 1;
+        }
+    }
+
+    fn sensors(&mut self, gpu: &millivolt_shared::GpuStats) {
+        // Bounded: one reading per telemetry tick, at most an hour of them.
+        if let Some(mhz) = gpu.clock_mhz.filter(|c| *c > 0)
+            && self.clocks.len() < 3_600
+        {
+            self.clocks.push(mhz);
+        }
+        if let Some(t) = gpu.temp_c.filter(|t| t.is_finite()) {
+            self.temp_c = Some(self.temp_c.map_or(t, |m| m.max(t)));
+        }
+    }
+
+    fn median_clock(&self) -> Option<u32> {
+        let mut clocks = self.clocks.clone();
+        clocks.sort_unstable();
+        clocks.get(clocks.len() / 2).copied()
+    }
+
+    fn log_minute(&self, minute: u32) {
+        info!(
+            minute,
+            temp_c = ?self.temp_c,
+            clock_mhz = ?self.median_clock(),
+            watts = self.watts / f64::from(self.readings.max(1)),
+            "auto-tune verification minute"
+        );
+    }
+
+    /// `clock` overrides the median of the sensor readings (the benchmark measures its own).
+    fn evidence(&self, expected_ms: u32, clock: Option<u32>) -> Evidence {
+        // Allow phase transitions and batching, but reject sparse telemetry
+        // or a truncated stream even if the child reported Finished.
+        if self.readings < expected_ms / 2000
+            || !(0.9..=1.1).contains(&(self.ms / f64::from(expected_ms)))
+        {
+            return Evidence::Inconclusive;
+        }
+        Evidence::Passed(Score {
+            clock_mhz: clock.or_else(|| self.median_clock()),
+            temp_c: self.temp_c,
+            ..Score::new(
+                self.count as f64 * 1000.0 / self.ms,
+                self.watts / f64::from(self.readings),
+            )
+        })
+    }
+}

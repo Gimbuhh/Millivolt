@@ -8,6 +8,7 @@
 //! behind [`WorkloadHost`]. Deterministic mocks make every path unit-testable without a GPU.
 
 pub mod analysis;
+pub mod auto_tune;
 pub mod engine;
 pub mod export;
 pub mod metrics;
@@ -17,7 +18,8 @@ pub mod time;
 pub use analysis::analyze_session;
 pub use engine::{
     BenchEngine, BenchEnv, BenchEvent, BenchOutcome, BenchService, CHANGED_ELSEWHERE, EngineConfig,
-    RecoveredQueue, TuningCheck, WorkloadHost, recover_interrupted, stock_profile,
+    RecoveredQueue, TuneError, TuneRequest, TuningCheck, WorkloadHost, recover_interrupted,
+    stock_profile,
 };
 pub use export::{session_to_csv, session_to_json};
 pub use metrics::compute_run_metrics;

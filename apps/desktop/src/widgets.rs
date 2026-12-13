@@ -525,21 +525,6 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(centered_label(text.into(), 11., 22.))
 }
 
-/// "SOON" pill for features that are not built yet (sidebar, Updates, Settings).
-pub fn soon_pill() -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .h(px(18.))
-        .px(px(6.))
-        .rounded_full()
-        .bg(white(0.06))
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(MUTED))
-        .child(centered_label("SOON", 10., 18.))
-}
-
 /// `Ctrl+Shift+O` drawn as keycaps.
 pub fn keycaps(combo: &str) -> Div {
     let mut keys = div().flex().items_center().gap(px(4.));

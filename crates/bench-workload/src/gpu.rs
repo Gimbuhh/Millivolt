@@ -10,7 +10,7 @@
 //! keeps moving while the card runs a light load. Classic keeps its raymarch shader throughout.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use wgpu::util::DeviceExt;
@@ -150,6 +150,8 @@ pub struct Gpu {
     errors_readback: wgpu::Buffer,
     copy_src: wgpu::Buffer,
     copy_dst: wgpu::Buffer,
+    /// Auto-tune's memory bandwidth load, allocated on first use.
+    bandwidth: OnceLock<crate::bandwidth::Bandwidth>,
     lost: Arc<Mutex<Option<String>>>,
     uncaptured: Arc<Mutex<Option<String>>>,
     pub adapter_name: String,
@@ -199,8 +201,8 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("millivolt-bench"),
             required_limits: wgpu::Limits {
-                max_buffer_size: COPY_BYTES.max(u64::from(CHECK_COUNT) * 4),
-                max_storage_buffer_binding_size: u64::from(CHECK_COUNT) * 4,
+                max_buffer_size: crate::bandwidth::BYTES,
+                max_storage_buffer_binding_size: crate::bandwidth::CHUNK,
                 ..wgpu::Limits::default()
             },
             ..Default::default()
@@ -359,6 +361,7 @@ impl Gpu {
             errors_readback,
             copy_src,
             copy_dst,
+            bandwidth: OnceLock::new(),
             lost,
             uncaptured,
             adapter_name: info.name,
@@ -528,6 +531,29 @@ impl Gpu {
             encoder.copy_buffer_to_buffer(&self.copy_src, 0, &self.copy_dst, 0, COPY_BYTES);
         }
         self.queue.submit([encoder.finish()])
+    }
+
+    /// One frame of the memory bandwidth load. The first call allocates and fills its buffers.
+    pub fn submit_bandwidth(&self) -> Option<wgpu::SubmissionIndex> {
+        let load = self.bandwidth.get_or_init(|| {
+            crate::bandwidth::Bandwidth::new(&self.device, &self.queue, &self.errors)
+        });
+        load.submit_frame(&self.queue, &self.device)
+    }
+
+    #[cfg(test)]
+    pub fn corrupt_bandwidth(&self) {
+        if let Some(load) = self.bandwidth.get() {
+            load.corrupt(&self.queue);
+        }
+    }
+
+    /// Mismatches in the bandwidth load's data, counted with the calculation check's.
+    pub fn read_bandwidth_errors(&self) -> Result<u32, GpuFailure> {
+        if let Some(load) = self.bandwidth.get() {
+            load.submit_check(&self.queue, &self.device);
+        }
+        self.read_errors()
     }
 
     /// Blocks until `index` has completed (or the GPU stops responding).

@@ -31,6 +31,7 @@ use crate::widgets::{Btn, banner, banner_text, button_sm};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTab {
     Tuning,
+    AutoTune,
     Overlay,
     Settings,
     Benchmark,
@@ -99,6 +100,11 @@ pub struct MainView {
 
     // Benchmark page
     pub bench: crate::benchmark::BenchForm,
+    // Auto-tune page
+    pub tune_confirm: Option<crate::auto_tune::Confirm>,
+    /// The results to search for, in `AutoTuneGoal::ALL` order (Balanced, Efficiency,
+    /// Performance).
+    pub tune_goals: [bool; 3],
     // Stress test page
     pub stress: crate::stress::StressForm,
 
@@ -203,6 +209,8 @@ impl MainView {
             display_menu_open: false,
             hud_preview: HudPreview::default(),
             bench: crate::benchmark::BenchForm::default(),
+            tune_confirm: None,
+            tune_goals: [true; 3],
             stress: crate::stress::StressForm::new(stress_records),
             snapshot,
             _subscriptions: vec![visibility, appearance, pid_submit],
@@ -320,6 +328,7 @@ impl MainView {
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
+        self.tune_confirm = None;
         self.tab = tab;
         self.hud_preview.invalidate();
         if tab == NavTab::Components {
@@ -452,6 +461,7 @@ impl Render for MainView {
                 .render_overlay_page(f32::from(window.viewport_size().width), cx)
                 .into_any_element(),
             NavTab::Settings => self.render_settings(cx).into_any_element(),
+            NavTab::AutoTune => self.render_auto_tune(cx).into_any_element(),
             NavTab::Benchmark => self.render_benchmark(cx).into_any_element(),
             NavTab::StressTest => self.render_stress(cx).into_any_element(),
             NavTab::Components => self.render_components(cx).into_any_element(),

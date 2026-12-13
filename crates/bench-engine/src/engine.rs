@@ -107,6 +107,13 @@ pub trait BenchEnv: Send {
     /// Next event, or `None` once `deadline_ms` has passed.
     fn next_event(&mut self, deadline_ms: u64) -> Option<BenchEvent>;
     fn publish(&mut self, progress: &BenchProgress);
+    /// Additional context for Auto-tune progress. None denotes the Stock baseline.
+    fn tuning_trial(
+        &mut self,
+        _trial: Option<&crate::auto_tune::Trial>,
+        _memory_limit: Option<i32>,
+    ) {
+    }
 }
 
 /// The Mode B workload process.
@@ -692,7 +699,12 @@ impl BenchEngine {
         let measured = match def.mode {
             BenchMode::GameCapture => self.measure_capture(def.capture_s, None, started, false)?,
             BenchMode::Workload => {
-                let m = self.measure_workload(&mut run.session, def.workload);
+                let m = self.measure_workload(
+                    def.scene,
+                    def.workload,
+                    &mut run.session.workload_adapter,
+                    None,
+                );
                 self.workload.kill();
                 m?
             }
@@ -1212,8 +1224,10 @@ impl BenchEngine {
     /// Mode B: start the workload, warm up until the temperature settles, measure both phases.
     fn measure_workload(
         &mut self,
-        session: &mut BenchSession,
+        scene: millivolt_shared::WorkloadScene,
         preset: WorkloadPreset,
+        adapter_out: &mut Option<String>,
+        expected_gpu: Option<&str>,
     ) -> Result<Measure, Stop> {
         let (p1, p2) = preset.phase_durations_ms();
         self.progress.fps = None;
@@ -1222,8 +1236,8 @@ impl BenchEngine {
             max_s: (self.config.warmup_max_ms / 1_000) as u32,
         };
         self.publish();
-        match self.launch_workload(session.definition.scene)? {
-            Ok(adapter) => session.workload_adapter = Some(adapter),
+        match self.launch_workload(scene, expected_gpu)? {
+            Ok(adapter) => *adapter_out = Some(adapter),
             Err(reason) => return Ok(Measure::Unstable(reason)),
         }
 
@@ -1291,7 +1305,7 @@ impl BenchEngine {
         let mut frames = Vec::new();
         let mut all_telemetry = Vec::new();
         let mut avg_telemetry = Vec::new();
-        let mut checksums_ok = 0u8;
+        let mut checksums_ok = [false; 2];
         self.progress.step = BenchStep::Measuring {
             phase: 1,
             elapsed_s: 0,
@@ -1318,8 +1332,11 @@ impl BenchEngine {
                         frames.extend(samples);
                     }
                 }
-                Some(BenchEvent::Workload(WorkloadEvent::Checksum { ok: true, .. })) => {
-                    checksums_ok += 1;
+                Some(BenchEvent::Workload(WorkloadEvent::Checksum {
+                    ok: true,
+                    phase: p @ 1..=2,
+                })) => {
+                    checksums_ok[usize::from(p - 1)] = true;
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Finished)) => break,
                 Some(BenchEvent::Workload(ev)) => {
@@ -1349,7 +1366,7 @@ impl BenchEngine {
                 _ => {}
             }
         }
-        if checksums_ok < 2 {
+        if !checksums_ok.iter().all(|ok| *ok) {
             return Ok(Measure::Failed(
                 "The benchmark workload finished without its calculation checks.".into(),
             ));
@@ -1372,6 +1389,7 @@ impl BenchEngine {
     fn launch_workload(
         &mut self,
         scene: millivolt_shared::WorkloadScene,
+        expected_gpu: Option<&str>,
     ) -> Result<Result<String, UnstableReason>, Stop> {
         // Events of an earlier workload process (e.g. its exit) may still be queued.
         self.drain_pending()?;
@@ -1399,6 +1417,13 @@ impl BenchEngine {
                             actual.label(),
                             scene.label()
                         )));
+                    }
+                    if expected_gpu
+                        .is_some_and(|gpu| !gpu.trim().eq_ignore_ascii_case(adapter.trim()))
+                    {
+                        return Err(Stop::Pause(
+                            "Cold Current selected a different graphics card.".into(),
+                        ));
                     }
                     return Ok(Ok(format!("{adapter} ({backend})")));
                 }
@@ -1757,6 +1782,9 @@ pub fn recover_interrupted(
 
 #[path = "stress.rs"]
 mod stress;
+#[path = "auto_tune/runner.rs"]
+mod tune;
+pub use tune::{TuneError, TuneRequest};
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

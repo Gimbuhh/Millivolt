@@ -20,7 +20,7 @@ Millivolt is a modern alternative to MSI Afterburner + RTSS. It lowers your grap
 
 ## Features
 
-- **One-click undervolting**: pick a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength for your card family. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own.
+- **One-click undervolting**: pick a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength for your card family. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own. **Export** and **Import** under **Custom profiles** on the **Tuning** page, and on the **Auto-tune** page, save your profiles and favorites to a file you can back up anywhere, such as a cloud drive folder.
 - **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in and after a graphics driver restart.
 - **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed) and `millivolt-cli reset`.
 - **Crash protection**: if an everyday profile keeps crashing, safe mode returns the card to stock and pauses automatic tuning.
@@ -111,9 +111,15 @@ Set an overlay key to **Cycle visibility** to step through **Off**, **In games**
 
 **Benchmark Capture Trigger** starts or stops an in-game capture.
 
-## Coming in 1.1
+## Auto-tune
 
-- **Auto-tune**: finds a good undervolt for your card on its own.
+**Auto-tune** measures Stock performance with Cold Current in the background. It tests voltage and clock speed together, then compares FPS and power use with Stock. When your card reports a usable memory offset limit, Auto-tune tests memory in 500 MHz steps within that limit. Otherwise memory stays at Stock. The limit tells you what the driver allows. Stability depends on your card.
+
+Under **Which results do you want?**, choose any of **Balanced** (faster than Stock at well below its power), **Efficiency** (Stock speed at the lowest power) and **Performance** (the most speed within Stock's power). The page shows about how long the search takes: about 35 minutes for **Efficiency** alone and about 1 h 25 min for all three on an RTX 5070 Ti. Settings that fail add time.
+
+**Save your work and close games first.** Testing can reset the graphics driver or freeze your PC. You may need to restart Windows. Choose **Start Auto-tune**, then **Begin testing**. Use **Stop** to end testing. If a trial is interrupted, reopen Millivolt and choose **Resume** to continue the saved search.
+
+Each result passed a 5-minute stress test and two benchmarks against Stock. Compare them, then choose **Make it my everyday profile** for one. **Favorite** saves a result to **Custom profiles** and stars it, so you can switch between results later from the sidebar, the tray or Stream Deck. **Export** on the same page backs them up, and **Import** brings them back without running Auto-tune again. Games can still expose instability. If your Auto-tuned everyday profile crashes in a game, **Improve stability** tests it with a larger voltage margin.
 
 ## Code signing
 
@@ -130,7 +136,7 @@ Millivolt doesn't collect personal data, usage statistics or crash reports, and 
 - While **Install vetted updates automatically** (Updates page, on by default) is on, the Millivolt service checks Millivolt's [GitHub releases](https://github.com/Gimbuhh/Millivolt/releases) for a newer signed list of vetted components shortly after it starts, after you sign in and after the PC wakes up, and the app checks when it starts and when you open the Updates page (at most once an hour). With it off, Millivolt checks only when you choose **Check for updates**.
 - It downloads the vetted versions named in that list (simple-nvidia-undervolt, PawnIO, Intel PresentMon and Millivolt's own installer) from GitHub.
 
-These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally, and Millivolt's local control interface (for the Stream Deck plugin) accepts connections only from this PC.
+These requests carry only what any download carries: your IP address and the Millivolt version. [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to them. Turning off **Install vetted updates automatically** stops both the automatic checks and the automatic installs. Everything else stays on your PC: settings, profiles and benchmark results are stored locally. **Export** writes your profiles, favorites and your graphics card's name to a file where you choose; Millivolt never uploads it. Millivolt's local control interface (for the Stream Deck plugin) accepts connections only from this PC.
 
 PawnIO and Intel PresentMon are separate programs that Millivolt installs with your consent; their own terms apply.
 

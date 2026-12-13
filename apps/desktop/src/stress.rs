@@ -509,6 +509,9 @@ impl MainView {
                     )),
             );
         }
+        if p.running && p.kind == SessionKind::AutoTune {
+            return page.child(self.tune_notice(cx));
+        }
         if p.running && stress_job {
             page = page
                 .child(section_label("Running"))

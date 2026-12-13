@@ -295,12 +295,13 @@ impl BenchEngine {
         let total_ms = u64::from(def.duration_ms());
         let total_s = (total_ms / 1_000) as u32;
         self.set_stress_step(0, total_s, StressLoad::default(), 0);
-        match self.launch_workload(def.scene)? {
+        match self.launch_workload(def.scene, None)? {
             Ok(adapter) => record.workload_adapter = Some(adapter),
             Err(_) => return Ok(StressEnd::Failed(StressFailure::DeviceLost, None)),
         }
         if let Err(e) = self.workload.send(&WorkloadCommand::Stress {
             duration_ms: def.duration_ms(),
+            bandwidth_ms: 0,
         }) {
             return self.stress_crash(record, format!("It stopped responding ({e})."));
         }

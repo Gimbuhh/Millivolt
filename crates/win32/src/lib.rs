@@ -16,6 +16,7 @@ pub mod http;
 pub mod job;
 pub mod jump_list;
 pub mod monitor;
+pub mod nvapi;
 pub mod nvml;
 pub mod pawnio;
 pub mod pdh;

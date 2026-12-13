@@ -19,7 +19,7 @@ use crate::theme::{
 use crate::titlebar::profile_short;
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab, short_gpu_name};
-use crate::widgets::{centered_label, ico, icons, soon_pill, switch};
+use crate::widgets::{centered_label, ico, icons, switch};
 
 const BADGE_TEXT_SIZE: f32 = 11.;
 
@@ -156,7 +156,8 @@ impl MainView {
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
-        let bench_running = job.running && job.kind != SessionKind::StressTest;
+        let bench_running =
+            job.running && matches!(job.kind, SessionKind::Queue | SessionKind::QuickCapture);
         div()
             .flex()
             .flex_col()
@@ -173,7 +174,14 @@ impl MainView {
             // headers for thin lines so the quick controls and GPU card still fit.
             .child(nav_header("Undervolt", true, compact))
             .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, cx))
-            .child(soon_nav("Auto-tune", icons::WAND))
+            .child(self.nav_item(
+                NavTab::AutoTune,
+                "Auto-tune",
+                icons::WAND,
+                0,
+                job.running && job.kind == SessionKind::AutoTune,
+                cx,
+            ))
             .child(nav_header("Test", false, compact))
             .child(self.nav_item(
                 NavTab::Benchmark,
@@ -804,22 +812,6 @@ fn nav_header(label: &'static str, first: bool, compact: bool) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(FAINT))
         .child(label.to_uppercase())
-}
-
-/// A page that isn't built yet: greyed out, not clickable, with a "Soon" pill.
-fn soon_nav(label: &'static str, icon: &'static [u8]) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(32.))
-        .px(px(10.))
-        .mb(px(2.))
-        .text_size(px(13.))
-        .text_color(c(0x6B7480))
-        .child(ico(icon, 16.).text_color(c(0x5D6672)))
-        .child(div().flex_1().child(label))
-        .child(soon_pill())
 }
 
 fn brand() -> Div {

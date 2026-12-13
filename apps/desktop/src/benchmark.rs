@@ -473,6 +473,9 @@ impl MainView {
                     .child(banner_text(title, body, CORAL_SOFT)),
             );
         }
+        if p.running && p.kind == SessionKind::AutoTune {
+            return page.child(self.tune_notice(cx));
+        }
         if p.running && p.kind == SessionKind::StressTest {
             // The stress test has its own page; the benchmark shares its job slot.
             return page
@@ -627,6 +630,7 @@ impl MainView {
             0.0
         };
         let headline = match (&p.profile_name, p.kind) {
+            (Some(name), SessionKind::AutoTune) => format!("Auto-tune \u{b7} {name}"),
             (Some(name), SessionKind::QuickCapture) => format!("Quick capture · {name}"),
             (Some(name), SessionKind::StressTest) => format!("Stress test · {name}"),
             (Some(name), SessionKind::Queue) => format!(

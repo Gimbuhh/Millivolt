@@ -258,14 +258,14 @@ fn check_schema(path: &Path, version: u32) -> Result<(), StoreError> {
     }
 }
 
-fn io_err(path: &Path, source: std::io::Error) -> StoreError {
+pub(crate) fn io_err(path: &Path, source: std::io::Error) -> StoreError {
     StoreError::Io {
         path: path.display().to_string(),
         source,
     }
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError> {
     let raw = std::fs::read(path).map_err(|e| io_err(path, e))?;
     serde_json::from_slice(&raw).map_err(|e| StoreError::Invalid {
         path: path.display().to_string(),
@@ -274,6 +274,14 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError>
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    write_atomic(path, value, false)
+}
+
+pub(crate) fn write_checkpoint<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    write_atomic(path, value, true)
+}
+
+fn write_atomic<T: Serialize>(path: &Path, value: &T, sync: bool) -> Result<(), StoreError> {
     let dir = path.parent().ok_or_else(|| StoreError::Invalid {
         path: path.display().to_string(),
         message: "no parent directory".into(),
@@ -285,7 +293,14 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreEr
     })?;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
     let tmp = dir.join(format!("{file_name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|e| io_err(&tmp, e))?;
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+        file.write_all(&data).map_err(|e| io_err(&tmp, e))?;
+        if sync {
+            file.sync_all().map_err(|e| io_err(&tmp, e))?;
+        }
+    }
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(io_err(path, e));

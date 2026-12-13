@@ -4,11 +4,16 @@
 
 mod bench;
 mod components;
+mod profiles;
 mod stream_deck;
 
-pub use bench::BenchExportFormat;
+pub use bench::{
+    AutoTuneDecision, AutoTuneGoal, AutoTuneRecommendation, AutoTuneStage, AutoTuneState,
+    AutoTuneTrial, BenchExportFormat, auto_tune_minutes,
+};
 pub use components::AppInstallerLaunch;
 pub use millivolt_bench_engine::stock_profile;
+pub use profiles::{free_profile_id, same_settings, saved_with_settings, taken_profile_ids};
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -396,6 +401,7 @@ impl AppCore {
         core.refresh_service_state(true);
         core.recover_stress_if_needed();
         core.restore_paused_queue_if_needed();
+        core.recover_auto_tune_if_needed();
 
         // Register global hotkeys (RegisterHotKey only, no low-level input hooks) if enabled.
         core.reapply_hotkeys();
@@ -1600,6 +1606,7 @@ impl AppCore {
                     core_svc.refresh_service_state(false);
                     core_svc.recover_stress_if_needed();
                     core_svc.restore_paused_queue_if_needed();
+                    core_svc.recover_auto_tune_if_needed();
                 }
             })
             && let Ok(mut w) = self.workers.lock()

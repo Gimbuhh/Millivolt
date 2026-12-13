@@ -40,6 +40,8 @@ struct World {
     fps: HashMap<String, f64>,
     /// GPU W per profile id (default 250).
     power: HashMap<String, f32>,
+    /// Bandwidth load GB/s gained per MHz of memory offset (Stock memory: 900 GB/s).
+    bandwidth_per_mhz: f64,
     /// Workload Measure count per profile id.
     workload_measures: HashMap<String, u32>,
     /// (profile id, measure number) → what goes wrong.
@@ -92,6 +94,7 @@ impl World {
             calls: Vec::new(),
             fps: HashMap::new(),
             power: HashMap::new(),
+            bandwidth_per_mhz: 0.0,
             workload_measures: HashMap::new(),
             workload_script: HashMap::new(),
             verify_script: HashMap::new(),
@@ -164,7 +167,7 @@ impl World {
 impl World {
     /// The mock workload's answer to `Stress`: the one-minute cycle with frames, a passing
     /// check every 5 s (unless scripted otherwise) and `Finished`.
-    fn schedule_stress(&mut self, duration_ms: u64) {
+    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64) {
         let id = self.applied.id.to_string();
         let n = {
             let c = self.workload_measures.entry(id.clone()).or_insert(0);
@@ -237,16 +240,27 @@ impl World {
                 self.schedule(fault_at, Src::Workload, BenchEvent::WorkloadExited);
             }
             None => {
+                let end = t0 + duration_ms + bandwidth_ms;
+                if bandwidth_ms > 0 {
+                    let offset = match self.applied.memory {
+                        MemorySpec::OffsetMhz(mhz) => f64::from(mhz),
+                        _ => 0.0,
+                    };
+                    self.schedule(
+                        end,
+                        Src::Workload,
+                        BenchEvent::Workload(WorkloadEvent::Bandwidth {
+                            gbs: 900.0 + offset * self.bandwidth_per_mhz,
+                            ok: true,
+                        }),
+                    );
+                }
                 self.schedule(
-                    t0 + duration_ms + 1,
+                    end + 1,
                     Src::Workload,
                     BenchEvent::Workload(WorkloadEvent::Finished),
                 );
-                self.schedule(
-                    t0 + duration_ms + 20,
-                    Src::Workload,
-                    BenchEvent::WorkloadExited,
-                );
+                self.schedule(end + 20, Src::Workload, BenchEvent::WorkloadExited);
             }
         }
     }
@@ -367,6 +381,8 @@ impl BenchService for MockService {
         }
         w.calls.push(format!("apply:{}:{mode:?}", profile.id));
         w.applied = profile.clone();
+        w.state.session_profile =
+            (mode == ApplyMode::Session && !profile.is_stock()).then(|| profile.clone());
         w.state.active_tuning = if profile.is_stock() {
             ActiveTuningState::Stock
         } else if mode == ApplyMode::Daily {
@@ -386,6 +402,7 @@ impl BenchService for MockService {
         let mut w = self.0.lock().unwrap();
         w.calls.push("reset".into());
         w.applied = stock_profile();
+        w.state.session_profile = None;
         w.state.active_tuning = ActiveTuningState::Stock;
         Ok(())
     }
@@ -448,8 +465,12 @@ impl WorkloadHost for MockWorkload {
 
     fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String> {
         let mut w = self.0.lock().unwrap();
-        if let WorkloadCommand::Stress { duration_ms } = cmd {
-            w.schedule_stress(u64::from(*duration_ms));
+        if let WorkloadCommand::Stress {
+            duration_ms,
+            bandwidth_ms,
+        } = cmd
+        {
+            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms));
             return Ok(());
         }
         let WorkloadCommand::Measure {
@@ -1936,3 +1957,6 @@ fn older_results_and_ready_messages_mean_classic() {
     let record: millivolt_shared::StressRecord = serde_json::from_value(old).unwrap();
     assert_eq!(record.scene, WorkloadScene::Classic);
 }
+
+#[path = "auto_tune/recovery_tests.rs"]
+mod auto_tune_recovery;

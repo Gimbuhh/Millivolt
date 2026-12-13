@@ -20,7 +20,8 @@ use crate::types::{
 /// v4 (1.0.1): `RemoveComponent`, `ComponentOperation::Remove` and `InstallPhase::Removing`.
 /// v5 (1.1.0): `InstallCpuSensors`, `ComponentOperation::InstallCpuSensors` and
 /// `ComponentsOverview::cpu_sensors_after_restart`.
-pub const PROTOCOL_VERSION: u32 = 5;
+/// v6 (1.1.0): GetReferenceCurve reads the stored curve without recapturing it.
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -43,6 +44,9 @@ pub enum ServiceRequest {
         gpu: GpuSelector,
     },
     CaptureReferenceCurve {
+        gpu: GpuSelector,
+    },
+    GetReferenceCurve {
         gpu: GpuSelector,
     },
     GetTunerStatus {
