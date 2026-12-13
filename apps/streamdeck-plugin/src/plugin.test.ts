@@ -215,14 +215,14 @@ test("sensor gauge draws a clean arc, shares label and value scale, and never fa
         const texts = [...svg.matchAll(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
         const bottom = texts.at(-1)!;
         assert.equal(bottom[3], label);
-        assert.ok(Number(bottom[2]) >= 23);
+        assert.ok(Number(bottom[2]) >= 20);
         labelBaselines.add(bottom[1]);
         labelSizes.add(bottom[2]);
     }
     assert.equal(labelSizes.size, 1);
     assert.equal(labelBaselines.size, 1);
 
-    // Sibling 2-digit %, °C and W keys must share one main digit size.
+    // Sibling 1- and 2-digit %, °C and W keys must share one main digit size.
     const siblingSizes = new Set(
         [
             ["gpu.usage_pct", { gpu: { usage_pct: 0 } }],
@@ -235,7 +235,7 @@ test("sensor gauge draws a clean arc, shares label and value scale, and never fa
         }),
     );
     assert.equal(siblingSizes.size, 1);
-    assert.ok(Number([...siblingSizes][0]) >= 40);
+    assert.ok(Number([...siblingSizes][0]) >= 42);
 
     const missing = key("sensor", { sensor: "cpu.temp_c", display: "gauge" }, state, [], { cpu: { temp_c: null } });
     assert.match(missing, /stroke="#1A2433"/);
@@ -247,10 +247,15 @@ test("sensor gauge draws a clean arc, shares label and value scale, and never fa
         display: "gauge",
         ranges: { "gpu.temp_c": { bottom: 40, top: 80 } },
     }, state, [], { gpu: { temp_c: 60 } });
-    // Half scale stays at the crown. Top shifts the whole dial down 31 units.
-    assert.match(custom, /cx="72" cy="11"/);
+    // Half scale lands straight at the crown in both Bottom (68-58=10) and Top (98-56=42).
+    assert.match(custom, /cx="72" cy="10"/);
     const top = key("sensor", { display: "gauge", gaugeTitle: "top" }, state, [], { gpu: { temp_c: 50 } });
     assert.match(top, /cx="72" cy="42"/);
+    // Single-line values sit centered near the geometric hub of the 240° dial.
+    for (const [svg, expected] of [[custom, 66], [top, 96]] as const) {
+        const [, baseline, size] = svg.match(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"/)!;
+        assert.equal(Math.round(Number(baseline) - Number(size) * .35), expected);
+    }
     for (const temp_c of [0, 42, 100]) {
         const marker = (gaugeTitle: "top" | "bottom") => {
             const svg = key("sensor", { display: "gauge", gaugeTitle }, state, [], { gpu: { temp_c } });
@@ -258,14 +263,14 @@ test("sensor gauge draws a clean arc, shares label and value scale, and never fa
         };
         const [x, y] = marker("bottom");
         const [tx, ty] = marker("top");
-        assert.equal(tx, x);
-        assert.ok(Math.abs(ty - y - 31) < .01);
+        assert.equal(Math.sign(tx - 72), Math.sign(x - 72));
+        assert.ok(ty > y + 25);
     }
-    assert.match(top, /y="29[^"]*"[^>]*>GPU temp</);
+    assert.match(top, /y="26\.1[^"]*"[^>]*>GPU temp</);
     const native = key("sensor", { display: "gauge", gaugeTitle: "top" }, state, [],
         { gpu: { temp_c: 50 } }, { position: "bottom", lines: 1, fontSize: 12 });
     assert.doesNotMatch(native, /GPU temp/);
-    assert.match(native, /50\u00b0C/);
+    assert.match(native, /50<tspan[^>]*>\u00b0C<\/tspan>/);
 });
 
 test("discovery rejects unsupported versions, malformed tokens and invalid ports", () => {

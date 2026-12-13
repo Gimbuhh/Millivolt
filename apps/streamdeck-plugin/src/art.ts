@@ -141,6 +141,7 @@ function outlined(text: string) {
 // Use the widest sensor label as the reference so adjacent keys share a type scale.
 const sensorLabelSize = 138 / width("GPU power");
 const sensorValueSize = 39;
+const gaugeLabelSize = Math.min(21, 130 / width("GPU power"));
 
 function polar(cx: number, cy: number, r: number, deg: number): [number, number] {
     const rad = deg * Math.PI / 180;
@@ -154,8 +155,8 @@ function arc(cx: number, cy: number, r: number, startDeg: number, endDeg: number
     return `M${x1.toFixed(1)} ${y1.toFixed(1)}A${r} ${r} 0 ${span > 180 ? 1 : 0} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 }
 
-// Leave a band above or below the dial for the sensor name. The sweep always
-// runs from lower left to lower right, so changing the title never reverses the scale.
+// Precision 240° upright arc gauge. Changing title position moves the dial vertically
+// without flipping the sweep; missing readings draw only the empty track and "n/a".
 function gauge(
     label: string,
     value: string,
@@ -173,11 +174,11 @@ function gauge(
         return line(value, band.center, Math.min(34, band.space), white);
     }
     const cx = 72;
-    const cy = band ? band.center : top ? 101 : 70;
-    const r = band ? Math.min(59, Math.floor(band.space * .44)) : 59;
-    const stroke = Math.round(r * .16);
-    const start = 164, sweep = 212;
-    const inner = r * 1.61;
+    const r = band ? Math.min(58, Math.floor(band.space * .45)) : top ? 56 : 58;
+    const cy = band ? band.center : top ? 98 : 68;
+    const stroke = Number((r * .16).toFixed(1));
+    const start = 150, sweep = 240;
+    const inner = r * 1.56;
     let art = `<path d="${arc(cx, cy, r, start, start + sweep)}" fill="none" stroke="#1A2433" stroke-width="${stroke}" stroke-linecap="round"/>`;
     if (sample !== undefined && number !== undefined) {
         const fraction = Math.max(0, Math.min(1, (sample - range.bottom) / (range.top - range.bottom)));
@@ -186,19 +187,25 @@ function gauge(
         art += `<path d="${arc(cx, cy, r, start, end)}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round"/>`
             + `<circle cx="${Number(tx.toFixed(1))}" cy="${Number(ty.toFixed(1))}" r="${Number((stroke * .34).toFixed(1))}" fill="${white}"/>`;
     }
-    const center = cy + 2;
-    if (number && unit && unit.length > 1 && unit !== "\u00b0C") {
-        art += line(number, center - r * .19, r * .68, white, inner)
-            + line(unit, center + r * .36, r * .36, "#CBD5E1", inner);
+    const shortUnit = !!unit && (unit.length === 1 || unit === "\u00b0C");
+    const stacked = sample !== undefined && number !== undefined && !!unit && !shortUnit;
+    const valY = cy - (stacked ? 0 : 2);
+    const baseVal = r * .74;
+    if (sample !== undefined && number !== undefined && shortUnit) {
+        const unitScale = .72;
+        const unitEm = unit === "\u00b0C" ? 1.12 : width(unit);
+        const unitsEm = width(number) + unitEm * unitScale;
+        const sz = Math.min(baseVal, inner / Math.max(1, unitsEm));
+        const unitSz = sz * unitScale;
+        art += `<text x="72" y="${Number((valY + sz * .35).toFixed(1))}" text-anchor="middle" font-family="Segoe UI" font-weight="700" font-size="${Number(sz.toFixed(1))}" fill="${white}">${number}<tspan font-size="${Number(unitSz.toFixed(1))}" fill="#DCE4EE">${unit}</tspan></text>`;
+    } else if (stacked) {
+        art += line(number, valY - r * .17, r * .63, white, inner)
+            + line(unit, valY + r * .34, r * .33, "#DCE4EE", inner);
     } else {
-        // Keep sibling keys aligned as readings change between one and two digits.
-        const size = unit ? r * .7 : r * .78;
-        // The small degree sign takes less space than a digit.
-        const available = unit === "\u00b0C" ? r * 1.8 : inner;
-        art += line(value, center, size, sample === undefined ? "#94A3B8" : white, available);
+        art += line(value, valY, baseVal, sample === undefined ? "#94A3B8" : white, inner);
     }
     if (!title) {
-        art += line(label, top ? 21 : 122, sensorLabelSize, color, 138);
+        art += line(label, top ? 19 : 124, gaugeLabelSize, color, 130);
     }
     return art;
 }
