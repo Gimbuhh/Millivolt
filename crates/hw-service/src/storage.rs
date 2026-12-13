@@ -17,6 +17,10 @@ pub struct DailyStore {
     pub schema_version: u32,
     pub profile: Option<TuningProfile>,
     pub auto_apply: AutoApplySettings,
+    /// True after `ResetToStock` while `profile` is kept; prevents sign-in auto-apply across
+    /// reboots until a Daily profile is explicitly applied again.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl Default for DailyStore {
@@ -25,6 +29,7 @@ impl Default for DailyStore {
             schema_version: STATE_SCHEMA_VERSION,
             profile: None,
             auto_apply: AutoApplySettings::default(),
+            paused: false,
         }
     }
 }

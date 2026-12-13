@@ -42,10 +42,10 @@ use windows::core::Interface;
 use crate::renderer::{RenderError, create_text_format, resolve_ui_font_family};
 
 /// Theme colours (`apps/desktop/src/theme.rs`).
-const APP_BG: u32 = 0x0D1015;
-const TEXT_STRONG: u32 = 0xF1F4F7;
-const TEXT: u32 = 0xE4E8EE;
-const SECTION: u32 = 0xAEB7C3;
+const APP_BG: u32 = 0x080A0E;
+const TEXT_STRONG: u32 = 0xEEF3FB;
+const TEXT: u32 = 0xE2EAF6;
+const SECTION: u32 = 0xACB8CA;
 const CORAL: u32 = 0xF87171;
 const CORAL_SOFT: u32 = 0xFCA5A5;
 const WHITE: u32 = 0xFFFFFF;
@@ -553,15 +553,15 @@ impl BenchHudPainter {
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: color(0x38BDF8, 1.0),
+                color: color(0xACD8FF, 1.0),
             },
             D2D1_GRADIENT_STOP {
                 position: 0.55,
-                color: color(0x2DD4BF, 1.0),
+                color: color(0xA0CFFF, 1.0),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: color(0x34D399, 1.0),
+                color: color(0x89B9FF, 1.0),
             },
         ];
         // SAFETY: Called between `BeginDraw` and `EndDraw`; the transform is restored after.
@@ -692,7 +692,7 @@ impl BenchHudPainter {
 }
 
 /// The two stroked paths of the `mV` mark, in the SVG's coordinates.
-fn logo_paths(factory: &ID2D1Factory1) -> Result<[ID2D1PathGeometry; 2], RenderError> {
+pub(crate) fn logo_paths(factory: &ID2D1Factory1) -> Result<[ID2D1PathGeometry; 2], RenderError> {
     let arc = |x: f32, y: f32| D2D1_ARC_SEGMENT {
         point: point(x, y),
         size: D2D_SIZE_F {
@@ -758,7 +758,7 @@ mod tests {
             hovered: Some(3),
             metrics: vec![("Clock".into(), "2805 MHz".into())],
             progress: 0.4,
-            accent: 0x38BDF8,
+            accent: 0xACD8FF,
             phase: "Sustained load".into(),
             remaining: "4:12 left".into(),
         }

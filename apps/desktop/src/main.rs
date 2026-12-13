@@ -29,6 +29,7 @@ mod stress;
 mod text_field;
 mod theme;
 mod titlebar;
+mod trace;
 mod track_record;
 mod tuning;
 mod view;

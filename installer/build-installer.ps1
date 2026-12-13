@@ -25,10 +25,6 @@ $Out = Join-Path $Root "target\installer"
 $Stage = Join-Path $Out "stage"
 $Cache = Join-Path $Out "cache"
 
-$TunerVersion = "1.0.10"
-$TunerUrl = "https://github.com/vuplea/simple-nvidia-undervolt/releases/download/v$TunerVersion/simple-nvidia-undervolt.exe"
-$TunerSha256 = "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40"
-
 function Get-Sha256([string]$Path) {
     (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
@@ -53,7 +49,21 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     }
 
-    Write-Host "[2/5] Pinned simple-nvidia-undervolt $TunerVersion"
+    Write-Host "[2/5] Verifying the signed components manifest"
+    & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
+    if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
+
+    # NSIS counts embedded files itself. Optional packages download at install time.
+    $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "components-manifest.json") | ConvertFrom-Json
+    $tunerEntry = @($manifest.components | Where-Object { $_.id -eq "simple_nvidia_undervolt" })
+    if ($tunerEntry.Count -ne 1 -or $tunerEntry[0].artifacts.Count -ne 1) {
+        throw "Expected one simple_nvidia_undervolt artifact in components-manifest.json"
+    }
+    $TunerVersion = $tunerEntry[0].version
+    $TunerUrl = $tunerEntry[0].artifacts[0].url
+    $TunerSha256 = $tunerEntry[0].artifacts[0].sha256.ToLowerInvariant()
+
+    Write-Host "[3/5] Pinned simple-nvidia-undervolt $TunerVersion"
     New-Item -ItemType Directory -Force -Path $Cache | Out-Null
     $tuner = Join-Path $Cache "simple-nvidia-undervolt-$TunerVersion.exe"
     if (-not (Test-Path $tuner) -or (Get-Sha256 $tuner) -ne $TunerSha256) {
@@ -64,13 +74,6 @@ try {
         Remove-Item -Force $tuner
         throw "tuner SHA-256 mismatch: expected $TunerSha256, got $h"
     }
-
-    Write-Host "[3/5] Verifying the signed components manifest"
-    & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
-    if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
-
-    # NSIS counts embedded files itself. Optional packages download at install time.
-    $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "components-manifest.json") | ConvertFrom-Json
     function Get-DownloadBytes([string]$Id) {
         $items = @($manifest.components | Where-Object { $_.id -eq $Id })
         if ($items.Count -ne 1) { throw "Expected one manifest component for $Id" }

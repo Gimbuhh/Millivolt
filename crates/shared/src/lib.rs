@@ -3,6 +3,7 @@
 //! Shared contracts, protocol framing, vetted preset catalog, sanity bounds,
 //! traits, and deterministic mocks for Millivolt.
 
+pub mod atomic_write;
 pub mod bench;
 pub mod bounds;
 pub mod components;
@@ -18,6 +19,7 @@ pub mod telemetry;
 pub mod traits;
 pub mod types;
 
+pub use atomic_write::atomic_write_bytes;
 pub use bench::*;
 pub use bounds::*;
 pub use components::*;

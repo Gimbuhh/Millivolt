@@ -63,7 +63,7 @@ VIAddVersionKey "LegalCopyright" "Millivolt contributors (MIT)"
 
 !insertmacro MUI_PAGE_WELCOME
 SpaceTexts "Estimated space: "
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Choose what to install. The estimate includes Millivolt and the selected downloads. Installed components may use more space."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Installs to $INSTDIR (an admin-protected folder is required for the hardware service). Choose what to install below."
 !insertmacro MUI_PAGE_COMPONENTS
 ; No directory page: the SYSTEM service runs from $INSTDIR, so it must stay in Program Files where
 ; only administrators can write (a user-writable folder would let users replace the service).
@@ -350,14 +350,9 @@ SectionEnd
 
 Section /o "PawnIO CPU sensors (${PAWNIO_MB} MB download)" SecPawnIo
   AddSize ${PAWNIO_KB}
-  DetailPrint "Installing the vetted PawnIO driver..."
-  nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install pawnio-driver --wait'
+  DetailPrint "Installing the vetted PawnIO CPU sensors..."
+  nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install-cpu-sensors --wait'
   Pop $0
-  ${If} $0 == 0
-    DetailPrint "Installing the vetted PawnIO modules..."
-    nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install pawnio-modules --wait'
-    Pop $0
-  ${EndIf}
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION "PawnIO could not be installed right now (code $0). You can install it later from Millivolt > Updates."
   ${EndIf}

@@ -76,6 +76,12 @@ function graphLimits() {
     const error = document.getElementById("error")!;
     let ranges: Ranges = {};
     let sensor = sensors[0][0];
+    let display = "graph";
+    function updateCaption() {
+        const [, , unit] = sensorAt(sensor);
+        const kind = display === "gauge" ? "Gauge" : "Graph";
+        document.getElementById("scale")!.textContent = kind + " (" + (unit || "FPS") + ")";
+    }
     function show(saved = ranges) {
         ranges = saved;
         const range = ranges[sensor];
@@ -85,12 +91,17 @@ function graphLimits() {
     }
     const [get, set] = SDPIComponents.useSettings<Ranges>("ranges", saved => show(saved ?? {}), 0);
     void get().then(saved => show(saved ?? {}));
+    function decimal(input: HTMLInputElement) {
+        const value = input.value.trim().replace(",", ".");
+        return /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : NaN;
+    }
     function save() {
         const next = { ...ranges };
-        if (!bottom.value && !top.value && !bottom.validity.badInput && !top.validity.badInput) {
+        if (!bottom.value.trim() && !top.value.trim()) {
+            if (!(sensor in ranges)) { error.hidden = true; return; }
             delete next[sensor];
         } else {
-            const range = { bottom: bottom.valueAsNumber, top: top.valueAsNumber };
+            const range = { bottom: decimal(bottom), top: decimal(top) };
             if (!validRange(range)) {
                 error.textContent = "Enter both limits with Top above Bottom, or choose Auto.";
                 error.hidden = false;
@@ -101,17 +112,36 @@ function graphLimits() {
         show(next);
         void set(next);
     }
-    bottom.addEventListener("change", save);
-    top.addEventListener("change", save);
+    for (const input of [bottom, top]) {
+        input.addEventListener("input", () => { error.hidden = true; });
+        input.addEventListener("change", () => {
+            if (bottom.value.trim() && top.value.trim()) save();
+        });
+        input.addEventListener("blur", event => {
+            // Moving to the other field is part of the same edit.
+            if (event.relatedTarget !== bottom && event.relatedTarget !== top
+                && (!bottom.value.trim() || !top.value.trim())) save();
+        });
+        input.addEventListener("keydown", event => {
+            if (event.key === "Enter") save();
+            if (event.key === "Escape") show();
+        });
+    }
     document.getElementById("auto")!.addEventListener("click", () => {
         bottom.value = top.value = "";
         save();
     });
-    return (id: string) => {
-        const [key, , unit] = sensorAt(id);
-        sensor = key;
-        document.getElementById("scale")!.textContent = "Graph (" + (unit || "FPS") + ")";
-        show();
+    return {
+        setSensor(id: string) {
+            const [key] = sensorAt(id);
+            sensor = key;
+            updateCaption();
+            show();
+        },
+        setDisplay(mode: string) {
+            display = mode;
+            updateCaption();
+        },
     };
 }
 
@@ -138,7 +168,9 @@ function profileCycleChoices() {
         input.type = "checkbox";
         input.value = item.value;
         input.addEventListener("change", () => {
-            const slots = input.checked ? [...selected, item.value] : selected.filter(slot => slot !== item.value);
+            const slots = input.checked
+                ? (selected.includes(item.value) ? selected : [...selected, item.value])
+                : selected.filter(slot => slot !== item.value);
             sync(slots);
             void set(slots);
         });
@@ -216,15 +248,29 @@ switch (document.body.dataset.action) {
         void refresh();
         break;
     }
-    case "sensor":
+    case "sensor": {
+        const limits = graphLimits();
+        choices("display", "graph", [
+            { value: "graph", label: "Graph" },
+            { value: "gauge", label: "Gauge" },
+        ], mode => {
+            document.getElementById("graph-options")!.hidden = mode === "gauge";
+            document.getElementById("gauge-options")!.hidden = mode !== "gauge";
+            limits.setDisplay(mode);
+        });
+        choices("gaugeTitle", "bottom", [
+            { value: "top", label: "Top" },
+            { value: "bottom", label: "Bottom" },
+        ]);
         choices("valuePosition", "bottom", [
             { value: "top", label: "Top" },
             { value: "middle", label: "Middle" },
             { value: "bottom", label: "Bottom" },
         ]);
         choices("history", "30", ["15", "30", "60"].map(value => ({ value, label: value + " s" })));
-        choices("sensor", "gpu.temp_c", sensors.map(([value, label]) => ({ value, label })), graphLimits());
+        choices("sensor", "gpu.temp_c", sensors.map(([value, label]) => ({ value, label })), id => limits.setSensor(id));
         break;
+    }
     case "overlay":
         visibilityChoices();
         choices("mode", "toggle", [

@@ -20,26 +20,28 @@ Millivolt is a modern alternative to MSI Afterburner + RTSS. It lowers your grap
 
 ## Features
 
-- **One-click undervolting**: pick a goal (**More speed**, **Same speed, less heat** or **Coolest and quietest**) and a strength for your card family. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own. **Export** and **Import** under **Custom profiles** on the **Tuning** page, and on the **Auto-tune** page, save your profiles and favorites to a file you can back up anywhere, such as a cloud drive folder.
-- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. **Use every day** applies the profile again at every sign-in and after a graphics driver restart.
-- **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed) and `millivolt-cli reset`.
+- **One-click undervolting**: choose **Balanced**, **Efficiency** or **Performance**. Expand **Strength** to switch from **Standard** to **Gentle**, **Strong** or **Max**. The GPU power and FPS columns show goals until you have a matching Cold Current comparison with Stock. Profiles cover GTX 10 through RTX 50 series cards, and you can make your own. **Export** and **Import** under **Custom profiles** on the **Tuning** page, and on the **Auto-tune** page, save your profiles and favorites to a file you can back up anywhere, such as a cloud drive folder.
+- **Try first, then every day**: **Try until reboot** lasts until Windows restarts. Confirm **Use every day** to apply the profile again at every sign-in and after a graphics driver restart.
+- **Back to stock from anywhere**: the main window, the tray menu, the taskbar jump list (works even while Millivolt is closed), Stream Deck, and `millivolt-cli reset`. Turning **Undervolt** off or choosing **Reset to Stock** keeps the card at Stock across restarts while remembering your everyday profile until you turn it back on.
 - **Crash protection**: if an everyday profile keeps crashing, safe mode returns the card to stock and pauses automatic tuning.
 - **Profile benchmark**: compare profiles with Stock in your own games or with Millivolt's built-in graphics load. See FPS, 1% lows, power, FPS per watt and temperature side by side.
 - **Cold Current** shows the built-in benchmark and stress test in its own window at full resolution, up to 60 FPS. **Workload FPS** shows how fast the test runs. Press **F11** for fullscreen and **Esc** to leave fullscreen. Closing the window or choosing **Hide window** keeps the test running, and **Show window** on the Benchmark or Stress test page brings it back. **Stop** ends the test. Choose **Run in background** before starting to skip the display work. Compare results with the same display setting. Results and unfinished queues from 1.0.1 keep **Classic**.
 - **Stress test** lets you select **Stock** for factory GPU and memory settings or test a tuned profile for 10, 30 or 60 minutes under heavy, changing, light and game-like loads. The test stops at the first driver reset, crash or wrong result. Passing is a good sign, not a guarantee: some undervolts fail only in certain games.
 - **Track record**: see how many hours you have gamed with your everyday profile and which crashes happened meanwhile.
-- **In-game overlay**: FPS, frame times, a live frame time graph, and GPU and CPU readings, as a corner card or a slim top bar.
+- **In-game overlay**: FPS, frame times, a live frame time graph, and GPU and CPU readings, as a corner card or a slim top bar. Choose **+ Minimal** on the **Overlay** page to save a floating bar with just FPS, frame time and its graph.
+- **Themes**: switch **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
+- **Auto-tune & Stream Deck**: automatically search and verify **Balanced**, **Efficiency** and **Performance** undervolts in the background, and control profiles, overlay modes, sensors and benchmark capture from an Elgato Stream Deck.
 - **Vetted updates**: the undervolt tool, sensor driver and frame-time service install only versions Millivolt has checked and signed.
 
 ## Designed to stay out of the game's way
 
 Millivolt is designed to avoid known anti-cheat triggers: **no injection, no hooks, no vulnerable drivers**.
 
-- The overlay is a separate click-through window. It never loads anything into a game.
-- Frame times come from [Intel PresentMon](https://github.com/GameTechDev/PresentMon) and GPU readings from NVIDIA's own driver library.
+- The overlay is a separate click-through window. It never loads anything into a game or reads game memory. Setting the overlay to **Off** stops the overlay process from running at all while keeping undervolting active. Leave **Hide from screen recordings** off in competitive games, as some anti-cheats flag capture-hidden overlays.
+- Frame times come from [Intel PresentMon](https://github.com/GameTechDev/PresentMon) (ETW) and GPU readings from NVIDIA's own driver library.
 - The only kernel driver is the optional, signed [PawnIO](https://github.com/namazso/PawnIO.Setup) driver, used for CPU temperature and power. Without it, those readings show as n/a.
 
-Some anti-cheat systems may still react to any third-party kernel driver, including PawnIO.
+Some anti-cheat systems still react to third-party kernel drivers — for example, **FACEIT Anti-Cheat** blocks PawnIO from loading (leave PawnIO uninstalled or remove it on the **Updates** page if you play on FACEIT). Millivolt's binaries are also unsigned (see [Code signing](#code-signing)).
 
 ## Requirements
 
@@ -63,7 +65,7 @@ Millivolt is split into small programs, and only one of them has administrator r
 
 - **Millivolt** (`millivolt.exe`) is the window and the tray icon. It runs as your normal user, collects the sensor readings and frame times, and starts the overlay and the benchmark.
 - **The overlay** (`millivolt-overlay.exe`) is a separate click-through window. It only draws what the app sends it.
-- **The benchmark load** (`millivolt-bench.exe`) draws the built-in graphics load for the benchmark and the stress test, without a window and as your normal user.
+- **The benchmark load** (`millivolt-bench.exe`) draws the built-in graphics load for the benchmark and the stress test as your normal user, in its own Cold Current window by default or headless in background / Auto-tune mode.
 - **The Millivolt service** (`MillivoltHwService`) is the only part that runs with full rights. It applies and resets undervolts, applies your everyday profile again at sign-in, runs crash protection, reads the CPU sensors and installs vetted updates. The app can ask it only for a fixed set of actions, and it checks every value it receives.
 
 Millivolt builds on these projects:
@@ -79,7 +81,7 @@ Millivolt installs these only in versions it has checked and listed in its signe
 
 More detail is in [docs/architecture.md](docs/architecture.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
 
-## Stream Deck (1.1 development builds)
+## Stream Deck
 
 You need Stream Deck 7.1 or later. **Get Stream Deck** opens Elgato’s download page. Keep Millivolt running in the tray. Keys show **Millivolt Offline** while disconnected and reconnect automatically.
 
@@ -95,15 +97,13 @@ Drag **Profile Switcher** onto a key and choose a mode.
 
 Live modes show **Unknown** when Millivolt cannot confirm the active profile. Update the desktop app and plugin together.
 
-Under **Settings → When a key applies a profile**, **Every day** makes that profile your everyday profile. Use **Until reboot** for temporary changes.
+Under **Settings → When a key applies a profile**, **Every day** makes that profile your everyday profile. Use **Until reboot** for temporary changes. Cycling through Stock in this mode keeps your sign-in settings. With **Every day**, choosing Stock pauses your everyday profile.
 
 Select profiles and sensors directly in the scrollable lists. Changing the selection only configures the key. Press the profile key to apply it. Under **Profile name**, choose **Top**, **Middle** or **Bottom**. A visible custom title replaces the automatic label. If an older key hides your title, enable title visibility in Stream Deck’s **T** menu.
 
 ### Live Sensor Readout
 
-Press a sensor key or turn a Stream Deck + dial to cycle readings. Under **History**, choose **15 s**, **30 s** (default) or **60 s** for the trend.
-
-Set **Key value** to **Top** or **Bottom** to put the graph between the name and the reading. **Middle** centers the reading over the graph, with the name above. A visible custom Stream Deck title uses its own position instead. On a key, enter **Bottom** and **Top** to fix the graph range for the selected sensor, or choose **Auto**. For example, enter 30 and 100 for GPU temperature. Values outside the range still appear in full. Missing readings show **n/a**.
+Press a sensor key or turn a Stream Deck + dial to cycle readings. Under **Style**, choose **Graph** (default) or **Gauge** (a rounded arc). In **Graph** mode, **History** sets **15 s**, **30 s** (default) or **60 s** for the trend, and **Key value** puts the reading at **Top**, **Middle** or **Bottom**. In **Gauge** mode, **Gauge title** puts the sensor name at **Top** or **Bottom** (default). The gauge stays upright and moves down for **Top**. A visible custom Stream Deck title uses its own position instead. On a key, enter **Bottom** and **Top** to fix the graph or gauge range for the selected sensor, or choose **Auto**. For example, enter 30 and 100 for GPU temperature. Values outside the range still appear in full. Missing readings show **n/a**.
 
 ### Overlay and capture
 

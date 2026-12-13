@@ -128,6 +128,26 @@ fn well_known_sid(kind: windows::Win32::Security::WELL_KNOWN_SID_TYPE) -> Result
     Ok(buf)
 }
 
+fn cached_privileged_sids() -> Result<(&'static [u8], &'static [u8]), String> {
+    static SYSTEM_SID: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static ADMINS_SID: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let sys = match SYSTEM_SID.get() {
+        Some(v) => v.as_slice(),
+        None => {
+            let sid = well_known_sid(WinLocalSystemSid)?;
+            SYSTEM_SID.get_or_init(|| sid).as_slice()
+        }
+    };
+    let adm = match ADMINS_SID.get() {
+        Some(v) => v.as_slice(),
+        None => {
+            let sid = well_known_sid(WinBuiltinAdministratorsSid)?;
+            ADMINS_SID.get_or_init(|| sid).as_slice()
+        }
+    };
+    Ok((sys, adm))
+}
+
 fn is_privileged_sid(sid: PSID, system_sid: &[u8], admins_sid: &[u8]) -> bool {
     if sid.0.is_null() {
         return false;
@@ -155,8 +175,7 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
         ));
     }
 
-    let system_sid = well_known_sid(WinLocalSystemSid)?;
-    let admins_sid = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let (system_sid, admins_sid) = cached_privileged_sids()?;
 
     let wide = to_wide_null(path.as_os_str());
     let mut owner_sid = PSID::default();
@@ -185,7 +204,7 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
     }
     let _owned_sd = OwnedSecurityDescriptor { raw: sd };
 
-    if !is_privileged_sid(owner_sid, &system_sid, &admins_sid) {
+    if !is_privileged_sid(owner_sid, system_sid, admins_sid) {
         return Err(format!(
             "owner of '{}' is not SYSTEM or Administrators",
             path.display()
@@ -235,7 +254,7 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
             if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
                 let allowed = &*(ace_ptr as *const ACCESS_ALLOWED_ACE);
                 let ace_sid = PSID((&allowed.SidStart as *const u32 as *mut u32).cast());
-                if !is_privileged_sid(ace_sid, &system_sid, &admins_sid)
+                if !is_privileged_sid(ace_sid, system_sid, admins_sid)
                     && (allowed.Mask & DANGEROUS_WRITE_MASK) != 0
                 {
                     return Err(format!(

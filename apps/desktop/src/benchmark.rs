@@ -11,14 +11,14 @@ use millivolt_desktop_core::core::BenchExportFormat;
 use millivolt_shared::{
     ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession, BenchStep,
     CAPTURE_LENGTHS_S, DEFAULT_CAPTURE_S, DEFAULT_RUNS_PER_PROFILE, FrameSample,
-    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetGoal, PresetRiskTier,
-    ProfileId, ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile,
-    WorkloadPreset, WorkloadScene,
+    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetRiskTier, ProfileId,
+    ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile, WorkloadPreset,
+    WorkloadScene,
 };
 
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MINT, MUTED, SECTION, TEXT,
-    TEXT_STRONG, c, ca, line, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cyan, faint, inset, line, mint, muted, section,
+    text, text_strong, white,
 };
 use crate::tuning::{
     GOALS, STRENGTHS, find_preset, goal_copy, goal_icon, preset_for_id, risk_copy,
@@ -282,13 +282,15 @@ pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'stat
         .child(
             div()
                 .flex_none()
-                .size(px(28.))
-                .rounded(px(8.))
+                .size(px(30.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(line())
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(white(0.06))
-                .child(ico(icon, 15.).text_color(c(0xB9C1CC))),
+                .bg(white(0.05))
+                .child(ico(icon, 15.).text_color(c(crate::theme::text_soft()))),
         )
         .child(
             div()
@@ -299,10 +301,10 @@ pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'stat
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
+                        .text_color(c(text_strong()))
                         .child(title),
                 )
-                .child(div().text_size(px(11.5)).text_color(c(MUTED)).child(body)),
+                .child(div().text_size(px(11.5)).text_color(c(muted())).child(body)),
         )
 }
 
@@ -458,7 +460,7 @@ impl MainView {
                 div()
                     .mt(px(4.))
                     .text_size(px(12.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(
                         "An efficiency & screening benchmark: how your profiles compare with \
                          Stock. Not proof of long-term stability.",
@@ -590,7 +592,7 @@ impl MainView {
             && (p.running || p.notice_warning)
             && self.bench.dismissed_notice.as_ref() != Some(&notice)
         {
-            let accent = if p.running { CYAN } else { AMBER };
+            let accent = if p.running { cyan() } else { AMBER };
             let dismissed = notice.clone();
             out.push(
                 div()
@@ -606,7 +608,7 @@ impl MainView {
                     .border_color(ca(accent, 0.3))
                     .bg(ca(accent, 0.06))
                     .text_size(px(12.))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(div().flex_1().min_w_0().py(px(4.)).child(notice))
                     .child(icon_button(
                         "bench-notice-close",
@@ -682,14 +684,14 @@ impl MainView {
                                     .truncate()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_STRONG))
+                                    .text_color(c(text_strong()))
                                     .child(headline),
                             )
                             .children(caps_text(&self.snapshot).map(|caps| {
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(c(MUTED))
+                                    .text_color(c(muted()))
                                     .child(caps)
                             })),
                     )
@@ -708,12 +710,12 @@ impl MainView {
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(step_text(p)),
             )
             .when(p.total_runs > 0, |d| {
                 d.child(
-                    div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                    div().h(px(6.)).rounded_full().bg(c(inset())).child(
                         div()
                             .h_full()
                             .rounded_full()
@@ -727,7 +729,7 @@ impl MainView {
                     .flex()
                     .justify_between()
                     .text_size(px(11.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(readings)
                     .when(p.total_runs > 0, |d| {
                         d.child(format!(
@@ -746,7 +748,7 @@ impl MainView {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.))
-                    .text_color(c(MUTED));
+                    .text_color(c(muted()));
                 if let Some(combo) = hotkey {
                     hint = hint
                         .child("Press")
@@ -794,8 +796,8 @@ impl MainView {
                 .px(px(14.))
                 .py(px(9.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
-                .child(ico(icons::STOCK, 13.).text_color(c(MUTED)))
+                .text_color(c(muted()))
+                .child(ico(icons::STOCK, 13.).text_color(c(muted())))
                 .child("Stock is always measured first, as the baseline.")
                 .into_any_element(),
         );
@@ -947,12 +949,12 @@ impl MainView {
                 .when(stock, |d| {
                     d.border_color(white(0.14))
                         .bg(white(0.05))
-                        .text_color(c(TEXT))
+                        .text_color(c(crate::theme::text()))
                 })
                 .when(!stock, |d| {
-                    d.border_color(ca(CYAN, 0.35))
-                        .bg(ca(CYAN, 0.1))
-                        .text_color(c(0xE4F4FD))
+                    d.border_color(ca(cyan(), 0.35))
+                        .bg(ca(cyan(), 0.1))
+                        .text_color(c(text_strong()))
                 })
                 .child(text)
         };
@@ -964,14 +966,14 @@ impl MainView {
             .child(pill("Stock".into(), true));
         for id in &f.selected {
             lineup = lineup
-                .child(div().text_color(c(FAINT)).child("›"))
+                .child(div().text_color(c(faint())).child("›"))
                 .child(pill(self.bench_short_name(id).into(), false));
         }
         if picked == 0 {
             lineup = lineup.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child("Tap a stop above to add a profile"),
             );
         }
@@ -993,8 +995,9 @@ impl MainView {
                     .flex_row()
                     .items_center()
                     .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
                     .child(
                         div()
                             .flex()
@@ -1004,7 +1007,7 @@ impl MainView {
                             .gap(px(5.))
                             .child(lineup)
                             .when(picked > 0, |d| {
-                                d.child(div().text_size(px(11.5)).text_color(c(MUTED)).child(
+                                d.child(div().text_size(px(11.5)).text_color(c(muted())).child(
                                     format!("{estimate} · your settings come back afterwards"),
                                 ))
                             }),
@@ -1082,7 +1085,7 @@ impl MainView {
                     .top(px(12.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(c(0x262D37)),
+                    .bg(white(0.11)),
             );
             let mut labels = div().relative().h(px(18.)).mt(px(3.)).mx(px(40.));
             for (i, risk, id) in stops {
@@ -1103,14 +1106,16 @@ impl MainView {
                         .justify_center()
                         .cursor_pointer()
                         .when(on, |d| {
-                            d.bg(c(CYAN))
-                                .child(ico(icons::CHECK, 12.).text_color(c(0x06222F)))
+                            d.bg(c(cyan())).child(
+                                ico(icons::CHECK, 12.)
+                                    .text_color(c(crate::theme::palette().primary_text)),
+                            )
                         })
                         .when(!on, |d| {
                             d.border_2()
-                                .border_color(c(0x3A4350))
-                                .bg(c(0x1A2029))
-                                .hover(|s| s.border_color(c(0x5D6672)))
+                                .border_color(crate::theme::line_strong())
+                                .bg(c(inset()))
+                                .hover(|s| s.border_color(ca(cyan(), 0.5)))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx))),
                 );
@@ -1129,11 +1134,11 @@ impl MainView {
                         .cursor_pointer()
                         .when(on, |d| {
                             d.font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(TEXT_STRONG))
+                                .text_color(c(text_strong()))
                         })
-                        .when(!on, |d| d.text_color(c(MUTED)))
+                        .when(!on, |d| d.text_color(c(muted())))
                         .child(div().size(px(6.)).rounded_full().bg(c(risk_copy(risk).0)))
-                        .child(risk.strength_label())
+                        .child(crate::tuning::strength_name(risk))
                         .on_click(
                             cx.listener(move |this, _, _, cx| on_pick(this, id_label.clone(), cx)),
                         ),
@@ -1152,15 +1157,10 @@ impl MainView {
         rows
     }
 
-    /// Short name for the run-order pills: "Same speed Balanced", or a custom profile's name.
+    /// Short name for the run-order pills: "Balanced Standard", or a custom profile's name.
     fn bench_short_name(&self, id: &ProfileId) -> String {
         if let Some(p) = preset_for_id(&self.snapshot.vetted_presets, id.as_str()) {
-            let goal = match p.goal {
-                PresetGoal::PowerCutSamePerf => "Same speed",
-                PresetGoal::DeepPowerCut => "Coolest",
-                PresetGoal::PerfBoost => "More speed",
-            };
-            return format!("{goal} {}", p.risk.strength_label());
+            return crate::tuning::human_preset_name(p);
         }
         self.core
             .resolve_profile(id)
@@ -1175,7 +1175,7 @@ impl MainView {
                 div()
                     .mx(px(4.))
                     .text_size(px(12.))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child("No benchmarks yet."),
             );
         }
@@ -1234,7 +1234,7 @@ impl MainView {
                 .mt(px(10.))
                 .mx(px(4.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
+                .text_color(c(muted()))
                 .child(facts.join(" · ")),
         );
 
@@ -1297,7 +1297,7 @@ impl MainView {
                 .w(px(w))
                 .flex_none()
                 .text_size(px(11.))
-                .text_color(c(FAINT))
+                .text_color(c(faint()))
                 .child(text)
         };
         let mut table = group().mt(px(10.)).child(
@@ -1314,7 +1314,7 @@ impl MainView {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(11.))
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child("Profile"),
                 )
                 .child(header("vs Stock", 62.))
@@ -1353,8 +1353,8 @@ impl MainView {
         let m = r.summary.as_ref().map(|s| &s.mean);
         let perf = r.summary.as_ref().and_then(|s| s.perf_vs_stock_pct);
         let perf_color = match (perf, r.summary.as_ref().is_some_and(|s| s.within_noise)) {
-            (Some(_), true) | (None, _) => c(MUTED),
-            (Some(v), false) if v >= 0.0 => c(MINT),
+            (Some(_), true) | (None, _) => c(muted()),
+            (Some(v), false) if v >= 0.0 => c(mint()),
             (Some(_), false) => c(CORAL_SOFT),
         };
         let power = match (
@@ -1374,13 +1374,13 @@ impl MainView {
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(r.profile.name.clone()),
             )
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child(match runs {
                         0 => "no completed runs".to_string(),
                         1 => "1 run".to_string(),
@@ -1428,18 +1428,22 @@ impl MainView {
                 62.,
                 perf_color,
             ))
-            .child(cell(opt(m.map(|m| m.avg_fps), 1, ""), 56., c(TEXT)))
+            .child(cell(opt(m.map(|m| m.avg_fps), 1, ""), 56., c(text())))
             .child(cell(
                 opt(m.and_then(|m| m.one_pct_low_fps), 1, ""),
                 52.,
-                c(TEXT),
+                c(text()),
             ))
-            .child(cell(power, 70., c(TEXT)))
-            .child(cell(opt(m.and_then(|m| m.fps_per_w), 2, ""), 48., c(TEXT)))
+            .child(cell(power, 70., c(text())))
+            .child(cell(
+                opt(m.and_then(|m| m.fps_per_w), 2, ""),
+                48.,
+                c(text()),
+            ))
             .child(cell(
                 opt(m.and_then(|m| m.avg_gpu_temp_c), 0, " °C"),
                 44.,
-                c(TEXT),
+                c(text()),
             ))
             .child(
                 div()
@@ -1480,7 +1484,7 @@ impl MainView {
             notes = notes.child(div().text_color(c(AMBER_TEXT)).child(l.clone()));
         }
         if session.kind == SessionKind::Queue {
-            notes = notes.child(div().text_color(c(FAINT)).child(
+            notes = notes.child(div().text_color(c(faint())).child(
                 "NVIDIA cards don't report an effective clock, so clock stretching is estimated \
                  from FPS against the reported clock. Treat flags as hints to re-test, not proof.",
             ));
@@ -1511,7 +1515,7 @@ impl MainView {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(SECTION))
+                        .text_color(c(section()))
                         .child(title),
                 );
             for (name, v) in values {
@@ -1529,12 +1533,12 @@ impl MainView {
                                 .flex()
                                 .justify_between()
                                 .text_size(px(10.5))
-                                .text_color(c(MUTED))
+                                .text_color(c(muted()))
                                 .child(div().truncate().child(name))
                                 .child(opt(v, digits, unit)),
                         )
                         .child(
-                            div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                            div().h(px(6.)).rounded_full().bg(c(inset())).child(
                                 div()
                                     .h_full()
                                     .rounded_full()
@@ -1556,7 +1560,7 @@ impl MainView {
                 "",
                 1,
                 &|r| r.summary.as_ref().map(|s| s.mean.avg_fps),
-                CYAN,
+                cyan(),
             ))
             .child(metric(
                 "GPU power",
@@ -1570,7 +1574,7 @@ impl MainView {
                 "",
                 2,
                 &|r| r.summary.as_ref().and_then(|s| s.mean.fps_per_w),
-                MINT,
+                mint(),
             ))
     }
 
@@ -1643,7 +1647,7 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .child(div().h(px(h_hi - h_lo)).bg(ca(CYAN, 0.9)).rounded(px(1.)))
+                    .child(div().h(px(h_hi - h_lo)).bg(ca(cyan(), 0.9)).rounded(px(1.)))
                     .child(div().h(px(h_lo))),
             );
         }
@@ -1661,7 +1665,7 @@ impl MainView {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(c(FAINT))
+                            .text_color(c(faint()))
                             .child("Each column shows the fastest and slowest frame in its slice, so single spikes stay visible."),
                     ),
             );

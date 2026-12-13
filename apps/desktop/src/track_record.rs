@@ -7,7 +7,7 @@ use millivolt_desktop_core::track_record::TrackRecordView;
 use millivolt_shared::{StressRecord, StressStatus, tuning_fingerprint};
 
 use crate::benchmark::millivolt_bench_time;
-use crate::theme::{AMBER, CORAL, FAINT, MINT, MUTED, SECTION, SLATE, TEXT_STRONG, c, ca, line};
+use crate::theme::{AMBER, CORAL, SLATE, c, ca, faint, line, mint, muted, section, text_strong};
 use crate::view::MainView;
 use crate::widgets::{card_bg, ico, icons};
 
@@ -33,7 +33,7 @@ pub fn incident_cell(view: &TrackRecordView) -> (String, String, u32) {
         );
     };
     if stops + resets == 0 {
-        return ("None".into(), "crashes or driver resets".into(), MINT);
+        return ("None".into(), "crashes or driver resets".into(), mint());
     }
     let mut parts = Vec::new();
     if stops > 0 {
@@ -62,7 +62,7 @@ pub fn stress_cell(view: &TrackRecordView, records: &[StressRecord]) -> (String,
         Some(r) if r.status == StressStatus::Passed => (
             "Passed".into(),
             format!("{} min · {}", r.minutes, r.scene.label()),
-            MINT,
+            mint(),
         ),
         Some(r) => (
             "Failed".into(),
@@ -103,7 +103,7 @@ fn cell(value: String, caption: String, color: u32) -> Div {
             div()
                 .mt(px(1.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
+                .text_color(c(muted()))
                 .child(caption),
         )
 }
@@ -143,16 +143,16 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(7.))
-                        .child(ico(icons::CLOCK, 13.).text_color(c(SECTION)))
+                        .child(ico(icons::CLOCK, 13.).text_color(c(section())))
                         .child(
                             div()
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(SECTION))
+                                .text_color(c(section()))
                                 .child("TRACK RECORD"),
                         )
                         .child(div().flex_1())
-                        .child(div().text_size(px(11.)).text_color(c(FAINT)).child(since)),
+                        .child(div().text_size(px(11.)).text_color(c(faint())).child(since)),
                 )
                 .child(
                     div()
@@ -161,7 +161,7 @@ impl MainView {
                         .child(cell(
                             gaming_text(view.gaming_ms),
                             gaming_caption,
-                            TEXT_STRONG,
+                            text_strong(),
                         ))
                         .child(cell(inc_value, inc_caption, inc_color))
                         .child(
@@ -184,7 +184,7 @@ impl MainView {
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child(SharedString::from(
                             "Gaming time counts while a game runs with this profile. Crashes and \
                              driver resets are what Windows reported while it was in use. \
@@ -265,7 +265,7 @@ mod tests {
         let (v, cap, col) = incident_cell(&view(Some((0, 0))));
         assert_eq!(
             (v.as_str(), cap.as_str(), col),
-            ("None", "crashes or driver resets", MINT)
+            ("None", "crashes or driver resets", mint())
         );
         let (v, cap, col) = incident_cell(&view(Some((1, 2))));
         assert_eq!(v, "1 crash, 2 driver resets");

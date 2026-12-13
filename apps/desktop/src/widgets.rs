@@ -8,8 +8,8 @@ use gpui::{
 };
 
 use crate::theme::{
-    AMBER, AMBER_TEXT, CARD, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MUTED, SECTION, TEXT,
-    TEXT_SOFT, TEXT_STRONG, c, ca, cap_centered_line_height, line, line_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
+    inset, line, line_strong, muted, section, text, text_soft, text_strong, white,
 };
 
 /// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
@@ -40,7 +40,6 @@ pub mod icons {
     pub const UPDATES: &[u8] = include_bytes!("../icons/ui/updates.svg");
     pub const RESET: &[u8] = include_bytes!("../icons/ui/reset.svg");
     pub const LEAF: &[u8] = include_bytes!("../icons/ui/leaf.svg");
-    pub const SNOW: &[u8] = include_bytes!("../icons/ui/snow.svg");
     pub const STOCK: &[u8] = include_bytes!("../icons/ui/stock.svg");
     pub const SHIELD: &[u8] = include_bytes!("../icons/ui/shield.svg");
     pub const WARNING: &[u8] = include_bytes!("../icons/ui/warning.svg");
@@ -83,9 +82,9 @@ pub fn ico_hover(data: &'static [u8], size: f32, color: u32, hover: Hsla) -> Svg
 /// Large page title.
 pub fn page_header(title: &'static str) -> Div {
     div()
-        .text_size(px(24.))
+        .text_size(px(19.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(TEXT_STRONG))
+        .text_color(c(text_strong()))
         .child(title)
 }
 
@@ -98,10 +97,10 @@ pub fn section_label(title: impl Into<SharedString>) -> Div {
         .gap(px(12.))
         .mt(px(22.))
         .mb(px(7.))
-        .mx(px(4.))
-        .text_size(px(12.))
+        .mx(px(1.))
+        .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(SECTION))
+        .text_color(c(section()))
         .child(title.into())
 }
 
@@ -111,14 +110,14 @@ pub fn section_label_with(title: impl Into<SharedString>, aside: impl Into<Share
         div()
             .text_size(px(11.5))
             .font_weight(FontWeight::NORMAL)
-            .text_color(c(FAINT))
+            .text_color(c(faint()))
             .child(aside.into()),
     )
 }
 
 /// Translucent card fill used by groups and cards.
 pub fn card_bg() -> gpui::Hsla {
-    ca(CARD, 0.86)
+    ca(card(), crate::theme::card_alpha())
 }
 
 /// Inset grouped card. Add rows with [`grouped`] so they get hairline separators.
@@ -126,7 +125,7 @@ pub fn group() -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(crate::theme::card_radius())
         .border_1()
         .border_color(line())
         .bg(card_bg())
@@ -166,7 +165,7 @@ pub fn row(
                 .child(
                     div()
                         .text_size(px(13.))
-                        .text_color(c(TEXT))
+                        .text_color(c(text()))
                         .child(title.into()),
                 )
                 .when_some(subtitle, |d, s| {
@@ -174,7 +173,7 @@ pub fn row(
                         div()
                             .mt(px(1.))
                             .text_size(px(11.5))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .child(s),
                     )
                 }),
@@ -197,12 +196,12 @@ pub fn switch(
         .rounded_full()
         .flex()
         .items_center()
-        .bg(if on { c(CYAN) } else { c(0x2B323C) })
+        .bg(if on { c(cyan()) } else { white(0.13) })
         .child(
             div()
                 .size(px(16.))
                 .rounded_full()
-                .bg(c(0xE9EDF2))
+                .bg(c(text_strong()))
                 .shadow_sm()
                 .ml(if on { px(18.) } else { px(2.) }),
         );
@@ -248,10 +247,10 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
         .flex()
         .flex_none()
         .gap(px(2.))
-        .rounded(px(8.))
+        .rounded(crate::theme::control_radius())
         .border_1()
         .border_color(line())
-        .bg(c(INSET))
+        .bg(c(inset()))
         .p(px(2.));
     if !enabled {
         group = group.opacity(0.45);
@@ -267,17 +266,19 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
             .flex()
             .items_center()
             .when(full_width, |d| d.flex_grow(1.))
-            .rounded(px(6.))
+            .rounded(crate::theme::control_inner_radius())
             .text_size(px(12.))
             .when(is_selected, |d| {
-                d.bg(c(0x28303B)).text_color(c(TEXT_STRONG)).shadow_sm()
+                d.bg(crate::theme::segmented_active_bg())
+                    .text_color(c(text_strong()))
+                    .shadow_sm()
             })
-            .when(!is_selected, |d| d.text_color(c(0xA9B2BE)))
+            .when(!is_selected, |d| d.text_color(c(muted())))
             .child(centered_label(label.clone(), 12., 24.));
         if enabled {
             seg = seg
                 .cursor_pointer()
-                .when(!is_selected, |d| d.hover(|s| s.text_color(c(TEXT))))
+                .when(!is_selected, |d| d.hover(|s| s.text_color(c(text()))))
                 .on_click(move |_, window, cx| on_select(value, window, cx));
         }
         group = group.child(seg);
@@ -306,11 +307,20 @@ fn button_base(
     height: f32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (bg, hover, text) = match kind {
-        Btn::Primary => (c(CYAN), c(0x62CDFA), c(0x04202D)),
-        Btn::Secondary => (white(0.07), white(0.11), c(TEXT)),
-        Btn::Danger => (ca(CORAL, 0.14), ca(CORAL, 0.24), c(CORAL_SOFT)),
-        Btn::Warning => (ca(AMBER, 0.16), ca(AMBER, 0.26), c(AMBER_TEXT)),
+    let pal = crate::theme::palette();
+    let (bg, hover, text_col) = match kind {
+        Btn::Primary => (
+            crate::theme::ice(),
+            c(pal.primary_hover),
+            c(pal.primary_text),
+        ),
+        Btn::Secondary => (
+            crate::theme::secondary_btn_bg(),
+            crate::theme::secondary_btn_hover(),
+            c(text()),
+        ),
+        Btn::Danger => (ca(CORAL, 0.14).into(), ca(CORAL, 0.24), c(CORAL_SOFT)),
+        Btn::Warning => (ca(AMBER, 0.16).into(), ca(AMBER, 0.26), c(AMBER_TEXT)),
     };
     let text_size = if height >= 30. { 12.5 } else { 12. };
     let base = div()
@@ -322,15 +332,19 @@ fn button_base(
         .gap(px(6.))
         .h(px(height))
         .px(px(if height >= 30. { 14. } else { 11. }))
-        .rounded(px(8.))
+        .rounded(crate::theme::control_radius())
         .bg(bg)
+        .when(kind == Btn::Secondary, |d| {
+            d.border_1()
+                .border_color(crate::theme::secondary_btn_border())
+        })
         .text_size(px(text_size))
         .font_weight(if kind == Btn::Primary {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         })
-        .text_color(text)
+        .text_color(text_col)
         .child(centered_label(label, text_size, height));
     if enabled {
         base.cursor_pointer()
@@ -341,7 +355,7 @@ fn button_base(
     }
 }
 
-/// Regular 32 px button.
+/// Regular 36 px button.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl IntoElement,
@@ -349,7 +363,7 @@ pub fn button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    button_base(id, label, kind, enabled, 32., on_click)
+    button_base(id, label, kind, enabled, 36., on_click)
 }
 
 /// Compact 26 px button for use inside rows.
@@ -379,15 +393,15 @@ pub fn icon_button(
         .justify_center()
         .rounded(px(7.))
         .group(ICO_HOST)
-        .text_color(c(MUTED))
+        .text_color(c(muted()))
         .child(if enabled {
-            ico_hover(data, 13., MUTED, c(TEXT))
+            ico_hover(data, 13., muted(), c(text()))
         } else {
-            ico(data, 13.).text_color(c(MUTED))
+            ico(data, 13.).text_color(c(muted()))
         });
     if enabled {
         base.cursor_pointer()
-            .hover(|s| s.bg(white(0.07)).text_color(c(TEXT)))
+            .hover(|s| s.bg(white(0.07)).text_color(c(text())))
             .on_click(on_click)
     } else {
         base.opacity(0.3)
@@ -407,8 +421,9 @@ pub fn star_button(
     let star = if starred {
         ico(icons::STAR_FILL, icon_size).text_color(c(AMBER))
     } else {
-        ico_hover(icons::STAR, icon_size, MUTED, c(TEXT))
+        ico_hover(icons::STAR, icon_size, muted(), c(text()))
     };
+    let labeled = label.is_some();
     let base = div()
         .id(id)
         .flex()
@@ -416,23 +431,34 @@ pub fn star_button(
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(if labeled {
+            crate::theme::control_radius()
+        } else {
+            px(7.)
+        })
         .group(ICO_HOST)
-        .text_color(c(TEXT))
+        .text_color(c(text()))
         .child(star);
     let base = match label {
         Some(text) => base
-            .h(px(32.))
-            .px(px(12.))
-            .bg(white(0.07))
+            .h(px(36.))
+            .px(px(14.))
+            .bg(crate::theme::secondary_btn_bg())
+            .border_1()
+            .border_color(crate::theme::secondary_btn_border())
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .child(text),
+            .child(centered_label(text, 12.5, 36.)),
         None => base.size(px(26.)),
     };
     if enabled {
+        let hover = if labeled {
+            crate::theme::secondary_btn_hover()
+        } else {
+            white(0.07)
+        };
         base.cursor_pointer()
-            .hover(|s| s.bg(white(0.11)))
+            .hover(move |s| s.bg(hover))
             .on_click(on_click)
     } else {
         base.opacity(0.45)
@@ -456,10 +482,10 @@ pub fn disclosure(
         .mx(px(4.))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(SECTION))
+        .text_color(c(section()))
         .cursor_pointer()
         .group(ICO_HOST)
-        .hover(|s| s.text_color(c(TEXT)))
+        .hover(|s| s.text_color(c(text())))
         .child(ico_hover(
             if open {
                 icons::CHEVRON_DOWN
@@ -467,8 +493,8 @@ pub fn disclosure(
                 icons::CHEVRON_RIGHT
             },
             12.,
-            SECTION,
-            c(TEXT),
+            section(),
+            c(text()),
         ))
         .child(label)
         .on_click(on_click)
@@ -494,16 +520,16 @@ pub fn chip(
         .text_size(px(12.))
         .cursor_pointer()
         .when(on, |d| {
-            d.bg(ca(CYAN, 0.12))
-                .border_color(ca(CYAN, 0.45))
-                .text_color(c(0xE4F4FD))
-                .child(ico(icons::CHECK, 11.).text_color(c(CYAN)))
+            d.bg(ca(cyan(), 0.12))
+                .border_color(ca(cyan(), 0.45))
+                .text_color(c(text_strong()))
+                .child(ico(icons::CHECK, 11.).text_color(c(cyan())))
         })
         .when(!on, |d| {
             // Selected: 10 + check mark 11 + gap 5 + label + 10. Unselected: 18 + label + 18.
             d.px(px(18.))
                 .border_color(line_strong())
-                .text_color(c(SECTION))
+                .text_color(c(section()))
                 .hover(|s| s.border_color(white(0.2)))
         })
         .child(centered_label(label.into(), 12., 24.))
@@ -530,7 +556,7 @@ pub fn keycaps(combo: &str) -> Div {
     let mut keys = div().flex().items_center().gap(px(4.));
     for (i, part) in combo.split('+').filter(|p| !p.is_empty()).enumerate() {
         if i > 0 {
-            keys = keys.child(div().text_size(px(11.)).text_color(c(FAINT)).child("+"));
+            keys = keys.child(div().text_size(px(11.)).text_color(c(faint())).child("+"));
         }
         keys = keys.child(
             div()
@@ -541,13 +567,13 @@ pub fn keycaps(combo: &str) -> Div {
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .bg(c(0x202731))
+                .bg(white(0.06))
                 .border_1()
                 .border_b_2()
-                .border_color(c(0x2E3641))
+                .border_color(line())
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(0xDCE2E9))
+                .text_color(c(text()))
                 .child(centered_label(part.to_string(), 11.5, 21.)),
         );
     }
@@ -560,14 +586,14 @@ pub fn banner(accent: u32) -> Div {
         .flex()
         .items_center()
         .gap(px(12.))
-        .rounded(px(12.))
+        .rounded(crate::theme::card_radius())
         .border_1()
         .border_color(ca(accent, 0.35))
         .bg(ca(accent, 0.09))
         .px(px(14.))
         .py(px(12.))
         .text_size(px(12.))
-        .text_color(c(TEXT_SOFT))
+        .text_color(c(text_soft()))
 }
 
 /// Banner body: bold title over a softer explanation.
@@ -589,7 +615,7 @@ pub fn banner_text(
                 .text_color(c(title_color))
                 .child(title.into()),
         )
-        .child(div().text_color(c(TEXT_SOFT)).child(body.into()))
+        .child(div().text_color(c(text_soft())).child(body.into()))
 }
 
 /// Dropdown-style trigger showing the current value and a chevron.
@@ -608,10 +634,10 @@ pub fn select_trigger(
         .px(px(10.))
         .rounded(px(7.))
         .border_1()
-        .border_color(if open { ca(CYAN, 0.7) } else { line_strong() })
-        .bg(c(INSET))
+        .border_color(if open { ca(cyan(), 0.7) } else { line_strong() })
+        .bg(c(inset()))
         .text_size(px(12.))
-        .text_color(c(TEXT_SOFT))
+        .text_color(c(text_soft()))
         .cursor_pointer()
         .child(
             div()
@@ -620,7 +646,7 @@ pub fn select_trigger(
                 .line_height(cap_centered_line_height(12., 26.))
                 .child(value.into()),
         )
-        .child(ico(icons::CHEVRON_DOWN, 12.).text_color(c(MUTED)))
+        .child(ico(icons::CHEVRON_DOWN, 12.).text_color(c(muted())))
 }
 
 /// Floating menu panel for [`select_trigger`] (wrap in `deferred`).
@@ -631,7 +657,7 @@ pub fn menu_panel() -> Div {
         .rounded(px(10.))
         .border_1()
         .border_color(line_strong())
-        .bg(c(0x171C24))
+        .bg(crate::theme::menu_bg())
         .shadow_lg()
         .py(px(4.))
 }
@@ -654,14 +680,14 @@ pub fn menu_item(
         .text_size(px(12.))
         .cursor_pointer()
         .text_color(if selected {
-            c(TEXT_STRONG)
+            c(text_strong())
         } else {
-            c(TEXT_SOFT)
+            c(text_soft())
         })
         .hover(|s| s.bg(white(0.07)))
         .child(div().flex_1().truncate().child(label.into()))
         .when(selected, |d| {
-            d.child(ico(icons::CHECK, 12.).text_color(c(CYAN)))
+            d.child(ico(icons::CHECK, 12.).text_color(c(cyan())))
         })
 }
 

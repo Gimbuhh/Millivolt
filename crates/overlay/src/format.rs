@@ -145,7 +145,7 @@ pub fn format_badge(
     match &snap.undervolt_indicator {
         Some(UndervoltIndicator::Stock) => Some(HeaderBadge {
             label: "Stock".into(),
-            sublabel: "UNDERVOLT".into(),
+            sublabel: "Factory settings".into(),
             tone: BadgeTone::Neutral,
         }),
         Some(UndervoltIndicator::CappedMv { mv }) => Some(HeaderBadge {
@@ -596,7 +596,7 @@ mod tests {
         let snap_stock = mock.poll_snapshot();
         let b_stock = format_badge(&layout, Some(&snap_stock)).unwrap();
         assert_eq!(b_stock.label, "Stock");
-        assert_eq!(b_stock.sublabel, "UNDERVOLT");
+        assert_eq!(b_stock.sublabel, "Factory settings");
         assert_eq!(b_stock.tone, BadgeTone::Neutral);
 
         mock.snapshot.safety = SafetyState::SafeMode {

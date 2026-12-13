@@ -14,7 +14,7 @@ use millivolt_shared::{
     ComponentsOverview, InstallPhase, ManifestSource, compare_versions, display_version,
 };
 
-use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, c};
+use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, cyan, faint, mint, muted};
 use crate::view::MainView;
 use crate::widgets::{
     Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label,
@@ -111,8 +111,8 @@ fn phase_text(a: &ComponentActivity) -> String {
 /// Status pill for a row.
 fn state_badge(status: &ComponentStatus) -> Div {
     match &status.state {
-        ComponentState::UpToDate => badge("Up to date", MINT),
-        ComponentState::UpdateAvailable => badge("Update available", CYAN),
+        ComponentState::UpToDate => badge("Up to date", mint()),
+        ComponentState::UpdateAvailable => badge("Update available", cyan()),
         ComponentState::NotInstalled => badge("Not installed", SLATE),
         ComponentState::NewerThanVetted => badge("Newer than vetted", AMBER),
         ComponentState::NotInManifest => badge("Not vetted yet", SLATE),
@@ -255,7 +255,7 @@ impl MainView {
                 .components_error
                 .clone()
                 .unwrap_or_else(|| "Loading…".into());
-            return page.child(div().mt(px(16.)).text_color(c(MUTED)).child(text));
+            return page.child(div().mt(px(16.)).text_color(c(muted())).child(text));
         };
 
         page = page.children(self.render_component_banners(&ov, cx));
@@ -282,7 +282,7 @@ impl MainView {
                     .mt(px(18.))
                     .mx(px(4.))
                     .text_size(px(11.5))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child(
                         "Downloads come from GitHub over HTTPS. Each file is checked against the \
                          SHA-256 in Millivolt's signed list (and the publisher's signature where \
@@ -378,15 +378,15 @@ impl MainView {
             StreamDeckOffer::Add => controls = controls.child(add("Plugin only", cx)),
             StreamDeckOffer::Update => {
                 controls = controls
-                    .child(badge("Update available", CYAN))
+                    .child(badge("Update available", cyan()))
                     .child(add("Update in Stream Deck", cx));
             }
             StreamDeckOffer::UpToDate => {
                 let clients = self.snapshot.ws_client_count;
                 controls = controls.child(if show_connected && clients > 0 {
-                    badge(format!("{clients} connected"), MINT)
+                    badge(format!("{clients} connected"), mint())
                 } else {
-                    badge("Up to date", MINT)
+                    badge("Up to date", mint())
                 });
             }
             StreamDeckOffer::NotBundled => {
@@ -417,13 +417,13 @@ impl MainView {
         if let Some(app) = &ov.staged_app_installer {
             let can = self.busy.is_none() && ov.activity.is_none();
             out.push(
-                banner(CYAN)
+                banner(cyan())
                     .mt(px(16.))
                     .child(banner_text(
                         format!("Millivolt v{} is ready to install", app.version),
                         "Downloaded and verified. Windows asks for permission, then Millivolt \
                          closes while the installer runs.",
-                        0xE4F4FD,
+                        crate::theme::text_strong(),
                     ))
                     .child(button_sm(
                         "app-install-now",
@@ -536,7 +536,7 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(badge("Signature verified", MINT));
+                    .child(badge("Signature verified", mint()));
                 if m.signing_key_is_dev {
                     chips = chips.child(badge("Dev key", AMBER));
                 }
@@ -600,7 +600,7 @@ impl MainView {
                 row(
                     "Millivolt",
                     Some(format!("v{}", ov.service_version).into()),
-                    badge("Up to date", MINT),
+                    badge("Up to date", mint()),
                 )
                 .into_any_element(),
             ]);
@@ -632,7 +632,7 @@ impl MainView {
             )
             .into_any_element()
         } else if staged {
-            badge("Ready to install", CYAN).into_any_element()
+            badge("Ready to install", cyan()).into_any_element()
         } else {
             state_badge(st).into_any_element()
         };
@@ -761,8 +761,8 @@ fn progress(a: &ComponentActivity) -> Div {
         .items_center()
         .gap(px(8.))
         .text_size(px(12.))
-        .text_color(c(MUTED))
-        .child(div().size(px(7.)).rounded_full().bg(c(CYAN)))
+        .text_color(c(muted()))
+        .child(div().size(px(7.)).rounded_full().bg(c(cyan())))
         .child(phase_text(a))
 }
 

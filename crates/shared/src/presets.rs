@@ -58,32 +58,28 @@ pub enum PresetGoal {
 }
 
 impl PresetGoal {
-    /// Plain-language goal name shown on the Tuning page.
+    /// Plain-language goal name shown on the Tuning page and in saved profiles.
     pub fn title(self) -> &'static str {
         match self {
-            Self::PowerCutSamePerf => "Same speed, less heat",
-            Self::DeepPowerCut => "Coolest and quietest",
-            Self::PerfBoost => "More speed",
+            Self::PowerCutSamePerf => "Balanced",
+            Self::DeepPowerCut => "Efficiency",
+            Self::PerfBoost => "Performance",
         }
     }
 
     /// Short goal name for tight spaces (sidebar favorites, tray menu).
     pub fn short_title(self) -> &'static str {
-        match self {
-            Self::PowerCutSamePerf => "Less heat",
-            Self::DeepPowerCut => "Coolest",
-            Self::PerfBoost => "More speed",
-        }
+        self.title()
     }
 }
 
 impl PresetDefinition {
-    /// Friendly name, e.g. "Same speed, less heat · Balanced".
+    /// Friendly name, e.g. "Balanced · Standard".
     pub fn friendly_name(&self) -> String {
         format!("{} · {}", self.goal.title(), self.risk.strength_label())
     }
 
-    /// Short friendly name, e.g. "Less heat · Balanced".
+    /// Short friendly name, e.g. "Balanced · Standard".
     pub fn short_name(&self) -> String {
         format!(
             "{} · {}",
@@ -107,7 +103,7 @@ impl PresetRiskTier {
     pub fn strength_label(self) -> &'static str {
         match self {
             Self::Low => "Gentle",
-            Self::Moderate => "Balanced",
+            Self::Moderate => "Standard",
             Self::High => "Strong",
             Self::VeryHigh => "Max",
         }

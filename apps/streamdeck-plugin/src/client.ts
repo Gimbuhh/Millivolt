@@ -88,7 +88,12 @@ export class Client {
         if (!this.state || this.socket?.readyState !== WebSocket.OPEN || this.pending.length >= 32)
             return done(false);
         this.pending.push(done);
-        this.socket.send(JSON.stringify(command));
+        try {
+            this.socket.send(JSON.stringify(command));
+        } catch {
+            this.pending.pop();
+            done(false);
+        }
     }
 
     private receive(msg: Message) {
@@ -113,6 +118,7 @@ export class Client {
                 this.changed("telemetry");
                 break;
             case "profile_list":
+                if (!Array.isArray(msg.groups)) throw Error("Invalid profile list");
                 this.pending.shift()?.(true);
                 this.groups = msg.groups;
                 this.changed("profiles");

@@ -158,6 +158,7 @@ impl MockServiceBridge {
                     reference_curve_stored: false,
                     daily_incidents: None,
                     session_profile: None,
+                    daily_paused: false,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
@@ -270,6 +271,7 @@ impl ServiceBackend for MockServiceBridge {
                     if mode == ApplyMode::Daily {
                         g.state.daily_profile = None;
                         g.state.daily_incidents = None;
+                        g.state.daily_paused = false;
                     }
                 } else {
                     g.state.active_tuning = match mode {
@@ -298,6 +300,7 @@ impl ServiceBackend for MockServiceBridge {
                                     });
                             }
                             g.state.daily_profile = Some(profile.clone());
+                            g.state.daily_paused = false;
                             ActiveTuningState::DailyActive {
                                 profile_id: profile.id.clone(),
                             }
@@ -318,6 +321,7 @@ impl ServiceBackend for MockServiceBridge {
             ServiceRequest::ResetToStock { gpu } => {
                 g.state.session_profile = None;
                 g.state.active_tuning = ActiveTuningState::Stock;
+                g.state.daily_paused = g.state.daily_profile.is_some();
                 if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {
                     g.state.safety = SafetyState::Normal;
                 }

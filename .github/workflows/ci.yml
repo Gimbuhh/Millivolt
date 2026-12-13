@@ -39,6 +39,7 @@ jobs:
           npm.cmd run pack
           if ($LASTEXITCODE -ne 0) { throw "Plugin packaging failed" }
           npm.cmd run pack:profile
+          if ($LASTEXITCODE -ne 0) { throw "Profile packaging failed" }
 
       - name: Format
         run: cargo fmt --all --check

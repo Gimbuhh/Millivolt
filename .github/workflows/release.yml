@@ -15,7 +15,7 @@
 # 4. Opens a pull request that points the manifest's `millivolt_app` entry at this installer.
 #
 # Then, on the PC with the signing key: review + merge the PR, pull, and run
-#   tools\publish-manifest.ps1 -KeyPath <release key> -PublishRelease
+#   tools\publish-manifest.ps1 -KeyPath <release key> -Tag vX.Y.Z -PublishRelease
 # which signs the list, uploads it to the draft and publishes it. Users' services pick it up on
 # their next check and download the installer for a one-click update.
 #
@@ -137,7 +137,7 @@ jobs:
           Points the manifest's ``millivolt_app`` entry at the installer on the draft release $env:TAG.
 
           - [ ] Install the draft's installer on a test PC and check it works.
-          - [ ] Merge, pull, then run ``tools\publish-manifest.ps1 -KeyPath <release key> -PublishRelease`` to sign the list, upload it to $env:TAG and publish the release.
+          - [ ] Merge, pull, then run ``tools\publish-manifest.ps1 -KeyPath <release key> -Tag $env:TAG -PublishRelease`` to sign the list, upload it to $env:TAG and publish the release.
           "@
           gh pr create --base main --head $branch --title "Vet Millivolt v$version" --body $body
           if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }

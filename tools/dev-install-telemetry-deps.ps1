@@ -76,8 +76,11 @@ if (-not $SkipPawnIo) {
     $pawnExe = Ensure-VerifiedAsset $Assets.PawnIoSetup
     $proc = Start-Process -FilePath $pawnExe -ArgumentList "-install", "-silent" -Wait -PassThru
     Write-Host "  PawnIO_setup.exe exit code: $($proc.ExitCode)"
-    if ($proc.ExitCode -notin 0, 3010) {
+    if ($proc.ExitCode -notin 0, 183, 3010) {
         throw "PawnIO_setup.exe failed with exit code $($proc.ExitCode)"
+    }
+    if ($proc.ExitCode -eq 183) {
+        Write-Host "  PawnIO is already installed (exit code 183)."
     }
     if ($proc.ExitCode -eq 3010) {
         Write-Warning "PawnIO reported exit code 3010 (reboot required)."

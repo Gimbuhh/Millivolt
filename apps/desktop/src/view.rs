@@ -15,7 +15,7 @@ use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
 use millivolt_shared::{
     ActiveTuningState, ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
-    PresetRiskTier, TelemetrySnapshot,
+    PresetRiskTier, ProfileId, TelemetrySnapshot,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tracing::{info, warn};
@@ -24,7 +24,7 @@ use crate::overlay_preview::HudPreview;
 use crate::settings::PendingConflict;
 use crate::sidebar::TrendMetric;
 use crate::text_field::{Submit, TextField};
-use crate::theme::{APP_BG, CORAL, CORAL_SOFT, MICA_TINT, MINT, TEXT, c, ca, white};
+use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, white};
 use crate::tuning::{CustomForm, preset_for_id};
 use crate::widgets::{Btn, banner, banner_text, button_sm};
 
@@ -78,6 +78,8 @@ pub struct MainView {
     // Tuning page
     pub goal: PresetGoal,
     pub strength: PresetRiskTier,
+    pub strength_open: bool,
+    pub confirm_preset: Option<ProfileId>,
     pub selected_family: Option<String>,
     pub family_menu_open: bool,
     pub custom_form: Option<CustomForm>,
@@ -119,6 +121,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = core.snapshot();
+        crate::theme::set_active_theme(snapshot.settings.theme);
         let trend = core.gpu_trend();
         let slider_bounds = [
             SliderKey::OverlaySize,
@@ -175,6 +178,8 @@ impl MainView {
             .as_ref()
             .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
         let stress_records = core.stress_results();
+        let mut bench = crate::benchmark::BenchForm::default();
+        bench.sessions = core.benchmark_sessions();
 
         Self {
             core,
@@ -193,6 +198,8 @@ impl MainView {
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
             goal: preset.map_or(PresetGoal::PowerCutSamePerf, |p| p.goal),
+            strength_open: false,
+            confirm_preset: None,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
             selected_family: preset.map(|p| p.family.clone()),
             family_menu_open: false,
@@ -208,7 +215,7 @@ impl MainView {
             overlay_advanced: false,
             display_menu_open: false,
             hud_preview: HudPreview::default(),
-            bench: crate::benchmark::BenchForm::default(),
+            bench,
             tune_confirm: None,
             tune_goals: [true; 3],
             stress: crate::stress::StressForm::new(stress_records),
@@ -325,9 +332,12 @@ impl MainView {
         self.cancel_recording();
         self.family_menu_open = false;
         self.display_menu_open = false;
+        self.strength_open = false;
+        self.confirm_remove = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
+        self.confirm_preset = None;
         self.tune_confirm = None;
         self.tab = tab;
         self.hud_preview.invalidate();
@@ -432,11 +442,11 @@ impl MainView {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(white(0.11))
-                        .bg(c(0x1F2630))
+                        .bg(crate::theme::notice_bg())
                         .shadow_lg()
                         .text_size(px(12.5))
-                        .text_color(c(TEXT))
-                        .child(div().size(px(7.)).rounded_full().bg(c(MINT)))
+                        .text_color(c(text()))
+                        .child(div().size(px(7.)).rounded_full().bg(c(mint())))
                         .child(msg),
                 ),
         )
@@ -445,10 +455,12 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.tab == NavTab::Overlay {
+        crate::theme::set_active_theme(self.snapshot.settings.theme);
+        if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
             let frames = self.core.preview_frames();
             self.hud_preview.prepare(
                 &self.snapshot.active_layout,
+                self.snapshot.settings.effective_overlay_theme(),
                 self.snapshot.telemetry.as_ref(),
                 &frames,
                 window,
@@ -456,7 +468,9 @@ impl Render for MainView {
             );
         }
         let page = match self.tab {
-            NavTab::Tuning => self.render_tuning(cx).into_any_element(),
+            NavTab::Tuning => self
+                .render_tuning(f32::from(window.viewport_size().height) < 730., cx)
+                .into_any_element(),
             NavTab::Overlay => self
                 .render_overlay_page(f32::from(window.viewport_size().width), cx)
                 .into_any_element(),
@@ -467,9 +481,9 @@ impl Render for MainView {
             NavTab::Components => self.render_components(cx).into_any_element(),
         };
         let bg = if self.mica {
-            ca(APP_BG, MICA_TINT)
+            ca(app_bg(), mica_tint())
         } else {
-            c(APP_BG)
+            c(app_bg())
         };
         div()
             .id("root")
@@ -481,37 +495,48 @@ impl Render for MainView {
             .overflow_hidden()
             .bg(bg)
             .font_family(crate::theme::ui_font())
-            .text_color(c(TEXT))
-            .child(self.render_sidebar(window.viewport_size().height, cx))
+            .text_color(c(text()))
+            .flex_col()
+            .when_some(crate::theme::ambient_glow(), |d, glow| {
+                d.child(div().absolute().top_0().right_0().size_full().bg(glow))
+            })
+            .child(self.render_titlebar(window))
             .child(
                 div()
-                    .relative()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_titlebar(window))
+                    .min_h_0()
+                    .child(self.render_sidebar(window.viewport_size().height - px(90.), cx))
                     .child(
                         div()
-                            // One scroll state per page, so switching tabs starts at the top.
-                            .id(("main-scroll", self.tab as usize))
+                            .relative()
+                            .flex()
+                            .flex_col()
                             .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(28.))
-                            .pt(px(18.))
-                            .pb(px(32.))
+                            .min_w_0()
+                            .h_full()
                             .child(
                                 div()
-                                    .max_w(px(760.))
-                                    .mx_auto()
-                                    .children(self.render_error(cx))
-                                    .child(page),
-                            ),
-                    )
-                    .children(self.render_notice()),
+                                    // One scroll state per page, so switching tabs starts at the top.
+                                    .id(("main-scroll", self.tab as usize))
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px(px(28.))
+                                    .pt(px(18.))
+                                    .pb(px(32.))
+                                    .child(
+                                        div()
+                                            .max_w(px(760.))
+                                            .mx_auto()
+                                            .children(self.render_error(cx))
+                                            .child(page),
+                                    ),
+                            )
+                            .children(self.render_notice()),
+                    ),
             )
+            .child(self.render_footer(cx))
     }
 }
 

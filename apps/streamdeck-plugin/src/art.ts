@@ -1,4 +1,4 @@
-import { historyMs, profileTarget, reading, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
+import { gaugeRange, historyMs, profileTarget, reading, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
 import type { Group, Snapshot, State } from "./client.ts";
 
 const cyan = "#38BDF8", mint = "#34D399", amber = "#FFB643", white = "#F1F5F9", coral = "#FF737B";
@@ -115,8 +115,11 @@ function trend(history: Sample[], duration: number, color: string, percent: bool
     if (end === undefined) return "";
     const samples = history.filter(s => end - s.at <= duration);
     if (samples.length < 2) return "";
-    const values = samples.map(s => s.value);
-    const lo = Math.min(...values), hi = Math.max(...values);
+    let lo = Infinity, hi = -Infinity;
+    for (const s of samples) {
+        if (s.value < lo) lo = s.value;
+        if (s.value > hi) hi = s.value;
+    }
     const mid = percent ? 50 : (lo + hi) / 2;
     const span = percent ? 100 : Math.max(hi - lo, Math.abs(mid) * .08, 2);
     const { bottom, top } = validRange(range) ? range : { bottom: mid - span / 2, top: mid + span / 2 };
@@ -124,9 +127,9 @@ function trend(history: Sample[], duration: number, color: string, percent: bool
         baseline - height * Math.max(0, Math.min(1, (n - bottom) / (top - bottom)))]);
     const d = points.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join("");
     return `<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".62"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
-        <path d="${d}V${baseline + 8}H${points[0][0]}Z" fill="url(#fade)"/>
+        <path d="${d}V${baseline + 8}H${Number(points[0][0].toFixed(1))}Z" fill="url(#fade)"/>
         <path d="${d}" stroke="${color}" stroke-width="3.5" stroke-linejoin="round" fill="none"/>
-        <circle cx="137" cy="${points.at(-1)![1]}" r="4.5" fill="${color}"/>`;
+        <circle cx="137" cy="${Number(points.at(-1)![1].toFixed(1))}" r="4.5" fill="${color}"/>`;
 }
 
 // Middle puts the value over the graph: a dark outline drawn first keeps it readable where the
@@ -139,10 +142,74 @@ function outlined(text: string) {
 const sensorLabelSize = 138 / width("GPU power");
 const sensorValueSize = 39;
 
+function polar(cx: number, cy: number, r: number, deg: number): [number, number] {
+    const rad = deg * Math.PI / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+}
+
+function arc(cx: number, cy: number, r: number, startDeg: number, endDeg: number) {
+    const [x1, y1] = polar(cx, cy, r, startDeg);
+    const [x2, y2] = polar(cx, cy, r, endDeg);
+    const span = ((endDeg - startDeg) % 360 + 360) % 360;
+    return `M${x1.toFixed(1)} ${y1.toFixed(1)}A${r} ${r} 0 ${span > 180 ? 1 : 0} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+}
+
+// Leave a band above or below the dial for the sensor name. The sweep always
+// runs from lower left to lower right, so changing the title never reverses the scale.
+function gauge(
+    label: string,
+    value: string,
+    number: string | undefined,
+    unit: string | undefined,
+    sample: number | undefined,
+    color: string,
+    range: GraphRange,
+    position: Settings["gaugeTitle"],
+    title?: Title,
+) {
+    const top = (title?.position ?? position) === "top";
+    const band = title && room(title);
+    if (band && band.space < 62) {
+        return line(value, band.center, Math.min(34, band.space), white);
+    }
+    const cx = 72;
+    const cy = band ? band.center : top ? 101 : 70;
+    const r = band ? Math.min(59, Math.floor(band.space * .44)) : 59;
+    const stroke = Math.round(r * .16);
+    const start = 164, sweep = 212;
+    const inner = r * 1.61;
+    let art = `<path d="${arc(cx, cy, r, start, start + sweep)}" fill="none" stroke="#1A2433" stroke-width="${stroke}" stroke-linecap="round"/>`;
+    if (sample !== undefined && number !== undefined) {
+        const fraction = Math.max(0, Math.min(1, (sample - range.bottom) / (range.top - range.bottom)));
+        const end = start + sweep * Math.max(0.002, fraction);
+        const [tx, ty] = polar(cx, cy, r, end);
+        art += `<path d="${arc(cx, cy, r, start, end)}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round"/>`
+            + `<circle cx="${Number(tx.toFixed(1))}" cy="${Number(ty.toFixed(1))}" r="${Number((stroke * .34).toFixed(1))}" fill="${white}"/>`;
+    }
+    const center = cy + 2;
+    if (number && unit && unit.length > 1 && unit !== "\u00b0C") {
+        art += line(number, center - r * .19, r * .68, white, inner)
+            + line(unit, center + r * .36, r * .36, "#CBD5E1", inner);
+    } else {
+        // Keep sibling keys aligned as readings change between one and two digits.
+        const size = unit ? r * .7 : r * .78;
+        // The small degree sign takes less space than a digit.
+        const available = unit === "\u00b0C" ? r * 1.8 : inner;
+        art += line(value, center, size, sample === undefined ? "#94A3B8" : white, available);
+    }
+    if (!title) {
+        art += line(label, top ? 21 : 122, sensorLabelSize, color, 138);
+    }
+    return art;
+}
+
 function sensor(settings: Settings, snapshot: Snapshot | undefined, samples: Sample[], title?: Title) {
-    const { title: label, value, number, unit, percent } = reading(settings.sensor, snapshot);
+    const { title: label, value, number, unit, sample, percent } = reading(settings.sensor, snapshot);
     const id = settings.sensor ?? "gpu.temp_c";
     const color = id.startsWith("frames.") ? amber : id.startsWith("cpu.") ? mint : cyan;
+    if (settings.display === "gauge") {
+        return gauge(label, value, number, unit, sample, color, gaugeRange(id, snapshot, settings.ranges?.[id]), settings.gaugeTitle, title);
+    }
     const compact = !!unit && unit.length > 1 && unit !== "°C";
     if (!title) {
         const centered = settings.valuePosition === "middle";
@@ -215,7 +282,7 @@ export function key(kind: string, settings: Settings, state?: State, groups: Gro
     } else if (kind === "overlay") {
         const cycle = settings.mode === "cycle";
         const label = cycle ? state.active_overlay_preset_name
-            : ({ off: "Off", always_on: "Always on", in_games_only: "In games" })[state.overlay_visibility_mode];
+            : (({ off: "Off", always_on: "Always on", in_games_only: "In games" } as Record<string, string | undefined>)[state.overlay_visibility_mode] ?? "Overlay");
         content = button(cycle ? "cycle" : "overlay", label, !cycle && state.overlay_visibility_mode === "off" ? "#94A3B8" : cyan, "bottom", title);
     } else {
         const rec = state.capture?.recording;

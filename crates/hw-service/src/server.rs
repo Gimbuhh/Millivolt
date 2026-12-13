@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
-    Clock, FramingError, GpuTuner, PROTOCOL_VERSION, ServiceError, ServiceRequest, ServiceResponse,
-    StorageAclVerifier, TdrEventSource, read_frame, write_frame,
+    Clock, FramingError, GpuTuner, PROTOCOL_VERSION, PrivilegedCpuSensorReader, ServiceError,
+    ServiceRequest, ServiceResponse, StorageAclVerifier, TdrEventSource, read_frame, write_frame,
 };
 use millivolt_win32::pipe::{NamedPipeListener, PipeClientIdentity};
 use tracing::{info, warn};
@@ -18,6 +18,22 @@ pub fn serve_connection<S, T, C, A, E>(
     stream: &mut S,
     identity: &PipeClientIdentity,
     engine: &Arc<Mutex<ServiceEngine<T, C, A, E>>>,
+) where
+    S: Read + Write,
+    T: GpuTuner,
+    C: Clock,
+    A: StorageAclVerifier,
+    E: TdrEventSource,
+{
+    serve_connection_inner(stream, identity, engine, None, false);
+}
+
+fn serve_connection_inner<S, T, C, A, E>(
+    stream: &mut S,
+    identity: &PipeClientIdentity,
+    engine: &Arc<Mutex<ServiceEngine<T, C, A, E>>>,
+    cpu_reader: Option<&Arc<dyn PrivilegedCpuSensorReader>>,
+    live_console_check: bool,
 ) where
     S: Read + Write,
     T: GpuTuner,
@@ -121,13 +137,27 @@ pub fn serve_connection<S, T, C, A, E>(
             }
         };
 
-        let response = match engine.lock() {
-            Ok(mut guard) => guard.handle_request(req, identity.is_active_console_session),
-            Err(_) => ServiceResponse::Error {
-                error: ServiceError::Internal {
-                    message: "service engine lock poisoned".into(),
+        // Fast-path read-only CPU sensor reads directly without blocking behind slow tuner ops.
+        let response = if matches!(req, ServiceRequest::ReadCpuSensors)
+            && let Some(reader) = cpu_reader
+        {
+            ServiceResponse::CpuSensors {
+                reading: reader.read_sensors(),
+            }
+        } else {
+            let is_console = if live_console_check {
+                millivolt_win32::process::active_console_session_id() == Some(identity.session_id)
+            } else {
+                identity.is_active_console_session
+            };
+            match engine.lock() {
+                Ok(mut guard) => guard.handle_request(req, is_console),
+                Err(_) => ServiceResponse::Error {
+                    error: ServiceError::Internal {
+                        message: "service engine lock poisoned".into(),
+                    },
                 },
-            },
+            }
         };
 
         if let Err(e) = write_frame(stream, &response) {
@@ -156,6 +186,7 @@ pub fn run_pipe_server<T, C, A, E>(
         }
     };
 
+    let cpu_reader = engine.lock().ok().map(|g| g.cpu_reader());
     info!(pipe = pipe_name, "named-pipe server listening");
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -165,10 +196,17 @@ pub fn run_pipe_server<T, C, A, E>(
                 }
                 let identity = conn.identity().clone();
                 let engine_ref = Arc::clone(&engine);
+                let cpu_ref = cpu_reader.clone();
                 // Handle each client on a short-lived worker thread so one slow client
                 // cannot stall the accept loop.
                 std::thread::spawn(move || {
-                    serve_connection(&mut conn, &identity, &engine_ref);
+                    serve_connection_inner(
+                        &mut conn,
+                        &identity,
+                        &engine_ref,
+                        cpu_ref.as_ref(),
+                        true,
+                    );
                 });
             }
             Err(e) => {

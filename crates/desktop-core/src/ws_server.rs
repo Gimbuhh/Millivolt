@@ -237,7 +237,9 @@ async fn handle_connection(
                             }).await;
                             continue;
                         }
-                        let reply = dispatch_ws_text(&core, &text, &mut subscribed_telemetry);
+                        let reply =
+                            dispatch_ws_text(&core, text.to_string(), &mut subscribed_telemetry)
+                                .await;
                         if send_json(&mut ws, &reply).await.is_err() {
                             break;
                         }
@@ -310,12 +312,12 @@ async fn adjust_clients(core: &Arc<AppCore>, delta: isize) {
     let _ = tokio::task::spawn_blocking(move || core.adjust_ws_clients(delta)).await;
 }
 
-fn dispatch_ws_text(
+async fn dispatch_ws_text(
     core: &Arc<AppCore>,
-    text: &str,
+    text: String,
     subscribed_telemetry: &mut bool,
 ) -> WsServerMessage {
-    let msg: WsClientMessage = match serde_json::from_str(text) {
+    let msg: WsClientMessage = match serde_json::from_str(&text) {
         Ok(m) => m,
         Err(err) => {
             let code = if err.to_string().contains("unknown variant") {
@@ -330,14 +332,30 @@ fn dispatch_ws_text(
         }
     };
 
+    if let WsClientMessage::SubscribeTelemetry { enabled } = msg {
+        *subscribed_telemetry = enabled;
+        return WsServerMessage::Ack {
+            action: "subscribe_telemetry".into(),
+            ok: true,
+        };
+    }
+
+    let core = Arc::clone(core);
+    match tokio::task::spawn_blocking(move || dispatch_ws_blocking(&core, msg)).await {
+        Ok(reply) => reply,
+        Err(err) => WsServerMessage::Error {
+            code: WsErrorCode::ActionFailed,
+            message: format!("internal task failure: {err}"),
+        },
+    }
+}
+
+fn dispatch_ws_blocking(core: &Arc<AppCore>, msg: WsClientMessage) -> WsServerMessage {
     match msg {
-        WsClientMessage::SubscribeTelemetry { enabled } => {
-            *subscribed_telemetry = enabled;
-            WsServerMessage::Ack {
-                action: "subscribe_telemetry".into(),
-                ok: true,
-            }
-        }
+        WsClientMessage::SubscribeTelemetry { .. } => WsServerMessage::Ack {
+            action: "subscribe_telemetry".into(),
+            ok: true,
+        },
         WsClientMessage::ApplyProfile { profile_id } => {
             match core.apply_profile_by_id_for_ws(&profile_id) {
                 Ok(_) => WsServerMessage::Ack {
@@ -355,7 +373,8 @@ fn dispatch_ws_text(
                 },
             }
         }
-        WsClientMessage::ResetToStock {} => match core.reset_to_stock(GpuSelector::Index(0)) {
+        WsClientMessage::ResetToStock {} => match core.reset_to_stock_for_ws(GpuSelector::Index(0))
+        {
             Ok(_) => WsServerMessage::Ack {
                 action: "reset_to_stock".into(),
                 ok: true,
@@ -793,7 +812,7 @@ mod tests {
             WsServerMessage::ProfileList { groups } => {
                 let presets = groups.last().unwrap();
                 assert_eq!(presets.profiles.len(), 12);
-                assert_eq!(presets.profiles[0].label, "Less heat · Gentle");
+                assert_eq!(presets.profiles[0].label, "Balanced · Gentle");
                 assert!(
                     presets
                         .profiles

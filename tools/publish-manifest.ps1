@@ -71,8 +71,7 @@ try {
 
     if (-not $SkipUpload) {
         if (-not $Tag) {
-            $Tag = (gh release list --limit 1 --json tagName --jq ".[0].tagName")
-            if ($LASTEXITCODE -ne 0 -or -not $Tag) { throw "no release found; create one first (push a vX.Y.Z tag)" }
+            throw "Pass -Tag vX.Y.Z explicitly when uploading or publishing (never rely on the most recent release)"
         }
         Write-Host "[2/6] Comparing with the list on release $Tag"
         $remoteDir = Join-Path ([IO.Path]::GetTempPath()) "millivolt-publish-$([guid]::NewGuid())"

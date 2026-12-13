@@ -719,7 +719,7 @@ impl AppCore {
 
 /// Unix seconds when Windows started (`GetTickCount64` includes sleep, so this is stable).
 fn boot_time_unix_s() -> u64 {
-    unix_ms() / 1_000 - millivolt_win32::process::system_uptime_s()
+    (unix_ms() / 1_000).saturating_sub(millivolt_win32::process::system_uptime_s())
 }
 
 fn unix_ms() -> u64 {
@@ -762,9 +762,20 @@ impl BenchService for CoreBenchService {
     }
 
     fn reset_to_stock(&self) -> Result<(), ServiceError> {
-        self.core
-            .reset_to_stock_unchecked(GpuSelector::Index(0))
-            .map(|_| ())
+        // Benchmarks, stress tests and Auto-tune return the card to Stock in Session mode so
+        // they never pause the user's saved everyday profile across reboots. Only Safe Mode
+        // falls back to the explicit ResetToStock escape hatch.
+        match self
+            .core
+            .apply_profile_unchecked(millivolt_bench_engine::stock_profile(), ApplyMode::Session)
+        {
+            Ok(_) => Ok(()),
+            Err(ServiceError::SafeModeActive) => self
+                .core
+                .reset_to_stock_unchecked(GpuSelector::Index(0))
+                .map(|_| ()),
+            Err(err) => Err(err),
+        }
     }
 
     fn capture_reference_curve(&self) -> Result<(), ServiceError> {
@@ -1340,6 +1351,41 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].status, SessionStatus::Aborted);
         assert!(core.bench_progress().paused.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stream_deck_stock_respects_apply_mode_and_benchmark_preserves_pause() {
+        let (core, _svc, dir) = temp_core("stock-cycle");
+        let gpu = GpuSelector::Index(0);
+        core.capture_reference_curve(gpu).unwrap();
+        let id = ProfileId::new("rtx50-gddr7-power-1-low").unwrap();
+        let daily = core.resolve_profile(&id).unwrap();
+        core.apply_profile(daily.clone(), ApplyMode::Daily).unwrap();
+        core.set_ws_apply_mode(ApplyMode::Session).unwrap();
+        let session = core.reset_to_stock_for_ws(gpu).unwrap();
+        assert_eq!(session.active_tuning, ActiveTuningState::Stock);
+        assert!(!session.daily_paused);
+        assert_eq!(session.daily_profile.as_ref(), Some(&daily));
+
+        core.set_ws_apply_mode(ApplyMode::Daily).unwrap();
+        core.apply_profile_by_id_for_ws(&id).unwrap();
+        assert!(core.reset_to_stock_for_ws(gpu).unwrap().daily_paused);
+        core.set_ws_apply_mode(ApplyMode::Session).unwrap();
+        core.apply_profile_by_id_for_ws(&id).unwrap();
+        assert!(core.reset_to_stock_for_ws(gpu).unwrap().daily_paused);
+
+        core.start_benchmark(game_capture(daily.clone())).unwrap();
+        wait_for("the capture prompt", || {
+            core.bench_progress().step == BenchStep::WaitingForCapture
+        });
+        assert!(core.abort_benchmark_and_wait());
+        let restored = core.snapshot().service_state.unwrap();
+        assert_eq!(restored.active_tuning, ActiveTuningState::Stock);
+        assert!(restored.daily_paused);
+        assert_eq!(restored.daily_profile, Some(daily));
+        core.set_ws_apply_mode(ApplyMode::Daily).unwrap();
+        assert!(!core.apply_profile_by_id_for_ws(&id).unwrap().daily_paused);
         let _ = std::fs::remove_dir_all(dir);
     }
 

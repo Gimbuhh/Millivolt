@@ -110,7 +110,13 @@ deck.actions.onTitleParametersDidChange(({ action, payload }) => {
         : undefined;
     draw(control);
 });
-deck.actions.onWillDisappear(({ action }) => visible.delete(action.id));
+deck.actions.onWillDisappear(({ action }) => {
+    if (pending?.control.action.id === action.id) {
+        clearInterval(pending.animation);
+        pending = undefined;
+    }
+    visible.delete(action.id);
+});
 deck.settings.onDidReceiveSettings<Settings>(({ action, payload }) => {
     const control = visible.get(action.id);
     if (control) {

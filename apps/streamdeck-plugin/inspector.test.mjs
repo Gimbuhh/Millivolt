@@ -65,6 +65,22 @@ for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loa
     }
     if (name === "sensor") {
         assert.equal(document.querySelectorAll("#sensor input").length, 14);
+        assert.equal(document.querySelector("#display :checked").value, "graph");
+        assert.equal(document.getElementById("graph-options").hidden, false);
+        assert.match(document.getElementById("scale").textContent, /^Graph /);
+        document.querySelector('#display input[value="gauge"]').click();
+        await tick();
+        assert.equal(sent.at(-1).payload.display, "gauge");
+        assert.equal(document.getElementById("graph-options").hidden, true);
+        assert.match(document.getElementById("scale").textContent, /^Gauge /);
+        assert.equal(document.getElementById("gauge-options").hidden, false);
+        assert.equal(document.querySelector("#gaugeTitle :checked").value, "bottom");
+        document.querySelector('#gaugeTitle input[value="top"]').click();
+        await tick();
+        assert.equal(sent.at(-1).payload.gaugeTitle, "top");
+        document.querySelector('#display input[value="graph"]').click();
+        await tick();
+        assert.equal(document.getElementById("graph-options").hidden, false);
         assert.equal(document.querySelector("#history :checked").value, "30");
         document.querySelector('#history input[value="60"]').click();
         await tick();
@@ -78,8 +94,15 @@ for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loa
         assert.equal(sent.at(-1).payload.valuePosition, "middle");
         const bottom = document.getElementById("bottom"), top = document.getElementById("top");
         const change = () => top.dispatchEvent(new window.Event("change"));
+        assert.equal(document.getElementById("gauge-options").hidden, true);
+        assert.equal(bottom.type, "text");
+        assert.equal(top.inputMode, "decimal");
         const count = sent.length;
         bottom.value = "30";
+        bottom.dispatchEvent(new window.Event("change"));
+        bottom.dispatchEvent(new window.FocusEvent("blur", { relatedTarget: top }));
+        assert.equal(document.getElementById("error").hidden, true);
+        assert.equal(sent.length, count);
         top.value = "30";
         change();
         await tick();
@@ -93,6 +116,15 @@ for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loa
         assert.equal(bottom.value, "");
         first.click();
         assert.equal(bottom.value, "30");
+        bottom.value = "30,5";
+        top.value = "invalid";
+        change();
+        await tick();
+        assert.equal(document.getElementById("error").hidden, false);
+        top.value = "100";
+        change();
+        await tick();
+        assert.deepEqual(sent.at(-1).payload.ranges, { "gpu.temp_c": { bottom: 30.5, top: 100 } });
         document.getElementById("auto").click();
         await tick();
         assert.deepEqual(sent.at(-1).payload.ranges, {});

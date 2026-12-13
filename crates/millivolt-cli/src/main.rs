@@ -471,7 +471,11 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 state
                     .daily_profile
                     .as_ref()
-                    .map(|p| format!("{} ({})", p.id, p.name))
+                    .map(|p| if state.daily_paused {
+                        format!("{} ({}) [paused]", p.id, p.name)
+                    } else {
+                        format!("{} ({})", p.id, p.name)
+                    })
                     .unwrap_or_else(|| "none".into())
             );
             println!(
@@ -935,6 +939,7 @@ mod tests {
                 reference_curve_stored: false,
                 daily_incidents: None,
                 session_profile: None,
+                daily_paused: false,
             }),
         }));
 
@@ -946,7 +951,7 @@ mod tests {
         };
         assert_eq!(*mode, ApplyMode::Daily);
         // A preset keeps the app's name for it.
-        assert_eq!(profile.name, "Same speed, less heat · Balanced");
+        assert_eq!(profile.name, "Balanced · Standard");
 
         let custom = Cli::parse_from(["millivolt-cli", "apply", "--mv", "900"]);
         let Command::Apply(args) = &custom.command else {
@@ -1036,6 +1041,7 @@ mod tests {
             reference_curve_stored: false,
             daily_incidents: None,
             session_profile: None,
+            daily_paused: false,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

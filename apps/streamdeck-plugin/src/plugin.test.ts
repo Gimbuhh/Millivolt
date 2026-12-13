@@ -199,6 +199,75 @@ test("sensor graphs require at least two samples and a live value", () => {
     assert.match(draw([52, 53], null), /n\/a/);
 });
 
+test("sensor gauge draws a clean arc, shares label and value scale, and never fakes missing values", () => {
+    const labelSizes = new Set<string>();
+    const labelBaselines = new Set<string>();
+    for (const [sensor, label] of sensors) {
+        const [section, field] = sensor.split(".");
+        const svg = key("sensor", { sensor, display: "gauge" }, state, [], {
+            [section]: { [field]: 55, vram_total_mb: 16384 },
+        });
+        assert.doesNotMatch(svg, /NaN|Infinity|linearGradient/);
+        assert.match(svg, /stroke="#1A2433"/);
+        assert.match(svg, /stroke-linecap="round"/);
+        assert.match(svg, /<circle /);
+        assert.ok(svg.includes(label));
+        const texts = [...svg.matchAll(/<text x="72" y="([^"]+)"[^>]*font-size="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
+        const bottom = texts.at(-1)!;
+        assert.equal(bottom[3], label);
+        assert.ok(Number(bottom[2]) >= 23);
+        labelBaselines.add(bottom[1]);
+        labelSizes.add(bottom[2]);
+    }
+    assert.equal(labelSizes.size, 1);
+    assert.equal(labelBaselines.size, 1);
+
+    // Sibling 2-digit %, °C and W keys must share one main digit size.
+    const siblingSizes = new Set(
+        [
+            ["gpu.usage_pct", { gpu: { usage_pct: 0 } }],
+            ["cpu.usage_pct", { cpu: { usage_pct: 12 } }],
+            ["gpu.temp_c", { gpu: { temp_c: 52 } }],
+            ["gpu.power_w", { gpu: { power_w: 37 } }],
+        ].map(([sensor, snap]) => {
+            const svg = key("sensor", { sensor: sensor as string, display: "gauge" }, state, [], snap as Record<string, Record<string, number>>);
+            return svg.match(/<text x="72"[^>]*font-size="([^"]+)"/)![1];
+        }),
+    );
+    assert.equal(siblingSizes.size, 1);
+    assert.ok(Number([...siblingSizes][0]) >= 40);
+
+    const missing = key("sensor", { sensor: "cpu.temp_c", display: "gauge" }, state, [], { cpu: { temp_c: null } });
+    assert.match(missing, /stroke="#1A2433"/);
+    assert.match(missing, /n\/a/);
+    assert.doesNotMatch(missing, /<circle |0°C/);
+
+    const custom = key("sensor", {
+        sensor: "gpu.temp_c",
+        display: "gauge",
+        ranges: { "gpu.temp_c": { bottom: 40, top: 80 } },
+    }, state, [], { gpu: { temp_c: 60 } });
+    // Half scale stays at the crown. Top shifts the whole dial down 31 units.
+    assert.match(custom, /cx="72" cy="11"/);
+    const top = key("sensor", { display: "gauge", gaugeTitle: "top" }, state, [], { gpu: { temp_c: 50 } });
+    assert.match(top, /cx="72" cy="42"/);
+    for (const temp_c of [0, 42, 100]) {
+        const marker = (gaugeTitle: "top" | "bottom") => {
+            const svg = key("sensor", { display: "gauge", gaugeTitle }, state, [], { gpu: { temp_c } });
+            return svg.match(/<circle cx="([^"]+)" cy="([^"]+)"/)!.slice(1).map(Number);
+        };
+        const [x, y] = marker("bottom");
+        const [tx, ty] = marker("top");
+        assert.equal(tx, x);
+        assert.ok(Math.abs(ty - y - 31) < .01);
+    }
+    assert.match(top, /y="29[^"]*"[^>]*>GPU temp</);
+    const native = key("sensor", { display: "gauge", gaugeTitle: "top" }, state, [],
+        { gpu: { temp_c: 50 } }, { position: "bottom", lines: 1, fontSize: 12 });
+    assert.doesNotMatch(native, /GPU temp/);
+    assert.match(native, /50\u00b0C/);
+});
+
 test("discovery rejects unsupported versions, malformed tokens and invalid ports", () => {
     const file = { protocol_version: 2, port: 2345, token: "a".repeat(64) };
     for (const bad of [{ protocol_version: 1 }, { protocol_version: "2" }, { protocol_version: 2.5 }, { port: 0 },

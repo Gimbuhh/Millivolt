@@ -108,14 +108,29 @@ impl PawnIoDevice {
         }
 
         let in_bytes_len = FN_NAME_LENGTH + std::mem::size_of_val(input);
-        let mut in_buf = vec![0u8; in_bytes_len];
+        let mut stack_in = [0u8; FN_NAME_LENGTH + 8 * 8];
+        let mut heap_in;
+        let in_buf: &mut [u8] = if in_bytes_len <= stack_in.len() {
+            &mut stack_in[..in_bytes_len]
+        } else {
+            heap_in = vec![0u8; in_bytes_len];
+            &mut heap_in
+        };
         in_buf[..fn_name.len()].copy_from_slice(fn_name.as_bytes());
         for (i, &val) in input.iter().enumerate() {
             let start = FN_NAME_LENGTH + i * 8;
             in_buf[start..start + 8].copy_from_slice(&val.to_le_bytes());
         }
 
-        let mut out_buf = vec![0u8; out_len * std::mem::size_of::<i64>()];
+        let out_bytes_len = out_len * std::mem::size_of::<i64>();
+        let mut stack_out = [0u8; 8 * 8];
+        let mut heap_out;
+        let out_buf: &mut [u8] = if out_bytes_len <= stack_out.len() {
+            &mut stack_out[..out_bytes_len]
+        } else {
+            heap_out = vec![0u8; out_bytes_len];
+            &mut heap_out
+        };
         let mut bytes_returned = 0u32;
 
         // SAFETY: `self.handle` is a valid PawnIO handle; `in_buf` and `out_buf` remain live for
@@ -141,7 +156,7 @@ impl PawnIoDevice {
             })?;
         }
 
-        let count = (bytes_returned as usize) / std::mem::size_of::<i64>();
+        let count = (bytes_returned as usize).min(out_buf.len()) / std::mem::size_of::<i64>();
         let mut result = Vec::with_capacity(count);
         for &chunk in out_buf[..count * 8].as_chunks::<8>().0 {
             result.push(i64::from_le_bytes(chunk));

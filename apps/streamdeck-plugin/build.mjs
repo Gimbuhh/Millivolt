@@ -18,7 +18,7 @@ await build({
     banner: { js: 'import {createRequire} from "node:module"; const require = createRequire(import.meta.url);' },
 });
 
-const licenses = ["@elgato/streamdeck", "@elgato/utils", "@streamdeck/core", "ws"]
+const licenses = ["@elgato/streamdeck", "@elgato/schemas", "@elgato/utils", "@streamdeck/core", "ws", "zod"]
     .map(pkg => pkg + "\n" + readFileSync("node_modules/" + pkg + "/LICENSE", "utf8"));
 licenses.push("sdpi-components\n" + readFileSync("vendor/LICENSE.md", "utf8"));
 write("LICENSE.txt", licenses.join("\n"));
@@ -50,11 +50,13 @@ inspector("overlay", row("mode", "Press") + `<div id="visibility-options" hidden
     <div class="row"><div class="caption">Visibility modes</div>
     <div class="choices" id="visibility" role="group" aria-label="Visibility modes"></div></div>
     <p>Choose at least two modes.</p></div>`, "");
-inspector("sensor", row("sensor", "Sensor") + row("valuePosition", "Key value") + row("history", "History") + `<div class="row">
+inspector("sensor", row("sensor", "Sensor") + row("display", "Style")
+    + `<div id="gauge-options" hidden>${row("gaugeTitle", "Gauge title")}</div><div id="graph-options">${row("valuePosition", "Key value")}${row("history", "History")}</div>`
+    + `<div class="row">
     <div class="caption" id="scale">Graph</div>
     <div class="limits">
-      <label>Bottom<input id="bottom" type="number" step="any" placeholder="Auto"></label>
-      <label>Top<input id="top" type="number" step="any" placeholder="Auto"></label>
+      <label>Bottom<input id="bottom" type="text" inputmode="decimal" autocomplete="off" placeholder="Auto"></label>
+      <label>Top<input id="top" type="text" inputmode="decimal" autocomplete="off" placeholder="Auto"></label>
       <button id="auto" type="button">Auto</button>
     </div></div><p id="error" role="status" hidden></p>`, "Press the key or turn the dial to change sensors.");
 

@@ -170,15 +170,8 @@ impl DesktopPaths {
 }
 
 pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = target.with_extension("json.tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("failed writing {}", tmp.display()))?;
-    // On Windows, `fs::rename` fails if the destination exists; copy-replace or remove+rename.
-    if target.exists() {
-        let _ = fs::remove_file(target);
-    }
-    fs::rename(&tmp, target)
-        .with_context(|| format!("failed renaming {} -> {}", tmp.display(), target.display()))?;
-    Ok(())
+    millivolt_shared::atomic_write_bytes(target, bytes, false)
+        .with_context(|| format!("failed atomically writing {}", target.display()))
 }
 
 #[cfg(test)]

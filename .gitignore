@@ -13,12 +13,13 @@ node_modules/
 dist/
 *.tsbuildinfo
 
-# OS / Editor
+# OS / Editor / Linters
 .DS_Store
 Thumbs.db
 *.swp
 .vscode/
 .idea/
+.ruff_cache/
 
 # Maintainer-only notes: old milestone prompts and archived agent history
 /MILESTONE_PROMPTS.md

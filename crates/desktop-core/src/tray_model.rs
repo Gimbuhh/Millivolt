@@ -146,15 +146,25 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
             TrayShellAction::None
         }
         ID_RESET => {
-            if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
-                warn!(error = %err, "tray Reset GPU to Stock failed");
-            }
+            let core = Arc::clone(core);
+            let _ = std::thread::Builder::new()
+                .name("millivolt-tray-reset".into())
+                .spawn(move || {
+                    if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
+                        warn!(error = %err, "tray Reset GPU to Stock failed");
+                    }
+                });
             TrayShellAction::None
         }
         ID_SKIP_AUTO => {
-            if let Err(err) = core.skip_next_auto_apply() {
-                warn!(error = %err, "tray Skip Auto-Apply failed");
-            }
+            let core = Arc::clone(core);
+            let _ = std::thread::Builder::new()
+                .name("millivolt-tray-skip".into())
+                .spawn(move || {
+                    if let Err(err) = core.skip_next_auto_apply() {
+                        warn!(error = %err, "tray Skip Auto-Apply failed");
+                    }
+                });
             TrayShellAction::None
         }
         ID_TOGGLE_OVERLAY => {

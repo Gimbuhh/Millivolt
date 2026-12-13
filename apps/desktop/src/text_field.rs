@@ -18,7 +18,7 @@ use gpui::{
     SharedString, Window, canvas, div, prelude::*, px,
 };
 
-use crate::theme::{CYAN, FAINT, INSET, TEXT, c, ca, white};
+use crate::theme::{c, ca, cyan, faint, inset, text, white};
 
 /// Emitted when the user presses Enter, so the owner can submit its form.
 pub struct Submit;
@@ -367,6 +367,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focused_by_mouse = true;
         self.focus.focus(window, cx);
         let index = self.index_at(event.position.x);
         match event.click_count {
@@ -486,7 +487,7 @@ fn caret() -> gpui::Div {
             .left(px(-0.5))
             .w(px(1.))
             .h(px(15.))
-            .bg(c(TEXT)),
+            .bg(c(text())),
     )
 }
 
@@ -513,10 +514,10 @@ impl Render for TextField {
             .px(px(10.))
             .rounded(px(6.))
             .border_1()
-            .border_color(if focused { c(CYAN) } else { white(0.1) })
-            .bg(c(INSET))
+            .border_color(if focused { c(cyan()) } else { white(0.1) })
+            .bg(c(inset()))
             .text_size(px(12.))
-            .text_color(c(TEXT))
+            .text_color(c(text()))
             .cursor_text()
             .overflow_hidden();
         if self.monospace {
@@ -527,14 +528,14 @@ impl Render for TextField {
                 .flex_none()
                 .ml_auto()
                 .pl(px(6.))
-                .text_color(c(FAINT))
+                .text_color(c(faint()))
                 .child(unit)
         });
 
         if show_placeholder {
             self.layout.replace(None);
             return field
-                .child(div().text_color(c(FAINT)).child(self.placeholder.clone()))
+                .child(div().text_color(c(faint())).child(self.placeholder.clone()))
                 .children(suffix);
         }
 
@@ -611,7 +612,7 @@ impl Render for TextField {
                     div()
                         .flex_none()
                         .rounded(px(2.))
-                        .bg(ca(CYAN, 0.3))
+                        .bg(ca(cyan(), 0.3))
                         .child(text[sel.clone()].to_string()),
                 )
                 .when(!caret_at_start, |d| d.child(caret()))

@@ -321,6 +321,9 @@ impl Display {
     /// Asks the HUD thread for a new image when what it shows changed: at once for size,
     /// and button changes, at most every [`HUD_INTERVAL`] for new readings.
     fn request_hud(&mut self, now: Instant) {
+        if !self.state.visible {
+            return;
+        }
         let Some(worker) = &self.painter else { return };
         let (width, height) = self.size;
         if width == 0 || height == 0 {

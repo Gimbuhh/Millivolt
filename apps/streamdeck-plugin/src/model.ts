@@ -8,6 +8,8 @@ export type Settings = {
     cycleSlots?: string[];
     history?: string;
     ranges?: Ranges;
+    gaugeTitle?: "top" | "bottom";
+    display?: "graph" | "gauge";
     valuePosition?: "top" | "middle" | "bottom";
     profile?: string;
     mode?: string;
@@ -36,6 +38,8 @@ export function validRange(range?: GraphRange): range is GraphRange {
 
 export type Sample = { at: number; value: number };
 
+const MAX_SAMPLES = 300;
+
 export function recordSample(samples: Sample[], at?: number, value?: number) {
     if (at === undefined || !Number.isFinite(at) || value === undefined) {
         samples.length = 0;
@@ -44,12 +48,34 @@ export function recordSample(samples: Sample[], at?: number, value?: number) {
     const last = samples.at(-1);
     if (last && last.at > at) samples.length = 0;
     if (last?.at === at) samples.pop();
-    while (samples.length && samples[0].at < at - 60000) samples.shift();
+    const cutoff = at - 60000;
+    let drop = 0;
+    while (drop < samples.length && samples[drop].at < cutoff) drop++;
+    if (samples.length - drop >= MAX_SAMPLES) drop = samples.length - MAX_SAMPLES + 1;
+    if (drop > 0) samples.splice(0, drop);
     samples.push({ at, value });
 }
 
 export function historyMs(history?: string) {
     return history === "15" ? 15000 : history === "60" ? 60000 : 30000;
+}
+
+const defaultGaugeTop: Record<string, number> = {
+    "gpu.temp_c": 100, "gpu.usage_pct": 100, "gpu.power_w": 450, "gpu.clock_mhz": 3200,
+    "gpu.fan_pct": 100, "gpu.fan_rpm": 3500, "gpu.vram_used_mb": 16384,
+    "cpu.temp_c": 100, "cpu.usage_pct": 100, "cpu.package_w": 180, "cpu.clock_mhz": 6000,
+    "frames.fps": 240, "frames.one_pct_low_fps": 240, "frames.frametime_ms": 33.3,
+};
+
+export function gaugeRange(id?: string, snapshot?: Snapshot, custom?: GraphRange): GraphRange {
+    if (validRange(custom)) return custom;
+    const [key] = sensorAt(id);
+    if (key === "gpu.vram_used_mb") {
+        const gpu = snapshot?.gpu;
+        const total = typeof gpu === "object" ? gpu?.vram_total_mb : undefined;
+        if (typeof total === "number" && Number.isFinite(total) && total > 0) return { bottom: 0, top: total };
+    }
+    return { bottom: 0, top: defaultGaugeTop[key] ?? 100 };
 }
 
 export function sensorAt(id?: string, ticks = 0) {

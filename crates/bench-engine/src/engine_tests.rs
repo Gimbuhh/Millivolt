@@ -89,6 +89,7 @@ impl World {
                 reference_curve_stored: true,
                 daily_incidents: None,
                 session_profile: None,
+                daily_paused: false,
             },
             applied: stock_profile(),
             calls: Vec::new(),

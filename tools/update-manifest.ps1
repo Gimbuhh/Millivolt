@@ -162,7 +162,7 @@ if ($changes.Count -gt 0) {
     $summary += "- [ ] PawnIO setup: same silent switches and exit codes."
     $summary += "- [ ] PresentMon: API major is still 3 with minor >= 4, and the MSI still installs silently."
     $summary += "- [ ] PawnIO modules: the listed ``.bin`` files still cover the supported CPUs."
-    $summary += "- [ ] After merging: pull, then run ``tools\publish-manifest.ps1`` to sign offline and publish."
+    $summary += "- [ ] After merging: pull, then run ``tools\publish-manifest.ps1 -KeyPath <release key> -Tag v<latest>`` to sign offline and publish."
 } else {
     $summary += "No new upstream releases."
 }

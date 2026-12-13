@@ -6,6 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::desktop::AppTheme;
 use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
@@ -390,6 +391,9 @@ pub struct OverlayLayout {
     /// Show the active undervolt indicator (e.g. `950 mV` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
+    /// Visual colour palette applied to the overlay surface and metrics.
+    #[serde(default)]
+    pub theme: AppTheme,
     /// Display order of top-level HUD blocks (populated with canonical defaults if omitted).
     #[serde(default = "default_section_order")]
     pub section_order: Vec<OverlayBlockId>,
@@ -446,6 +450,7 @@ impl OverlayLayout {
             exclude_capture: false,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
                 gpu: GpuSectionConfig {
@@ -501,6 +506,7 @@ impl OverlayLayout {
             exclude_capture: false,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
                 gpu: GpuSectionConfig {

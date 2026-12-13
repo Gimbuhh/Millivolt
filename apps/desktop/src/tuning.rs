@@ -19,8 +19,8 @@ use millivolt_shared::{
 
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, TEXT_SOFT, TEXT_STRONG,
-    c, ca, line, line_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
+    muted, text_soft, text_strong, white,
 };
 use crate::view::MainView;
 use crate::widgets::{
@@ -158,7 +158,8 @@ impl MainView {
     fn apply(&mut self, profile: TuningProfile, mode: ApplyMode, cx: &mut Context<Self>) {
         let ok = match mode {
             ApplyMode::Session => "Applied until you reboot",
-            ApplyMode::Daily => "Applied, and will be used every day",
+            ApplyMode::Daily if profile.is_stock() => "Everyday profile turned off",
+            ApplyMode::Daily => "Applied and saved as your everyday profile",
         };
         self.run_action("apply", Some(ok), cx, move |core| {
             core.apply_profile(profile, mode)
@@ -262,19 +263,19 @@ impl MainView {
             .unwrap_or_else(|| guess_family_for_gpu(detected.as_deref(), &families))
     }
 
-    pub fn render_tuning(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn render_tuning(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .child(page_header("Tuning"))
             .children(self.render_tuning_banners(cx))
-            .child(self.render_status_card(cx))
-            .children(self.render_track_record(cx))
-            .child(section_label("What do you want?"))
-            .child(self.render_goals(cx))
-            .child(section_label("How far to push it"))
-            .child(self.render_strength(cx))
+            .child(self.render_status_card(compact, cx))
+            .child(page_header("Choose a preset").mt(px(if compact { 6. } else { 18. })))
+            .child(self.render_goals(compact, cx))
+            .child(self.preset_options(cx))
+            .when(self.strength_open, |d| d.child(self.render_strength(cx)))
             .child(self.render_apply_row(cx))
+            .children(self.render_track_record(cx))
             .child(section_label("Custom profiles"))
             .child(self.render_custom_profiles(cx))
             .child(disclosure(
@@ -369,15 +370,15 @@ impl MainView {
             let id = daily.id.clone();
             let dismiss_id = daily.id.clone();
             out.push(
-                banner(CYAN)
+                banner(cyan())
                     .mt(px(16.))
-                    .child(ico(icons::PULSE, 16.).text_color(c(CYAN)))
+                    .child(ico(icons::PULSE, 16.).text_color(c(cyan())))
                     .child(banner_text(
                         format!("Check {} with a stress test", daily.name),
                         "Strong undervolts can crash in some games. A 30-minute stress test \
                          runs it under heavy, changing and light loads and stops at the first \
                          sign of trouble.",
-                        TEXT_STRONG,
+                        text_strong(),
                     ))
                     .child(button_sm(
                         "stress-offer",
@@ -402,7 +403,7 @@ impl MainView {
         out
     }
 
-    fn render_status_card(&self, cx: &mut Context<Self>) -> Div {
+    fn render_status_card(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref();
         let tuning = svc.map(|v| &v.active_tuning);
@@ -416,7 +417,7 @@ impl MainView {
                 .gap(px(14.))
                 .px(px(16.))
                 .py(px(14.))
-                .rounded(px(14.))
+                .rounded(crate::theme::card_radius())
                 .border_1()
                 .border_color(ca(accent, if tint > 0.0 { 0.26 } else { 0.0 }))
                 .when(tint == 0.0, |d| d.border_color(line()).bg(card_bg()))
@@ -443,7 +444,7 @@ impl MainView {
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
+                        .text_color(c(text_strong()))
                         .child(title),
                 )
                 .when(!sub.is_empty(), |d| {
@@ -451,7 +452,7 @@ impl MainView {
                         div()
                             .mt(px(2.))
                             .text_size(px(12.))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .child(sub),
                     )
                 })
@@ -513,12 +514,12 @@ impl MainView {
                 ));
         }
 
+        let show_wire = crate::theme::palette().show_wire;
         match tuning {
             Some(ActiveTuningState::SessionActive { profile_id })
             | Some(ActiveTuningState::DailyActive { profile_id }) => {
                 let daily = matches!(tuning, Some(ActiveTuningState::DailyActive { .. }));
-                let preset = preset_for_id(&s.vetted_presets, profile_id.as_str());
-                let icon = preset.map_or(icons::BOLT, |p| goal_icon(p.goal));
+
                 let mut sub = vec![if daily {
                     "Every day".to_string()
                 } else {
@@ -532,12 +533,17 @@ impl MainView {
                 {
                     sub.push(format!("memory {off:+} MHz"));
                 }
-                card(MINT, 0.09, icon)
-                    .child(text(
-                        resolve_profile_title(Some(profile_id), s),
-                        sub.join(" · "),
-                    ))
-                    .child(turn_off("turn-off", cx))
+                let title = resolve_profile_title(Some(profile_id), s);
+                let detail = sub.join(" \u{b7} ");
+                if show_wire {
+                    crate::trace::hero(compact, title, detail)
+                } else {
+                    let preset = preset_for_id(&s.vetted_presets, profile_id.as_str());
+                    let icon = preset.map_or(icons::BOLT, |p| goal_icon(p.goal));
+                    card(mint(), 0.09, icon)
+                        .child(text(title, detail))
+                        .child(turn_off("turn-off", cx))
+                }
             }
             Some(ActiveTuningState::ApplyMismatch { detail, .. }) => {
                 card(AMBER, 0.08, icons::WARNING)
@@ -549,81 +555,243 @@ impl MainView {
                     ))
                     .child(turn_off("turn-off", cx))
             }
+            Some(ActiveTuningState::Stock) if s.service_connected => {
+                if show_wire {
+                    crate::trace::hero(compact, "Stock".into(), "Factory settings".into())
+                } else {
+                    card(SLATE, 0.0, icons::STOCK)
+                        .child(text("Running at stock".into(), "Factory settings".into()))
+                }
+            }
             _ => {
-                card(SLATE, 0.0, icons::STOCK).child(text("Running at stock".into(), String::new()))
+                if show_wire {
+                    crate::trace::hero(
+                        compact,
+                        "Unavailable".into(),
+                        "Waiting for the hardware service".into(),
+                    )
+                } else {
+                    card(SLATE, 0.0, icons::STOCK).child(text(
+                        "Unavailable".into(),
+                        "Waiting for the hardware service".into(),
+                    ))
+                }
             }
         }
     }
 
-    fn render_goals(&self, cx: &mut Context<Self>) -> Div {
-        let mut goals = div().flex().gap(px(10.));
+    fn comparison_for(
+        &self,
+        goal: PresetGoal,
+    ) -> Option<(&millivolt_shared::BenchSession, f64, f64)> {
+        let p = find_preset(
+            &self.snapshot.vetted_presets,
+            &self.active_family(),
+            goal,
+            self.strength,
+        )
+        .and_then(preset_to_profile)?;
+        let gpu = &self.snapshot.telemetry.as_ref()?.gpu.name;
+        self.bench
+            .sessions
+            .iter()
+            .filter_map(|s| preset_change(s, &p, gpu).map(|(power, fps)| (s, power, fps)))
+            .max_by_key(|(s, ..)| s.created_unix_s)
+    }
+
+    fn render_goals(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let cell = |text: String, width: f32, header: bool, measured: bool| {
+            div()
+                .w(px(width))
+                .flex_none()
+                .text_right()
+                .text_size(px(if header { 12. } else { 14. }))
+                .font_weight(if header {
+                    FontWeight::NORMAL
+                } else {
+                    FontWeight::SEMIBOLD
+                })
+                .text_color(c(if measured {
+                    cyan()
+                } else if header {
+                    muted()
+                } else {
+                    text_strong()
+                }))
+                .child(text)
+        };
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 1. } else { 5. }))
+            .mt(px(if compact { 0. } else { 12. }))
+            .child(
+                div()
+                    .flex()
+                    .pr(px(44.))
+                    .justify_end()
+                    .child(cell("GPU power".into(), 88., true, false))
+                    .child(cell("FPS".into(), 78., true, false)),
+            );
+        let mut measured = false;
         for goal in GOALS {
             let selected = self.goal == goal;
             let (title, body) = goal_copy(goal);
-            goals = goals.child(
-                div()
-                    .id(SharedString::from(format!("goal-{goal:?}")))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h(px(118.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .p(px(12.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.border_color(ca(CYAN, 0.65)).bg(ca(CYAN, 0.07))
-                    })
-                    .when(!selected, |d| {
-                        d.border_color(line())
-                            .bg(card_bg())
-                            .hover(|s| s.border_color(line_strong()))
-                    })
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(if selected {
-                                ca(CYAN, 0.16)
-                            } else {
-                                white(0.06)
-                            })
-                            .child(ico(goal_icon(goal), 15.).text_color(if selected {
-                                c(CYAN)
-                            } else {
-                                c(0xB9C1CC)
-                            })),
-                    )
-                    .when(goal == PresetGoal::PowerCutSamePerf, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(12.))
-                                .right(px(10.))
-                                .child(badge("Recommended", MINT)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_STRONG))
-                            .child(title),
-                    )
-                    .child(div().text_size(px(11.5)).text_color(c(MUTED)).child(body))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.goal = goal;
-                        cx.notify();
-                    })),
-            );
+            let comparison = self.comparison_for(goal);
+            let (power, fps) = if let Some((_, w, f)) = comparison {
+                measured = true;
+                (percent(w), percent(f))
+            } else {
+                let (w, f) = match goal {
+                    PresetGoal::PowerCutSamePerf => ("Lower", "Similar"),
+                    PresetGoal::DeepPowerCut => ("Lowest", "Lower"),
+                    PresetGoal::PerfBoost => ("Varies", "Higher"),
+                };
+                (w.into(), f.into())
+            };
+            let accent = if selected { cyan() } else { text_strong() };
+            let summary = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(accent))
+                        .child(title),
+                )
+                .child(div().text_size(px(12.)).text_color(c(muted())).child(body));
+            let radio = div()
+                .ml(px(12.))
+                .size(px(16.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(c(if selected { cyan() } else { faint() }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |d| {
+                    d.child(div().size(px(7.)).rounded_full().bg(c(cyan())))
+                });
+            let row = div()
+                .id(SharedString::from(format!("goal-{goal:?}")))
+                .flex()
+                .items_center()
+                .px(px(15.))
+                .py(px(if compact { 5. } else { 12. }))
+                .rounded(crate::theme::goal_radius())
+                .border_1()
+                .border_color(white(0.))
+                .cursor_pointer()
+                .when(selected, |d| {
+                    d.bg(crate::theme::glass())
+                        .border_color(crate::theme::active_border())
+                })
+                .when(!selected, |d| {
+                    d.hover(|h| h.bg(white(0.045)).border_color(line()))
+                })
+                .child(
+                    div()
+                        .mr(px(12.))
+                        .child(ico(goal_icon(goal), 17.).text_color(c(accent))),
+                )
+                .child(summary)
+                .child(cell(power, 88., false, comparison.is_some()))
+                .child(cell(fps, 78., false, comparison.is_some()))
+                .child(radio)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.goal = goal;
+                    this.confirm_preset = None;
+                    cx.notify();
+                }));
+            rows = rows.child(row);
         }
-        goals
+        let hint = if measured {
+            "Words show goals. Percentages compare this strength with Stock in Cold Current."
+        } else {
+            "These are goals. Benchmark to compare with Stock."
+        };
+        rows.child(
+            div()
+                .mt(px(if compact { 2. } else { 9. }))
+                .pt(px(if compact { 3. } else { 12. }))
+                .border_t_1()
+                .border_color(line())
+                .text_size(px(12.))
+                .text_color(c(muted()))
+                .child(hint),
+        )
+    }
+
+    fn preset_options(&self, cx: &mut Context<Self>) -> Div {
+        let session = self.comparison_for(self.goal).map(|(s, ..)| s.id.clone());
+        let profile = find_preset(
+            &self.snapshot.vetted_presets,
+            &self.active_family(),
+            self.goal,
+            self.strength,
+        )
+        .and_then(preset_to_profile);
+        let risk = self.strength;
+        let label = if session.is_some() {
+            "View comparison"
+        } else {
+            "Benchmark"
+        };
+        let control = disclosure(
+            "strength-open",
+            "Strength",
+            self.strength_open,
+            cx.listener(|this, _, _, cx| {
+                this.strength_open = !this.strength_open;
+                cx.notify();
+            }),
+        )
+        .mt(px(0.))
+        .mb(px(0.))
+        .mx(px(0.))
+        .child(
+            div()
+                .text_color(c(
+                    if matches!(risk, PresetRiskTier::High | PresetRiskTier::VeryHigh) {
+                        risk_copy(risk).0
+                    } else {
+                        cyan()
+                    },
+                ))
+                .child(strength_name(risk)),
+        );
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .mt(px(10.))
+            .mb(px(6.))
+            .child(control)
+            .child(button_sm(
+                "compare-goal",
+                label,
+                Btn::Secondary,
+                profile.is_some(),
+                cx.listener(move |this, _, _, cx| {
+                    this.switch_tab(crate::view::NavTab::Benchmark, cx);
+                    this.bench.viewing = session.clone();
+                    this.bench.chart_profile = 0;
+                    if session.is_none()
+                        && this.bench.selected.is_empty()
+                        && !this.snapshot.bench.running
+                        && this.snapshot.bench.paused.is_none()
+                        && let Some(p) = &profile
+                    {
+                        this.bench.mode = millivolt_shared::BenchMode::Workload;
+                        this.bench.selected = vec![p.id.clone()];
+                    }
+                }),
+            ))
     }
 
     fn render_strength(&self, cx: &mut Context<Self>) -> Div {
@@ -653,7 +821,7 @@ impl MainView {
                     .top(px(12.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(c(0x262D37)),
+                    .bg(white(0.11)),
             )
             .child(
                 div()
@@ -672,6 +840,7 @@ impl MainView {
             let current = i == step;
             let done = i < step;
             let select = cx.listener(move |this: &mut MainView, _: &gpui::ClickEvent, _, cx| {
+                this.confirm_preset = None;
                 this.strength = tier;
                 cx.notify();
             });
@@ -686,7 +855,7 @@ impl MainView {
                         d.top(px(3.))
                             .ml(px(-11.))
                             .size(px(22.))
-                            .bg(c(0xF1F5F9))
+                            .bg(c(text_strong()))
                             .shadow_md()
                     })
                     .when(!current, |d| {
@@ -694,8 +863,12 @@ impl MainView {
                             .ml(px(-8.))
                             .size(px(16.))
                             .border_2()
-                            .border_color(if done { c(risk_color) } else { c(0x3A4350) })
-                            .bg(if done { c(risk_color) } else { c(0x1A2029) })
+                            .border_color(if done { c(risk_color) } else { line_strong() })
+                            .bg(if done {
+                                c(risk_color)
+                            } else {
+                                c(crate::theme::card())
+                            })
                     })
                     .on_click(select),
             );
@@ -714,14 +887,15 @@ impl MainView {
                     .cursor_pointer()
                     .when(current, |d| {
                         d.font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_STRONG))
+                            .text_color(c(text_strong()))
                     })
-                    .when(!current, |d| d.text_color(c(MUTED)))
+                    .when(!current, |d| d.text_color(c(muted())))
                     .when(starred, |d| {
                         d.child(ico(icons::STAR_FILL, 10.).text_color(c(AMBER)))
                     })
-                    .child(tier.strength_label())
+                    .child(strength_name(tier))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_preset = None;
                         this.strength = tier;
                         cx.notify();
                     })),
@@ -772,7 +946,7 @@ impl MainView {
                     .rounded(px(9.))
                     .bg(white(0.035))
                     .text_size(px(12.))
-                    .text_color(c(TEXT_SOFT))
+                    .text_color(c(text_soft()))
                     .child(
                         div()
                             .mt(px(5.))
@@ -791,7 +965,7 @@ impl MainView {
                     .pt(px(10.))
                     .pb(px(14.))
                     .text_size(px(11.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .children(specs),
             )
     }
@@ -819,23 +993,109 @@ impl MainView {
         };
         let (starred, favorites_full) = preset.map_or((false, false), |p| favorite_state(s, &p.id));
         let star_id = profile.as_ref().map(|p| p.id.clone());
-        let (p_try, p_daily) = (profile.clone(), profile);
-        let try_done = is_current && !active_daily;
+        let title = goal_copy(self.goal).0;
+        let confirm = star_id.is_some() && self.confirm_preset == star_id;
         let daily_done = is_current && active_daily;
-
-        div()
-            .mt(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(11.5))
-                    .text_color(c(FAINT))
-                    .children(note),
+        let hint = if let Some(note) = note {
+            note.to_owned()
+        } else if svc.is_some_and(|v| v.daily_paused && v.daily_profile.is_some()) {
+            "Everyday profile paused. At sign-in, the GPU stays at Stock.".into()
+        } else if let Some(daily) = svc
+            .filter(|v| v.auto_apply.enabled)
+            .and_then(|v| v.daily_profile.as_ref())
+        {
+            format!(
+                "At sign-in, Millivolt applies {}.",
+                resolve_profile_title(Some(&daily.id), s)
             )
+        } else {
+            "After a restart, the GPU returns to Stock.".into()
+        };
+        let mut actions = div().flex().items_center().gap(px(8.)).flex_wrap();
+        if confirm {
+            let question = format!(
+                "Apply {title} ({}) now and save it as your everyday profile?",
+                strength_name(self.strength)
+            );
+            return div()
+                .mt(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .text_size(px(13.))
+                .child(question)
+                .child(
+                    actions
+                        .child(button(
+                            "confirm-daily",
+                            "Use every day",
+                            Btn::Primary,
+                            can_apply,
+                            cx.listener(move |this, _, _, cx| {
+                                this.confirm_preset = None;
+                                if let Some(p) = profile.clone() {
+                                    this.apply(p, ApplyMode::Daily, cx);
+                                }
+                            }),
+                        ))
+                        .child(button(
+                            "cancel-daily",
+                            "Cancel",
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.confirm_preset = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+        }
+        let p_try = profile.clone();
+        let try_label = if applying {
+            "Applying..."
+        } else if is_current {
+            "Stress test"
+        } else {
+            "Try until reboot"
+        };
+        actions = actions
+            .child(button(
+                "apply-try",
+                try_label,
+                Btn::Primary,
+                can_apply && !s.bench.running,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = p_try.clone() {
+                        if is_current {
+                            this.open_stress_for(p.id, cx);
+                        } else {
+                            this.apply(p, ApplyMode::Session, cx);
+                        }
+                    }
+                }),
+            ))
+            .child(button(
+                "apply-daily",
+                if daily_done {
+                    "Stop using every day"
+                } else {
+                    "Use every day"
+                },
+                Btn::Secondary,
+                can_apply && !s.bench.running,
+                cx.listener(move |this, _, _, cx| {
+                    if daily_done {
+                        this.apply(
+                            millivolt_desktop_core::core::stock_profile(),
+                            ApplyMode::Daily,
+                            cx,
+                        );
+                    } else {
+                        this.confirm_preset = profile.as_ref().map(|p| p.id.clone());
+                        cx.notify();
+                    }
+                }),
+            ))
             .child(star_button(
                 "apply-star",
                 Some(if favorites_full && !starred {
@@ -851,39 +1111,14 @@ impl MainView {
                         this.local_result(r, cx);
                     }
                 }),
-            ))
-            .child(button(
-                "apply-try",
-                if try_done {
-                    "Trying now ✓"
-                } else if applying {
-                    "Applying…"
-                } else {
-                    "Try until reboot"
-                },
-                Btn::Secondary,
-                can_apply && !try_done,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = p_try.clone() {
-                        this.apply(p, ApplyMode::Session, cx);
-                    }
-                }),
-            ))
-            .child(button(
-                "apply-daily",
-                if daily_done {
-                    "Used every day ✓"
-                } else {
-                    "Use every day"
-                },
-                Btn::Primary,
-                can_apply && !daily_done,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = p_daily.clone() {
-                        this.apply(p, ApplyMode::Daily, cx);
-                    }
-                }),
-            ))
+            ));
+        div()
+            .mt(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(actions)
+            .child(div().text_size(px(12.)).text_color(c(muted())).child(hint))
     }
 
     fn render_tuning_advanced(&self, cx: &mut Context<Self>) -> Div {
@@ -1012,7 +1247,7 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .child(ico(icons::PLUS, 12.).text_color(c(TEXT_SOFT)))
+                        .child(ico(icons::PLUS, 12.).text_color(c(text_soft())))
                         .child("New profile"),
                     Btn::Secondary,
                     // Greyed out while the blank form is open right under it (its own
@@ -1047,14 +1282,14 @@ impl MainView {
                 .items_center()
                 .gap(px(6.))
                 .child(if is_active && active_daily {
-                    badge("In use · every day", MINT).into_any_element()
+                    badge("In use · every day", mint()).into_any_element()
                 } else if is_active {
                     // Trying it now: one click makes it the everyday profile.
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(badge("In use · until reboot", MINT))
+                        .child(badge("In use · until reboot", mint()))
                         .child(button_sm(
                             ("c-daily-now", idx),
                             "Every day",
@@ -1114,7 +1349,7 @@ impl MainView {
                             }
                         }),
                     )
-                    .when(editing_this, |d| d.bg(ca(CYAN, 0.16))),
+                    .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
                 )
                 .child(icon_button(
                     ("c-delete", idx),
@@ -1174,8 +1409,8 @@ impl MainView {
                             .flex()
                             .gap(px(6.))
                             .text_size(px(11.5))
-                            .child(div().text_color(c(MUTED)).child(label))
-                            .children(hint.map(|h| div().text_color(c(FAINT)).child(h))),
+                            .child(div().text_color(c(muted())).child(label))
+                            .children(hint.map(|h| div().text_color(c(faint())).child(h))),
                     )
                     .child(input)
             };
@@ -1246,7 +1481,7 @@ impl MainView {
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .child("Memory"),
                     )
                     .child(
@@ -1272,7 +1507,7 @@ impl MainView {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(11.5))
-                            .text_color(c(FAINT))
+                            .text_color(c(faint()))
                             .children(save_note.map(|(_, note)| note)),
                     )
                     .child(button_sm(
@@ -1406,9 +1641,9 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 
 pub(crate) fn goal_icon(goal: PresetGoal) -> &'static [u8] {
     match goal {
-        PresetGoal::PowerCutSamePerf => icons::LEAF,
-        PresetGoal::DeepPowerCut => icons::SNOW,
-        PresetGoal::PerfBoost => icons::BOLT,
+        PresetGoal::PowerCutSamePerf => include_bytes!("../icons/ui/balance.svg"),
+        PresetGoal::DeepPowerCut => icons::LEAF,
+        PresetGoal::PerfBoost => include_bytes!("../icons/ui/rising.svg"),
     }
 }
 
@@ -1416,29 +1651,79 @@ pub(crate) fn goal_icon(goal: PresetGoal) -> &'static [u8] {
 // Pure helpers
 // ---------------------------------------------------------------------------------------------
 
-/// Plain-language title and description for a goal.
+fn preset_change(
+    s: &millivolt_shared::BenchSession,
+    p: &TuningProfile,
+    gpu: &str,
+) -> Option<(f64, f64)> {
+    use millivolt_shared::{BenchMode, SessionKind, SessionStatus, WorkloadScene};
+    if gpu.trim().is_empty()
+        || s.gpu_name.as_deref() != Some(gpu)
+        || s.kind != SessionKind::Queue
+        || s.status != SessionStatus::Completed
+        || s.definition.mode != BenchMode::Workload
+        || !matches!(
+            s.definition.scene,
+            WorkloadScene::ColdCurrent | WorkloadScene::ColdCurrentVisible
+        )
+    {
+        return None;
+    }
+    let summary = |r: &millivolt_shared::ProfileResult| {
+        r.unstable.is_none() && r.summary.as_ref().is_some_and(|m| m.runs > 0)
+    };
+    let stock = s
+        .results
+        .iter()
+        .find(|r| r.profile.is_stock() && summary(r))?
+        .summary
+        .as_ref()?
+        .mean
+        .avg_gpu_w?;
+    let result = s
+        .results
+        .iter()
+        .find(|r| {
+            summary(r)
+                && r.profile.id == p.id
+                && r.profile.gpu == p.gpu
+                && r.profile.curve == p.curve
+                && r.profile.memory == p.memory
+        })?
+        .summary
+        .as_ref()?;
+    let w = result.mean.avg_gpu_w?;
+    let fps = result.perf_vs_stock_pct?;
+    let power = (w / stock - 1.) * 100.;
+    (stock > 0. && w > 0. && stock.is_finite() && power.is_finite() && fps.is_finite())
+        .then_some((power, fps))
+}
+
+fn percent(change: f64) -> String {
+    if change.abs() < 0.05 {
+        "0%".to_string()
+    } else {
+        format!("{change:+.1}%")
+    }
+}
+
+pub fn strength_name(r: PresetRiskTier) -> &'static str {
+    r.strength_label()
+}
+
 pub fn goal_copy(goal: PresetGoal) -> (&'static str, &'static str) {
     match goal {
-        PresetGoal::PowerCutSamePerf => (
-            goal.title(),
-            "Keeps your performance. Cuts power, heat and fan noise.",
-        ),
-        PresetGoal::DeepPowerCut => (
-            goal.title(),
-            "The biggest drop in heat and noise, for a small loss in speed.",
-        ),
-        PresetGoal::PerfBoost => (
-            goal.title(),
-            "A little extra performance from higher clocks and faster memory.",
-        ),
+        PresetGoal::PowerCutSamePerf => ("Balanced", "Aim for the same speed with less power."),
+        PresetGoal::DeepPowerCut => ("Efficiency", "Save more power, trading a little speed."),
+        PresetGoal::PerfBoost => ("Performance", "Aim for more frames per second."),
     }
 }
 
 /// Colour and plain-language risk explanation for a step.
 pub fn risk_copy(risk: PresetRiskTier) -> (u32, &'static str) {
     match risk {
-        PresetRiskTier::Low => (MINT, "Very safe. Works on nearly every card."),
-        PresetRiskTier::Moderate => (MINT, "Safe on most cards. A good place to start."),
+        PresetRiskTier::Low => (mint(), "Very safe. Works on nearly every card."),
+        PresetRiskTier::Moderate => (mint(), "Safe on most cards. A good place to start."),
         PresetRiskTier::High => (
             AMBER,
             "Works on many cards. Try it for a while before using it every day.",
@@ -1467,12 +1752,12 @@ pub fn find_preset<'a>(
         .find(|p| p.family == family && p.goal == goal && p.risk == risk)
 }
 
-/// Friendly name for a vetted preset, e.g. "Same speed, less heat · Balanced".
+/// Friendly name for a vetted preset, e.g. "Balanced · Standard".
 pub fn human_preset_name(preset: &VettedPresetDto) -> String {
     format!(
         "{} · {}",
         goal_copy(preset.goal).0,
-        preset.risk.strength_label()
+        strength_name(preset.risk)
     )
 }
 
@@ -1712,8 +1997,8 @@ mod tests {
 
     #[test]
     fn strength_labels_are_plain_words() {
-        let labels: Vec<_> = STRENGTHS.iter().map(|r| r.strength_label()).collect();
-        assert_eq!(labels, ["Gentle", "Balanced", "Strong", "Max"]);
+        let labels: Vec<_> = STRENGTHS.iter().map(|r| strength_name(*r)).collect();
+        assert_eq!(labels, ["Gentle", "Standard", "Strong", "Max"]);
         assert_eq!(risk_copy(PresetRiskTier::VeryHigh).0, CORAL);
     }
 

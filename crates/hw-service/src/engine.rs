@@ -254,6 +254,12 @@ where
         })
     }
 
+    /// Shared handle to the privileged CPU sensor reader so pipe handlers can serve read-only
+    /// `ReadCpuSensors` requests without waiting behind long-running tuner operations.
+    pub fn cpu_reader(&self) -> Arc<dyn PrivilegedCpuSensorReader> {
+        Arc::clone(&self.cpu_reader)
+    }
+
     /// Attach a [`PrivilegedCpuSensorReader`] implementation (PawnIO in production, mock in tests).
     pub fn with_cpu_reader(mut self, cpu_reader: Arc<dyn PrivilegedCpuSensorReader>) -> Self {
         self.cpu_reader = cpu_reader;
@@ -318,6 +324,7 @@ where
                     .map(|e| e.totals.clone())
             }),
             session_profile: self.session_profile.clone(),
+            daily_paused: self.daily.paused && self.daily.profile.is_some(),
         }
     }
 
@@ -342,6 +349,10 @@ where
         }
         if !self.daily.auto_apply.enabled {
             info!("skipping logon auto-apply because auto-apply is disabled");
+            return;
+        }
+        if self.daily.paused {
+            info!("skipping logon auto-apply because undervolt was turned off");
             return;
         }
         if self.daily.profile.is_none() {
@@ -448,6 +459,9 @@ where
                 Err(detail) => {
                     if let Some(profile_id) = self.active_profile_id() {
                         warn!(detail = %detail, "driver reload: the curve changed");
+                        if let Err(e) = self.close_daily_run_cleanly() {
+                            warn!(error = %e, "driver reload: failed closing prior daily run");
+                        }
                         self.set_active_tuning(
                             ActiveTuningState::ApplyMismatch {
                                 profile_id,
@@ -801,6 +815,9 @@ where
                 let _ = self.storage.remove_applying_lock();
                 self.reset_to_confirmed_stock(gpu)?;
                 self.close_daily_run_cleanly()?;
+                if self.daily.profile.is_some() && !self.daily.paused {
+                    self.update_daily(|next| next.paused = true)?;
+                }
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
                 })
@@ -843,8 +860,7 @@ where
                     on_resume,
                 };
                 validate_auto_apply(&settings).map_err(validation_err)?;
-                self.daily.auto_apply = settings;
-                self.storage.save_daily(&self.daily)?;
+                self.update_daily(|next| next.auto_apply = settings)?;
                 if !enabled {
                     self.pending_auto_apply = None;
                 }
@@ -968,11 +984,13 @@ where
             // A Stock baseline can start while the previous Daily apply is settling.
             self.storage.remove_applying_lock()?;
             self.pending_lock_clear_at_unix_s = None;
-            if mode == ApplyMode::Daily {
-                self.daily.profile = None;
-                self.storage.save_daily(&self.daily)?;
-            }
             self.close_daily_run_cleanly()?;
+            if mode == ApplyMode::Daily {
+                self.update_daily(|next| {
+                    next.profile = None;
+                    next.paused = false;
+                })?;
+            }
             let result = millivolt_shared::TunerApplyResult {
                 applied_tuning: status.tuning.clone(),
                 readback_matched: status.is_stock,
@@ -1041,7 +1059,19 @@ where
         }
     }
 
+    /// Publish only the settings that a service restart would read back.
+    fn update_daily(&mut self, edit: impl FnOnce(&mut DailyStore)) -> Result<(), ServiceError> {
+        let mut next = self.daily.clone();
+        edit(&mut next);
+        self.storage.save_daily(&next)?;
+        self.daily = next;
+        Ok(())
+    }
+
     fn execute_scheduled_daily_apply(&mut self, reason: PendingApplyReason) {
+        if self.daily.paused {
+            return;
+        }
         let Some(profile) = self.daily.profile.clone() else {
             return;
         };
@@ -1077,6 +1107,14 @@ where
             Err(e) => {
                 let _ = self.storage.remove_applying_lock();
                 self.pending_lock_clear_at_unix_s = None;
+                let _ = self.close_daily_run_cleanly();
+                self.set_active_tuning(
+                    ActiveTuningState::ApplyMismatch {
+                        profile_id: profile.id.clone(),
+                        detail: format!("apply failed: {e}"),
+                    },
+                    None,
+                );
                 return Err(e);
             }
         };
@@ -1084,6 +1122,7 @@ where
         if !apply_res.readback_matched {
             let _ = self.storage.remove_applying_lock();
             self.pending_lock_clear_at_unix_s = None;
+            let _ = self.close_daily_run_cleanly();
             let detail = apply_res
                 .mismatch_detail
                 .clone()
@@ -1099,8 +1138,10 @@ where
         }
 
         if persist_daily_profile {
-            self.daily.profile = Some(profile.clone());
-            self.storage.save_daily(&self.daily)?;
+            self.update_daily(|next| {
+                next.profile = Some(profile.clone());
+                next.paused = false;
+            })?;
         }
 
         let after_now = self.clock.now_unix_s();
@@ -1833,6 +1874,49 @@ mod tests {
         h.engine.tick();
         assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
         assert!(h.tuner.calls().is_empty());
+    }
+
+    #[test]
+    fn failed_daily_writes_preserve_the_saved_profile_and_auto_apply_settings() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        let before = h.engine.daily.clone();
+        let mut stock = daily_uv_profile();
+        stock.curve = CurveSpec::Stock;
+        stock.id = ProfileId::new("stock").unwrap();
+        // Block only the daily file replacement, leaving journal and lock writes available.
+        let path = h.engine.storage.daily_path();
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        for request in [
+            ServiceRequest::SetAutoApply {
+                enabled: !before.auto_apply.enabled,
+                logon_delay_s: 15,
+                on_resume: false,
+            },
+            ServiceRequest::ApplyProfile {
+                profile: stock,
+                mode: ApplyMode::Daily,
+            },
+        ] {
+            let response = h.engine.handle_request(request, true);
+            assert!(
+                matches!(
+                    response,
+                    ServiceResponse::Error {
+                        error: ServiceError::Persistence { .. }
+                    }
+                ),
+                "{response:?}"
+            );
+            assert_eq!(h.engine.daily, before);
+        }
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.journal.active_run.is_none());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(backup, path).unwrap();
+        assert_eq!(h.engine.storage.load_daily().unwrap(), before);
     }
 
     #[test]
@@ -2949,5 +3033,56 @@ mod tests {
             }
         ));
         assert_eq!(mgr.calls().len(), 2);
+    }
+
+    #[test]
+    fn reset_to_stock_stays_at_stock_across_reboot_until_daily_is_applied_again() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        assert!(!h.engine.state().daily_paused);
+
+        // Switching Undervolt off / Reset to Stock keeps the saved profile remembered,
+        // but marks it paused so a reboot stays at Stock.
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::Ok { .. }));
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.state().daily_profile.is_some());
+        assert!(h.engine.state().daily_paused);
+
+        h.engine.on_clean_shutdown();
+        h.tuner.clear_calls();
+        h.reboot();
+        assert!(h.engine.state().daily_paused);
+
+        h.engine.on_session_logon();
+        h.clock.advance_secs(60);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(
+            h.tuner.calls().is_empty(),
+            "logon must not re-apply while undervolt is turned off"
+        );
+
+        // Applying a Daily profile again (e.g. toggling Undervolt back on) clears paused
+        // and resumes sign-in auto-apply on the next reboot.
+        h.apply_daily_and_settle();
+        assert!(!h.engine.state().daily_paused);
+        h.engine.on_clean_shutdown();
+        h.tuner.clear_calls();
+        h.reboot();
+        assert!(!h.engine.state().daily_paused);
+
+        h.engine.on_session_logon();
+        h.clock.advance_secs(20);
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
     }
 }

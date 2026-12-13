@@ -2,7 +2,7 @@
 use crate::{
     benchmark::{clock, step_text},
     theme::{
-        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, MINT, MUTED, SLATE, TEXT, TEXT_STRONG, c, ca,
+        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, mint, muted, text, text_strong,
         white,
     },
     view::{MainView, NavTab, short_gpu_name},
@@ -38,14 +38,14 @@ fn line_up() -> Div {
 fn note(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
-        .text_color(c(MUTED))
+        .text_color(c(muted()))
         .child(text.into())
 }
 fn title(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(TEXT_STRONG))
+        .text_color(c(text_strong()))
         .child(text.into())
 }
 fn panel() -> Div {
@@ -157,7 +157,7 @@ fn plot(lines: Vec<Stroke>, marker: Option<(f32, f32)>, grid: bool) -> impl Into
                 draw(pts, c(*color), if grid { 2. } else { 1.7 });
             }
             if let Some((x, y)) = marker {
-                draw(&[(x, 1.), (x, y), (1., y)], ca(MINT, 0.65), 1.);
+                draw(&[(x, 1.), (x, y), (1., y)], ca(mint(), 0.65), 1.);
                 let center = pos(x, y);
                 for (r, alpha) in [(9., 0.17), (4., 1.)] {
                     let r = px(r);
@@ -179,7 +179,7 @@ fn plot(lines: Vec<Stroke>, marker: Option<(f32, f32)>, grid: bool) -> impl Into
                     );
                     dot.close();
                     if let Ok(p) = dot.build() {
-                        window.paint_path(p, ca(MINT, alpha));
+                        window.paint_path(p, ca(mint(), alpha));
                     }
                 }
             }
@@ -193,7 +193,7 @@ fn intro() -> Div {
             "Measure Stock",
             "Cold Current measures performance and power in the background.",
             vec![(
-                CYAN,
+                cyan(),
                 vec![
                     (0., 0.8),
                     (0.1, 0.75),
@@ -218,7 +218,7 @@ fn intro() -> Div {
                     vec![(0., 0.9), (0.4, 0.67), (0.76, 0.32), (1., 0.23)],
                 ),
                 (
-                    MINT,
+                    mint(),
                     vec![(0., 0.78), (0.34, 0.32), (0.58, 0.11), (1., 0.11)],
                 ),
             ],
@@ -228,9 +228,9 @@ fn intro() -> Div {
             "See how the tested profile compares with Stock in FPS and watts.",
             vec![
                 (SLATE, vec![(0., 0.1), (0.65, 0.1)]),
-                (CYAN, vec![(0., 0.27), (0.8, 0.27)]),
+                (cyan(), vec![(0., 0.27), (0.8, 0.27)]),
                 (SLATE, vec![(0., 0.65), (1., 0.65)]),
-                (MINT, vec![(0., 0.82), (0.73, 0.82)]),
+                (mint(), vec![(0., 0.82), (0.73, 0.82)]),
             ],
         ),
     ];
@@ -252,9 +252,9 @@ fn intro() -> Div {
                             .justify_center()
                             .rounded_full()
                             .border_1()
-                            .border_color(ca(CYAN, 0.3))
-                            .bg(ca(CYAN, 0.09))
-                            .text_color(c(CYAN))
+                            .border_color(ca(cyan(), 0.3))
+                            .bg(ca(cyan(), 0.09))
+                            .text_color(c(cyan()))
                             .text_size(px(13.))
                             .child(centered_label((i + 1).to_string(), 13., 26.)),
                     )
@@ -279,15 +279,23 @@ fn intro() -> Div {
     .mt(px(18.))
 }
 fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, color: u32) -> Div {
+    let pct = if stock > 0.0 && stock.is_finite() && result.is_finite() {
+        format!("{:+.1}%", (result / stock - 1.) * 100.)
+    } else {
+        "—".into()
+    };
+    let max_val = stock.max(result);
     let mut block = div()
         .flex()
         .flex_col()
         .gap(px(5.))
-        .child(line_up().child(title(label)).child(badge(
-            format!("{:+.1}%", (result / stock - 1.) * 100.),
-            color,
-        )));
+        .child(line_up().child(title(label)).child(badge(pct, color)));
     for (name, value, tint) in [("Stock", stock, SLATE), ("Tuned", result, color)] {
+        let ratio = if max_val > 0.0 && value.is_finite() {
+            (value / max_val).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
         block = block.child(
             line_up()
                 .child(note(name).w(px(55.)))
@@ -297,7 +305,7 @@ fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, 
                             .h(px(7.))
                             .rounded_full()
                             .bg(c(tint))
-                            .w(relative((value / stock.max(result)) as f32)),
+                            .w(relative(ratio)),
                     ),
                 )
                 .child(
@@ -315,7 +323,7 @@ fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, 
 impl MainView {
     fn curve(&self, p: Option<&TuningProfile>) -> Div {
         let Some(reference) = &self.snapshot.reference_curve else {
-            return panel().child(note("Waiting for the Stock curve..."));
+            return panel().child(note("Waiting for the Stock curve…"));
         };
         let mut points: Vec<_> = reference.curve.iter().map(|v| (v.mv, v.mhz)).collect();
         points.sort_unstable();
@@ -351,7 +359,7 @@ impl MainView {
                     line_up()
                         .child(badge("Stock", SLATE))
                         .when_some(selected, |d, (v, h)| {
-                            d.child(badge(format!("Target  {v} mV \u{b7} {h} MHz"), MINT))
+                            d.child(badge(format!("Target  {v} mV \u{b7} {h} MHz"), mint()))
                         }),
                 ),
             )
@@ -523,7 +531,11 @@ impl MainView {
                 .px(px(14.))
                 .py(px(10.))
                 .text_size(px(12.))
-                .text_color(c(if chosen.is_empty() { AMBER_TEXT } else { MUTED }))
+                .text_color(c(if chosen.is_empty() {
+                    AMBER_TEXT
+                } else {
+                    muted()
+                }))
                 .child(summary)
                 .into_any_element(),
         );
@@ -569,7 +581,7 @@ impl MainView {
             .collect();
         let bars = div().flex().gap(px(5.)).children(steps.iter().map(|&i| {
             div().flex_1().h(px(5.)).rounded_full().bg(if i < index {
-                c(MINT)
+                c(mint())
             } else if i == index {
                 c(AMBER)
             } else {
@@ -640,13 +652,18 @@ impl MainView {
     pub fn render_auto_tune(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let state = self.core.auto_tune_state();
-        let mut page = div().w_full().flex().flex_col().text_color(c(TEXT)).child(
-            line_up()
-                .child(page_header("Auto-tune"))
-                .child(note(short_gpu_name(
-                    s.tuner_status.as_ref().and_then(|g| g.gpu_name.as_deref()),
-                ))),
-        );
+        let mut page = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .text_color(c(text()))
+            .child(
+                line_up()
+                    .child(page_header("Auto-tune"))
+                    .child(note(short_gpu_name(
+                        s.tuner_status.as_ref().and_then(|g| g.gpu_name.as_deref()),
+                    ))),
+            );
         if s.bench.running && s.bench.kind != SessionKind::AutoTune {
             let tab = if s.bench.kind == SessionKind::StressTest {
                 NavTab::StressTest
@@ -779,7 +796,7 @@ impl MainView {
                         div()
                             .mt(px(17.))
                             .text_size(px(12.5))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .flex()
                             .gap(px(10.))
                             .child(ico(icons::WARNING, 17.).text_color(c(AMBER)))
@@ -913,7 +930,7 @@ impl MainView {
                             .child(
                                 line_up()
                                     .child(title(heading).text_size(px(19.)))
-                                    .child(badge("Verification passed", MINT)),
+                                    .child(badge("Verification passed", mint())),
                             )
                             .child(note(detail))
                             .child(settings(&result.profile))
@@ -922,14 +939,14 @@ impl MainView {
                                 "FPS",
                                 stock.fps,
                                 result.measured.fps,
-                                CYAN,
+                                cyan(),
                             ))
                             .child(comparison(
                                 "GPU power",
                                 "W",
                                 stock.watts,
                                 result.measured.watts,
-                                MINT,
+                                mint(),
                             ))
                             .child(line_up().child(div()).child(
                                 div().flex().gap(px(8.)).child(favorite).child(button(

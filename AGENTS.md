@@ -51,7 +51,7 @@ When a design rule, a design point or a verified fact changes, update the matchi
 - **Reference machine:** RTX 5070 Ti and Ryzen 7 9800X3D.
 - **Visual language:**
   - Logo: a geometric `mV` ligature.
-  - Palette: obsidian base `#101318`, cyan `#38BDF8`, mint `#34D399` (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
+  - Palette: Trace Glacial uses near-black surfaces, ice blue for selection, mint (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
   - Icon states: Stock = slate outline, undervolt active = cyan/mint, benchmark running = amber dot, Safe Mode = coral dot.
 
 ## Upstream reference clones
@@ -92,7 +92,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
   - **Install PawnIO CPU sensors.**
 - **Software coverage only:**
-  - Stream Deck sensor history.
+  - Stream Deck sensor history and the upright gauge in both title positions.
   - Installing the PawnIO modules after a restart.
   - The light frame's cost since the post-pass change.
   - Joint voltage and frequency search, the three goals verified in one run, the Stock screening, bandwidth-based memory tuning and Improve stability in simulation only (since the first live run).
@@ -125,7 +125,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Fix: one **Install PawnIO CPU sensors** action that installs the driver and then the modules, carrying on after a restart if the driver asks for one.
   - At the least, the disabled button says "Install the PawnIO driver first".
   - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
-- **Under consideration (not decided):** a UI redesign of the desktop app.
+- **Trace Glacial redesign** implemented across the desktop and overlay. Checked in mock mode. Live in-game verification is pending.
 - **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
 - **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 
@@ -141,12 +141,16 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
 
+- **Trace Glacial** (2026-12-13). Use the three goals in Tuning with the second strength (Standard) selected initially. All four strengths stay available under **Strength**. Restyle the existing overlay layouts and previews together and keep saved settings. Minimal is opt-in.
+- **Desktop and overlay themes and sidebar layout** (2026-12-13). Keep the ice-blue `mV` logo in Glacial and the original cyan-to-mint logo in Graphite, Obsidian, Classic and external branding. Put the active profile in the title bar and the GPU name beside the live readings in the footer, removing the repeated GPU name from the sidebar graph card. Sidebar quick controls use switches with short operating-mode subtitles (no status dots), and navigation uses 184 px width / 40 px rows with adaptive compacting. **Settings** > **Appearance** offers **App theme** (**Glacial** default, **Graphite**, **Obsidian**, and **Classic** for the pre-Glacial 1.0 look without the Tuning wire wave) and **Overlay theme** (**Match app** by default, or Glacial, Graphite or Obsidian independently. Classic uses Obsidian when matched).
+- **Undervolt off / Reset to Stock persists across reboots** (2026-12-13). `ResetToStock` (including switching **Undervolt** off in the sidebar) sets `daily.paused = true` in `state\daily.json` while keeping the saved everyday profile remembered and `auto_apply` unchanged. Sign-in stays at Stock until the user flips **Undervolt** back on or applies an everyday profile. Benchmarks and Stock stress tests apply Stock in `Session` mode and do not pause the everyday profile.
 - **Stock stress tests** (2026-12-12). Offer Stock above the tuned profiles for an independent factory baseline. Preserve the everyday profile.
 - **Workload choice** (2026-12-12). Cold Current runs visibly by default for new built-in benchmarks and stress tests. Offer **Run in background**. Keep Classic only for old queues and results. Distinguish all three in history. Auto-tune will always use background Cold Current.
 - **Cold Current** (2026-12-12). Build the game-like workload before Auto-tune. The camera travels from Glacier Station into Induction Hall. Use original 3D geometry and materials, with no AI-generated imagery. Keep the voltage margin and offer **Improve stability** because a benchmark pass cannot guarantee stability in every game.
 - **Cold Current window** (2026-12-12). The workload presents from its own window straight from GPU memory at up to 60 FPS, replacing the frame pipe into a GPUI window. Fullscreen, **Hide window** (the test carries on) and **Stop** sit in the window. Hiding keeps the presentation work, so a benchmark's load never changes mid-run. **Run in background** is chosen before the start. The window shows no graph over the scene.
 - **Cold Current in every load** (2026-12-12). The scene never pauses: light frames render it at a smaller size, and game-like frames render it at full size, with the pace setting the load. Both are calibrated on the reference card to match the clocks Classic's loads reached. Light frames keep the full-size look as far as possible (effects scaled to the size, bicubic upscaling) instead of holding the last full frame.
 - **Profile Switcher modes** (2026-12-12). Keep fixed keys, add read-only Current profile and let Cycle profiles show the active profile and visit selected favorites, Stock, saved profiles and compatible presets in list order.
+- **Gauge title** (2026-12-13). Offer Top and Bottom for the sensor name independently of the graph layout. Bottom stays the default. Keep the dial upright and shift it down for Top. Respect native custom titles.
 - **Sensor history** (2026-12-12). Offer 15, 30 and 60 seconds per key.
 - **Live Sensor Readout uses the Split layout** (2026-12-12). Top and Bottom put the graph between the name and value. Middle puts the value in the center, over a graph that reaches up to the name. All sensor labels use the GPU power label size, including FPS. Values shrink only to fit, and the graph stays aligned when flipped.
 - **Overlay visibility cycles are independent** (2026-12-12). Each Stream Deck key starts with all three modes. The keyboard shortcut restores the last enabled mode by default. Each can cycle through any two or all three modes.

@@ -23,6 +23,25 @@ pub const WS_API_PROTOCOL_VERSION: u32 = 2;
 /// Maximum incoming WebSocket text/binary frame size (64 KiB).
 pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
+/// Desktop application colour and surface theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    /// Trace · Glacial: near-black surfaces, ice-blue glass and ambient glow.
+    #[default]
+    Glacial,
+    /// Charcoal surfaces with high-contrast text (the intermediate 1.5 Library palette).
+    Graphite,
+    /// Deep obsidian surfaces with electric cyan and mint, keeping the Glacial header.
+    Obsidian,
+    /// Pre-Glacial 1.0 visual style: obsidian Mica translucency, crisp cards and plain Tuning header.
+    Classic,
+}
+
+impl AppTheme {
+    pub const ALL: [Self; 4] = [Self::Glacial, Self::Graphite, Self::Obsidian, Self::Classic];
+}
+
 /// User preference for CPU sensor backend tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +115,11 @@ impl OverlayShortcut {
 #[serde(deny_unknown_fields)]
 pub struct AppSettings {
     pub schema_version: u32,
+    #[serde(default)]
+    pub theme: AppTheme,
+    /// Optional theme override for the in-game overlay (`None` matches [`Self::theme`]).
+    #[serde(default)]
+    pub overlay_theme: Option<AppTheme>,
     #[serde(default = "default_hotkeys")]
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
@@ -185,6 +209,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
+            theme: AppTheme::default(),
+            overlay_theme: None,
             hotkeys: default_hotkeys(),
             overlay_shortcut: OverlayShortcut::default(),
             cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
@@ -214,6 +240,11 @@ pub enum SettingsValidationError {
 }
 
 impl AppSettings {
+    /// Theme applied to the in-game overlay (defaults to the app theme when unset).
+    pub fn effective_overlay_theme(&self) -> AppTheme {
+        self.overlay_theme.unwrap_or(self.theme)
+    }
+
     /// Validate every field in [`AppSettings`].
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
         if self.schema_version != APP_SETTINGS_SCHEMA_VERSION {
@@ -598,6 +629,19 @@ mod tests {
     fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {
         use OverlayVisibilityMode::*;
         let legacy = AppSettings::from_json_str(r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(legacy.theme, AppTheme::Glacial);
+        for theme in AppTheme::ALL {
+            let settings = AppSettings {
+                theme,
+                ..Default::default()
+            };
+            assert_eq!(
+                AppSettings::from_json_str(&serde_json::to_string(&settings).unwrap())
+                    .unwrap()
+                    .theme,
+                theme
+            );
+        }
         assert_eq!(legacy.overlay_shortcut, OverlayShortcut::RestoreLast);
         for (skip, expected) in [
             (None, [InGamesOnly, AlwaysOn, Off]),

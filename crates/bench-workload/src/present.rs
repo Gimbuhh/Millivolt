@@ -128,6 +128,7 @@ pub struct Presenter {
     parts: wgpu::Buffer,
     /// The full-size and light-size scene pictures.
     scenes: [wgpu::TextureView; 2],
+    hud: wgpu::Texture,
     hud_size: (u32, u32),
     part_count: u32,
     /// One bind group per scene picture.
@@ -248,6 +249,7 @@ impl Presenter {
             params,
             parts,
             scenes: scenes.map(Clone::clone),
+            hud,
             hud_size: (1, 1),
             part_count: 0,
             binds,
@@ -274,9 +276,23 @@ impl Presenter {
             self.part_count = 0;
             return;
         }
-        let texture = hud_texture(device, width, height);
+        if self.hud_size != (width, height) {
+            self.hud = hud_texture(device, width, height);
+            self.binds = [0, 1].map(|i| {
+                bind_group(
+                    device,
+                    &self.layout,
+                    &self.params,
+                    &self.scenes[i],
+                    &self.sampler,
+                    &self.hud,
+                    &self.parts,
+                )
+            });
+            self.hud_size = (width, height);
+        }
         queue.write_texture(
-            texture.as_image_copy(),
+            self.hud.as_image_copy(),
             bgra,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
@@ -289,18 +305,6 @@ impl Presenter {
                 depth_or_array_layers: 1,
             },
         );
-        self.binds = [0, 1].map(|i| {
-            bind_group(
-                device,
-                &self.layout,
-                &self.params,
-                &self.scenes[i],
-                &self.sampler,
-                &texture,
-                &self.parts,
-            )
-        });
-        self.hud_size = (width, height);
         let mut data = Vec::with_capacity(MAX_PARTS * 32);
         let mut count = 0;
         for part in parts.iter().take(MAX_PARTS) {
@@ -339,7 +343,7 @@ impl Presenter {
         light: bool,
     ) {
         let view = letterbox(size.0, size.1);
-        let params: Vec<u8> = [
+        let floats = [
             size.0 as f32,
             size.1 as f32,
             if self.encode { 1.0 } else { 0.0 },
@@ -348,10 +352,11 @@ impl Presenter {
             view[1],
             view[2],
             view[3],
-        ]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
+        ];
+        let mut params = [0u8; 32];
+        for (i, v) in floats.iter().enumerate() {
+            params[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
         queue.write_buffer(&self.params, 0, &params);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("present"),

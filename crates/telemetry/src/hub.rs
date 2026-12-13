@@ -9,7 +9,6 @@ use millivolt_shared::{
     PresentMonStatus, ProfileId, SafetyState, SystemClock, TelemetrySnapshot, TelemetrySource,
     UndervoltIndicator,
 };
-use millivolt_win32::window::detect_graphics_api_from_modules;
 
 use crate::cpu::{PdhCpuSensorProvider, PipeServiceCpuClient, TieredCpuSensorProvider};
 use crate::game_watcher::{
@@ -25,13 +24,15 @@ pub trait GraphicsApiEnricher: Send + Sync {
     fn detect_api(&self, pid: u32) -> Option<GraphicsApi>;
 }
 
-/// Real Win32 `CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)` read-only API enricher.
+/// No-op production graphics API enricher: Millivolt relies strictly on PresentMon ETW
+/// (`PM_METRIC_PRESENT_RUNTIME`) and never calls `CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)` on
+/// game PIDs (which internally requests `PROCESS_VM_READ` and reads target PEB memory).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Win32GraphicsApiEnricher;
 
 impl GraphicsApiEnricher for Win32GraphicsApiEnricher {
-    fn detect_api(&self, pid: u32) -> Option<GraphicsApi> {
-        detect_graphics_api_from_modules(pid)
+    fn detect_api(&self, _pid: u32) -> Option<GraphicsApi> {
+        None
     }
 }
 

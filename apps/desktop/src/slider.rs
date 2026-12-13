@@ -6,7 +6,7 @@ use gpui::{
     relative,
 };
 
-use crate::theme::{CYAN, c};
+use crate::theme::{c, cyan};
 use crate::view::{MainView, SliderKey};
 
 /// Value range, snapping step, and whether the slider accepts input.
@@ -86,8 +86,8 @@ impl MainView {
                     .top(px(8.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(c(0x2B323C))
-                    .child(div().h_full().rounded_full().bg(c(CYAN)).w(relative(pct))),
+                    .bg(crate::theme::white(0.13))
+                    .child(div().h_full().rounded_full().bg(c(cyan())).w(relative(pct))),
             )
             .child(
                 div()
@@ -97,7 +97,7 @@ impl MainView {
                     .ml(px(-9.))
                     .size(px(18.))
                     .rounded_full()
-                    .bg(c(0xEEF2F6))
+                    .bg(c(crate::theme::text_strong()))
                     .shadow_md(),
             );
         if !range.enabled {
@@ -150,7 +150,7 @@ pub fn with_value(track: Div, value: String) -> Div {
             .justify_end()
             .text_size(px(12.5))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(c(0xDDE3EA))
+            .text_color(c(crate::theme::text()))
             .child(value),
     )
 }
