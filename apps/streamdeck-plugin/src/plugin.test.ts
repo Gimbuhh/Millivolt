@@ -273,6 +273,51 @@ test("sensor gauge draws a clean arc, shares label and value scale, and never fa
     assert.match(native, /50<tspan[^>]*>\u00b0C<\/tspan>/);
 });
 
+test("sensor colors default CPU to purple and support custom overrides and Full graph mode", () => {
+    // Default Auto colors: GPU blue, CPU purple (overlay-matched), Frames amber.
+    const gpuGraph = key("sensor", { sensor: "gpu.temp_c" }, state, [], { gpu: { temp_c: 52 } }, undefined, timed([50, 52]));
+    const cpuGraph = key("sensor", { sensor: "cpu.temp_c" }, state, [], { cpu: { temp_c: 56 } }, undefined, timed([54, 56]));
+    const cpuGauge = key("sensor", { sensor: "cpu.temp_c", display: "gauge" }, state, [], { cpu: { temp_c: 56 } });
+    const fpsGraph = key("sensor", { sensor: "frames.fps" }, state, [], { frames: { fps: 120 } }, undefined, timed([118, 120]));
+    assert.match(gpuGraph, /#38BDF8/);
+    assert.match(cpuGraph, /#A78BFA/);
+    assert.match(cpuGauge, /#A78BFA/);
+    assert.match(fpsGraph, /#FFB643/);
+
+    // Explicit color overrides both graph and gauge accents.
+    const customGauge = key("sensor", { sensor: "gpu.temp_c", display: "gauge", color: "coral" }, state, [], { gpu: { temp_c: 64 } });
+    const customGraph = key("sensor", { sensor: "cpu.package_w", color: "green" }, state, [], { cpu: { package_w: 65 } }, undefined, timed([60, 65]));
+    assert.match(customGauge, /#FF737B/);
+    assert.doesNotMatch(customGauge, /#38BDF8/);
+    assert.match(customGraph, /#34D399/);
+    assert.doesNotMatch(customGraph, /#A78BFA/);
+
+    // Full graph (backdrop): full-height soft layered strokes behind centered outlined title and value.
+    const full = key("sensor", {
+        sensor: "cpu.temp_c",
+        display: "backdrop",
+        ranges: { "cpu.temp_c": { bottom: 0, top: 100 } },
+    }, state, [], { cpu: { temp_c: 62 } }, undefined, timed([0, 100]));
+    assert.match(full, /#A78BFA/);
+    assert.match(full, /M139\.2 138\.0L144\.0 10\.0/);
+    assert.match(full, /stroke-width="20"/);
+    assert.match(full, /stroke-width="11"/);
+    assert.doesNotMatch(full, /<filter/);
+    assert.match(full, /stroke="#080C12"[^>]*>CPU temp</);
+    assert.match(full, /stroke="#080C12"[^>]*>62\u00b0C</);
+
+    // Missing reading in Full graph draws no graph and never fakes zero.
+    const fullMissing = key("sensor", { sensor: "cpu.temp_c", display: "backdrop" }, state, [], { cpu: { temp_c: null } }, undefined, timed([50, 55]));
+    assert.doesNotMatch(fullMissing, /linearGradient|0\u00b0C/);
+    assert.match(fullMissing, /n\/a/);
+
+    // Native custom title hides the drawn sensor label in Full graph mode.
+    const fullNative = key("sensor", { sensor: "gpu.temp_c", display: "backdrop" }, state, [],
+        { gpu: { temp_c: 55 } }, { position: "bottom", lines: 1, fontSize: 12 }, timed([50, 55]));
+    assert.doesNotMatch(fullNative, /GPU temp/);
+    assert.match(fullNative, /55\u00b0C/);
+});
+
 test("discovery rejects unsupported versions, malformed tokens and invalid ports", () => {
     const file = { protocol_version: 2, port: 2345, token: "a".repeat(64) };
     for (const bad of [{ protocol_version: 1 }, { protocol_version: "2" }, { protocol_version: 2.5 }, { port: 0 },

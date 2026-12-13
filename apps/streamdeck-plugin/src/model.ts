@@ -9,7 +9,8 @@ export type Settings = {
     history?: string;
     ranges?: Ranges;
     gaugeTitle?: "top" | "bottom";
-    display?: "graph" | "gauge";
+    display?: "graph" | "backdrop" | "gauge";
+    color?: string;
     valuePosition?: "top" | "middle" | "bottom";
     profile?: string;
     mode?: string;
@@ -17,6 +18,23 @@ export type Settings = {
     sensor?: string;
     position?: "top" | "middle" | "bottom";
 };
+export const sensorColors = [
+    ["auto", "Auto", ""],
+    ["blue", "Blue", "#38BDF8"],
+    ["purple", "Purple", "#A78BFA"],
+    ["green", "Green", "#34D399"],
+    ["amber", "Amber", "#FFB643"],
+    ["coral", "Coral", "#FF737B"],
+    ["white", "White", "#E2E8F0"],
+] as const;
+
+export function resolveSensorColor(sensorId: string, color?: string): string {
+    const picked = sensorColors.find(([id, , hex]) => id === color && hex);
+    if (picked) return picked[2];
+    return sensorId.startsWith("frames.") ? "#FFB643"
+        : sensorId.startsWith("cpu.") ? "#A78BFA"
+        : "#38BDF8";
+}
 export const visibilityModes = [
     ["off", "Off"], ["in_games_only", "In games"], ["always_on", "Always on"],
 ] as const;

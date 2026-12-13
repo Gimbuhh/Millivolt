@@ -12,6 +12,8 @@
 //!   Millivolt's taskbar entry, registered at every start, so the card can always be returned to stock).
 //! - `--quit`: ask a running instance to exit cleanly (used by the installer and uninstaller),
 //!   then exit. Exit code 0 whether or not one was running.
+//! - `--clear-jump-list`: remove Millivolt's custom taskbar jump list (used by the uninstaller
+//!   before removing `millivolt.exe`), then exit without creating logs.
 //! - `--minimized` / `--tray`: start in the tray without opening the window (autostart).
 //! - `--mock` (or `MILLIVOLT_MOCK=1`): mock service and animated mock telemetry, with its own
 //!   settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`.
@@ -59,6 +61,9 @@ fn main() {
     }
     if args.iter().any(|a| a == "--quit") {
         std::process::exit(request_quit());
+    }
+    if args.iter().any(|a| a == "--clear-jump-list") {
+        std::process::exit(clear_jump_list());
     }
 
     let paths = DesktopPaths::default_user_dir();
@@ -122,6 +127,16 @@ fn request_quit() -> i32 {
             1
         }
     }
+}
+
+/// `millivolt.exe --clear-jump-list`: delete Millivolt's custom jump list from the shell store.
+/// Runs before logging or single-instance setup so uninstalling never recreates `%LOCALAPPDATA%\Millivolt`.
+fn clear_jump_list() -> i32 {
+    if let Err(err) = jump_list::delete_user_tasks() {
+        eprintln!("Millivolt --clear-jump-list failed: {err}");
+        return 1;
+    }
+    0
 }
 
 /// (Re-)register the "Reset GPU to Stock" jump list task for this executable, off the UI thread.

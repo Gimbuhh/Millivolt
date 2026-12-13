@@ -1,4 +1,4 @@
-import { gaugeRange, historyMs, profileTarget, reading, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
+import { gaugeRange, historyMs, profileTarget, reading, resolveSensorColor, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
 import type { Group, Snapshot, State } from "./client.ts";
 
 const cyan = "#38BDF8", mint = "#34D399", amber = "#FFB643", white = "#F1F5F9", coral = "#FF737B";
@@ -110,11 +110,11 @@ function button(name: string, label: string, color: string, position: Position, 
     return art;
 }
 
-function trend(history: Sample[], duration: number, color: string, percent: boolean, range: GraphRange | undefined, baseline: number, height: number) {
+function trendPoints(history: Sample[], duration: number, percent: boolean, range: GraphRange | undefined, baseline: number, height: number, widthPx = 137) {
     const end = history.at(-1)?.at;
-    if (end === undefined) return "";
+    if (end === undefined) return undefined;
     const samples = history.filter(s => end - s.at <= duration);
-    if (samples.length < 2) return "";
+    if (samples.length < 2) return undefined;
     let lo = Infinity, hi = -Infinity;
     for (const s of samples) {
         if (s.value < lo) lo = s.value;
@@ -123,19 +123,39 @@ function trend(history: Sample[], duration: number, color: string, percent: bool
     const mid = percent ? 50 : (lo + hi) / 2;
     const span = percent ? 100 : Math.max(hi - lo, Math.abs(mid) * .08, 2);
     const { bottom, top } = validRange(range) ? range : { bottom: mid - span / 2, top: mid + span / 2 };
-    const points = samples.map(({ at, value: n }) => [137 - (end - at) * 137 / duration,
+    const points = samples.map(({ at, value: n }) => [widthPx - (end - at) * widthPx / duration,
         baseline - height * Math.max(0, Math.min(1, (n - bottom) / (top - bottom)))]);
     const d = points.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join("");
+    return { points, d };
+}
+
+function trend(history: Sample[], duration: number, color: string, percent: boolean, range: GraphRange | undefined, baseline: number, height: number) {
+    const curve = trendPoints(history, duration, percent, range, baseline, height);
+    if (!curve) return "";
+    const { points, d } = curve;
     return `<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".62"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
         <path d="${d}V${baseline + 8}H${Number(points[0][0].toFixed(1))}Z" fill="url(#fade)"/>
         <path d="${d}" stroke="${color}" stroke-width="3.5" stroke-linejoin="round" fill="none"/>
         <circle cx="137" cy="${Number(points.at(-1)![1].toFixed(1))}" r="4.5" fill="${color}"/>`;
 }
 
-// Middle puts the value over the graph: a dark outline drawn first keeps it readable where the
-// line passes behind it (SVG Tiny has no paint-order, so the outline is a separate text).
-function outlined(text: string) {
-    return text.replace(" font-family=", ' stroke="#080C12" stroke-width="7" stroke-linejoin="round" font-family=') + text;
+// Soft full-key backdrop graph: layered translucent halo strokes mimic a blurred background
+// trace using pure SVG Tiny primitives (Qt QSvgRenderer ignores <filter>/<feGaussianBlur>).
+function backdropTrend(history: Sample[], duration: number, color: string, percent: boolean, range: GraphRange | undefined) {
+    const curve = trendPoints(history, duration, percent, range, 138, 128, 144);
+    if (!curve) return "";
+    const { points, d } = curve;
+    return `<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity=".02"/></linearGradient></defs>
+        <path d="${d}V144H${Number(points[0][0].toFixed(1))}Z" fill="url(#fade)"/>
+        <path d="${d}" stroke="${color}" stroke-width="20" stroke-opacity=".06" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+        <path d="${d}" stroke="${color}" stroke-width="11" stroke-opacity=".12" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+        <path d="${d}" stroke="${color}" stroke-width="4" stroke-opacity=".24" stroke-linejoin="round" stroke-linecap="round" fill="none"/>`;
+}
+
+// Middle and Full graph put text over the graph: a dark outline drawn first keeps it readable
+// where the line passes behind it (SVG Tiny has no paint-order, so the outline is a separate text).
+function outlined(text: string, strokeWidth = 7) {
+    return text.replace(" font-family=", ` stroke="#080C12" stroke-width="${strokeWidth}" stroke-linejoin="round" font-family=`) + text;
 }
 
 // Use the widest sensor label as the reference so adjacent keys share a type scale.
@@ -213,11 +233,25 @@ function gauge(
 function sensor(settings: Settings, snapshot: Snapshot | undefined, samples: Sample[], title?: Title) {
     const { title: label, value, number, unit, sample, percent } = reading(settings.sensor, snapshot);
     const id = settings.sensor ?? "gpu.temp_c";
-    const color = id.startsWith("frames.") ? amber : id.startsWith("cpu.") ? mint : cyan;
+    const color = resolveSensorColor(id, settings.color);
     if (settings.display === "gauge") {
         return gauge(label, value, number, unit, sample, color, gaugeRange(id, snapshot, settings.ranges?.[id]), settings.gaugeTitle, title);
     }
     const compact = !!unit && unit.length > 1 && unit !== "°C";
+    if (settings.display === "backdrop") {
+        const graph = number ? backdropTrend(samples, historyMs(settings.history), color, percent !== undefined, settings.ranges?.[id]) : "";
+        const metricText = compact && number ? number + " " + unit : value;
+        const metricColor = sample === undefined ? "#94A3B8" : white;
+        if (!title) {
+            const name = line(label, 24, sensorLabelSize, color, 134);
+            const metric = line(metricText, 73, 46, metricColor, 136);
+            return graph + outlined(name, 4) + outlined(metric, 6);
+        }
+        const { center, space } = room(title);
+        if (space < 22) return graph;
+        const metric = line(metricText, center, Math.min(42, space * .82), metricColor, 136);
+        return graph + outlined(metric, 7);
+    }
     if (!title) {
         const centered = settings.valuePosition === "middle";
         const flipped = settings.valuePosition === "top";

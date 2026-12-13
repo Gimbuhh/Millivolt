@@ -8,7 +8,8 @@ use crate::{
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icon_button, icons, page_header, row, section_label_with, star_button, switch,
+        icon_button, icons, page_header, row, section_label_with, star_button, star_button_sm,
+        switch,
     },
 };
 use gpui::{
@@ -800,7 +801,7 @@ impl MainView {
                             this.refresh(cx);
                         }),
                     );
-                    let fav_btn = star_button(
+                    let fav_btn = star_button_sm(
                         SharedString::from(format!("tune-hist-star-{id}-{index}")),
                         Some(if favorites_full && !starred {
                             "Favorites full"

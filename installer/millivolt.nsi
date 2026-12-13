@@ -1,4 +1,4 @@
-﻿; Millivolt installer / uninstaller.
+; Millivolt installer / uninstaller.
 ;
 ; Build with installer\build-installer.ps1 (it stages the files and passes VERSION, STAGE_DIR and
 ; OUT_FILE). Privileged steps live in Rust (`millivolt-hw-service.exe setup ...`) so the ACL and
@@ -171,7 +171,7 @@ FunctionEnd
   !insertmacro ${APPLY} $UnChkPresentMon $UnRemovePresentMon $UnHasPresentMon 44u "Intel PresentMon (FPS and frame times)"
   !insertmacro ${APPLY} $UnChkPawnIo $UnRemovePawnIo $UnHasPawnIo 59u "PawnIO driver (CPU temperature and power)"
   !insertmacro ${APPLY} $UnChkUserData $UnDeleteUserData $UnHasUserData 91u "My settings, profiles and overlay layouts"
-  !insertmacro ${APPLY} $UnChkBench $UnDeleteBench $UnHasBenchData 106u "My benchmark results"
+  !insertmacro ${APPLY} $UnChkBench $UnDeleteBench $UnHasBenchData 106u "My benchmark, stress and Auto-tune results"
   !insertmacro ${APPLY} $UnChkLogs $UnDeleteLogs 1 121u "Desktop and service logs"
 !macroend
 
@@ -418,6 +418,10 @@ Section "Uninstall"
 
   Delete "$SMPROGRAMS\Millivolt.lnk"
   Delete "$SMPROGRAMS\Millivolt — Reset GPU to Stock.lnk" ; left by builds before 2026-12-10
+  ${If} ${FileExists} "$INSTDIR\millivolt.exe"
+    nsExec::ExecToLog '"$INSTDIR\millivolt.exe" --clear-jump-list'
+    Pop $0
+  ${EndIf}
   Delete "$INSTDIR\millivolt.exe"
   Delete "$INSTDIR\io.github.gimbuhh.millivolt.streamDeckPlugin"
   Delete "$INSTDIR\Millivolt-MK2.streamDeckPlugin"

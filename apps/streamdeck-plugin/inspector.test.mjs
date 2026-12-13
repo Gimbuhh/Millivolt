@@ -66,12 +66,25 @@ for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loa
     if (name === "sensor") {
         assert.equal(document.querySelectorAll("#sensor input").length, 14);
         assert.equal(document.querySelector("#display :checked").value, "graph");
-        assert.equal(document.getElementById("graph-options").hidden, false);
+        assert.equal(document.querySelector("#color :checked").value, "auto");
+        assert.equal(document.getElementById("value-position-options").hidden, false);
+        assert.equal(document.getElementById("history-options").hidden, false);
+        assert.match(document.getElementById("scale").textContent, /^Graph /);
+        document.querySelector('#color input[value="purple"]').click();
+        await tick();
+        assert.equal(sent.at(-1).payload.color, "purple");
+        document.querySelector('#display input[value="backdrop"]').click();
+        await tick();
+        assert.equal(sent.at(-1).payload.display, "backdrop");
+        assert.equal(document.getElementById("value-position-options").hidden, true);
+        assert.equal(document.getElementById("history-options").hidden, false);
+        assert.equal(document.getElementById("gauge-options").hidden, true);
         assert.match(document.getElementById("scale").textContent, /^Graph /);
         document.querySelector('#display input[value="gauge"]').click();
         await tick();
         assert.equal(sent.at(-1).payload.display, "gauge");
-        assert.equal(document.getElementById("graph-options").hidden, true);
+        assert.equal(document.getElementById("value-position-options").hidden, true);
+        assert.equal(document.getElementById("history-options").hidden, true);
         assert.match(document.getElementById("scale").textContent, /^Gauge /);
         assert.equal(document.getElementById("gauge-options").hidden, false);
         assert.equal(document.querySelector("#gaugeTitle :checked").value, "bottom");
@@ -80,7 +93,8 @@ for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loa
         assert.equal(sent.at(-1).payload.gaugeTitle, "top");
         document.querySelector('#display input[value="graph"]').click();
         await tick();
-        assert.equal(document.getElementById("graph-options").hidden, false);
+        assert.equal(document.getElementById("value-position-options").hidden, false);
+        assert.equal(document.getElementById("history-options").hidden, false);
         assert.equal(document.querySelector("#history :checked").value, "30");
         document.querySelector('#history input[value="60"]').click();
         await tick();

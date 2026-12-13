@@ -50,8 +50,8 @@ inspector("overlay", row("mode", "Press") + `<div id="visibility-options" hidden
     <div class="row"><div class="caption">Visibility modes</div>
     <div class="choices" id="visibility" role="group" aria-label="Visibility modes"></div></div>
     <p>Choose at least two modes.</p></div>`, "");
-inspector("sensor", row("sensor", "Sensor") + row("display", "Style")
-    + `<div id="gauge-options" hidden>${row("gaugeTitle", "Gauge title")}</div><div id="graph-options">${row("valuePosition", "Key value")}${row("history", "History")}</div>`
+inspector("sensor", row("sensor", "Sensor") + row("display", "Style") + row("color", "Color")
+    + `<div id="gauge-options" hidden>${row("gaugeTitle", "Gauge title")}</div><div id="value-position-options">${row("valuePosition", "Key value")}</div><div id="history-options">${row("history", "History")}</div>`
     + `<div class="row">
     <div class="caption" id="scale">Graph</div>
     <div class="limits">

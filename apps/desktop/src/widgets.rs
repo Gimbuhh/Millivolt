@@ -430,7 +430,7 @@ pub fn icon_button(
 }
 
 /// Favorite toggle: an outline star, or a filled amber star once starred. With `label` it is a
-/// regular 32 px button, without it a 26 px icon button for rows.
+/// regular 36 px button, without it a 26 px icon button for rows.
 pub fn star_button(
     id: impl Into<ElementId>,
     label: Option<&'static str>,
@@ -438,7 +438,34 @@ pub fn star_button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let icon_size = if label.is_some() { 14. } else { 13. };
+    star_button_sized(id, label, starred, enabled, 36., on_click)
+}
+
+/// Compact 26 px favorite toggle with an optional label, matching `button_sm` height in rows.
+pub fn star_button_sm(
+    id: impl Into<ElementId>,
+    label: Option<&'static str>,
+    starred: bool,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    star_button_sized(id, label, starred, enabled, 26., on_click)
+}
+
+fn star_button_sized(
+    id: impl Into<ElementId>,
+    label: Option<&'static str>,
+    starred: bool,
+    enabled: bool,
+    height: f32,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let compact = height < 30.;
+    let icon_size = if label.is_some() {
+        if compact { 12.5 } else { 14. }
+    } else {
+        13.
+    };
     let star = if starred {
         ico(icons::STAR_FILL, icon_size).text_color(c(AMBER))
     } else {
@@ -451,7 +478,7 @@ pub fn star_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(6.))
+        .gap(px(if compact { 5. } else { 6. }))
         .rounded(if labeled {
             crate::theme::control_radius()
         } else {
@@ -460,16 +487,17 @@ pub fn star_button(
         .group(ICO_HOST)
         .text_color(c(text()))
         .child(star);
+    let text_size = if compact { 12. } else { 12.5 };
     let base = match label {
         Some(text) => base
-            .h(px(36.))
-            .px(px(14.))
+            .h(px(height))
+            .px(px(if compact { 11. } else { 14. }))
             .bg(crate::theme::secondary_btn_bg())
             .border_1()
             .border_color(crate::theme::secondary_btn_border())
-            .text_size(px(12.5))
+            .text_size(px(text_size))
             .font_weight(FontWeight::MEDIUM)
-            .child(centered_label(text, 12.5, 36.)),
+            .child(centered_label(text, text_size, height)),
         None => base.size(px(26.)),
     };
     if enabled {

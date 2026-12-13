@@ -1,7 +1,7 @@
 import type { Group, State } from "./client.ts";
-import { cycleSlots, cycleTargets, options, sensors, sensorAt, validRange, visibilityModes, type Ranges } from "./model.ts";
+import { cycleSlots, cycleTargets, options, sensorColors, sensors, sensorAt, validRange, visibilityModes, type Ranges } from "./model.ts";
 
-type Choice = { label: string; value: string };
+type Choice = { label: string; value: string; swatch?: string };
 type Row = Choice | { label: string; children: Choice[] };
 
 declare const SDPIComponents: {
@@ -55,7 +55,14 @@ function choices(name: string, fallback: string, rows: Row[], changed?: (selecti
                 void set(selected);
             }
         });
-        label.append(input, item.label);
+        if (item.swatch !== undefined) {
+            const dot = document.createElement("span");
+            dot.className = item.swatch ? "swatch" : "swatch swatch-auto";
+            if (item.swatch) dot.style.background = item.swatch;
+            label.append(input, dot, item.label);
+        } else {
+            label.append(input, item.label);
+        }
         list.append(label);
     }
     function render(items: Row[]) {
@@ -174,7 +181,14 @@ function profileCycleChoices() {
             sync(slots);
             void set(slots);
         });
-        label.append(input, item.label);
+        if (item.swatch !== undefined) {
+            const dot = document.createElement("span");
+            dot.className = item.swatch ? "swatch" : "swatch swatch-auto";
+            if (item.swatch) dot.style.background = item.swatch;
+            label.append(input, dot, item.label);
+        } else {
+            label.append(input, item.label);
+        }
         list.append(label);
     }
     function update(rows: Row[], available: Group[], assigned: State["favorites"] = []) {
@@ -252,12 +266,15 @@ switch (document.body.dataset.action) {
         const limits = graphLimits();
         choices("display", "graph", [
             { value: "graph", label: "Graph" },
+            { value: "backdrop", label: "Full graph" },
             { value: "gauge", label: "Gauge" },
         ], mode => {
-            document.getElementById("graph-options")!.hidden = mode === "gauge";
+            document.getElementById("value-position-options")!.hidden = mode !== "graph";
+            document.getElementById("history-options")!.hidden = mode === "gauge";
             document.getElementById("gauge-options")!.hidden = mode !== "gauge";
             limits.setDisplay(mode);
         });
+        choices("color", "auto", sensorColors.map(([value, label, swatch]) => ({ value, label, swatch })));
         choices("gaugeTitle", "bottom", [
             { value: "top", label: "Top" },
             { value: "bottom", label: "Bottom" },
