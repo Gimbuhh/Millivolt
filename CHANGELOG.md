@@ -7,12 +7,12 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 
 ### Tuning and appearance
 
-- **Tuning** shows the active profile above **Balanced**, **Efficiency** and **Performance**. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
+- **Tuning** shows the active profile above **Balanced**, **Efficiency** and **Performance**. Presets start unselected at Stock or with a custom profile, show **In use** when applied, and can be clicked again to deselect. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
 - Live GPU readings and **Reset to Stock** stay visible in the footer as you move between pages, while the active profile sits in the title bar.
 - Switching **Undervolt** off or choosing **Reset to Stock** keeps the card at Stock across restarts. Millivolt remembers your everyday profile so you can turn **Undervolt** back on to restore it.
 - You can choose **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
 - Each sidebar page remembers its own scroll position as you switch tabs. Clicking the active tab again returns to the top.
-- History dates and times across **Auto-tune**, **Benchmark**, **Stress test** and **Track record** now use your PC’s local time instead of UTC.
+- History dates and times across **Benchmark**, **Stress test** and **Track record** now use your PC’s local time instead of UTC.
 
 ### Auto-tune
 
@@ -32,14 +32,13 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 - **Profile Switcher** can apply a fixed profile, show the current profile or cycle through selected favorites, Stock, saved profiles and compatible presets. A spinner shows when a switch is in progress. A checkmark confirms the new profile is active. **Until reboot** and **Every day** in Millivolt’s **Settings** control how long changes last.
 - **Overlay Toggle & Preset Cycler** switches layouts or cycles through any two or all three visibility modes. Each key remembers its own selection of **Off**, **In games** and **Always on**.
 - **Live Sensor Readout** shows GPU, CPU and frame readings. Pressing a key or turning a Stream Deck + dial changes sensors.
-  - **Graph** offers three value positions (**Middle** matches **Full graph**’s reading size and title alignment). **Full graph** centers the value over a soft graph with the sensor name at the top. Both show 15, 30 or 60 seconds of history.
+  - **Graph** offers three value positions, and **Full graph** centers the value over a soft graph with the sensor name at the top. Both show 15, 30 or 60 seconds of history.
   - **Gauge** shows the value inside an upright dial with the title above or below.
   - Each key has its own color and per-sensor limits. **Auto** uses blue for GPU, purple for CPU and amber for frame readings.
 - **Benchmark Capture Trigger** starts or stops an in-game capture.
 
 ### Benchmark and stress test
 
-- Starting a Stock test just after applying your everyday profile no longer risks counting a crash during the test against that profile in Safe Mode.
 - Built-in benchmarks and stress tests use **Cold Current**, a moving 3D scene set in a mountain station and turbine hall.
   - The window shows GPU readings and displays up to 60 FPS. **F11** switches to fullscreen.
   - **Hide window** keeps the test running. **Show window** brings it back. **Run in background** skips the window from the start.
@@ -56,6 +55,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 
 - **Off** stops the overlay process. Game identification and frame monitoring continue.
 - **Tuning only** (on **Overlay**, under **Settings** > **Games**, or from the tray menu) also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. This setting leaves installed drivers and shared services running.
+- The **Hide from screen recordings** option has been removed for game compatibility; visible overlays may appear in recordings, including on saved layouts.
 - The overlay and its preview have a refreshed look with matching **Glacial**, **Graphite** and **Obsidian** palettes. Your saved layouts stay in place. Choose **+ Minimal** to add a small bar with FPS, frame time and its graph.
 - Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity and bar style under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
 
@@ -72,6 +72,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 
 ### Fixes
 
+- Starting a benchmark or Stock test just after applying your everyday profile no longer risks counting a crash during the test against that profile in Safe Mode.
 - The title bar shows **Stress test running** during a stress test instead of **Benchmark running**.
 - The **Preset** choices on the **Overlay** page keep their size and position when you select one.
 - Text fields no longer shift text slightly when moving the cursor or selecting text.

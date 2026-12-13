@@ -14,8 +14,8 @@ use gpui::{
 use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
 use millivolt_shared::{
-    ActiveTuningState, ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
-    PresetRiskTier, ProfileId, TelemetrySnapshot,
+    ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal, PresetRiskTier,
+    ProfileId, TelemetrySnapshot,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tracing::{info, warn};
@@ -25,7 +25,7 @@ use crate::settings::PendingConflict;
 use crate::sidebar::TrendMetric;
 use crate::text_field::{Submit, TextField};
 use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, white};
-use crate::tuning::{CustomForm, preset_for_id};
+use crate::tuning::{CustomForm, applied_profile, initial_preset_selection, preset_for_id};
 use crate::widgets::{Btn, banner, banner_text, button_sm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,10 +82,9 @@ pub struct MainView {
     pub trend_bounds: Rc<Cell<Bounds<Pixels>>>,
 
     // Tuning page
-    pub goal: PresetGoal,
+    pub goal: Option<PresetGoal>,
     pub strength: PresetRiskTier,
     pub strength_open: bool,
-    pub confirm_preset: Option<ProfileId>,
     pub selected_family: Option<String>,
     pub family_menu_open: bool,
     pub custom_form: Option<CustomForm>,
@@ -177,20 +176,11 @@ impl MainView {
         });
         let pid_submit = cx.subscribe(&pid_field, |this, _, _: &Submit, cx| this.submit_pid(cx));
 
-        // Open the Tuning page on whatever is applied (or saved as Daily), so the goal and
-        // strength controls describe the current state rather than a default.
+        // Open the Tuning page on whatever built-in preset is actively applied, and leave
+        // no preset selected at Stock or when a custom/Auto-tuned profile is running.
         let svc = snapshot.service_state.as_ref();
-        let current = svc
-            .and_then(|s| match &s.active_tuning {
-                ActiveTuningState::SessionActive { profile_id }
-                | ActiveTuningState::DailyActive { profile_id }
-                | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
-                ActiveTuningState::Stock => None,
-            })
-            .or_else(|| svc.and_then(|s| s.daily_profile.as_ref().map(|p| p.id.clone())));
-        let preset = current
-            .as_ref()
-            .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
+        let preset =
+            initial_preset_selection(svc.map(|s| &s.active_tuning), &snapshot.vetted_presets);
         let stress_records = core.stress_results();
         let tune_history = core.auto_tune_history();
         let mut bench = crate::benchmark::BenchForm::default();
@@ -213,9 +203,8 @@ impl MainView {
             trend_metric: TrendMetric::default(),
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
-            goal: preset.map_or(PresetGoal::PowerCutSamePerf, |p| p.goal),
+            goal: preset.map(|p| p.goal),
             strength_open: false,
-            confirm_preset: None,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
             selected_family: preset.map(|p| p.family.clone()),
             family_menu_open: false,
@@ -316,9 +305,28 @@ impl MainView {
         }
     }
 
+    /// Align the Tuning preset picker with an applied profile: selecting its goal/strength
+    /// if it is a built-in preset, or clearing the selection for Stock and custom profiles.
+    fn sync_preset_selection(&mut self, profile_id: Option<&ProfileId>) {
+        if let Some(p) =
+            profile_id.and_then(|id| preset_for_id(&self.snapshot.vetted_presets, id.as_str()))
+        {
+            self.goal = Some(p.goal);
+            self.strength = p.risk;
+            self.selected_family = Some(p.family.clone());
+        } else {
+            self.goal = None;
+        }
+    }
+
     /// Full refresh from the backend (state/present-mode change or after a user action).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let prev_active = applied_profile(&self.snapshot).0;
         self.snapshot = self.core.snapshot();
+        let next_active = applied_profile(&self.snapshot).0;
+        if prev_active != next_active && !self.snapshot.bench.running {
+            self.sync_preset_selection(next_active.as_ref());
+        }
         self.hud_preview.invalidate();
         cx.notify();
     }
@@ -363,7 +371,6 @@ impl MainView {
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
-        self.confirm_preset = None;
         self.tune_confirm = None;
         self.tune_history_open = false;
         self.tab = tab;

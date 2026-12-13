@@ -289,7 +289,6 @@ impl MainView {
             .child(page_header("Tuning"))
             .children(self.render_tuning_banners(cx))
             .child(self.render_status_card(compact, cx))
-            .child(page_header("Choose a preset").mt(px(if compact { 6. } else { 18. })))
             .child(self.render_goals(compact, cx))
             .child(self.preset_options(cx))
             .when(self.strength_open, |d| d.child(self.render_strength(cx)))
@@ -645,18 +644,40 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(if compact { 1. } else { 5. }))
-            .mt(px(if compact { 0. } else { 12. }))
+            .mt(px(if compact { 6. } else { 18. }))
             .child(
                 div()
                     .flex()
-                    .pr(px(44.))
-                    .justify_end()
-                    .child(cell("GPU power".into(), 88., true, false))
-                    .child(cell("FPS".into(), 78., true, false)),
+                    .items_end()
+                    .justify_between()
+                    .mb(px(if compact { 1. } else { 4. }))
+                    .child(page_header("Choose a preset"))
+                    .child(
+                        div()
+                            .flex()
+                            .pr(px(44.))
+                            .pb(px(2.))
+                            .child(cell("GPU power".into(), 88., true, false))
+                            .child(cell("FPS".into(), 78., true, false)),
+                    ),
             );
+        let family = self.active_family();
+        let (active_id, _) = applied_profile(&self.snapshot);
+        let active_preset = active_id
+            .as_ref()
+            .and_then(|id| preset_for_id(&self.snapshot.vetted_presets, id.as_str()));
         let mut measured = false;
         for goal in GOALS {
-            let selected = self.goal == goal;
+            let selected = self.goal == Some(goal);
+            let active_badge = active_preset
+                .filter(|p| p.goal == goal && p.family == family)
+                .map(|p| {
+                    if p.risk == self.strength {
+                        "In use".to_string()
+                    } else {
+                        format!("In use · {}", strength_name(p.risk))
+                    }
+                });
             let (title, body) = goal_copy(goal);
             let comparison = self.comparison_for(goal);
             let (power, fps) = if let Some((_, w, f)) = comparison {
@@ -671,19 +692,32 @@ impl MainView {
                 (w.into(), f.into())
             };
             let accent = if selected { cyan() } else { text_strong() };
+            let heading = match active_badge {
+                Some(label) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(accent))
+                            .child(title),
+                    )
+                    .child(badge(label, mint())),
+                None => div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(accent))
+                    .child(title),
+            };
             let summary = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(accent))
-                        .child(title),
-                )
+                .child(heading)
                 .child(div().text_size(px(12.)).text_color(c(muted())).child(body));
             let radio = div()
                 .ml(px(12.))
@@ -725,8 +759,7 @@ impl MainView {
                 .child(cell(fps, 78., false, comparison.is_some()))
                 .child(radio)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.goal = goal;
-                    this.confirm_preset = None;
+                    this.goal = toggle_goal_selection(this.goal, goal);
                     cx.notify();
                 }));
             rows = rows.child(row);
@@ -749,14 +782,21 @@ impl MainView {
     }
 
     fn preset_options(&self, cx: &mut Context<Self>) -> Div {
-        let session = self.comparison_for(self.goal).map(|(s, ..)| s.id.clone());
-        let profile = find_preset(
-            &self.snapshot.vetted_presets,
-            &self.active_family(),
-            self.goal,
-            self.strength,
-        )
-        .and_then(preset_to_profile);
+        let session = self
+            .goal
+            .and_then(|goal| self.comparison_for(goal))
+            .map(|(s, ..)| s.id.clone());
+        let profile = self
+            .goal
+            .and_then(|goal| {
+                find_preset(
+                    &self.snapshot.vetted_presets,
+                    &self.active_family(),
+                    goal,
+                    self.strength,
+                )
+            })
+            .and_then(preset_to_profile);
         let risk = self.strength;
         let label = if session.is_some() {
             "View comparison"
@@ -817,12 +857,9 @@ impl MainView {
 
     fn render_strength(&self, cx: &mut Context<Self>) -> Div {
         let family = self.active_family();
-        let preset = find_preset(
-            &self.snapshot.vetted_presets,
-            &family,
-            self.goal,
-            self.strength,
-        );
+        let preset = self.goal.and_then(|goal| {
+            find_preset(&self.snapshot.vetted_presets, &family, goal, self.strength)
+        });
         let step = STRENGTHS
             .iter()
             .position(|r| *r == self.strength)
@@ -856,12 +893,13 @@ impl MainView {
             );
         let mut labels = div().relative().h(px(20.)).mt(px(4.)).mx(px(10.));
         for (i, tier) in STRENGTHS.into_iter().enumerate() {
-            let starred = find_preset(&self.snapshot.vetted_presets, &family, self.goal, tier)
+            let starred = self
+                .goal
+                .and_then(|goal| find_preset(&self.snapshot.vetted_presets, &family, goal, tier))
                 .is_some_and(|p| favorite_state(&self.snapshot, &p.id).0);
             let current = i == step;
             let done = i < step;
             let select = cx.listener(move |this: &mut MainView, _: &gpui::ClickEvent, _, cx| {
-                this.confirm_preset = None;
                 this.strength = tier;
                 cx.notify();
             });
@@ -916,7 +954,6 @@ impl MainView {
                     })
                     .child(strength_name(tier))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_preset = None;
                         this.strength = tier;
                         cx.notify();
                     })),
@@ -937,6 +974,9 @@ impl MainView {
                         .unwrap_or_else(|| "Unchanged".into())
                 ),
             ],
+            None if self.goal.is_none() => {
+                vec!["Select a preset above to see its voltage, clock and memory limits.".into()]
+            }
             None => vec!["No preset for this card family".into()],
         };
 
@@ -996,7 +1036,9 @@ impl MainView {
         let svc = s.service_state.as_ref();
         let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
         let family = self.active_family();
-        let preset = find_preset(&s.vetted_presets, &family, self.goal, self.strength);
+        let preset = self
+            .goal
+            .and_then(|goal| find_preset(&s.vetted_presets, &family, goal, self.strength));
         let profile = preset.and_then(preset_to_profile);
         let (active_id, active_daily) = applied_profile(s);
         let is_current =
@@ -1014,63 +1056,7 @@ impl MainView {
         };
         let (starred, favorites_full) = preset.map_or((false, false), |p| favorite_state(s, &p.id));
         let star_id = profile.as_ref().map(|p| p.id.clone());
-        let title = goal_copy(self.goal).0;
-        let confirm = star_id.is_some() && self.confirm_preset == star_id;
         let daily_done = is_current && active_daily;
-        let hint = if let Some(note) = note {
-            note.to_owned()
-        } else if svc.is_some_and(|v| v.daily_paused && v.daily_profile.is_some()) {
-            "Everyday profile paused. At sign-in, the GPU stays at Stock.".into()
-        } else if let Some(daily) = svc
-            .filter(|v| v.auto_apply.enabled)
-            .and_then(|v| v.daily_profile.as_ref())
-        {
-            format!(
-                "At sign-in, Millivolt applies {}.",
-                resolve_profile_title(Some(&daily.id), s)
-            )
-        } else {
-            "After a reboot, the GPU returns to Stock.".into()
-        };
-        let mut actions = div().flex().items_center().gap(px(8.)).flex_wrap();
-        if confirm {
-            let question = format!(
-                "Apply {title} ({}) now and save it as your everyday profile?",
-                strength_name(self.strength)
-            );
-            return div()
-                .mt(px(12.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .text_size(px(13.))
-                .child(question)
-                .child(
-                    actions
-                        .child(button(
-                            "confirm-daily",
-                            "Use every day",
-                            Btn::Primary,
-                            can_apply,
-                            cx.listener(move |this, _, _, cx| {
-                                this.confirm_preset = None;
-                                if let Some(p) = profile.clone() {
-                                    this.apply(p, ApplyMode::Daily, cx);
-                                }
-                            }),
-                        ))
-                        .child(button(
-                            "cancel-daily",
-                            "Cancel",
-                            Btn::Secondary,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.confirm_preset = None;
-                                cx.notify();
-                            }),
-                        )),
-                );
-        }
         let p_try = profile.clone();
         let try_label = if applying {
             "Applying..."
@@ -1079,11 +1065,19 @@ impl MainView {
         } else {
             "Try until reboot"
         };
-        actions = actions
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .flex_wrap()
             .child(button(
                 "apply-try",
                 try_label,
-                Btn::Primary,
+                if self.goal.is_some() {
+                    Btn::Primary
+                } else {
+                    Btn::Secondary
+                },
                 can_apply && !s.bench.running,
                 cx.listener(move |this, _, _, cx| {
                     if let Some(p) = p_try.clone() {
@@ -1111,9 +1105,8 @@ impl MainView {
                             ApplyMode::Daily,
                             cx,
                         );
-                    } else {
-                        this.confirm_preset = profile.as_ref().map(|p| p.id.clone());
-                        cx.notify();
+                    } else if let Some(p) = profile.clone() {
+                        this.apply(p, ApplyMode::Daily, cx);
                     }
                 }),
             ))
@@ -1139,7 +1132,9 @@ impl MainView {
             .flex_col()
             .gap(px(8.))
             .child(actions)
-            .child(div().text_size(px(12.)).text_color(c(muted())).child(hint))
+            .when_some(note, |d, note| {
+                d.child(div().text_size(px(12.)).text_color(c(muted())).child(note))
+            })
     }
 
     fn render_tuning_advanced(&self, cx: &mut Context<Self>) -> Div {
@@ -1784,6 +1779,33 @@ pub fn preset_for_id<'a>(presets: &'a [VettedPresetDto], id: &str) -> Option<&'a
     presets.iter().find(|p| p.id == id)
 }
 
+/// Pick the vetted preset that should start selected on the Tuning page: only when a
+/// built-in preset is actively applied (never at Stock or for a custom/Auto-tuned profile).
+pub(crate) fn initial_preset_selection<'a>(
+    state: Option<&ActiveTuningState>,
+    presets: &'a [VettedPresetDto],
+) -> Option<&'a VettedPresetDto> {
+    let active_id = match state? {
+        ActiveTuningState::SessionActive { profile_id }
+        | ActiveTuningState::DailyActive { profile_id }
+        | ActiveTuningState::ApplyMismatch { profile_id, .. } => profile_id,
+        ActiveTuningState::Stock => return None,
+    };
+    preset_for_id(presets, active_id.as_str())
+}
+
+/// Clicking a preset goal selects it; clicking the already-selected goal de-selects it.
+pub(crate) fn toggle_goal_selection(
+    current: Option<PresetGoal>,
+    clicked: PresetGoal,
+) -> Option<PresetGoal> {
+    if current == Some(clicked) {
+        None
+    } else {
+        Some(clicked)
+    }
+}
+
 /// The vetted preset for a family, goal and step.
 pub fn find_preset<'a>(
     presets: &'a [VettedPresetDto],
@@ -2134,6 +2156,44 @@ mod tests {
             format_memory_short(&MemorySpec::OffsetPct(5.0)).as_deref(),
             Some("+5% VRAM")
         );
+    }
+
+    #[test]
+    fn preset_selection_only_preselects_active_preset_and_toggles_off() {
+        let presets = VettedPresetDto::all();
+        let sample = &presets[0];
+        let sample_id = ProfileId::new(sample.id.clone()).unwrap();
+        let custom_id = ProfileId::new("my-auto-tune").unwrap();
+
+        // Stock and custom profiles leave no built-in preset selected.
+        assert!(initial_preset_selection(None, &presets).is_none());
+        assert!(initial_preset_selection(Some(&ActiveTuningState::Stock), &presets).is_none());
+        assert!(
+            initial_preset_selection(
+                Some(&ActiveTuningState::DailyActive {
+                    profile_id: custom_id,
+                }),
+                &presets,
+            )
+            .is_none()
+        );
+
+        // An actively applied built-in preset pre-selects itself.
+        let active = initial_preset_selection(
+            Some(&ActiveTuningState::SessionActive {
+                profile_id: sample_id,
+            }),
+            &presets,
+        );
+        assert_eq!(active.map(|p| p.id.as_str()), Some(sample.id.as_str()));
+
+        // Clicking toggles selection on, switches between goals, and de-selects on repeat click.
+        let picked = toggle_goal_selection(None, PresetGoal::PowerCutSamePerf);
+        assert_eq!(picked, Some(PresetGoal::PowerCutSamePerf));
+        let switched = toggle_goal_selection(picked, PresetGoal::DeepPowerCut);
+        assert_eq!(switched, Some(PresetGoal::DeepPowerCut));
+        let cleared = toggle_goal_selection(switched, PresetGoal::DeepPowerCut);
+        assert_eq!(cleared, None);
     }
 
     #[test]
