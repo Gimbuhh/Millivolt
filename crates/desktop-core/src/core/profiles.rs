@@ -14,7 +14,7 @@ use millivolt_shared::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::bench::{AutoTuneDecision, AutoTuneRecommendation, AutoTuneState};
+use super::bench::{AutoTuneDecision, AutoTuneRecommendation, AutoTuneRecord, AutoTuneState};
 use super::{AppCore, MutableState};
 
 const FORMAT: &str = "millivolt-profiles";
@@ -180,11 +180,52 @@ fn goal_label(result: &AutoTuneRecommendation) -> String {
 }
 
 /// The custom profile for an Auto-tune result: the saved one with the same tuning, or a new
+fn signed_pct(pct: f64) -> String {
+    if pct.abs() < 0.05 {
+        "0.0%".into()
+    } else if pct < 0.0 {
+        format!("\u{2212}{:.1}%", -pct)
+    } else {
+        format!("+{pct:.1}%")
+    }
+}
+
+fn auto_tune_description(
+    profile: &TuningProfile,
+    measured: millivolt_bench_engine::auto_tune::Score,
+    stock: millivolt_bench_engine::auto_tune::Score,
+) -> String {
+    let mut parts = Vec::new();
+    if let millivolt_shared::CurveSpec::Custom { max_mv, mhz_at_max } = profile.curve {
+        let mut core = format!("{max_mv} mV cap");
+        if let Some(mhz) = mhz_at_max {
+            core.push_str(&format!(" @ {mhz} MHz"));
+        }
+        parts.push(core);
+    }
+    if let millivolt_shared::MemorySpec::OffsetMhz(mhz) = profile.memory
+        && mhz != 0
+    {
+        parts.push(format!("{mhz:+} MHz VRAM"));
+    }
+    if stock.fps > 0.0 && stock.watts > 0.0 && measured.fps > 0.0 && measured.watts > 0.0 {
+        let dfps = (measured.fps - stock.fps) / stock.fps * 100.0;
+        let dw = (measured.watts - stock.watts) / stock.watts * 100.0;
+        parts.push(format!(
+            "{} FPS, {} power",
+            signed_pct(dfps),
+            signed_pct(dw)
+        ));
+    }
+    parts.join(" \u{b7} ")
+}
+
 /// "Auto-tuned N (goals)" profile. `true` when it is new. `also_taken` is an ID the service
 /// reported a moment ago that the cached state may not show yet.
 pub(super) fn auto_tune_profile(
     g: &MutableState,
     result: &AutoTuneRecommendation,
+    stock: millivolt_bench_engine::auto_tune::Score,
     also_taken: Option<&ProfileId>,
 ) -> Result<(TuningProfile, bool), String> {
     if let Some(saved) = saved_with_settings(&g.settings.custom_profiles, &result.profile) {
@@ -200,6 +241,7 @@ pub(super) fn auto_tune_profile(
     let mut profile = result.profile.clone();
     profile.id = ProfileId::new(format!("auto-tuned-{index}")).map_err(|e| e.to_string())?;
     profile.name = format!("Auto-tuned {index} ({})", goal_label(result));
+    profile.description = auto_tune_description(&profile, result.measured, stock);
     Ok((profile, true))
 }
 
@@ -297,11 +339,60 @@ fn merge(
 }
 
 impl AppCore {
+    /// Save a verified Auto-tune result to Custom profiles without starring or applying it.
+    pub fn save_auto_tune_profile(&self, shown: &TuningProfile) -> Result<String, String> {
+        self.save_auto_tune_result(shown, false)
+    }
+
     /// Save a verified Auto-tune result to the custom profiles and star it, without applying
     /// it. The search stays open, so the other results can be saved too.
     pub fn save_auto_tune_favorite(&self, shown: &TuningProfile) -> Result<String, String> {
+        self.save_auto_tune_result(shown, true)
+    }
+
+    /// Save a verified result from an archived Auto-tune run to Custom profiles.
+    pub fn save_archived_auto_tune_profile(
+        &self,
+        record_id: &str,
+        result_index: usize,
+    ) -> Result<String, String> {
+        self.save_archived_auto_tune_result(record_id, result_index, false)
+    }
+
+    /// Save and star a verified result from an archived Auto-tune run.
+    pub fn save_archived_auto_tune_favorite(
+        &self,
+        record_id: &str,
+        result_index: usize,
+    ) -> Result<String, String> {
+        self.save_archived_auto_tune_result(record_id, result_index, true)
+    }
+
+    fn save_archived_auto_tune_result(
+        &self,
+        record_id: &str,
+        result_index: usize,
+        star_it: bool,
+    ) -> Result<String, String> {
+        let record = self
+            .bench
+            .store
+            .load_auto_tune_record(record_id)
+            .map_err(|_| "That past Auto-tune run is no longer available.".to_string())?;
+        let result = record
+            .results
+            .get(result_index)
+            .ok_or_else(|| "That Auto-tune result is no longer available.".to_string())?;
+        self.save_recommendation(result, record.stock, star_it)
+    }
+
+    fn save_auto_tune_result(
+        &self,
+        shown: &TuningProfile,
+        star_it: bool,
+    ) -> Result<String, String> {
         let AutoTuneState::Finished {
-            result: AutoTuneDecision::Recommend { results, .. },
+            result: AutoTuneDecision::Recommend { stock, results },
         } = self.auto_tune_state()
         else {
             return Err("There is no verified result to save.".into());
@@ -309,21 +400,36 @@ impl AppCore {
         let Some(result) = results.iter().find(|r| &r.profile == shown) else {
             return Err("The recommendation changed. Review it again.".into());
         };
+        self.save_recommendation(result, stock, star_it)
+    }
+
+    fn save_recommendation(
+        &self,
+        result: &AutoTuneRecommendation,
+        stock: millivolt_bench_engine::auto_tune::Score,
+        star_it: bool,
+    ) -> Result<String, String> {
         let mut g = self
             .state
             .write()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let (profile, new) = auto_tune_profile(&g, result, None)?;
+        let (profile, new) = auto_tune_profile(&g, result, stock, None)?;
         if new {
             validate_profile(&profile, None).map_err(|e| e.to_string())?;
             g.settings.custom_profiles.push(profile.clone());
         }
-        let starred = star(&mut g.settings, &profile.id, None);
+        let starred = star_it && star(&mut g.settings, &profile.id, None);
         let settings = g.settings.clone();
         drop(g);
         self.emit_state_changed();
         self.persist_settings(&settings)?;
-        Ok(if starred {
+        Ok(if !star_it {
+            if new {
+                format!("Saved {} to Custom profiles", profile.name)
+            } else {
+                format!("Already saved as {}", profile.name)
+            }
+        } else if starred {
             format!("Saved {} as a favorite", profile.name)
         } else {
             format!(
@@ -333,12 +439,49 @@ impl AppCore {
         })
     }
 
-    /// `Documents\millivolt-profiles.json` (the export dialog's default).
-    pub fn default_profiles_export_path(&self) -> PathBuf {
+    fn default_export_dir(&self) -> PathBuf {
         std::env::var_os("USERPROFILE")
             .map(|p| PathBuf::from(p).join("Documents"))
             .unwrap_or_else(|| self.paths.root.clone())
-            .join("millivolt-profiles.json")
+    }
+
+    /// `Documents\millivolt-profiles.json` (the export dialog's default).
+    pub fn default_profiles_export_path(&self) -> PathBuf {
+        self.default_export_dir().join("millivolt-profiles.json")
+    }
+
+    /// `Documents\millivolt-auto-tune-<id>.json` (export dialog default for a past run).
+    pub fn default_auto_tune_record_export_path(&self, record: &AutoTuneRecord) -> PathBuf {
+        self.default_export_dir()
+            .join(format!("millivolt-auto-tune-{}.json", record.id))
+    }
+
+    /// Write one archived Auto-tune run's verified results in `millivolt-profiles.json` format.
+    pub fn export_auto_tune_record(&self, record_id: &str, path: &Path) -> Result<String, String> {
+        let record = self
+            .bench
+            .store
+            .load_auto_tune_record(record_id)
+            .map_err(|_| "That past Auto-tune run is no longer available.".to_string())?;
+        let mut profiles = Vec::with_capacity(record.results.len());
+        for (i, result) in record.results.iter().enumerate() {
+            let index = i + 1;
+            let mut profile = result.profile.clone();
+            profile.id =
+                ProfileId::new(format!("auto-tuned-{index}")).map_err(|e| e.to_string())?;
+            profile.name = format!("Auto-tuned {index} ({})", goal_label(result));
+            profile.description = auto_tune_description(&profile, result.measured, record.stock);
+            validate_profile(&profile, None).map_err(|e| e.to_string())?;
+            profiles.push(profile);
+        }
+        let file = ProfileFile {
+            format: FORMAT.into(),
+            version: VERSION,
+            gpu: (!record.gpu_name.trim().is_empty()).then_some(record.gpu_name),
+            profiles,
+            favorites: Vec::new(),
+        };
+        write_profile_file(&file, path)
     }
 
     /// Write every custom profile and the favorite slots to `path`.
@@ -353,16 +496,7 @@ impl AppCore {
                 favorites: g.settings.favorite_profiles.to_vec(),
             }
         };
-        let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).map_err(|e| format!("Couldn't create the folder. {e}"))?;
-        }
-        crate::storage::atomic_write(path, json.as_bytes())
-            .map_err(|e| format!("Couldn't save the file. {e:#}"))?;
-        Ok(format!(
-            "Exported {}",
-            count(file.profiles.len(), "profile", "profiles")
-        ))
+        write_profile_file(&file, path)
     }
 
     /// Add the profiles and favorites from a file made by [`Self::export_profiles`].
@@ -394,6 +528,19 @@ impl AppCore {
         }
         Ok(report.message(other_gpu.as_deref()))
     }
+}
+
+fn write_profile_file(file: &ProfileFile, path: &Path) -> Result<String, String> {
+    let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("Couldn't create the folder. {e}"))?;
+    }
+    crate::storage::atomic_write(path, json.as_bytes())
+        .map_err(|e| format!("Couldn't save the file. {e:#}"))?;
+    Ok(format!(
+        "Exported {}",
+        count(file.profiles.len(), "profile", "profiles")
+    ))
 }
 
 fn parse(bytes: &[u8]) -> Result<ProfileFile, String> {

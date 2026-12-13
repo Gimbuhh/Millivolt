@@ -252,7 +252,9 @@ impl<'a> Runner<'a> {
                 duration_ms,
                 bandwidth_ms,
             } => {
-                self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+                if duration_ms > 0 {
+                    self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+                }
                 if bandwidth_ms > 0 {
                     self.bandwidth(bandwidth_ms.min(MAX_BANDWIDTH_MS), commands)?;
                 }
@@ -316,9 +318,7 @@ impl<'a> Runner<'a> {
             self.last_done = None;
             while phase_start.elapsed() < Duration::from_millis(u64::from(duration_ms)) {
                 match commands.try_recv() {
-                    Ok(Some(WorkloadCommand::Stop))
-                    | Ok(None)
-                    | Err(TryRecvError::Disconnected) => {
+                    Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
                         return Err(0);
                     }
                     _ => {}
@@ -382,7 +382,7 @@ impl<'a> Runner<'a> {
         self.last_done = None;
         while t0.elapsed() < total {
             match commands.try_recv() {
-                Ok(Some(WorkloadCommand::Stop)) | Ok(None) | Err(TryRecvError::Disconnected) => {
+                Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
                     return Err(0);
                 }
                 _ => {}
@@ -496,7 +496,7 @@ impl<'a> Runner<'a> {
         let mut frames = Vec::new();
         while t0.elapsed() < total {
             match commands.try_recv() {
-                Ok(Some(WorkloadCommand::Stop)) | Ok(None) | Err(TryRecvError::Disconnected) => {
+                Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
                     return Err(0);
                 }
                 _ => {}

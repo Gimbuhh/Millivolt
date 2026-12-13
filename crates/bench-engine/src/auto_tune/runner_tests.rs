@@ -52,7 +52,7 @@ fn full_search_uses_sustained_scores_verification_and_two_comparisons() {
     );
     // A Stock benchmark and a Stock screening, measured like the trials.
     assert_eq!(w.workload_measures["stock"], 2);
-    // One Stock benchmark and two independent final comparisons.
+    // 110 FPS / 200 W vs 100 / 250 clears Stock with headroom: 1 Stock bench + 1 Compare.
     let mut measuring = false;
     let mut starts = 0;
     for p in &w.published {
@@ -60,7 +60,7 @@ fn full_search_uses_sustained_scores_verification_and_two_comparisons() {
         starts += usize::from(next && !measuring);
         measuring = next;
     }
-    assert_eq!(starts, 3);
+    assert_eq!(starts, 2);
     assert!(w.applied.is_stock() && !w.workload_running);
     assert!(session_applies_only(&w.calls));
     drop(w);

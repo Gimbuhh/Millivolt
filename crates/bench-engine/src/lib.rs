@@ -23,4 +23,4 @@ pub use engine::{
 };
 pub use export::{session_to_csv, session_to_json};
 pub use metrics::compute_run_metrics;
-pub use store::{BenchStore, InFlightRun, PlannedRun, QueueFile, StoreError};
+pub use store::{AutoTuneRecord, BenchStore, InFlightRun, PlannedRun, QueueFile, StoreError};

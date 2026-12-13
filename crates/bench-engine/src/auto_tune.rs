@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 const MARGIN_MV: u32 = 20;
 const STEP_MV: u32 = 25;
+const COARSE_STEP_MV: u32 = 50;
 pub(crate) const MEMORY_STEP_MHZ: i32 = 500;
+const MEMORY_COARSE_STEP_MHZ: i32 = 1000;
 const CLOCK_STEP: u32 = 60;
 const CLOCK_RESERVE: u32 = 30;
 const MAX_BOOST: u32 = 300;
@@ -59,6 +61,9 @@ impl Score {
         [self.fps, self.watts, self.fps / self.watts]
             .into_iter()
             .all(|v| v.is_finite() && v > 0.0)
+    }
+    fn valid_bandwidth(self) -> bool {
+        self.bandwidth_gbs.is_some_and(|g| g.is_finite() && g > 0.0)
     }
     fn slower(self, base: Self) -> bool {
         self.fps < base.fps * (1.0 - SINGLE_RUN_NOISE_PCT / 100.0)
@@ -123,18 +128,32 @@ impl Goal {
             Self::Performance => score.faster(stock) && score.within_power(stock),
         }
     }
+
+    /// Passes with an extra noise margin on both speed and power, so a second
+    /// confirmation benchmark is unnecessary.
+    fn clearly_accepts(self, score: Score, stock: Score) -> bool {
+        match self {
+            Self::Efficiency | Self::Balanced => {
+                score.fps >= stock.fps
+                    && score.watts < stock.watts * (1.0 - 2.0 * POWER_NOISE_PCT / 100.0)
+            }
+            Self::Performance => {
+                score.fps > stock.fps * (1.0 + 2.0 * SINGLE_RUN_NOISE_PCT / 100.0)
+                    && score.watts <= stock.watts
+            }
+        }
+    }
 }
 
-/// Rough length of a search in minutes, for the start screen. Measured on the reference card
-/// in the second live run (2026-12-13): the Stock measurement took about 7 minutes, each
-/// screening trial about 70 seconds and each result about 16 (its check plus two benchmarks).
-/// It assumes the memory sweep runs. Failed settings add time; shared results save some.
+/// Rough length of a search in minutes, for the start screen. Based on the third live run
+/// on the reference card (2026-12-13) with coarse-to-fine voltage/memory sweeps, settled
+/// warm-ups and conditional confirmation benchmarks.
 pub fn estimated_minutes(goals: &[Goal]) -> u32 {
-    const STOCK: u32 = 7;
-    const VOLTAGE: u32 = 11;
+    const STOCK: u32 = 4;
+    const VOLTAGE: u32 = 6;
     const CLOCK: u32 = 12;
-    const MEMORY: u32 = 8;
-    const RESULT: u32 = 6 + VERIFY_MINUTES + 5;
+    const MEMORY: u32 = 4;
+    const RESULT: u32 = VERIFY_MINUTES + 3;
     if goals.is_empty() {
         return 0;
     }
@@ -151,6 +170,10 @@ pub fn estimated_minutes(goals: &[Goal]) -> u32 {
 /// exceed Stock's power.
 fn improved(score: Score, stock: Score) -> bool {
     !score.slower(stock) && score.within_power(stock)
+}
+
+fn clearly_improved(score: Score, stock: Score) -> bool {
+    score.fps >= stock.fps && score.watts <= stock.watts
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,10 +209,13 @@ impl Trial {
     }
 
     /// Every screening minute includes all four loads. Compare is a benchmark.
+    /// Stock memory's TuneMemory baseline runs only the 5-second bandwidth load because
+    /// the core curve at Stock memory was just stressed.
     pub fn stress_minutes(&self) -> Option<u32> {
         match self.stage {
             Stage::Verify => Some(VERIFY_MINUTES),
             Stage::Compare | Stage::Confirm => None,
+            Stage::TuneMemory if self.is_bandwidth_only() => Some(0),
             _ => Some(1),
         }
     }
@@ -197,6 +223,19 @@ impl Trial {
     /// Memory trials add the bandwidth load after the stress minute.
     pub fn measures_bandwidth(&self) -> bool {
         self.stage == Stage::TuneMemory
+    }
+
+    /// Stock memory's baseline needs only the bandwidth load; the core settings already passed.
+    pub fn is_bandwidth_only(&self) -> bool {
+        self.stage == Stage::TuneMemory && self.profile.memory == MemorySpec::Stock
+    }
+
+    pub(crate) fn valid_score(&self, score: Score) -> bool {
+        if self.is_bandwidth_only() {
+            score.valid_bandwidth()
+        } else {
+            score.valid()
+        }
     }
 }
 
@@ -210,7 +249,7 @@ pub enum Evidence {
 }
 
 /// One verified profile. Goals that chose the same settings share it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recommendation {
     /// Empty for an Improve stability result.
     pub goals: Vec<Goal>,
@@ -259,6 +298,8 @@ pub struct Search {
     /// Stock's benchmark, the yardstick for the comparisons.
     bench: Score,
     anchors: Vec<u32>,
+    voltage_high: u32,
+    voltage_low: Option<u32>,
     clock: u32,
     stock_clock: u32,
     improve: bool,
@@ -273,6 +314,8 @@ pub struct Search {
     rejected: Vec<(Goal, u32, u32)>,
     memory_limit: i32,
     memory_point: Option<(u32, u32)>,
+    memory_base: Option<Score>,
+    memory_refine: bool,
     /// The best offset so far and its reading, while the sweep runs.
     memory: Option<(i32, Score)>,
     /// The offset Balanced and Performance use once the sweep has ended.
@@ -324,6 +367,8 @@ impl Search {
             stock,
             bench,
             anchors,
+            voltage_high: ceiling,
+            voltage_low: None,
             clock: sustained_mhz,
             stock_clock: sustained_mhz,
             improve: false,
@@ -335,6 +380,8 @@ impl Search {
             rejected: Vec::new(),
             memory_limit: memory_limit.unwrap_or(0).clamp(0, MAX_MEM_OFFSET_MHZ),
             memory_point: None,
+            memory_base: None,
+            memory_refine: false,
             memory: None,
             memory_offset: 0,
             queue: Goal::ALL.to_vec(),
@@ -428,7 +475,14 @@ impl Search {
             .iter()
             .copied()
             .rev()
-            .find(|&v| v + STEP_MV <= from)
+            .find(|&v| v + COARSE_STEP_MV <= from)
+            .or_else(|| {
+                self.anchors
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|&v| v + STEP_MV <= from)
+            })
             .or_else(|| self.anchors.first().copied().filter(|&v| v < from));
         if let Some(mv) = lower {
             self.test(Stage::FindVoltage, None, mv, 0);
@@ -436,6 +490,27 @@ impl Search {
             // Even reaching the floor without a failure requires headroom.
             self.back_off(from);
         }
+    }
+
+    /// Narrow a coarse 50 mV failure bracket to at most STEP_MV (25 mV) before adding margin.
+    fn bisect_voltage(&mut self) {
+        let Some(low) = self.voltage_low else {
+            return;
+        };
+        if self.voltage_high > low + STEP_MV {
+            let mid = low + (self.voltage_high - low) / 2;
+            if let Some(mv) = self
+                .anchors
+                .iter()
+                .copied()
+                .filter(|&v| v > low && v < self.voltage_high)
+                .min_by_key(|&v| v.abs_diff(mid))
+            {
+                self.test(Stage::FindVoltage, None, mv, 0);
+                return;
+            }
+        }
+        self.back_off(low);
     }
 
     fn back_off(&mut self, from: u32) {
@@ -455,9 +530,10 @@ impl Search {
         self.anchors.iter().copied().find(|&v| v >= mv + STEP_MV)
     }
 
-    /// The margin point always follows a failure, and the first reading after a driver
-    /// reset can be off (815 mV once drew 28 W more than 825 mV). Rank the clean FindVoltage
-    /// readings at or above the margin instead, and the margin point only without them.
+    /// Keep clean FindVoltage readings at or above the margin so a post-failure reading
+    /// never overwrites an already-measured anchor. When the margin lands on a lower anchor
+    /// that FindVoltage stepped past (e.g. 815 mV below 825 mV), include it so Efficiency
+    /// can use the true lowest safe voltage.
     fn margin_passed(&mut self, mv: u32, score: Score) {
         if self.improve {
             self.current = Some(Candidate {
@@ -469,14 +545,14 @@ impl Search {
             return;
         }
         let clean: Vec<Point> = self.floor.iter().copied().filter(|p| p.mv >= mv).collect();
-        if clean.is_empty() {
+        let already_measured = clean.iter().any(|p| p.mv == mv);
+        self.points.extend(clean);
+        if !already_measured {
             self.points.push(Point {
                 mv,
                 mhz: self.clock,
                 score,
             });
-        } else {
-            self.points.extend(clean);
         }
         self.probe(mv, self.clock + CLOCK_STEP);
     }
@@ -528,10 +604,21 @@ impl Search {
     fn winner(&self, goal: Goal) -> Option<Point> {
         let fastest = |b: &Point, a: &Point| b.score.fps > a.score.fps;
         match goal {
-            Goal::Efficiency => self.best_by(goal, |b, a| b.score.watts < a.score.watts),
+            // At Stock speed, lower voltage physically draws less power. Preferring lower
+            // voltage over a single screening watt reading prevents a noisy power spike
+            // (observed at 825 mV in run 3) from pushing Efficiency up to a higher voltage.
+            Goal::Efficiency => self.best_by(goal, |b, a| b.mv < a.mv),
             Goal::Performance => self.best_by(goal, fastest),
             Goal::Balanced => {
-                let low = self.winner(Goal::Efficiency)?.score.watts;
+                // Anchor the low end of the power budget to the lowest measured wattage among
+                // eligible Efficiency points so a post-failure watt spike at the lowest voltage
+                // cannot inflate Balanced's power budget.
+                let low = self
+                    .points
+                    .iter()
+                    .filter(|p| self.eligible(Goal::Efficiency, p))
+                    .map(|p| p.score.watts)
+                    .reduce(f64::min)?;
                 let high = self
                     .winner(Goal::Performance)
                     .map_or(self.stock.watts, |p| p.score.watts);
@@ -545,7 +632,8 @@ impl Search {
     }
 
     /// Memory is tuned once, at the Performance point: the hottest, fastest settings.
-    /// The sweep starts at Stock memory to measure the bandwidth it is compared with.
+    /// The sweep starts with a bandwidth-only baseline at Stock memory, then steps by
+    /// +1000 MHz and backtracks +500 MHz only if a coarse step fails or stops gaining.
     fn end_screening(&mut self) {
         self.explore = false;
         if self.memory_limit >= MEMORY_STEP_MHZ
@@ -554,11 +642,26 @@ impl Search {
             && let Some(point) = self.winner(Goal::Performance)
         {
             self.memory_point = Some((point.mv, point.mhz));
+            self.memory_base = Some(point.score);
+            self.memory_refine = false;
             self.clock = point.mhz;
             self.test(Stage::TuneMemory, None, point.mv, 0);
             return;
         }
         self.next_goal();
+    }
+
+    fn refine_or_end_memory(&mut self, failed_offset: i32) {
+        if !self.memory_refine
+            && let Some((best_offset, _)) = self.memory
+            && failed_offset - best_offset > MEMORY_STEP_MHZ
+        {
+            self.memory_refine = true;
+            let (mv, _) = self.memory_point.expect("memory point");
+            self.test(Stage::TuneMemory, None, mv, best_offset + MEMORY_STEP_MHZ);
+        } else {
+            self.end_memory();
+        }
     }
 
     /// Keep the offset with the last real bandwidth gain. Stock memory wins ties.
@@ -633,6 +736,29 @@ impl Search {
         }
     }
 
+    fn clearly_acceptable(&self, goal: Option<Goal>, score: Score) -> bool {
+        match goal {
+            Some(goal) => goal.clearly_accepts(score, self.bench),
+            None => clearly_improved(score, self.bench),
+        }
+    }
+
+    fn finish_goal(&mut self, trial: &Trial, measured: Score) {
+        self.results.push(Recommendation {
+            goals: trial.goal.into_iter().collect(),
+            profile: trial.profile.clone(),
+            measured,
+        });
+        self.current = None;
+        if self.improve {
+            self.queue.clear();
+        } else {
+            self.queue.remove(0);
+        }
+        self.attempts = 0;
+        self.next_goal();
+    }
+
     pub fn advance(&mut self, trial: &Trial, evidence: Evidence) -> Result<(), SearchError> {
         if !matches!(&self.decision, Decision::Test(expected) if expected == trial) {
             return Err(SearchError::UnexpectedTrial);
@@ -645,7 +771,7 @@ impl Search {
             _ => 0,
         };
         let score = match evidence {
-            Evidence::Passed(s) if s.valid() => s,
+            Evidence::Passed(s) if trial.valid_score(s) => s,
             Evidence::Unstable => {
                 self.reject(trial, mv, offset, true);
                 return Ok(());
@@ -662,7 +788,12 @@ impl Search {
                     mhz: self.clock,
                     score,
                 });
-                self.descend(mv);
+                self.voltage_high = mv;
+                if self.voltage_low.is_some() {
+                    self.bisect_voltage();
+                } else {
+                    self.descend(mv);
+                }
             }
             Stage::CheckMargin => self.margin_passed(mv, score),
             Stage::CheckBoost => self.record_point(mv, score),
@@ -672,22 +803,48 @@ impl Search {
                 self.test(Stage::CheckBoost, None, next, 0);
             }
             Stage::TuneMemory => {
-                match self.memory {
-                    None => self.memory = Some((offset, score)),
-                    // Past the stable range, error retries can cost bandwidth before
-                    // anything crashes. Stop at the first loss.
-                    Some((_, best)) if score.slower(best) || score.less_bandwidth(best) => {
+                let max_offset = (self.memory_limit / MEMORY_STEP_MHZ) * MEMORY_STEP_MHZ;
+                let (mv, _) = self.memory_point.expect("memory point");
+                if offset == 0 {
+                    let base = self.memory_base.expect("memory base score");
+                    let merged = Score {
+                        bandwidth_gbs: score.bandwidth_gbs,
+                        ..base
+                    };
+                    self.memory = Some((0, merged));
+                    let next = MEMORY_COARSE_STEP_MHZ.min(max_offset);
+                    if next > 0 {
+                        self.test(Stage::TuneMemory, None, mv, next);
+                    } else {
                         self.end_memory();
+                    }
+                    return Ok(());
+                }
+                match self.memory {
+                    // Past the stable range, error retries can cost bandwidth before
+                    // anything crashes. Backtrack +500 MHz if we stepped by +1000.
+                    Some((_, best)) if score.slower(best) || score.less_bandwidth(best) => {
+                        self.refine_or_end_memory(offset);
                         return Ok(());
                     }
                     Some((_, best)) if score.more_bandwidth(best) => {
                         self.memory = Some((offset, score));
+                        if self.memory_refine {
+                            self.end_memory();
+                            return Ok(());
+                        }
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        self.refine_or_end_memory(offset);
+                        return Ok(());
+                    }
+                    None => {
+                        self.end_memory();
+                        return Ok(());
+                    }
                 }
-                let next = offset + MEMORY_STEP_MHZ;
-                if next <= self.memory_limit {
-                    let (mv, _) = self.memory_point.expect("memory point");
+                let next = (offset + MEMORY_COARSE_STEP_MHZ).min(max_offset);
+                if next > offset {
                     self.test(Stage::TuneMemory, None, mv, next);
                 } else {
                     self.end_memory();
@@ -695,11 +852,13 @@ impl Search {
             }
             Stage::Verify => self.test(Stage::Compare, trial.goal, mv, offset),
             Stage::Compare => {
-                if self.acceptable(trial.goal, score) {
+                if !self.acceptable(trial.goal, score) {
+                    self.reject(trial, mv, offset, false);
+                } else if self.clearly_acceptable(trial.goal, score) {
+                    self.finish_goal(trial, score);
+                } else {
                     self.comparison = Some(score);
                     self.test(Stage::Confirm, trial.goal, mv, offset);
-                } else {
-                    self.reject(trial, mv, offset, false);
                 }
             }
             Stage::Confirm => {
@@ -711,22 +870,13 @@ impl Search {
                     self.reject(trial, mv, offset, false);
                     return Ok(());
                 }
-                self.results.push(Recommendation {
-                    goals: trial.goal.into_iter().collect(),
-                    profile: trial.profile.clone(),
-                    measured: Score::new(
+                self.finish_goal(
+                    trial,
+                    Score::new(
                         first.fps * 0.5 + score.fps * 0.5,
                         first.watts * 0.5 + score.watts * 0.5,
                     ),
-                });
-                self.current = None;
-                if self.improve {
-                    self.queue.clear();
-                } else {
-                    self.queue.remove(0);
-                }
-                self.attempts = 0;
-                self.next_goal();
+                );
             }
         }
         Ok(())
@@ -760,8 +910,19 @@ impl Search {
                 self.probe(next, self.clock - CLOCK_RESERVE);
             }
             Stage::CheckBoost => self.end_screening(),
-            Stage::TuneMemory => self.end_memory(),
-            Stage::FindVoltage | Stage::CheckMargin => {
+            Stage::TuneMemory => {
+                if offset > 0 {
+                    self.refine_or_end_memory(offset);
+                } else {
+                    self.end_memory();
+                }
+            }
+            Stage::FindVoltage => {
+                self.points.clear();
+                self.voltage_low = Some(mv);
+                self.bisect_voltage();
+            }
+            Stage::CheckMargin => {
                 self.points.clear();
                 self.back_off(mv);
             }

@@ -978,7 +978,7 @@ impl MainView {
 
         let e_ori = entity.clone();
         let e_rate = entity.clone();
-        let e_scale = entity.clone();
+        let e_scale = entity;
         let mut rows: Vec<AnyElement> = vec![
             row(
                 "Shape",

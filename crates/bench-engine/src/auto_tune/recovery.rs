@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 // Increment whenever the search policy or interpretation of evidence changes.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -400,7 +400,7 @@ impl Job {
         }
         let outcome = match evidence {
             _ if reset => Evidence::Unstable,
-            Evidence::Passed(score) if score.valid() => {
+            Evidence::Passed(score) if trial.valid_score(score) => {
                 let check = match service.verify() {
                     Ok(check) => check,
                     Err(error) => {

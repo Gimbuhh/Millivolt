@@ -1037,7 +1037,6 @@ where
                 } else {
                     let detail = res
                         .mismatch_detail
-                        .clone()
                         .unwrap_or_else(|| "read-back curve did not match applied curve".into());
                     self.set_active_tuning(
                         ActiveTuningState::ApplyMismatch {
@@ -1125,7 +1124,6 @@ where
             let _ = self.close_daily_run_cleanly();
             let detail = apply_res
                 .mismatch_detail
-                .clone()
                 .unwrap_or_else(|| "read-back curve did not match applied curve".into());
             self.set_active_tuning(
                 ActiveTuningState::ApplyMismatch {
@@ -1304,7 +1302,7 @@ where
         let restored = match confirmed {
             Ok(()) => record.active_tuning.clone(),
             Err(detail) => ActiveTuningState::ApplyMismatch {
-                profile_id: profile_id.clone(),
+                profile_id,
                 detail: format!(
                     "after a service restart the GPU curve no longer matches: {detail}"
                 ),
@@ -2219,7 +2217,7 @@ mod tests {
             true,
         );
         assert_eq!(h.engine.state().daily_incidents.unwrap().driver_resets, 1);
-        let mut edited = profile.clone();
+        let mut edited = profile;
         edited.curve = millivolt_shared::CurveSpec::Custom {
             max_mv: 905,
             mhz_at_max: None,
@@ -3000,7 +2998,7 @@ mod tests {
         ));
         assert!(mgr.calls().is_empty());
         assert!(matches!(
-            h.engine.handle_request(install.clone(), true),
+            h.engine.handle_request(install, true),
             ServiceResponse::ComponentOperationStarted { .. }
         ));
         assert_eq!(

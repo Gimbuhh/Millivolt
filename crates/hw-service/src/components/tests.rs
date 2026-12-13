@@ -530,7 +530,7 @@ fn tampered_manifest_is_rejected() {
     let p = payloads();
     let body = manifest_json(2, &p).into_bytes();
     let sig = h.key.sign(&body);
-    let mut tampered = body.clone();
+    let mut tampered = body;
     let pos = tampered.windows(6).position(|w| w == b"1.0.11").unwrap();
     tampered[pos + 5] = b'2'; // 1.0.12
     h.publish_raw(&tampered, &sig);
@@ -680,7 +680,7 @@ fn bad_sha256_download_is_discarded_and_nothing_is_installed() {
     let p = payloads();
     let m = h.refreshed(1, &p);
     // Serve different bytes of the same length for the tuner.
-    let mut evil = p.tuner.clone();
+    let mut evil = p.tuner;
     evil[0] ^= 0xFF;
     h.http.route(
         "https://release-assets.githubusercontent.com/asset/tuner?sig=a%2Bb",
@@ -701,7 +701,7 @@ fn wrong_size_download_is_rejected() {
     let h = H::new();
     let p = payloads();
     let m = h.refreshed(1, &p);
-    let mut longer = p.tuner.clone();
+    let mut longer = p.tuner;
     longer.push(b'!');
     h.http.route(
         "https://release-assets.githubusercontent.com/asset/tuner?sig=a%2Bb",
@@ -723,7 +723,7 @@ fn redirect_to_disallowed_host_is_refused() {
     );
     h.http.route(
         "https://evil.example/simple-nvidia-undervolt.exe",
-        Route::Body(p.tuner.clone()),
+        Route::Body(p.tuner),
     );
     m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
     let msg = assert_outcome(&m, false);

@@ -58,7 +58,7 @@ impl BenchExportFormat {
 
 /// Benchmark state owned by [`AppCore`].
 pub(super) struct BenchController {
-    store: BenchStore,
+    pub(super) store: BenchStore,
     job: Mutex<Option<Sender<BenchEvent>>>,
     idle: Condvar,
     /// Mirrors `job.is_some()` without the lock (state summaries are built while it is held).
@@ -1455,7 +1455,7 @@ mod tests {
             }
         );
         // One job at a time: no benchmark while the stress test runs.
-        assert!(core.start_benchmark(game_capture(strong.clone())).is_err());
+        assert!(core.start_benchmark(game_capture(strong)).is_err());
         let summary = core.state_sync_summary();
         assert!(summary.stress_active && summary.capture_active);
         assert_eq!(

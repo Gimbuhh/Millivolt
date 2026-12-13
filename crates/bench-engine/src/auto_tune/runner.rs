@@ -220,7 +220,7 @@ impl BenchEngine {
                 });
                 self.env.tuning_trial(None, limit);
                 self.progress.profile_name = Some("Stock".into());
-                let measurement = self.tune_benchmark(gpu);
+                let measurement = self.tune_benchmark(gpu, false);
                 self.end_measurement()?;
                 let incomplete = || {
                     TuneError::Paused(
@@ -280,7 +280,7 @@ impl BenchEngine {
                     let owns = |s: &ServiceState| job.still_running(s);
                     self.tune_screen(gpu, minutes, trial.measures_bandwidth(), &owns)
                 }
-                None => self.tune_benchmark(gpu).map(|(e, _)| e),
+                None => self.tune_benchmark(gpu, true).map(|(e, _)| e),
             };
             let evidence = match self.end_measurement().and(measurement) {
                 Ok(e) => e,
@@ -312,10 +312,24 @@ impl BenchEngine {
         self.wait_quietly(POST_RUN_SETTLE_MS)
     }
 
-    fn tune_benchmark(&mut self, gpu: &str) -> Result<(Evidence, Option<u32>), Stop> {
+    fn tune_benchmark(
+        &mut self,
+        gpu: &str,
+        already_warm: bool,
+    ) -> Result<(Evidence, Option<u32>), Stop> {
         let preset = WorkloadPreset::Standard;
-        let measurement =
-            self.measure_workload(WorkloadScene::ColdCurrent, preset, &mut None, Some(gpu))?;
+        let warmup_max_ms = if already_warm {
+            self.config.warmup_max_ms.min(AUTO_TUNE_WARMUP_MAX_MS)
+        } else {
+            self.config.warmup_max_ms
+        };
+        let measurement = self.measure_workload(
+            WorkloadScene::ColdCurrent,
+            preset,
+            &mut None,
+            Some(gpu),
+            warmup_max_ms,
+        )?;
         Ok(match measurement {
             Measure::Done(m) => {
                 let mut score = Sustained::default();
@@ -353,11 +367,16 @@ impl BenchEngine {
         owns: &dyn Fn(&ServiceState) -> bool,
     ) -> Result<Evidence, Stop> {
         let duration_ms = minutes * 60_000;
+        let extra = if bandwidth {
+            crate::auto_tune::BANDWIDTH_MS
+        } else {
+            0
+        };
         let mut load = StressLoad::Sustained;
         let mut checks = 0;
         self.progress.step = BenchStep::Stressing {
             elapsed_s: 0,
-            total_s: duration_ms / 1000,
+            total_s: (duration_ms + if minutes == 0 { extra } else { 0 }) / 1000,
             load,
             checks_passed: checks,
         };
@@ -372,22 +391,13 @@ impl BenchEngine {
             .workload
             .send(&WorkloadCommand::Stress {
                 duration_ms,
-                bandwidth_ms: if bandwidth {
-                    crate::auto_tune::BANDWIDTH_MS
-                } else {
-                    0
-                },
+                bandwidth_ms: extra,
             })
             .is_err()
         {
             return Ok(Evidence::Inconclusive);
         }
         let start = self.env.now_ms();
-        let extra = if bandwidth {
-            crate::auto_tune::BANDWIDTH_MS
-        } else {
-            0
-        };
         let deadline = start + u64::from(duration_ms + extra) + stress::STRESS_GRACE_MS;
         let mut expected = STRESS_CYCLE
             .into_iter()
@@ -436,6 +446,15 @@ impl BenchEngine {
                     bandwidth_gbs = Some(gbs).filter(|g| g.is_finite() && *g > 0.0);
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Finished)) => {
+                    if minutes == 0 {
+                        if !bandwidth || bandwidth_gbs.is_none() || !owns(&self.service_state()?) {
+                            return Ok(Evidence::Inconclusive);
+                        }
+                        return Ok(Evidence::Passed(Score {
+                            bandwidth_gbs,
+                            ..Score::default()
+                        }));
+                    }
                     // Check read-backs take time. Allow one delayed check per minute.
                     if expected.next().is_some()
                         || !frames_seen

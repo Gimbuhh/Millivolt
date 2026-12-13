@@ -149,6 +149,32 @@ pub fn row(
     subtitle: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
+    row_with_badge(title, None, subtitle, control)
+}
+
+pub fn row_with_badge(
+    title: impl Into<SharedString>,
+    tag: Option<(&'static str, u32)>,
+    subtitle: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    let heading = match tag {
+        Some((label, color)) => div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(c(text()))
+                    .child(title.into()),
+            )
+            .child(badge(label, color)),
+        None => div()
+            .text_size(px(13.))
+            .text_color(c(text()))
+            .child(title.into()),
+    };
     div()
         .flex()
         .items_center()
@@ -162,12 +188,7 @@ pub fn row(
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(c(text()))
-                        .child(title.into()),
-                )
+                .child(heading)
                 .when_some(subtitle, |d, s| {
                     d.child(
                         div()

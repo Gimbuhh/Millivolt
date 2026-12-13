@@ -1,14 +1,14 @@
 //! Auto-tune is a view over the desktop job. Nothing here applies a trial directly.
 use crate::{
-    benchmark::{clock, step_text},
+    benchmark::{clock, millivolt_bench_time, step_text},
     theme::{
-        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, mint, muted, text, text_strong,
-        white,
+        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, line, mint, muted, text,
+        text_strong, white,
     },
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icons, page_header, row, star_button, switch,
+        icon_button, icons, page_header, row, section_label_with, star_button, switch,
     },
 };
 use gpui::{
@@ -16,12 +16,12 @@ use gpui::{
     relative,
 };
 use millivolt_desktop_core::core::{
-    AutoTuneDecision as Decision, AutoTuneGoal as Goal, AutoTuneStage as Stage,
+    AutoTuneDecision as Decision, AutoTuneGoal as Goal, AutoTuneRecord, AutoTuneStage as Stage,
     AutoTuneState as State, AutoTuneTrial as Trial, auto_tune_minutes, saved_with_settings,
 };
 use millivolt_shared::{
     ActiveTuningState, CurveSpec, MemorySpec, SafetyState, SessionKind, StorageHealth,
-    TuningProfile,
+    TuningProfile, tuning_fingerprint,
 };
 
 #[derive(Clone)]
@@ -29,6 +29,7 @@ pub enum Confirm {
     Start,
     Resume,
     Discard,
+    ClearResults,
     Improve(TuningProfile),
 }
 
@@ -88,6 +89,58 @@ fn duration(minutes: u32) -> String {
         (h, m) => format!("About {h} h {m} min"),
     }
 }
+fn format_run_duration(secs: u32) -> String {
+    let mins = (secs + 30) / 60;
+    if mins == 0 {
+        "< 1 min".into()
+    } else if mins < 60 {
+        format!("{mins} min")
+    } else if mins.is_multiple_of(60) {
+        format!("{} h", mins / 60)
+    } else {
+        format!("{} h {} min", mins / 60, mins % 60)
+    }
+}
+fn signed_delta(stock: f64, value: f64) -> Option<String> {
+    if !(stock > 0.0 && stock.is_finite() && value.is_finite()) {
+        return None;
+    }
+    let pct = (value - stock) / stock * 100.0;
+    Some(if pct.abs() < 0.05 {
+        "0.0%".into()
+    } else if pct < 0.0 {
+        format!("\u{2212}{:.1}%", -pct)
+    } else {
+        format!("+{pct:.1}%")
+    })
+}
+fn compact_settings(p: &TuningProfile) -> String {
+    let mut parts = Vec::new();
+    if let CurveSpec::Custom { max_mv, mhz_at_max } = p.curve {
+        let mut core = format!("{max_mv} mV cap");
+        if let Some(mhz) = mhz_at_max {
+            core.push_str(&format!(" @ {mhz} MHz"));
+        }
+        parts.push(core);
+    }
+    match p.memory {
+        MemorySpec::Stock => parts.push("Stock memory".into()),
+        MemorySpec::OffsetMhz(mhz) => parts.push(format!("{mhz:+} MHz VRAM")),
+        MemorySpec::OffsetPct(pct) => parts.push(format!("{pct:+.0}% VRAM")),
+    }
+    parts.join(" \u{b7} ")
+}
+fn goals_heading(goals: &[Goal]) -> String {
+    if goals.is_empty() {
+        "More stable".to_owned()
+    } else {
+        goals
+            .iter()
+            .map(|g| g.name())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    }
+}
 fn goal_note(g: Goal) -> &'static str {
     match g {
         Goal::Balanced => "Faster than Stock at well below its power.",
@@ -106,6 +159,71 @@ fn target(p: &TuningProfile) -> Option<(u32, u32)> {
         None
     }
 }
+fn signed(n: i64, unit: &str) -> String {
+    if n < 0 {
+        format!("\u{2212}{} {unit}", -n)
+    } else {
+        format!("+{n} {unit}")
+    }
+}
+
+/// Settings-only comparison against the current everyday profile (never estimates FPS or watts).
+fn everyday_diff(current: &TuningProfile, candidate: &TuningProfile) -> Option<String> {
+    if current.is_stock() {
+        return None;
+    }
+    if tuning_fingerprint(current) == tuning_fingerprint(candidate) {
+        return Some(format!(
+            "Matches your current everyday profile ({}).",
+            current.name
+        ));
+    }
+    let (Some((cur_mv, cur_mhz)), Some((cand_mv, cand_mhz))) = (target(current), target(candidate))
+    else {
+        return Some(format!(
+            "Compared with Stock. Your current everyday profile is {}.",
+            current.name
+        ));
+    };
+    let mut parts = Vec::new();
+    let d_mv = i64::from(cand_mv) - i64::from(cur_mv);
+    let d_mhz = i64::from(cand_mhz) - i64::from(cur_mhz);
+    if d_mv != 0 {
+        parts.push(signed(d_mv, "mV"));
+    }
+    if d_mhz != 0 {
+        parts.push(signed(d_mhz, "MHz"));
+    }
+    let cur_mem = match current.memory {
+        MemorySpec::OffsetMhz(n) => n,
+        _ => 0,
+    };
+    let cand_mem = match candidate.memory {
+        MemorySpec::OffsetMhz(n) => n,
+        _ => 0,
+    };
+    let d_mem = i64::from(cand_mem) - i64::from(cur_mem);
+    if d_mem != 0 {
+        if cand_mem == 0 {
+            parts.push("Stock memory".into());
+        } else {
+            parts.push(format!("{} memory", signed(d_mem, "MHz")));
+        }
+    }
+    if parts.is_empty() {
+        return Some(format!(
+            "Matches your current everyday profile ({}).",
+            current.name
+        ));
+    }
+    let summary = if d_mv == 0 && d_mhz == 0 {
+        format!("Same core \u{b7} {}", parts.join(" \u{b7} "))
+    } else {
+        parts.join(" \u{b7} ")
+    };
+    Some(format!("vs everyday ({}): {summary}", current.name))
+}
+
 fn settings(p: &TuningProfile) -> Div {
     let (mv, mhz) = target(p).map_or(("Stock".into(), "Stock".into()), |(v, h)| {
         (format!("{v} mV"), format!("{h} MHz"))
@@ -448,10 +566,11 @@ impl MainView {
 
     fn launch_tune(&mut self, action: Confirm, cx: &mut Context<Self>) {
         self.tune_confirm = None;
+        self.tune_history_open = false;
         let result = match action {
             Confirm::Start => self.core.start_auto_tune(self.tune_goal_list()),
             Confirm::Resume => self.core.resume_auto_tune(),
-            Confirm::Discard => self.core.discard_auto_tune(),
+            Confirm::Discard | Confirm::ClearResults => self.core.discard_auto_tune(),
             Confirm::Improve(p) => self.core.improve_auto_tune(p),
         };
         if let Err(e) = result {
@@ -474,6 +593,277 @@ impl MainView {
                     .child(self.profile_backup_buttons(cx)),
             )
             .child(note(detail))
+    }
+
+    pub fn load_tune_history(&mut self) {
+        self.tune_history = self.core.auto_tune_history();
+        if let Some(id) = &self.expanded_tune_run
+            && !self.tune_history.iter().any(|r| &r.id == id)
+        {
+            self.expanded_tune_run = None;
+        }
+    }
+
+    fn export_tune_record(&mut self, record: AutoTuneRecord, cx: &mut Context<Self>) {
+        let suggested = self.core.default_auto_tune_record_export_path(&record);
+        let dir = suggested
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let name = suggested
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let record_id = record.id;
+        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = prompt.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match this.core.export_auto_tune_record(&record_id, &path) {
+                    Ok(message) => this.show_notice(message, cx),
+                    Err(e) => this.toast_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn delete_tune_record(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Err(e) = self.core.delete_auto_tune_record(&id) {
+            self.toast_error = Some(e);
+        } else {
+            self.show_notice("Removed past Auto-tune run", cx);
+        }
+        self.load_tune_history();
+        cx.notify();
+    }
+
+    /// Completed Auto-tune runs archived on disk. Each run expands to show its verified goals,
+    /// with per-result Save/Favorite and per-run Export/Delete.
+    fn tune_past_runs(&self, cx: &mut Context<Self>) -> Div {
+        if self.tune_history.is_empty() {
+            return panel()
+                .child(title("No past runs yet"))
+                .child(note(
+                    "Completed Auto-tune runs are saved here automatically so you can review, save, favorite or export them later.",
+                ));
+        }
+        let s = &self.snapshot;
+        let favorites = &s.settings.favorite_profiles;
+        let favorites_full = favorites.iter().all(Option::is_some);
+        let count_label = if self.tune_history.len() == 1 {
+            "1 saved".to_owned()
+        } else {
+            format!("{} saved", self.tune_history.len())
+        };
+        let mut list = div()
+            .mt(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_label_with("Past runs", count_label));
+        for record in &self.tune_history {
+            let id = record.id.clone();
+            let expanded = self.expanded_tune_run.as_deref() == Some(id.as_str());
+            let when = millivolt_bench_time(record.created_unix_s);
+            let gpu = short_gpu_name(Some(&record.gpu_name));
+            let n = record.results.len();
+            let count_txt = if n == 1 {
+                "1 result".to_owned()
+            } else {
+                format!("{n} results")
+            };
+            let mut meta = vec![gpu.to_string(), count_txt];
+            if let Some(secs) = record.duration_s {
+                meta.push(format_run_duration(secs));
+            }
+            let toggle_id = id.clone();
+            let export_record = record.clone();
+            let delete_id = id.clone();
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tune-history-toggle-{id}")))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.expanded_tune_run.as_deref() == Some(toggle_id.as_str()) {
+                                this.expanded_tune_run = None;
+                            } else {
+                                this.expanded_tune_run = Some(toggle_id.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            ico(
+                                if expanded {
+                                    icons::CHEVRON_DOWN
+                                } else {
+                                    icons::CHEVRON_RIGHT
+                                },
+                                14.,
+                            )
+                            .text_color(c(muted())),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(text_strong()))
+                                        .truncate()
+                                        .child(when),
+                                )
+                                .child(note(meta.join(" \u{b7} "))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(button_sm(
+                            SharedString::from(format!("tune-history-export-{id}")),
+                            "Export",
+                            Btn::Secondary,
+                            self.busy.is_none(),
+                            cx.listener(move |this, _, _, cx| {
+                                this.export_tune_record(export_record.clone(), cx)
+                            }),
+                        ))
+                        .child(icon_button(
+                            SharedString::from(format!("tune-history-delete-{id}")),
+                            icons::TRASH,
+                            self.busy.is_none(),
+                            cx.listener(move |this, _, _, cx| {
+                                this.delete_tune_record(delete_id.clone(), cx)
+                            }),
+                        )),
+                );
+
+            let mut card = group().px(px(14.)).py(px(12.)).gap(px(10.)).child(header);
+            if expanded {
+                card = card.child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(line())
+                        .child(note(format!(
+                            "Stock baseline: {:.1} FPS \u{b7} {:.1} W",
+                            record.stock.fps, record.stock.watts
+                        ))),
+                );
+                for (index, result) in record.results.iter().enumerate() {
+                    let heading = goals_heading(&result.goals);
+                    let fps_delta = signed_delta(record.stock.fps, result.measured.fps)
+                        .map_or_else(String::new, |d| format!(" ({d})"));
+                    let watts_delta = signed_delta(record.stock.watts, result.measured.watts)
+                        .map_or_else(String::new, |d| format!(" ({d})"));
+                    let stats = format!(
+                        "{:.1} FPS{fps_delta} \u{b7} {:.1} W{watts_delta}",
+                        result.measured.fps, result.measured.watts
+                    );
+                    let saved = saved_with_settings(&s.settings.custom_profiles, &result.profile)
+                        .map(|p| p.id.clone());
+                    let is_saved = saved.is_some();
+                    let starred = saved
+                        .as_ref()
+                        .is_some_and(|sid| favorites.iter().flatten().any(|f| f == sid));
+                    let save_rec_id = id.clone();
+                    let star_rec_id = id.clone();
+                    let save_btn = button_sm(
+                        SharedString::from(format!("tune-hist-save-{id}-{index}")),
+                        if is_saved { "Saved" } else { "Save profile" },
+                        Btn::Secondary,
+                        self.busy.is_none() && !is_saved,
+                        cx.listener(move |this, _, _, cx| {
+                            match this
+                                .core
+                                .save_archived_auto_tune_profile(&save_rec_id, index)
+                            {
+                                Ok(message) => this.show_notice(message, cx),
+                                Err(e) => this.toast_error = Some(e),
+                            }
+                            this.refresh(cx);
+                        }),
+                    );
+                    let fav_btn = star_button(
+                        SharedString::from(format!("tune-hist-star-{id}-{index}")),
+                        Some(if favorites_full && !starred {
+                            "Favorites full"
+                        } else {
+                            "Favorite"
+                        }),
+                        starred,
+                        self.busy.is_none() && (starred || !favorites_full),
+                        cx.listener(move |this, _, _, cx| {
+                            let res = match (&saved, starred) {
+                                (Some(sid), true) => this.core.toggle_favorite(sid).map(|_| None),
+                                _ => this
+                                    .core
+                                    .save_archived_auto_tune_favorite(&star_rec_id, index)
+                                    .map(Some),
+                            };
+                            match res {
+                                Ok(Some(message)) => this.show_notice(message, cx),
+                                Ok(None) => {}
+                                Err(e) => this.toast_error = Some(e),
+                            }
+                            this.refresh(cx);
+                        }),
+                    );
+                    card = card.child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(line())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(text_strong()))
+                                            .child(heading),
+                                    )
+                                    .child(note(compact_settings(&result.profile)))
+                                    .child(
+                                        div().text_size(px(12.)).text_color(c(text())).child(stats),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(save_btn)
+                                    .child(fav_btn),
+                            ),
+                    );
+                }
+            }
+            list = list.child(card);
+        }
+        list
     }
 
     /// The chosen results, in verification order.
@@ -553,13 +943,20 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let discard = matches!(action, Confirm::Discard);
+        let clear = matches!(action, Confirm::ClearResults);
         button(
             id,
             label,
-            if discard { Btn::Danger } else { Btn::Primary },
+            if discard {
+                Btn::Danger
+            } else if clear {
+                Btn::Secondary
+            } else {
+                Btn::Primary
+            },
             self.busy.is_none()
                 && !self.core.bench_running()
-                && (discard || self.tune_block().is_none())
+                && (discard || clear || self.tune_block().is_none())
                 && !(matches!(action, Confirm::Start) && self.tune_goal_list().is_empty()),
             cx.listener(move |this, _, _, cx| {
                 this.tune_confirm = Some(action.clone());
@@ -652,18 +1049,52 @@ impl MainView {
     pub fn render_auto_tune(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let state = self.core.auto_tune_state();
+        let can_show_history = !matches!(state, State::Preparing | State::Running { .. })
+            && !self.core.bench_running()
+            && !(s.bench.running && s.bench.kind != SessionKind::AutoTune);
+        let history_btn = can_show_history.then(|| {
+            let label = if self.tune_history_open {
+                "Back".to_owned()
+            } else if self.tune_history.is_empty() {
+                "Past runs".to_owned()
+            } else {
+                format!("Past runs ({})", self.tune_history.len())
+            };
+            button_sm(
+                "tune-past-runs-btn",
+                label,
+                Btn::Secondary,
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.tune_confirm = None;
+                    this.tune_history_open = !this.tune_history_open;
+                    if this.tune_history_open {
+                        this.load_tune_history();
+                    }
+                    cx.notify();
+                }),
+            )
+        });
         let mut page = div()
             .w_full()
             .flex()
             .flex_col()
             .text_color(c(text()))
             .child(
-                line_up()
-                    .child(page_header("Auto-tune"))
-                    .child(note(short_gpu_name(
-                        s.tuner_status.as_ref().and_then(|g| g.gpu_name.as_deref()),
-                    ))),
+                line_up().child(page_header("Auto-tune")).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .when_some(history_btn, |d, b| d.child(b))
+                        .child(note(short_gpu_name(
+                            s.tuner_status.as_ref().and_then(|g| g.gpu_name.as_deref()),
+                        ))),
+                ),
             );
+        if can_show_history && self.tune_history_open {
+            return page.child(self.tune_past_runs(cx));
+        }
         if s.bench.running && s.bench.kind != SessionKind::AutoTune {
             let tab = if s.bench.kind == SessionKind::StressTest {
                 NavTab::StressTest
@@ -722,11 +1153,26 @@ impl MainView {
         }
         if let Some(action) = self.tune_confirm.clone() {
             let discard = matches!(action, Confirm::Discard);
+            let clear = matches!(action, Confirm::ClearResults);
             let (heading, body, label) = match &action {
                 Confirm::Discard => (
                     "Discard this search?",
                     "This removes the saved search and its results. Your everyday profile stays the same.",
                     "Discard",
+                ),
+                Confirm::ClearResults => (
+                    "Clear these results?",
+                    if matches!(
+                        &state,
+                        State::Finished {
+                            result: Decision::Recommend { results, .. }
+                        } if !results.is_empty()
+                    ) {
+                        "This clears the finished search from the top of the Auto-tune page. The run stays in Past runs, profiles you saved or favorited stay in Custom profiles, and your everyday profile stays the same."
+                    } else {
+                        "This clears the finished search from the Auto-tune page. Your everyday profile stays the same."
+                    },
+                    "Clear results",
                 ),
                 _ if s.mock_mode => (
                     "Run the simulation?",
@@ -770,8 +1216,14 @@ impl MainView {
                             .child(button(
                                 "tune-accept",
                                 label,
-                                if discard { Btn::Danger } else { Btn::Primary },
-                                discard || blocked.is_none(),
+                                if discard {
+                                    Btn::Danger
+                                } else if clear {
+                                    Btn::Secondary
+                                } else {
+                                    Btn::Primary
+                                },
+                                discard || clear || blocked.is_none(),
                                 cx.listener(move |this, _, _, cx| {
                                     this.launch_tune(action.clone(), cx)
                                 }),
@@ -780,6 +1232,12 @@ impl MainView {
             );
         }
         let discard = self.tune_button("tune-discard", "Discard", Confirm::Discard, cx);
+        let clear_results = self.tune_button(
+            "tune-clear-results",
+            "Clear results",
+            Confirm::ClearResults,
+            cx,
+        );
         match state {
             State::Idle => {
                 let warning = banner_text(
@@ -874,35 +1332,46 @@ impl MainView {
             State::Finished {
                 result: Decision::Recommend { stock, results },
             } => {
-                let info = "Each result passed a 5-minute stress test and two Cold Current comparisons. Games can still expose instability. Favorites stay in Custom profiles on the Tuning page.";
+                let info = "Each result passed a 5-minute stress test and Cold Current comparison. Games can still expose instability. Save any result to Custom profiles or star it as a favorite.";
                 page = page.child(note(info).mt(px(5.)));
                 let enabled = blocked.is_none() && self.busy.is_none();
                 let favorites = &s.settings.favorite_profiles;
                 let favorites_full = favorites.iter().all(Option::is_some);
+                let everyday = s
+                    .service_state
+                    .as_ref()
+                    .and_then(|v| v.daily_profile.as_ref());
                 for (index, result) in results.iter().enumerate() {
-                    let heading = if result.goals.is_empty() {
-                        "More stable".to_owned()
-                    } else {
-                        result
-                            .goals
-                            .iter()
-                            .map(|g| g.name())
-                            .collect::<Vec<_>>()
-                            .join(" \u{b7} ")
-                    };
+                    let heading = goals_heading(&result.goals);
                     let detail = result
                         .goals
                         .first()
                         .map_or("A larger voltage margin with Stock memory.", |&g| {
                             goal_note(g)
                         });
+                    let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
                     let shown = result.profile.clone();
                     let to_save = result.profile.clone();
+                    let to_favorite = result.profile.clone();
                     let saved = saved_with_settings(&s.settings.custom_profiles, &result.profile)
                         .map(|p| p.id.clone());
+                    let is_saved = saved.is_some();
                     let starred = saved
                         .as_ref()
                         .is_some_and(|id| favorites.iter().flatten().any(|f| f == id));
+                    let save_btn = button(
+                        SharedString::from(format!("tune-save-{index}")),
+                        if is_saved { "Saved" } else { "Save profile" },
+                        Btn::Secondary,
+                        self.busy.is_none() && !is_saved,
+                        cx.listener(move |this, _, _, cx| {
+                            match this.core.save_auto_tune_profile(&to_save) {
+                                Ok(message) => this.show_notice(message, cx),
+                                Err(e) => this.toast_error = Some(e),
+                            }
+                            this.refresh(cx);
+                        }),
+                    );
                     let favorite = star_button(
                         SharedString::from(format!("tune-star-{index}")),
                         Some(if favorites_full && !starred {
@@ -915,7 +1384,7 @@ impl MainView {
                         cx.listener(move |this, _, _, cx| {
                             let result = match (&saved, starred) {
                                 (Some(id), true) => this.core.toggle_favorite(id).map(|_| None),
-                                _ => this.core.save_auto_tune_favorite(&to_save).map(Some),
+                                _ => this.core.save_auto_tune_favorite(&to_favorite).map(Some),
                             };
                             match result {
                                 Ok(Some(message)) => this.show_notice(message, cx),
@@ -934,6 +1403,7 @@ impl MainView {
                             )
                             .child(note(detail))
                             .child(settings(&result.profile))
+                            .when_some(diff, |d, text| d.child(note(text)))
                             .child(comparison(
                                 "Performance",
                                 "FPS",
@@ -948,36 +1418,69 @@ impl MainView {
                                 result.measured.watts,
                                 mint(),
                             ))
-                            .child(line_up().child(div()).child(
-                                div().flex().gap(px(8.)).child(favorite).child(button(
-                                    SharedString::from(format!("adopt-tune-{index}")),
-                                    "Make it my everyday profile",
-                                    if index == 0 {
-                                        Btn::Primary
-                                    } else {
-                                        Btn::Secondary
-                                    },
-                                    enabled,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Err(e) =
-                                            this.core.make_auto_tune_everyday(shown.clone())
-                                        {
-                                            this.toast_error = Some(e);
-                                        }
-                                        this.refresh(cx);
-                                    }),
-                                )),
-                            )),
+                            .child(
+                                line_up().child(div()).child(
+                                    div()
+                                        .flex()
+                                        .gap(px(8.))
+                                        .child(save_btn)
+                                        .child(favorite)
+                                        .child(button(
+                                            SharedString::from(format!("adopt-tune-{index}")),
+                                            "Make it my everyday profile",
+                                            if index == 0 {
+                                                Btn::Primary
+                                            } else {
+                                                Btn::Secondary
+                                            },
+                                            enabled,
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Err(e) =
+                                                    this.core.make_auto_tune_everyday(shown.clone())
+                                                {
+                                                    this.toast_error = Some(e);
+                                                }
+                                                this.refresh(cx);
+                                            }),
+                                        )),
+                                ),
+                            ),
                     );
                 }
                 let first = results.first().map(|r| &r.profile);
+                let already_archived = self
+                    .tune_history
+                    .iter()
+                    .any(|r| r.stock == stock && r.results == results);
+                let footer =
+                    line_up()
+                        .mt(px(16.))
+                        .child(clear_results)
+                        .when(!already_archived, |d| {
+                            d.child(button(
+                                "tune-archive-now",
+                                "Save to Past runs",
+                                Btn::Secondary,
+                                self.busy.is_none(),
+                                cx.listener(|this, _, _, cx| {
+                                    match this.core.archive_current_auto_tune() {
+                                        Ok(message) => {
+                                            this.load_tune_history();
+                                            this.show_notice(message, cx);
+                                        }
+                                        Err(e) => this.toast_error = Some(e),
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                        });
                 page.child(self.tune_backup(
                     "Keep your results",
-                    "Star the results you want, then Export saves them with your other profiles and favorites to a file you can back up. Import brings them back on this or another PC.",
+                    "Save or star the results you want, then Export saves them with your other profiles and favorites to a file you can back up. Import brings them back on this or another PC.",
                     cx,
                 ))
                 .child(self.curve(first))
-                    .child(line_up().mt(px(16.)).child(discard))
+                .child(footer)
             }
             State::Finished { .. } => {
                 let detail = "No tested profile met the performance and efficiency targets. Your everyday profile is unchanged.";
@@ -985,7 +1488,7 @@ impl MainView {
                     panel()
                         .child(title("Keep Stock"))
                         .child(note(detail))
-                        .child(line_up().child(discard)),
+                        .child(line_up().child(clear_results)),
                 )
             }
             State::Error { message, saved } => {
@@ -1018,5 +1521,58 @@ impl MainView {
             }
             _ => page,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use millivolt_shared::{GpuSelector, ProfileId};
+
+    fn custom(name: &str, mv: u32, mhz: u32, mem: i32) -> TuningProfile {
+        TuningProfile {
+            id: ProfileId::new("auto-tuned-1").unwrap(),
+            name: name.into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: mv,
+                mhz_at_max: Some(mhz),
+            },
+            memory: if mem > 0 {
+                MemorySpec::OffsetMhz(mem)
+            } else {
+                MemorySpec::Stock
+            },
+        }
+    }
+
+    #[test]
+    fn everyday_diff_formats_deltas_and_matches_cleanly() {
+        let cur = custom("Auto-tuned 1 (Balanced)", 890, 2812, 2500);
+        let same = custom("Auto-tuned", 890, 2812, 2500);
+        assert_eq!(
+            everyday_diff(&cur, &same).as_deref(),
+            Some("Matches your current everyday profile (Auto-tuned 1 (Balanced)).")
+        );
+        let better = custom("Auto-tuned", 875, 2820, 3000);
+        assert_eq!(
+            everyday_diff(&cur, &better).as_deref(),
+            Some(
+                "vs everyday (Auto-tuned 1 (Balanced)): \u{2212}15 mV \u{b7} +8 MHz \u{b7} +500 MHz memory"
+            )
+        );
+        let mem_only = custom("Auto-tuned", 890, 2812, 3000);
+        assert_eq!(
+            everyday_diff(&cur, &mem_only).as_deref(),
+            Some("vs everyday (Auto-tuned 1 (Balanced)): Same core \u{b7} +500 MHz memory")
+        );
+        let stock_mem = custom("Auto-tuned", 815, 2700, 0);
+        assert_eq!(
+            everyday_diff(&cur, &stock_mem).as_deref(),
+            Some(
+                "vs everyday (Auto-tuned 1 (Balanced)): \u{2212}75 mV \u{b7} \u{2212}112 MHz \u{b7} Stock memory"
+            )
+        );
     }
 }

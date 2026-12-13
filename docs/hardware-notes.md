@@ -77,6 +77,29 @@ Measured on the reference card with custom caps at 2850 MHz, with the first vers
   * Performance, 965 mV / 2992 MHz, memory +2500 MHz: 605.5 FPS / 298.1 W (+7.4 %, +0.1 %).
   * The two comparisons of each result agreed within 0.5 FPS and 0.3 W.
 
+**Third run** (2026-12-13, 13:45 to 15:08, same card and driver, with 5-minute verification and the 1 % memory threshold): **1 h 22 min 43 s** total (against an 85-minute estimate; 6.3 min Stock, 9.5 min voltage search, 11.6 min clock search, 8.5 min memory sweep, 15.4 min for three 5-minute verifications, 31.3 min for six comparisons). The card ended at Stock with the everyday profile unchanged, Safe Mode Normal and no incident counted against the everyday profile.
+
+* **Stock:** benchmark 564.4 FPS / 297.7 W (76 °C), screening 614.8 FPS / 292.2 W (2707 MHz median, 74 °C), sustained 2700 MHz.
+* **Warm-up timeout on Cold Current:** all seven benchmarks (Stock plus six comparisons) ran for 310–315 s, hitting the full 240 s warm-up limit because the old `≤ 1 °C over 60 s` settling rule rarely triggered under Cold Current's fan hysteresis, even on a confirmation benchmark starting 7 s after the first comparison of the same profile. Benchmark warm-up now settles at `≤ 2 °C over 30 s` (30–120 s; 60 s cap for already-warm Auto-tune comparisons).
+* **Pre-failure screening power spike:** during `FindVoltage`, 850 mV / 2700 MHz drew 220.3 W (61 °C), then **825 mV drew 233.9 W** (62 °C) and **800 mV drew 224.6 W** (62 °C) *before any failure occurred*, while `CheckMargin` at **815 mV** after the 775 / 795 mV failures drew **202.4 W** (58 °C, 615.9 FPS). That showed the +14–28 W screening jump is not limited to post-failure trials. Excluding 815 mV and ranking Efficiency purely by screening watts caused Run 3 to pick 850 mV (228.1 W) over 815–825 mV; Auto-tune now keeps an unmeasured lower margin anchor and prefers lowest safe voltage for Efficiency (with Balanced's budget anchored to the lowest measured wattage among eligible Efficiency points).
+* **Memory +3000 MHz kept:** at 965 mV / 3000 MHz, bandwidth climbed monotonically from 781.3 GB/s (Stock) through 809.1, 832.0, 858.3, 882.8, 905.1 to **926.5 GB/s** (+18.6 %) at +3000 MHz, which the 1 % threshold kept.
+* **5-minute verification per minute:** Balanced 66→67 °C / 2797 MHz / 184.4–185.3 W; Efficiency 66→64 °C / 2692 MHz / 168.5–168.8 W; Performance 74→73 °C / 2940 MHz / 216.3–218.8 W. Every goal was thermally flat from minute one.
+* **Results** (mean of two comparisons against Stock 564.4 FPS / 297.7 W):
+  * Balanced, 890 mV / 2820 MHz, memory +3000 MHz: 589.3 FPS / 258.6 W (+4.4 % FPS, −13.1 % power; spread 0.4 FPS / 0.01 W).
+  * Efficiency, 850 mV / 2700 MHz, Stock memory: 566.2 FPS / 228.1 W (+0.3 % FPS, −23.4 % power; spread 1.1 FPS / 0.7 W).
+  * Performance, 965 mV / 3000 MHz, memory +3000 MHz: 607.7 FPS / 297.6 W (+7.7 % FPS, −0.0 % power; spread 0.7 FPS / 1.3 W).
+
+**Fourth run** (2026-12-13, 16:15 to 17:04, same card and driver, with coarse-to-fine voltage/memory sweeps, settled warm-ups, Efficiency voltage ranking, conditional confirmation and automatic **Past runs** archiving): **49 min 18 s** total (`duration_s = 2958`, against a 50-minute estimate — 33 min 25 s / 40 % faster than Run 3). The card ended at Stock with the everyday profile unchanged, Safe Mode Normal and no incident counted against the everyday profile.
+
+* **Stock:** benchmark 565.3 FPS / 297.6 W (76 °C, finished in 3 min 10 s), screening 614.8 FPS / 290.6 W, sustained 2700 MHz.
+* **Coarse-to-fine voltage sweep (~5 min):** 925 → 875 → 825 mV passed, 775 and 800 mV failed, `CheckMargin` passed at **820 mV / 2700 MHz** (615.7 FPS / 205.0 W / 58 °C).
+* **Coarse-to-fine memory sweep (~3.5 min):** 5 s bandwidth-only Stock baseline read **781.3 GB/s** (matching Run 3), then +1000 (832.0 GB/s), +2000 (882.7 GB/s) and +3000 MHz (**926.4 GB/s**).
+* **Conditional confirmation & warm-up settling:** Balanced and Efficiency cleared thresholds on their first `Compare` (~2 min 13 s each) and skipped `Confirm`; Performance's first `Compare` sat right on Stock's power ceiling (298.0 W vs 297.6 W) so it automatically ran `Confirm` (297.2 W).
+* **Results** (against Stock 565.3 FPS / 297.6 W; archived automatically to `auto-tune-history\tune-1797177868.json`):
+  * Balanced, 895 mV / 2820 MHz, memory +3000 MHz: 585.9 FPS / 256.6 W (+3.6 % FPS, −13.8 % power).
+  * Efficiency, 820 mV / 2700 MHz, Stock memory: 571.4 FPS / 222.1 W (+1.1 % FPS, −25.4 % power — 30 mV lower, +5.2 FPS faster and 6.0 W lower than Run 3).
+  * Performance, 970 mV / 3000 MHz, memory +3000 MHz: 605.5 FPS / 297.6 W (+7.1 % FPS, −0.0 % power).
+
 ## Telemetry
 
 * **PresentMon:** pin ≥ 2.6.1 (API ≥ 3.4). The official `PresentMon-v2.6.1.msi` (SHA-256 `8638d2331265f7e2637ff96e648bed2134cba79f80fa85e40d48371584c7ade6`, signed by `Intel Corporation`) installs `PresentMonSharedService` and `PresentMonAPI2.dll`, whose path is in `HKLM\SOFTWARE\INTEL\PresentMon\Service\sharedMiddlewarePath`. Millivolt loads that DLL directly (no bundled loader), requires API 3.x with x ≥ 4, uses `PM_METRIC_PRESENTED_FRAME_TIME` (87) in dynamic queries and `PM_METRIC_BETWEEN_PRESENTS` (78, frame event) in frame queries. MIT-licensed. Silent install: `msiexec /i PresentMon-v2.6.1.msi /qn /norestart` (exit 0). The MSI refuses downgrades (`MajorUpgrade AllowDowngrades="no"`), so rollback is `msiexec /x {7D3635BD-4731-4157-A8CB-EFB02E029522}` then install the kept MSI.

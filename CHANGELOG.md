@@ -15,7 +15,7 @@ Millivolt v1.1.0 adds Auto-tune and brings profile switching, overlay controls, 
 ### Auto-tune
 
 - **Auto-tune** tests voltage and clock speed together in the background and verifies up to three results: **Balanced**, **Efficiency** (Stock speed at the lowest power) and **Performance** (the most speed within Stock's power). Choose the ones you want before you start; the page shows about how long the search takes. Compare FPS and power use with Stock before you choose **Make it my everyday profile**.
-- **Favorite** on an Auto-tune result saves it to **Custom profiles** and stars it, so you can keep every result and switch between them later.
+- **Save profile** saves an Auto-tune result to **Custom profiles** (marked with an **Auto-tune** badge on the **Tuning** page, showing its voltage, clock, memory offset and FPS/power change vs Stock) without using a favorite slot, and **Favorite** saves and stars it so you can switch between results later. Completed runs are archived under **Past runs** on the Auto-tune page, where you can review, save, favorite or export any individual run. When an everyday profile is already saved, each result shows how its settings differ.
 - Auto-tune raises the memory clock only when it measures more memory bandwidth, and only up to the limit it reads from your card. If it cannot verify the limit, memory stays at Stock.
 - Save your work and close games first. Testing can reset the graphics driver or freeze your PC. After a restart, **Resume** continues a saved search.
 - If a game crashes with your Auto-tuned everyday profile, **Improve stability** tests a larger voltage margin.
@@ -38,7 +38,7 @@ Millivolt v1.1.0 adds Auto-tune and brings profile switching, overlay controls, 
 
 ### Profiles
 
-- **Custom profiles** now has its own section on the **Tuning** page instead of sitting under **Advanced**.
+- **Custom profiles** now has its own section on the **Tuning** page instead of sitting under **Advanced**. An active everyday custom profile can also be switched straight to **Try** (until reboot) in one click.
 - **Export** and **Import** under **Custom profiles** and on the **Auto-tune** page save your custom profiles and favorites to a file and bring them back, for example from a cloud drive folder, so Auto-tune results survive a reinstall or a new PC. Importing never replaces a saved profile.
 
 ### Overlay
@@ -55,13 +55,13 @@ Millivolt v1.1.0 adds Auto-tune and brings profile switching, overlay controls, 
 - **Install PawnIO CPU sensors** on **Updates** installs the driver and its modules if you skipped them during setup. If the driver needs a restart, Millivolt installs the modules after Windows restarts or tells you if the driver still isn’t running. The command line offers the same action with `millivolt-cli components install-cpu-sensors`.
 - **Choose Components** shows optional download sizes and updates the space estimate as you select components. The installer and uninstaller now use the Millivolt icon.
 - **Uninstall options** lets you remove Intel PresentMon, PawnIO, settings, benchmark results and logs individually or with **Select all**. Millivolt keeps these by default because other apps may use the shared components and you may want to keep your data.
-
 - Millivolt's version now starts with a **v**, such as **v1.1.0**, in the app, on the releases page and in the installer's name (`Millivolt-Setup-v1.1.0.exe`).
 
 ### Fixes
 
 - The title bar shows **Stress test running** during a stress test instead of **Benchmark running**.
 - The **Preset** choices on the **Overlay** page keep their size and position when you select one.
+- Text fields no longer shift text slightly when moving the cursor or selecting text.
 
 ## v1.0.1 - 2026-12-12
 

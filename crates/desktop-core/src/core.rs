@@ -8,8 +8,8 @@ mod profiles;
 mod stream_deck;
 
 pub use bench::{
-    AutoTuneDecision, AutoTuneGoal, AutoTuneRecommendation, AutoTuneStage, AutoTuneState,
-    AutoTuneTrial, BenchExportFormat, auto_tune_minutes,
+    AutoTuneDecision, AutoTuneGoal, AutoTuneRecommendation, AutoTuneRecord, AutoTuneStage,
+    AutoTuneState, AutoTuneTrial, BenchExportFormat, auto_tune_minutes,
 };
 pub use components::AppInstallerLaunch;
 pub use millivolt_bench_engine::stock_profile;

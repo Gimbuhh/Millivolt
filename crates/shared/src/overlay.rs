@@ -1230,7 +1230,7 @@ mod tests {
         assert_eq!(top_bar.orientation, OverlayOrientation::Horizontal);
         assert_eq!(classic.effective_visible_hz(), 60);
 
-        let mut no_graph = classic.clone();
+        let mut no_graph = classic;
         no_graph.sections.frametime_graph.enabled = false;
         assert_eq!(no_graph.effective_visible_hz(), 2);
 

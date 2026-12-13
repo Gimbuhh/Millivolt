@@ -276,7 +276,7 @@ impl ServiceBackend for MockServiceBridge {
                 } else {
                     g.state.active_tuning = match mode {
                         ApplyMode::Session => ActiveTuningState::SessionActive {
-                            profile_id: profile.id.clone(),
+                            profile_id: profile.id,
                         },
                         ApplyMode::Daily => {
                             // Like hw-service: a new profile (or changed settings) starts a
@@ -302,7 +302,7 @@ impl ServiceBackend for MockServiceBridge {
                             g.state.daily_profile = Some(profile.clone());
                             g.state.daily_paused = false;
                             ActiveTuningState::DailyActive {
-                                profile_id: profile.id.clone(),
+                                profile_id: profile.id,
                             }
                         }
                     };

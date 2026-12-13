@@ -488,7 +488,7 @@ impl WorkloadHost for MockWorkload {
             *c
         };
         let fault = w.workload_script.get(&(id.clone(), n)).copied();
-        if w.driver_reset_on == Some((id.clone(), n)) {
+        if w.driver_reset_on == Some((id, n)) {
             w.state.last_driver_reset_unix_s = Some(w.now_ms / 1_000 + 2);
         }
         let t0 = w.now_ms;
@@ -1005,9 +1005,7 @@ fn abort_restores_a_try_until_restart_profile_and_skips_restore_in_safe_mode() {
     }));
     let out = h.engine().start_queue(
         workload_def(1, vec![custom("uv-a", 925, 0)]),
-        PriorTuning::Session {
-            profile: trial.clone(),
-        },
+        PriorTuning::Session { profile: trial },
     );
     assert!(matches!(out, BenchOutcome::Aborted { .. }));
     assert_eq!(h.w().calls.last().unwrap(), "apply:trial-950:Session");
@@ -1542,7 +1540,7 @@ fn stress_test_passes_logs_every_minute_and_restores_the_daily_profile() {
     let h = Harness::new("stress-pass");
     let prior = daily_prior(&h);
     let p = custom("uv-875", 875, 0);
-    let outcome = h.engine().start_stress(stress_def(p.clone(), 10), prior);
+    let outcome = h.engine().start_stress(stress_def(p, 10), prior);
     let r = stress_record(&h, &outcome);
     assert_eq!(r.status, StressStatus::Passed, "{r:?}");
     assert_eq!(r.minutes_log.len(), 10);
@@ -1720,7 +1718,7 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     {
         let mut w = h.w();
         w.state.active_tuning = ActiveTuningState::SessionActive {
-            profile_id: daily.id.clone(),
+            profile_id: daily.id,
         };
         w.state.last_driver_reset_unix_s = Some(started + 5);
     }
@@ -1858,9 +1856,7 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
             w.state.active_tuning = if rebooted {
                 ActiveTuningState::Stock
             } else {
-                ActiveTuningState::SessionActive {
-                    profile_id: p.id.clone(),
-                }
+                ActiveTuningState::SessionActive { profile_id: p.id }
             };
         }
         if rebooted {

@@ -566,7 +566,7 @@ pub fn overlay_theme_description(choice: Option<AppTheme>) -> &'static str {
         None => "Follows the app theme.",
         Some(AppTheme::Glacial) => "Near-black slate card with subtle cool accents.",
         Some(AppTheme::Graphite) => "Neutral charcoal card with soft cyan accents.",
-        Some(AppTheme::Obsidian) | Some(AppTheme::Classic) => {
+        Some(AppTheme::Obsidian | AppTheme::Classic) => {
             "Smoked obsidian glass with neutral white graph."
         }
     }

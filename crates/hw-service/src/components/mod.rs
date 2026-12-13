@@ -915,7 +915,7 @@ impl Inner {
         let previous = if !replacing_active && current.exe.is_file() {
             Some(TunerVersionRef {
                 version: current.version.clone(),
-                sha256: current.sha256.clone(),
+                sha256: current.sha256,
             })
         } else {
             existing.and_then(|r| r.previous)

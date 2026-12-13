@@ -77,6 +77,7 @@ fn step(s: &mut Search, stage: Stage, mv: u32, memory: i32, evidence: Evidence) 
         match stage {
             Stage::Compare | Stage::Confirm => None,
             Stage::Verify => Some(5),
+            Stage::TuneMemory if memory == 0 => Some(0),
             _ => Some(1),
         }
     );
@@ -85,15 +86,17 @@ fn step(s: &mut Search, stage: Stage, mv: u32, memory: i32, evidence: Evidence) 
     assert_eq!(s.advance(&t, evidence), Err(SearchError::UnexpectedTrial));
 }
 
-/// Verify, Compare and Confirm one goal at `mv` / 2850 MHz.
+/// Verify and Compare one goal at `mv` / 2850 MHz (plus Confirm if Compare is borderline).
 fn verify(s: &mut Search, goal: Goal, mv: u32, memory: i32, evidence: Evidence) {
     fail_probes(s);
     let Decision::Test(t) = s.decision().clone() else {
         panic!("{:?}", s.decision())
     };
     assert_eq!(t.goal, Some(goal));
-    for stage in [Stage::Verify, Stage::Compare, Stage::Confirm] {
-        step(s, stage, mv, memory, evidence);
+    step(s, Stage::Verify, mv, memory, evidence);
+    step(s, Stage::Compare, mv, memory, evidence);
+    if matches!(s.decision(), Decision::Test(t) if t.stage == Stage::Confirm) {
+        step(s, Stage::Confirm, mv, memory, evidence);
     }
 }
 
@@ -116,10 +119,11 @@ fn results(s: &Search) -> Vec<(Vec<Goal>, (u32, u32), i32)> {
 
 fn at_margin(memory: Option<i32>, evidence: Evidence) -> Search {
     let mut s = new(memory);
-    for mv in [900, 875, 850] {
-        step(&mut s, Stage::FindVoltage, mv, 0, evidence);
-    }
+    // Coarse -50 mV descent from ceiling 925: 875 passes, 825 fails, bisects to 850 (passes),
+    // leaving a 25 mV bracket [825, 850] -> CheckMargin at 850.
+    step(&mut s, Stage::FindVoltage, 875, 0, evidence);
     step(&mut s, Stage::FindVoltage, 825, 0, Evidence::Unstable);
+    step(&mut s, Stage::FindVoltage, 850, 0, evidence);
     s
 }
 
@@ -155,6 +159,7 @@ fn improve_stability_may_cost_power_but_not_speed() {
     };
     let mut improved = Search::improve_stability(&curve(), STOCK, STOCK, 2850, &previous).unwrap();
     step(&mut improved, Stage::CheckMargin, 875, 0, PASS);
+    // 252 W is slightly above Stock (250 W) within noise, so Improve stability runs Confirm.
     for stage in [Stage::Verify, Stage::Compare, Stage::Confirm] {
         step(&mut improved, stage, 875, 0, score(100., 252.));
     }
@@ -175,20 +180,20 @@ fn the_reading_right_after_a_failure_is_not_ranked() {
 #[test]
 fn a_failed_margin_check_drops_the_clean_readings_below_it() {
     let mut s = new(None);
-    for mv in [900, 875] {
-        step(&mut s, Stage::FindVoltage, mv, 0, PASS);
-    }
+    // Coarse 875 passes, 825 fails, bisect 850 fails -> bracket [850, 875] -> CheckMargin 875.
+    step(&mut s, Stage::FindVoltage, 875, 0, PASS);
+    step(&mut s, Stage::FindVoltage, 825, 0, Evidence::Unstable);
     step(&mut s, Stage::FindVoltage, 850, 0, Evidence::Unstable);
     step(&mut s, Stage::CheckMargin, 875, 0, Evidence::Unstable);
     // 875 mV failed its margin check, so its FindVoltage reading is no longer ranked.
     step(&mut s, Stage::CheckMargin, 900, 0, score(100., 210.));
     assert_eq!(s.points.len(), 1);
-    assert_eq!(s.points[0].score.watts, 200.);
+    assert_eq!((s.points[0].mv, s.points[0].score.watts), (900, 210.));
 }
 
 #[test]
 fn without_a_clean_reading_the_margin_point_is_ranked() {
-    // The first FindVoltage point skips 910 and 920 mV, so nothing above the margin was read.
+    // Coarse 875 fails, bisect 900 fails, leaving 920 mV as an unmeasured margin anchor.
     let mut doc = curve();
     doc.curve = [925, 920, 910, 900, 875]
         .into_iter()
@@ -198,11 +203,13 @@ fn without_a_clean_reading_the_margin_point_is_ranked() {
         })
         .collect();
     let mut s = Search::start(&doc, STOCK, STOCK, 2850, None).unwrap();
-    let Decision::Test(t) = s.decision().clone() else {
-        panic!()
-    };
-    assert_eq!((t.stage, pair(&t)), (Stage::FindVoltage, (900, 2850)));
-    s.advance(&t, Evidence::Unstable).unwrap();
+    for expected in [875, 900] {
+        let Decision::Test(t) = s.decision().clone() else {
+            panic!()
+        };
+        assert_eq!((t.stage, pair(&t)), (Stage::FindVoltage, (expected, 2850)));
+        s.advance(&t, Evidence::Unstable).unwrap();
+    }
     let Decision::Test(t) = s.decision().clone() else {
         panic!()
     };
@@ -214,18 +221,19 @@ fn without_a_clean_reading_the_margin_point_is_ranked() {
 
 #[test]
 fn memory_sweep_starts_at_stock_memory_and_stays_within_the_limit() {
-    for (limit, trials) in [
-        (None, 0),
-        (Some(499), 0),
-        (Some(1499), 3),
-        (Some(3000), 7),
-        (Some(6000), 8),
+    for (limit, offsets) in [
+        (None, vec![]),
+        (Some(499), vec![]),
+        (Some(1499), vec![0, 1000, 500]),
+        (Some(3000), vec![0, 1000, 500]),
+        (Some(6000), vec![0, 1000, 500]),
     ] {
         let fast = score(110., 200.);
         let mut s = at_margin(limit, fast);
         step(&mut s, Stage::CheckMargin, 850, 0, fast);
-        for n in 0..trials {
-            step(&mut s, Stage::TuneMemory, 850, n * 500, fast);
+        for mhz in offsets {
+            // Flat bandwidth: coarse +1000 gains nothing, backtracks once to +500, then ends.
+            step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(900.));
         }
         // No measured bandwidth gain, so every goal uses Stock memory.
         verify(&mut s, Goal::Balanced, 850, 0, fast);
@@ -242,16 +250,10 @@ fn memory_keeps_the_last_real_bandwidth_gain_and_stops_at_a_loss() {
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    for (mhz, gbs) in [
-        (0, 900.),
-        (500, 950.),
-        (1000, 955.),
-        (1500, 990.),
-        (2000, 800.),
-    ] {
+    // Coarse +1000 gains, +2000 drops bandwidth -> backtracks to +1500 which gains again.
+    for (mhz, gbs) in [(0, 900.), (1000, 955.), (2000, 800.), (1500, 990.)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
-    // 1000 MHz was within noise of 500 MHz; 1500 MHz gained again.
     verify(&mut s, Goal::Balanced, 850, 1500, fast);
     // Efficiency keeps Stock memory, which draws the least power.
     verify(&mut s, Goal::Efficiency, 850, 0, fast);
@@ -269,7 +271,7 @@ fn memory_that_fails_verification_is_dropped_for_every_goal() {
     let fast = score(110., 200.);
     let mut s = at_margin(Some(1000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    for (mhz, gbs) in [(0, 900.), (500, 950.), (1000, 1000.)] {
+    for (mhz, gbs) in [(0, 900.), (1000, 1000.)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
     step(&mut s, Stage::Verify, 850, 1000, Evidence::Unstable);
@@ -283,8 +285,9 @@ fn bad_memory_data_or_missing_bandwidth_never_counts_as_a_gain() {
     let mut s = at_margin(Some(1000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
     step(&mut s, Stage::TuneMemory, 850, 0, bandwidth(900.));
-    step(&mut s, Stage::TuneMemory, 850, 500, fast);
-    step(&mut s, Stage::TuneMemory, 850, 1000, Evidence::Unstable);
+    // Missing bandwidth at +1000 is no gain -> backtracks to +500 which is unstable.
+    step(&mut s, Stage::TuneMemory, 850, 1000, fast);
+    step(&mut s, Stage::TuneMemory, 850, 500, Evidence::Unstable);
     verify(&mut s, Goal::Balanced, 850, 0, fast);
 }
 
@@ -295,9 +298,9 @@ fn comparisons_need_more_than_noise() {
     step(&mut s, Stage::CheckMargin, 850, 0, PASS);
     step(&mut s, Stage::Verify, 850, 0, PASS);
     step(&mut s, Stage::Compare, 850, 0, score(100., 245.));
-    // The next candidate is tried once more, then the goal is left out.
+    // The next candidate is tried once more; a borderline Compare triggers Confirm.
     step(&mut s, Stage::Verify, 875, 0, PASS);
-    step(&mut s, Stage::Compare, 875, 0, PASS);
+    step(&mut s, Stage::Compare, 875, 0, score(99.5, 243.));
     step(&mut s, Stage::Confirm, 875, 0, score(96., 200.));
     // Efficiency had no failures of its own and starts with the best point again.
     verify(&mut s, Goal::Efficiency, 850, 0, PASS);
@@ -307,23 +310,20 @@ fn comparisons_need_more_than_noise() {
 #[test]
 fn no_failure_still_requires_headroom_and_a_power_saving() {
     let mut s = new(Some(0));
-    for mv in [900, 875, 850, 825, 800] {
+    for mv in [875, 825, 800] {
         step(&mut s, Stage::FindVoltage, mv, 0, PASS);
     }
     step(&mut s, Stage::CheckMargin, 825, 0, PASS);
     step(&mut s, Stage::Verify, 825, 0, PASS);
     step(&mut s, Stage::Compare, 825, 0, Evidence::Passed(STOCK));
-    step(&mut s, Stage::Verify, 850, 0, PASS);
-    step(&mut s, Stage::Compare, 850, 0, Evidence::Passed(STOCK));
-    // Efficiency tries the same settings, and their comparison already missed its target.
-    for stage in [Stage::Verify, Stage::Compare] {
-        step(&mut s, stage, 825, 0, PASS);
+    step(&mut s, Stage::Verify, 875, 0, PASS);
+    step(&mut s, Stage::Compare, 875, 0, Evidence::Passed(STOCK));
+    // Efficiency tries the same settings; a borderline Compare triggers Confirm which fails.
+    for mv in [825, 875] {
+        step(&mut s, Stage::Verify, mv, 0, PASS);
+        step(&mut s, Stage::Compare, mv, 0, score(99.5, 243.));
+        step(&mut s, Stage::Confirm, mv, 0, Evidence::Passed(STOCK));
     }
-    step(&mut s, Stage::Confirm, 825, 0, Evidence::Passed(STOCK));
-    for stage in [Stage::Verify, Stage::Compare] {
-        step(&mut s, stage, 850, 0, PASS);
-    }
-    step(&mut s, Stage::Confirm, 850, 0, Evidence::Passed(STOCK));
     assert_eq!(s.decision(), &Decision::KeepStock);
 }
 
@@ -331,7 +331,7 @@ fn no_failure_still_requires_headroom_and_a_power_saving() {
 fn interruptions_are_not_instability() {
     for e in [Evidence::Inconclusive, fps(f64::NAN), fps(0.)] {
         let mut s = new(None);
-        step(&mut s, Stage::FindVoltage, 900, 0, e);
+        step(&mut s, Stage::FindVoltage, 875, 0, e);
         assert_eq!(s.decision(), &Decision::Interrupted);
     }
 }
@@ -482,32 +482,76 @@ fn only_the_chosen_goals_are_verified() {
 #[test]
 fn the_estimate_follows_the_chosen_goals() {
     assert_eq!(estimated_minutes(&[]), 0);
-    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 34);
-    assert_eq!(estimated_minutes(&[Goal::Balanced]), 54);
-    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 70);
-    // The second live run took about 98 minutes with 10-minute checks, 15 more than now.
-    assert_eq!(estimated_minutes(&Goal::ALL), 86);
+    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 18);
+    assert_eq!(estimated_minutes(&[Goal::Balanced]), 34);
+    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 42);
+    assert_eq!(estimated_minutes(&Goal::ALL), 50);
 }
 
 #[test]
 fn the_second_live_run_keeps_the_full_memory_offset() {
-    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). Each
-    // step gained 2.4–3.5 %, so every step counts, up to the +3000 MHz limit.
+    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). Coarse
+    // +1000 MHz steps hit +3000 MHz in 3 stress trials after the 5-second Stock baseline.
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    for (mhz, gbs) in [
-        (0, 781.5),
-        (500, 809.2),
-        (1000, 831.7),
-        (1500, 857.9),
-        (2000, 882.2),
-        (2500, 904.1),
-        (3000, 926.0),
-    ] {
+    for (mhz, gbs) in [(0, 781.5), (1000, 831.7), (2000, 882.2), (3000, 926.0)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
     verify(&mut s, Goal::Balanced, 850, 3000, fast);
+}
+
+#[test]
+fn run_three_efficiency_picks_lowest_safe_voltage_despite_watt_spike() {
+    // Run 3 (2026-12-13): 825 mV had a transient +14 W screening spike (233.9 W vs 850 mV's
+    // 220.3 W), while CheckMargin passed cleanly at 815 mV (202.4 W). Even if 815 mV itself
+    // spiked to 232.7 W (as in runs 1 & 2), Efficiency still picks 815 mV and Balanced stays
+    // anchored to the lowest clean wattage (205.3 W).
+    for (mv815_w, mv825_w) in [(202.4, 233.9), (232.7, 205.3)] {
+        let mut s = new(None);
+        s.stock = Score::new(614.8, 292.2);
+        s.points = [
+            (815, 2700, 615.9, mv815_w),
+            (825, 2700, 611.8, mv825_w),
+            (850, 2700, 613.4, 220.3),
+            (865, 2760, 627.4, 223.5),
+            (890, 2820, 635.3, 239.4),
+            (915, 2880, 646.9, 261.1),
+            (940, 2940, 654.8, 280.5),
+            (965, 3000, 664.5, 292.3),
+        ]
+        .into_iter()
+        .map(|(mv, mhz, fps, watts)| Point {
+            mv,
+            mhz,
+            score: Score::new(fps, watts),
+        })
+        .collect();
+        assert_eq!(s.winner(Goal::Efficiency).unwrap().mv, 815);
+        assert_eq!(s.winner(Goal::Balanced).unwrap().mv, 890);
+        assert_eq!(s.winner(Goal::Performance).unwrap().mv, 965);
+    }
+}
+
+#[test]
+fn borderline_comparison_runs_confirm_while_clear_pass_skips_it() {
+    // Clear pass: Balanced at 105 FPS / 200 W vs Stock 100 / 250 finishes right after Compare.
+    let mut clear = at_margin(None, PASS);
+    step(&mut clear, Stage::CheckMargin, 850, 0, PASS);
+    step(&mut clear, Stage::Verify, 850, 0, PASS);
+    step(&mut clear, Stage::Compare, 850, 0, score(105., 200.));
+    assert!(matches!(clear.decision(), Decision::Recommend { .. }));
+
+    // Borderline pass: 99.5 FPS / 243 W is within 1x noise of Stock thresholds -> runs Confirm.
+    let mut borderline = at_margin(None, PASS);
+    step(&mut borderline, Stage::CheckMargin, 850, 0, PASS);
+    step(&mut borderline, Stage::Verify, 850, 0, PASS);
+    step(&mut borderline, Stage::Compare, 850, 0, score(99.5, 243.));
+    step(&mut borderline, Stage::Confirm, 850, 0, score(100.5, 241.));
+    let Decision::Recommend { results, .. } = borderline.decision() else {
+        panic!()
+    };
+    assert_eq!(results[0].measured, Score::new(100., 242.));
 }
 
 #[test]

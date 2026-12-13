@@ -1,13 +1,18 @@
 //! Desktop Auto-tune commands. Only the explicit Run action may start workloads.
 use super::*;
+pub use millivolt_bench_engine::AutoTuneRecord;
 pub use millivolt_bench_engine::auto_tune::{
     Decision as AutoTuneDecision, Goal as AutoTuneGoal, Recommendation as AutoTuneRecommendation,
     Stage as AutoTuneStage, Trial as AutoTuneTrial, estimated_minutes as auto_tune_minutes,
 };
 use millivolt_bench_engine::{
     TuneError, TuneRequest,
-    auto_tune::recovery::{Device, Job},
+    auto_tune::{
+        Score,
+        recovery::{Device, Job},
+    },
 };
+use millivolt_shared::BENCH_SCHEMA_VERSION;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum AutoTuneState {
@@ -101,6 +106,47 @@ impl AppCore {
         self.spawn_tune(Action::Discard)
     }
 
+    /// Completed Auto-tune runs saved in `benchmarks\auto-tune-history\`, newest first.
+    pub fn auto_tune_history(&self) -> Vec<AutoTuneRecord> {
+        self.bench.store.list_auto_tune_records()
+    }
+
+    /// Delete one archived Auto-tune run from `benchmarks\auto-tune-history\`.
+    pub fn delete_auto_tune_record(&self, id: &str) -> Result<(), String> {
+        self.bench
+            .store
+            .delete_auto_tune_record(id)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Archive the currently finished Auto-tune run into `benchmarks\auto-tune-history\`.
+    pub fn archive_current_auto_tune(&self) -> Result<String, String> {
+        let AutoTuneState::Finished {
+            result: AutoTuneDecision::Recommend { stock, results },
+        } = self.auto_tune_state()
+        else {
+            return Err("There is no finished Auto-tune run to archive.".into());
+        };
+        if results.is_empty() {
+            return Err("This run has no verified results to archive.".into());
+        }
+        let gpu_name = self
+            .state
+            .read()
+            .ok()
+            .and_then(|g| {
+                g.telemetry
+                    .as_ref()
+                    .map(|t| t.gpu.name.clone())
+                    .or_else(|| g.tuner_status.as_ref().and_then(|t| t.gpu_name.clone()))
+                    .or_else(|| g.reference_curve.as_ref().and_then(|r| r.gpu_name.clone()))
+            })
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "NVIDIA GPU".into());
+        self.save_auto_tune_archive(gpu_name, stock, &results, None)?;
+        Ok("Saved run to Past runs".into())
+    }
+
     pub(crate) fn recover_auto_tune_if_needed(self: &Arc<Self>) {
         if self.bench.is_running() || !self.bench.tune_recovery.swap(false, Ordering::SeqCst) {
             return;
@@ -168,6 +214,11 @@ impl AppCore {
         }
         let mut reason = None;
         let discard = matches!(action, Action::Discard);
+        let completed_fresh = match &action {
+            Action::Run(TuneRequest::Start { .. }) => Some(true),
+            Action::Run(TuneRequest::Resume) => Some(false),
+            _ => None,
+        };
         if let Action::Run(request) = action {
             match engine.auto_tune(&device, request) {
                 Ok(_) => {}
@@ -197,11 +248,73 @@ impl AppCore {
                 if let Some(message) = reason {
                     return Err(message);
                 }
+                if let Some(fresh_start) = completed_fresh
+                    && let AutoTuneDecision::Recommend { stock, results } = result
+                    && !results.is_empty()
+                {
+                    let duration_s = fresh_start
+                        .then(|| self.bench_elapsed().as_secs() as u32)
+                        .filter(|&s| s > 0);
+                    self.archive_auto_tune_run(&device, *stock, results, duration_s);
+                }
                 Ok(AutoTuneState::Finished {
                     result: result.clone(),
                 })
             }
         }
+    }
+
+    fn archive_auto_tune_run(
+        &self,
+        device: &Device,
+        stock: Score,
+        results: &[AutoTuneRecommendation],
+        duration_s: Option<u32>,
+    ) {
+        let gpu_name = device
+            .reference
+            .gpu_name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "NVIDIA GPU".into());
+        if let Err(err) = self.save_auto_tune_archive(gpu_name, stock, results, duration_s) {
+            warn!(error = %err, "failed to archive finished Auto-tune run");
+        }
+    }
+
+    fn save_auto_tune_archive(
+        &self,
+        gpu_name: String,
+        stock: Score,
+        results: &[AutoTuneRecommendation],
+        duration_s: Option<u32>,
+    ) -> Result<(), String> {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let base = format!("tune-{now_s}");
+        let id = if self.bench.store.load_auto_tune_record(&base).is_err() {
+            base
+        } else {
+            (2..100)
+                .map(|n| format!("{base}-{n}"))
+                .find(|id| self.bench.store.load_auto_tune_record(id).is_err())
+                .unwrap_or_else(|| format!("{base}-x"))
+        };
+        let record = AutoTuneRecord {
+            schema_version: BENCH_SCHEMA_VERSION,
+            id,
+            created_unix_s: now_s,
+            gpu_name,
+            duration_s,
+            stock,
+            results: results.to_vec(),
+        };
+        self.bench
+            .store
+            .save_auto_tune_record(&record)
+            .map_err(|e| e.to_string())
     }
 
     fn adopt_tune(
@@ -213,7 +326,7 @@ impl AppCore {
         let saved = Job::recover(&self.bench.store, device, service)
             .map_err(|e| e.to_string())?
             .ok_or("The recommendation is no longer available.")?;
-        let AutoTuneDecision::Recommend { results, .. } = saved.decision() else {
+        let AutoTuneDecision::Recommend { stock, results } = saved.decision() else {
             return Err("Run Auto-tune before applying a result.".into());
         };
         let Some(result) = results.iter().find(|r| &r.profile == shown) else {
@@ -229,6 +342,7 @@ impl AppCore {
             super::super::profiles::auto_tune_profile(
                 &g,
                 result,
+                *stock,
                 state.daily_profile.as_ref().map(|p| &p.id),
             )?
         };

@@ -55,9 +55,10 @@ fn crash_under_load_returns_to_stock_and_resume_skips_that_trial() {
     let Decision::Test(next) = recovered.decision() else {
         panic!()
     };
-    assert_eq!(next.stage, Stage::CheckMargin);
+    // Coarse step from 950 -> 900 crashed: resume bisects to 925 rather than replaying 900.
+    assert_eq!(next.stage, Stage::FindVoltage);
     assert_ne!(next.profile, risky.profile);
-    assert_eq!(next.profile, first.profile);
+    assert_ne!(next.profile, first.profile);
     let expected = next.clone();
     drop(recovered);
     let mut recovered = Job::recover(&h.store, &device, &service).unwrap().unwrap();
@@ -109,10 +110,7 @@ fn activation_is_blocked_by_safe_mode_pending_apply_and_insecure_storage() {
 
 #[test]
 fn a_new_reset_overrides_pass_but_a_late_old_event_does_not() {
-    for (timestamp, expected) in [
-        (BOOT - 10, Stage::FindVoltage),
-        (BOOT + 10, Stage::CheckMargin),
-    ] {
+    for (timestamp, expected_mv) in [(BOOT - 10, 850), (BOOT + 10, 925)] {
         let (h, service, _, mut job) = fixture();
         let first = job.begin(&service, BOOT).unwrap();
         job.finish(&service, &first, PASS).unwrap();
@@ -122,7 +120,11 @@ fn a_new_reset_overrides_pass_but_a_late_old_event_does_not() {
         let Decision::Test(next) = job.decision() else {
             panic!()
         };
-        assert_eq!(next.stage, expected);
+        assert_eq!(next.stage, Stage::FindVoltage);
+        assert!(matches!(
+            next.profile.curve,
+            CurveSpec::Custom { max_mv, .. } if max_mv == expected_mv
+        ));
         assert!(h.w().applied.is_stock());
     }
 }

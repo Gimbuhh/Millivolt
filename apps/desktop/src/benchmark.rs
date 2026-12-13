@@ -326,6 +326,7 @@ impl MainView {
         if reload {
             self.load_bench_sessions();
             self.load_stress_records();
+            self.load_tune_history();
         }
         cx.notify();
     }
@@ -872,7 +873,7 @@ impl MainView {
                     .map(|s| (Some(*s), SharedString::from(format!("{s} s"))))
                     .collect();
                 length_options.push((None, "Until I stop".into()));
-                let e_len = entity.clone();
+                let e_len = entity;
                 row(
                     "Capture length",
                     None,

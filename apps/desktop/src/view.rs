@@ -107,6 +107,12 @@ pub struct MainView {
     /// The results to search for, in `AutoTuneGoal::ALL` order (Balanced, Efficiency,
     /// Performance).
     pub tune_goals: [bool; 3],
+    /// Completed Auto-tune runs archived on disk, newest first.
+    pub tune_history: Vec<millivolt_desktop_core::core::AutoTuneRecord>,
+    /// Whether the **Past runs** archive view is open on the Auto-tune tab.
+    pub tune_history_open: bool,
+    /// Expanded run ID in **Past runs** on the Auto-tune page.
+    pub expanded_tune_run: Option<String>,
     // Stress test page
     pub stress: crate::stress::StressForm,
 
@@ -178,6 +184,7 @@ impl MainView {
             .as_ref()
             .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
         let stress_records = core.stress_results();
+        let tune_history = core.auto_tune_history();
         let mut bench = crate::benchmark::BenchForm::default();
         bench.sessions = core.benchmark_sessions();
 
@@ -218,6 +225,9 @@ impl MainView {
             bench,
             tune_confirm: None,
             tune_goals: [true; 3],
+            tune_history,
+            tune_history_open: false,
+            expanded_tune_run: None,
             stress: crate::stress::StressForm::new(stress_records),
             snapshot,
             _subscriptions: vec![visibility, appearance, pid_submit],
@@ -339,6 +349,7 @@ impl MainView {
         }
         self.confirm_preset = None;
         self.tune_confirm = None;
+        self.tune_history_open = false;
         self.tab = tab;
         self.hud_preview.invalidate();
         if tab == NavTab::Components {
@@ -349,6 +360,9 @@ impl MainView {
         }
         if tab == NavTab::Benchmark {
             self.load_bench_sessions();
+        }
+        if tab == NavTab::AutoTune {
+            self.load_tune_history();
         }
         if tab == NavTab::StressTest {
             self.load_stress_records();

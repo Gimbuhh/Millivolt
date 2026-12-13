@@ -98,13 +98,17 @@ fn recovery_cleans_up_without_launching_and_reset_wins_on_resume() {
 fn completed_search_reopens_without_applying_recommendation() {
     let (core, _svc, dir) = temp_core("tune-complete");
     let mut job = checkpoint(&core);
-    let bridge = CoreBenchService { core: core.clone() };
+    let bridge = CoreBenchService { core };
     for _ in 0..64 {
         if !matches!(job.decision(), AutoTuneDecision::Test(_)) {
             break;
         }
         let trial = job.begin(&bridge, unix_ms() / 1000).unwrap();
-        job.finish(&bridge, &trial, Evidence::Passed(Score::new(310., 210.)))
+        let score = Score {
+            bandwidth_gbs: trial.measures_bandwidth().then_some(900.),
+            ..Score::new(310., 210.)
+        };
+        job.finish(&bridge, &trial, Evidence::Passed(score))
             .unwrap();
     }
     assert!(matches!(job.decision(), AutoTuneDecision::Recommend { .. }));

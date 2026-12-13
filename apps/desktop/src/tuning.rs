@@ -25,8 +25,8 @@ use crate::theme::{
 use crate::view::MainView;
 use crate::widgets::{
     Btn, badge, banner, banner_text, button, button_sm, card_bg, disclosure, error_line, grouped,
-    ico, icon_button, icons, menu_item, menu_panel, page_header, row, section_label, segmented,
-    select_trigger, star_button,
+    ico, icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge,
+    section_label, segmented, select_trigger, star_button,
 };
 
 /// VRAM offset unit in the custom-profile form.
@@ -166,6 +166,25 @@ impl MainView {
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         });
+    }
+
+    /// Turn off the everyday profile while keeping `profile` active until reboot.
+    fn switch_daily_to_try(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
+        self.run_action(
+            "apply",
+            Some("Everyday profile turned off. Still active until you reboot."),
+            cx,
+            move |core| {
+                core.apply_profile(
+                    millivolt_desktop_core::core::stock_profile(),
+                    ApplyMode::Daily,
+                )
+                .map_err(|e| e.to_string())?;
+                core.apply_profile(profile, ApplyMode::Session)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Save the custom profiles and favorites to a file the user picks (any folder, such as
@@ -516,8 +535,10 @@ impl MainView {
 
         let show_wire = crate::theme::palette().show_wire;
         match tuning {
-            Some(ActiveTuningState::SessionActive { profile_id })
-            | Some(ActiveTuningState::DailyActive { profile_id }) => {
+            Some(
+                ActiveTuningState::SessionActive { profile_id }
+                | ActiveTuningState::DailyActive { profile_id },
+            ) => {
                 let daily = matches!(tuning, Some(ActiveTuningState::DailyActive { .. }));
 
                 let mut sub = vec![if daily {
@@ -1009,7 +1030,7 @@ impl MainView {
                 resolve_profile_title(Some(&daily.id), s)
             )
         } else {
-            "After a restart, the GPU returns to Stock.".into()
+            "After a reboot, the GPU returns to Stock.".into()
         };
         let mut actions = div().flex().items_center().gap(px(8.)).flex_wrap();
         if confirm {
@@ -1265,11 +1286,12 @@ impl MainView {
 
         let (active_id, active_daily) = applied_profile(s);
         let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
-        let can_apply = self.busy.is_none() && s.service_connected && !in_safe_mode;
+        let can_apply =
+            self.busy.is_none() && s.service_connected && !in_safe_mode && !s.bench.running;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
             let is_active = active_id.as_ref() == Some(&profile.id);
             let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
-            let p_daily_now = profile.clone();
+            let (p_try_now, p_daily_now) = (profile.clone(), profile.clone());
             let delete_id = profile.id.clone();
             let star_id = profile.id.clone();
             let (starred, favorites_full) = favorite_state(s, profile.id.as_str());
@@ -1282,7 +1304,22 @@ impl MainView {
                 .items_center()
                 .gap(px(6.))
                 .child(if is_active && active_daily {
-                    badge("In use · every day", mint()).into_any_element()
+                    // Everyday profile is active: one click switches it to Try (until reboot).
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(badge("In use · every day", mint()))
+                        .child(button_sm(
+                            ("c-try-now", idx),
+                            "Try",
+                            Btn::Secondary,
+                            can_apply,
+                            cx.listener(move |this, _, _, cx| {
+                                this.switch_daily_to_try(p_try_now.clone(), cx)
+                            }),
+                        ))
+                        .into_any_element()
                 } else if is_active {
                     // Trying it now: one click makes it the everyday profile.
                     div()
@@ -1360,10 +1397,17 @@ impl MainView {
                         this.local_result(r, cx);
                     }),
                 ));
+            let tag = profile
+                .id
+                .as_str()
+                .starts_with("auto-tuned-")
+                .then(|| ("Auto-tune", cyan()));
+            let subtitle = profile_subtitle(profile);
             rows.push(
-                row(
+                row_with_badge(
                     profile.name.clone(),
-                    Some(profile.description.clone().into()),
+                    tag,
+                    (!subtitle.is_empty()).then(|| subtitle.into()),
                     control,
                 )
                 .into_any_element(),
@@ -1793,7 +1837,26 @@ pub fn resolve_profile_title(id: Option<&ProfileId>, s: &DesktopStateSnapshot) -
     id.as_str().to_string()
 }
 
-pub fn format_memory_short(mem: &MemorySpec) -> Option<String> {
+pub fn profile_subtitle(profile: &TuningProfile) -> String {
+    let trimmed = profile.description.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    let mut parts = Vec::new();
+    if let CurveSpec::Custom { max_mv, mhz_at_max } = profile.curve {
+        let mut core = format!("{max_mv} mV cap");
+        if let Some(m) = mhz_at_max {
+            core.push_str(&format!(" @ {m} MHz"));
+        }
+        parts.push(core);
+    }
+    if let Some(mem) = format_memory_short(&profile.memory) {
+        parts.push(mem);
+    }
+    parts.join(" · ")
+}
+
+fn format_memory_short(mem: &MemorySpec) -> Option<String> {
     match *mem {
         MemorySpec::Stock => None,
         MemorySpec::OffsetMhz(0) => None,
