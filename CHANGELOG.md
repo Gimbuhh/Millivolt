@@ -55,7 +55,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 ### Overlay
 
 - **Off** stops the overlay process. Game identification and frame monitoring continue.
-- **Settings** > **Games** > **Tuning only** also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. This setting leaves installed drivers and shared services running.
+- **Tuning only** (on **Overlay**, under **Settings** > **Games**, or from the tray menu) also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. This setting leaves installed drivers and shared services running.
 - The overlay and its preview have a refreshed look with matching **Glacial**, **Graphite** and **Obsidian** palettes. Your saved layouts stay in place. Choose **+ Minimal** to add a small bar with FPS, frame time and its graph.
 - Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity and bar style under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
 

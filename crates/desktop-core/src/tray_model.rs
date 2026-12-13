@@ -22,6 +22,8 @@ pub const ID_FAVORITES_HEADING: u32 = 8;
 pub const ID_UPDATES: u32 = 9;
 /// "Abort benchmark" / "Stop stress test" (only while one runs; restores the previous settings).
 pub const ID_ABORT_BENCH: u32 = 10;
+/// Toggle **Tuning only** mode (stops game detection, frame monitoring, capture and the overlay).
+pub const ID_TUNING_ONLY: u32 = 11;
 /// Favorite slot `n` (0-based) is menu id `ID_FAVORITE_BASE + n`.
 pub const ID_FAVORITE_BASE: u32 = 100;
 
@@ -131,6 +133,13 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         ),
         item(ID_CYCLE_PRESET, "Next overlay layout".into(), true),
         TrayMenuEntry::Separator,
+        TrayMenuEntry::Check {
+            id: ID_TUNING_ONLY,
+            label: "Tuning only".into(),
+            checked: summary.tuning_only,
+            enabled: !summary.capture_active,
+        },
+        TrayMenuEntry::Separator,
         item(ID_QUIT, "Quit".into(), true),
     ]);
     entries
@@ -177,6 +186,13 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
         }
         ID_CYCLE_PRESET => {
             core.cycle_overlay_preset();
+            TrayShellAction::None
+        }
+        ID_TUNING_ONLY => {
+            let next = !core.tuning_only();
+            if let Err(err) = core.set_tuning_only(next) {
+                warn!(error = %err, "tray Tuning only toggle failed");
+            }
             TrayShellAction::None
         }
         ID_QUIT => TrayShellAction::Quit,
@@ -344,6 +360,55 @@ mod tests {
                 },
                 TrayMenuEntry::Separator,
             ]
+        );
+    }
+
+    #[test]
+    fn tuning_only_entry_checks_and_disables_while_testing() {
+        let find_tuning = |entries: &[TrayMenuEntry]| {
+            entries
+                .iter()
+                .find(|e| matches!(e, TrayMenuEntry::Check { id, .. } if *id == ID_TUNING_ONLY))
+                .cloned()
+        };
+        let mut s = summary(None, SafetyState::Normal);
+        assert_eq!(
+            find_tuning(&tray_menu_entries(&s)),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: false,
+                enabled: true,
+            })
+        );
+        s.tuning_only = true;
+        let entries = tray_menu_entries(&s);
+        assert_eq!(
+            find_tuning(&entries),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: true,
+                enabled: true,
+            })
+        );
+        assert!(entries.iter().any(|e| matches!(
+            e,
+            TrayMenuEntry::Item {
+                id: ID_TOGGLE_OVERLAY,
+                enabled: false,
+                ..
+            }
+        )));
+        s.capture_active = true;
+        assert_eq!(
+            find_tuning(&tray_menu_entries(&s)),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: true,
+                enabled: false,
+            })
         );
     }
 }

@@ -837,7 +837,7 @@ impl MainView {
         let mode_row = row(
             "Mode",
             Some(if tuning_only {
-                "Turn off Tuning only in Settings > Games for in-game capture.".into()
+                "Turn off Tuning only on Overlay, in Settings > Games, or from the tray for in-game capture.".into()
             } else {
                 match mode {
                     BenchMode::GameCapture => "Play the same scene for every run.".into(),

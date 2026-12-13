@@ -397,20 +397,26 @@ impl MainView {
         };
 
         let favorites = self.render_favorites(cx);
+        let overlay_label = row_text("Overlay", overlay_sub.into(), None);
+        let overlay_label = if s.settings.tuning_only {
+            overlay_label
+                .id("quick-overlay-tuning-only")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.switch_tab(NavTab::Overlay, cx)))
+                .into_any_element()
+        } else {
+            overlay_label.into_any_element()
+        };
         sidebar_box()
-            .child(
-                row()
-                    .child(row_text("Overlay", overlay_sub.into(), None))
-                    .child(switch(
-                        "quick-overlay-switch",
-                        overlay_on,
-                        !s.settings.tuning_only,
-                        cx.listener(|this, _, _, cx| {
-                            this.core.toggle_overlay();
-                            this.refresh(cx);
-                        }),
-                    )),
-            )
+            .child(row().child(overlay_label).child(switch(
+                "quick-overlay-switch",
+                overlay_on,
+                !s.settings.tuning_only,
+                cx.listener(|this, _, _, cx| {
+                    this.core.toggle_overlay();
+                    this.refresh(cx);
+                }),
+            )))
             .child(
                 row()
                     .border_t_1()

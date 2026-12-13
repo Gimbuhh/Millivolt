@@ -151,10 +151,65 @@ impl MainView {
     pub fn render_overlay_page(&mut self, viewport_width: f32, cx: &mut Context<Self>) -> Div {
         // A 16:9 stand-in screen with the essential controls beside it.
         let (screen_w, screen_h) = preview_screen_size(viewport_width);
+        let tuning_only = self.snapshot.settings.tuning_only;
+        let bench_running = self.snapshot.bench.running;
+        let tuning_only_bar = if tuning_only {
+            banner(cyan())
+                .mt(px(14.))
+                .child(banner_text(
+                    "Tuning only is on",
+                    if bench_running {
+                        "Finish the current test before turning off Tuning only."
+                    } else {
+                        "Game detection, frame monitoring, in-game capture and the overlay are paused."
+                    },
+                    crate::theme::text_strong(),
+                ))
+                .child(button_sm(
+                    "overlay-exit-tuning-only",
+                    "Turn off Tuning only",
+                    Btn::Primary,
+                    !bench_running,
+                    cx.listener(|this, _, _, cx| {
+                        let result = this.core.set_tuning_only(false);
+                        this.local_result(result, cx);
+                    }),
+                ))
+        } else {
+            group()
+                .mt(px(14.))
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(12.))
+                .text_size(px(12.))
+                .text_color(c(text_soft()))
+                .child(banner_text(
+                    "Tuning only",
+                    if bench_running {
+                        "Finish the current test to change this setting."
+                    } else {
+                        "Pause game detection, frame monitoring, in-game capture and the overlay."
+                    },
+                    crate::theme::text_strong(),
+                ))
+                .child(button_sm(
+                    "overlay-enter-tuning-only",
+                    "Turn on Tuning only",
+                    Btn::Secondary,
+                    !bench_running,
+                    cx.listener(|this, _, _, cx| {
+                        let result = this.core.set_tuning_only(true);
+                        this.local_result(result, cx);
+                    }),
+                ))
+        };
         div()
             .flex()
             .flex_col()
             .child(page_header("Overlay"))
+            .child(tuning_only_bar)
             .child(
                 div()
                     .mt(px(16.))
