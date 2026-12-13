@@ -243,3 +243,11 @@ After the calibration, the light-size post pass changed (same day): its ambient-
 On 2026-12-12 the maintainer ran a full benchmark and stress test with this build on the reference card and reported that Cold Current in the light and game-like loads, the window's buttons, its frame rate with the window shown and hidden, and moving it between monitors with different scaling all worked as expected. This is the maintainer's observation; no new measurements were recorded.
 
 Running `route_check::software_route` and the software window test at the same time in one test process crashed Microsoft's software renderer with an access violation in `d3d10warp.dll` (10.0.26100.10068) in 4 of 12 runs. The Windows Application log named the module. Either test alone, two plain software renders, two HUD painters, or a HUD painter beside the window test never crashed. The two tests now take turns. The workload itself runs one hardware device and one software HUD painter per process.
+
+## Game monitoring review (2026-12-13)
+
+At `841df4b`, SHA-256 matched between the five installed Millivolt executables and their local release builds. The installed simple-nvidia-undervolt executable matched the 1.0.10 manifest hash. Checked PE imports with MSVC dumpbin, the tray-icon dependency tree with Cargo, tuner source at `4eebe99`, and PresentMon service, middleware and API sources at the exact v2.6.1 tag (`95d0312`). The desktop imports SendInput through a dependency with predefined edit commands. No Millivolt game input action was found. Static imports do not capture all dynamic behavior. See [the review](anti-cheat.md) for evidence, scope, publisher links and remaining live checks. No protected game was launched.
+
+### Desktop monitoring check (2026-12-13)
+
+A temporary desktop-core harness used isolated settings, simulated telemetry and the real debug overlay child on Windows. The supervisor reported running and visible in Always on, stopped in Off with game data still present, then running again in Always on. Enabling Tuning only stopped the child and cleared game and frame readings. Disabling it restored Always on and game readings. This did not test a live game, driver or anti-cheat product.

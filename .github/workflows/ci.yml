@@ -49,3 +49,11 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+      - name: Check game interaction policy
+        run: |
+          python -B -m unittest discover -s tools -p test_game_interaction.py
+          if ($LASTEXITCODE -ne 0) { throw "Policy tests failed" }
+          cargo build --locked --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli -p millivolt-bench-workload
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
+          python tools/check_game_interaction.py

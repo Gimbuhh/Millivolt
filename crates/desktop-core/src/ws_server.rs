@@ -352,6 +352,14 @@ async fn dispatch_ws_text(
 
 fn dispatch_ws_blocking(core: &Arc<AppCore>, msg: WsClientMessage) -> WsServerMessage {
     match msg {
+        WsClientMessage::ToggleOverlay {} | WsClientMessage::CycleOverlayMode { .. }
+            if core.tuning_only() =>
+        {
+            WsServerMessage::Error {
+                code: WsErrorCode::ActionFailed,
+                message: "Tuning only is on.".into(),
+            }
+        }
         WsClientMessage::SubscribeTelemetry { .. } => WsServerMessage::Ack {
             action: "subscribe_telemetry".into(),
             ok: true,

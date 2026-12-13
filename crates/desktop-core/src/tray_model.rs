@@ -124,7 +124,11 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         item(ID_RESET, "Reset GPU to stock".into(), true),
         item(ID_SKIP_AUTO, skip_label, pending),
         TrayMenuEntry::Separator,
-        item(ID_TOGGLE_OVERLAY, overlay_label.into(), true),
+        item(
+            ID_TOGGLE_OVERLAY,
+            overlay_label.into(),
+            !summary.tuning_only,
+        ),
         item(ID_CYCLE_PRESET, "Next overlay layout".into(), true),
         TrayMenuEntry::Separator,
         item(ID_QUIT, "Quit".into(), true),
@@ -188,6 +192,7 @@ mod tests {
 
     fn summary(profile: Option<(&str, &str)>, safety: SafetyState) -> StateSyncSummary {
         StateSyncSummary {
+            tuning_only: false,
             overlay_visible: true,
             overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
             active_overlay_preset_id: "classic-compact".into(),

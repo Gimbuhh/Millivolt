@@ -92,6 +92,12 @@ jobs:
           ./tools/dev-install-nsis.ps1
           ./installer/build-installer.ps1
 
+      - name: Check game interaction policy on staged executables
+        run: |
+          python -B -m unittest discover -s tools -p test_game_interaction.py
+          if ($LASTEXITCODE -ne 0) { throw "Policy tests failed" }
+          python tools/check_game_interaction.py target/installer/stage
+
       - name: Upload installer (dry run)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

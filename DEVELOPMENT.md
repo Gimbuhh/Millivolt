@@ -44,9 +44,13 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
+python -B -m unittest discover -s tools -p test_game_interaction.py
+python tools/check_game_interaction.py
 ```
 
-`.github/workflows/ci.yml` runs the first three on every push to `main` and every pull request (Windows runner, no GPU).
+CI runs these gates on pull requests and pushes to `main`, building the five shipped executables for the import check. The release workflow checks `target/installer/stage` before uploading the installer. The checker uses Python 3.10+, Git and Visual Studio's x64 `dumpbin.exe` (on PATH or located through `vswhere.exe`). It reads the binaries without launching them.
+
+If the [game interaction check](tools/check_game_interaction.py) fails, inspect the source line or trace the new import to the responsible crate and feature. Remove unnecessary access. For a legitimate dependency change, document the call path and why it complies in [the compatibility review](docs/anti-cheat.md), then request review of the narrow executable, DLL and symbol exception in the same PR. Never regenerate the baseline blindly. Keep direct game memory access, injection, hooks and simulated input out of Millivolt.
 
 The Stream Deck gates run in CI and in the installer build. To run them separately:
 

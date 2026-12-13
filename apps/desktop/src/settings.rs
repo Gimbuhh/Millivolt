@@ -717,6 +717,7 @@ impl MainView {
             None => ("Waiting for the first reading", SLATE),
         };
         let (pm_text, pm_dot, pm_sub) = match &s.presentmon_status {
+            _ if s.settings.tuning_only => ("Paused", SLATE, Some("Tuning only is on.")),
             PresentMonStatus::Connected { .. } => ("Connected", mint(), None),
             PresentMonStatus::Reconnecting { .. } => ("Reconnecting…", AMBER, None),
             PresentMonStatus::Unavailable { .. } => (
@@ -781,6 +782,22 @@ impl MainView {
 
     fn render_games(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
+        let enabled = s.settings.tuning_only;
+        let tuning = row(
+            "Tuning only",
+            Some(if s.bench.running {
+                "Finish the current test to change this setting."
+            } else {
+                "Stop game detection, frame monitoring, in-game capture and the overlay. GPU tuning and hardware readings stay available."
+            }.into()),
+            switch("tuning-only", enabled, !s.bench.running, cx.listener(move |this, _, _, cx| {
+                let result = this.core.set_tuning_only(!enabled);
+                this.local_result(result, cx);
+            })),
+        ).into_any_element();
+        if enabled {
+            return grouped(vec![tuning]);
+        }
         let has_manual = s.settings.manual_pid.is_some();
         let mut ignored = div()
             .flex()
@@ -860,7 +877,7 @@ impl MainView {
             });
 
         let rows = vec![
-            row("Games are found automatically", None, div()).into_any_element(),
+            tuning,
             row(
                 "Track a specific game",
                 Some(

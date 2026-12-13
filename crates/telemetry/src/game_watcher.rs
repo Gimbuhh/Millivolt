@@ -234,6 +234,13 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
         }
     }
 
+    /// Drop all observed game state while retaining the user's PID preference.
+    pub(crate) fn clear_tracking(&mut self) {
+        self.active = None;
+        self.pending = None;
+        self.focus_lost_since_ms = None;
+    }
+
     /// Lock tracking to an explicit PID (bypasses exclusions and dwell hysteresis), or pass `None`
     /// to return to automatic foreground tracking.
     pub fn set_override_pid(&mut self, pid: Option<u32>) {

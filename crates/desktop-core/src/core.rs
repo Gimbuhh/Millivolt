@@ -161,6 +161,8 @@ pub struct DesktopStateSnapshot {
 /// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateSyncSummary {
+    #[serde(default)]
+    pub tuning_only: bool,
     pub overlay_visible: bool,
     pub overlay_visibility_mode: OverlayVisibilityMode,
     pub active_overlay_preset_id: String,
@@ -218,7 +220,7 @@ pub enum CoreEvent {
 /// Control messages sent from `AppCore` to the dedicated hub/overlay worker thread.
 enum HubControl {
     UpdateLayout(Box<OverlayLayout>),
-    SetOverlayMode(OverlayVisibilityMode),
+    RefreshMonitoring,
     SetCpuBackend(CpuSensorBackendPreference),
     SetManualPid(Option<u32>),
     SetIgnoredGames(Vec<String>),
@@ -240,7 +242,6 @@ struct MutableState {
     autostart_enabled: bool,
     layouts: Vec<OverlayLayout>,
     active_layout: OverlayLayout,
-    overlay_visibility_mode: OverlayVisibilityMode,
     last_enabled_overlay_mode: OverlayVisibilityMode,
     overlay_showing_now: bool,
     overlay_running: bool,
@@ -335,11 +336,9 @@ impl AppCore {
             .find(|l| l.preset_id == settings.active_overlay_preset_id)
             .cloned()
             .unwrap_or_else(OverlayLayout::classic_compact);
-        let overlay_visibility_mode = settings.overlay_visibility_mode;
-        let last_enabled_overlay_mode = if overlay_visibility_mode == OverlayVisibilityMode::Off {
-            OverlayVisibilityMode::InGamesOnly
-        } else {
-            overlay_visibility_mode
+        let last_enabled_overlay_mode = match settings.overlay_visibility_mode {
+            OverlayVisibilityMode::Off => OverlayVisibilityMode::InGamesOnly,
+            enabled => enabled,
         };
         let autostart_enabled = if config.mock_mode {
             false
@@ -366,7 +365,6 @@ impl AppCore {
                 autostart_enabled,
                 layouts,
                 active_layout,
-                overlay_visibility_mode,
                 last_enabled_overlay_mode,
                 overlay_showing_now: false,
                 overlay_running: false,
@@ -495,8 +493,8 @@ impl AppCore {
             vetted_presets: VettedPresetDto::all(),
             layouts: g.layouts.clone(),
             active_layout: g.active_layout.clone(),
-            overlay_visible: g.overlay_visibility_mode != OverlayVisibilityMode::Off,
-            overlay_visibility_mode: g.overlay_visibility_mode,
+            overlay_visible: g.settings.effective_overlay_mode() != OverlayVisibilityMode::Off,
+            overlay_visibility_mode: g.settings.effective_overlay_mode(),
             default_hotkeys: AppSettings::default().hotkeys,
             overlay_showing_now: g.overlay_showing_now,
             overlay_running: g.overlay_running,
@@ -540,8 +538,9 @@ impl AppCore {
             .as_ref()
             .map_or(0, ComponentsOverview::updates_waiting);
         StateSyncSummary {
-            overlay_visible: g.overlay_visibility_mode != OverlayVisibilityMode::Off,
-            overlay_visibility_mode: g.overlay_visibility_mode,
+            tuning_only: g.settings.tuning_only,
+            overlay_visible: g.settings.effective_overlay_mode() != OverlayVisibilityMode::Off,
+            overlay_visibility_mode: g.settings.effective_overlay_mode(),
             active_overlay_preset_id: g.active_layout.preset_id.clone(),
             active_overlay_preset_name: g.active_layout.name.clone(),
             active_profile,
@@ -1039,6 +1038,13 @@ impl AppCore {
         self.apply_overlay_shortcut(|settings| settings.overlay_shortcut)
     }
 
+    pub fn tuning_only(&self) -> bool {
+        self.state
+            .read()
+            .map(|g| g.settings.tuning_only)
+            .unwrap_or(true)
+    }
+
     pub fn set_overlay_shortcut(&self, shortcut: OverlayShortcut) -> Result<(), String> {
         {
             let mut g = self
@@ -1109,7 +1115,10 @@ impl AppCore {
         choose: impl FnOnce(&AppSettings) -> OverlayShortcut,
     ) -> OverlayVisibilityMode {
         self.change_overlay_mode(|g| {
-            choose(&g.settings).next(g.overlay_visibility_mode, g.last_enabled_overlay_mode)
+            choose(&g.settings).next(
+                g.settings.effective_overlay_mode(),
+                g.last_enabled_overlay_mode,
+            )
         })
     }
 
@@ -1122,17 +1131,19 @@ impl AppCore {
                 Ok(guard) => guard,
                 Err(p) => p.into_inner(),
             };
+            if g.settings.tuning_only {
+                return OverlayVisibilityMode::Off;
+            }
             let mode = choose(&g);
             if mode != OverlayVisibilityMode::Off {
                 g.last_enabled_overlay_mode = mode;
             }
-            g.overlay_visibility_mode = mode;
             g.settings.overlay_visibility_mode = mode;
             g.settings.overlay_visible_on_start = mode != OverlayVisibilityMode::Off;
             self.persist_settings_logged(&g.settings);
             mode
         };
-        self.send_hub_control(HubControl::SetOverlayMode(mode));
+        self.send_hub_control(HubControl::RefreshMonitoring);
         self.emit_state_changed();
         mode
     }
@@ -2178,7 +2189,7 @@ fn run_hub_loop(
     rx: std::sync::mpsc::Receiver<HubControl>,
     enable_overlay: bool,
 ) {
-    let (mut layout, mut overlay_mode, mut cpu_backend, manual_pid, ignored_exes) = {
+    let (mut layout, mut overlay_mode, mut cpu_backend, manual_pid, ignored_exes, mut tuning_only) = {
         let g = match core.state.read() {
             Ok(guard) => guard,
             Err(p) => p.into_inner(),
@@ -2187,10 +2198,11 @@ fn run_hub_loop(
         initial_layout.theme = g.settings.effective_overlay_theme();
         (
             initial_layout,
-            g.overlay_visibility_mode,
+            g.settings.effective_overlay_mode(),
             g.settings.cpu_sensor_backend,
             g.settings.manual_pid,
             g.settings.ignored_game_exes.clone(),
+            g.settings.tuning_only,
         )
     };
 
@@ -2205,6 +2217,9 @@ fn run_hub_loop(
             ..Default::default()
         })
     });
+    if let Some(hub) = &mut live_hub {
+        hub.set_tuning_only(tuning_only);
+    }
     let mut mock_src = core.mock_mode.then(AnimatedMockSource::new);
     let mut overlay = OverlaySupervisor::new(!enable_overlay);
     let mut pm_monitor = PresentModeMonitor::default();
@@ -2246,8 +2261,22 @@ fn run_hub_loop(
                     }
                     overlay.send_layout(&layout);
                 }
-                HubControl::SetOverlayMode(mode) => {
-                    overlay_mode = mode;
+                HubControl::RefreshMonitoring => {
+                    let g = core.state.read().unwrap_or_else(|e| e.into_inner());
+                    overlay_mode = g.settings.effective_overlay_mode();
+                    tuning_only = g.settings.tuning_only;
+                    drop(g);
+                    if let Some(hub) = &mut live_hub {
+                        hub.set_tuning_only(tuning_only);
+                    }
+                    if tuning_only {
+                        game_active = false;
+                    }
+                    if overlay_mode == OverlayVisibilityMode::Off {
+                        overlay.shutdown();
+                        effective_visible = false;
+                    }
+                    next_snapshot = Instant::now();
                     vis_dirty = true;
                 }
                 HubControl::SetCpuBackend(pref) => {
@@ -2393,6 +2422,15 @@ fn run_hub_loop(
                 break;
             };
             let mut snap = snap;
+            let pm_status = if tuning_only {
+                snap.game = None;
+                snap.frames = None;
+                PresentMonStatus::Unavailable {
+                    reason: "Tuning only".into(),
+                }
+            } else {
+                pm_status
+            };
             snap.capture = core.bench_capture_indicator();
             if let Some(ref tx) = bench_tx {
                 let _ = tx.send(BenchEvent::Telemetry(Box::new(snap.clone())));
@@ -2478,7 +2516,7 @@ fn run_hub_loop(
 
         // 5. Fast frametime batch streaming (up to graph_hz) while overlay & graph are visible.
         let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
-        let frames_wanted = graph_streaming || bench_tx.is_some();
+        let frames_wanted = !tuning_only && (graph_streaming || bench_tx.is_some());
         if frames_wanted && now >= next_frame {
             let batch_opt = if let Some(ref mut hub) = live_hub {
                 hub.poll_frames_only()
@@ -3031,6 +3069,38 @@ mod tests {
         assert_eq!(core.snapshot().active_cap_mhz, Some(2745));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tuning_only_preserves_the_previous_mode_and_blocks_capture_after_restart() {
+        let (core, svc, dir) = temp_core("tuning-only");
+        core.set_overlay_visibility_mode(OverlayVisibilityMode::AlwaysOn);
+        core.set_tuning_only(true).unwrap();
+        assert!(!core.toggle_overlay());
+        assert!(!core.state_sync_summary().overlay_visible);
+        let reloaded = AppCore::with_service(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            svc,
+        );
+        assert!(reloaded.tuning_only());
+        assert_eq!(
+            reloaded.cycle_overlay_mode(None),
+            OverlayVisibilityMode::Off
+        );
+        assert!(
+            reloaded
+                .start_quick_capture()
+                .unwrap_err()
+                .contains("Tuning only")
+        );
+        reloaded.set_tuning_only(false).unwrap();
+        assert!(!reloaded.toggle_overlay());
+        assert!(reloaded.toggle_overlay());
+        assert_eq!(
+            reloaded.snapshot().overlay_visibility_mode,
+            OverlayVisibilityMode::AlwaysOn
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

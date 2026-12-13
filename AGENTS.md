@@ -31,6 +31,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - `cargo clippy --workspace --all-targets -- -D warnings`;
    - `cargo test --workspace` (mocks only: no GPU, driver or service needed).
 
+   Run the game interaction policy tests and release import check in DEVELOPMENT.md before release. Review new sensitive imports individually.
+
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
 5. **Rebuild the installer** (`installer/build-installer.ps1`) after every change to shipped code, and report its path and SHA-256.
 6. **Hardware safety.** Never deliberately cause a driver reset without the maintainer's go-ahead. That includes applying a profile expected to fail and running a stress test meant to fail. When you finish, leave the card at stock or at the profile it had before.
@@ -92,14 +94,15 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
   - **Install PawnIO CPU sensors.**
 - **Software coverage only:**
+  - Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
   - Stream Deck sensor history and the upright gauge in both title positions.
   - Installing the PawnIO modules after a restart.
   - The light frame's cost since the post-pass change.
-  - Joint voltage and frequency search, the three goals verified in one run, the Stock screening, bandwidth-based memory tuning and Improve stability in simulation only (since the first live run).
+  - Improve stability and recovery paths outside the completed live searches.
   - Auto-tune checkpoint replay, interrupted trial cleanup, explicit resume and Safe Mode isolation with mock services.
   - Auto-tune workload orchestration with simulated Cold Current events, including the Stock baseline, screening, verification, two comparisons, cancellation and prior-profile restoration.
   - Desktop Auto-tune jobs, GPU 0 identity checks, interrupted trial recovery, explicit resume, dismissal and everyday adoption with a mock service.
-  - Auto-tune desktop page, result choice and estimate, confirmation, progress, recovery, results and **Favorite** with simulated data.
+  - Auto-tune single-goal estimates and **Favorite** with simulated data.
   - Profile **Export** and **Import** (unit tests only).
 - **First live Auto-tune run** (2026-12-12, approved by the maintainer): completed with the earlier search, which picked 965 mV / 2992 MHz as Balanced; the card ended at Stock with the everyday profile unchanged. It exposed the issues fixed since (see hardware-notes).
 - **Verified read-only:** Dynamic P0 memory limit detection on the reference RTX 5070 Ti, driver 621.47 (+3000 MHz). A mismatched GPU identity disables the sweep. See hardware-notes for the NVAPI and NVML unit discrepancy. The bandwidth load reads 770 GB/s at Stock.
@@ -143,6 +146,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
 
+- **Game compatibility** (2026-12-13). Off stops the overlay process. Tuning only also stops game identification and frame monitoring while keeping tuning and hardware readings. Keep PawnIO optional and explain driver restrictions. Retire capture exclusion, including on saved layouts.
 - **Trace Glacial** (2026-12-13). Use the three goals in Tuning with the second strength (Standard) selected initially. All four strengths stay available under **Strength**. Restyle the existing overlay layouts and previews together and keep saved settings. Minimal is opt-in.
 - **Desktop and overlay themes and sidebar layout** (2026-12-13). Keep the ice-blue `mV` logo in Glacial and the original cyan-to-mint logo in Graphite, Obsidian, Classic and external branding. Put the active profile in the title bar and the GPU name beside the live readings in the footer, removing the repeated GPU name from the sidebar graph card. Sidebar quick controls use switches with short operating-mode subtitles (no status dots), and navigation uses 184 px width / 40 px rows with adaptive compacting. **Settings** > **Appearance** offers **App theme** (**Glacial** default, **Graphite**, **Obsidian**, and **Classic** for the pre-Glacial 1.0 look without the Tuning wire wave) and **Overlay theme** (**Match app** by default, or Glacial, Graphite or Obsidian independently. Classic uses Obsidian when matched).
 - **Undervolt off / Reset to Stock persists across reboots** (2026-12-13). `ResetToStock` (including switching **Undervolt** off in the sidebar) sets `daily.paused = true` in `state\daily.json` while keeping the saved everyday profile remembered and `auto_apply` unchanged. Sign-in stays at Stock until the user flips **Undervolt** back on or applies an everyday profile. Benchmarks and Stock stress tests apply Stock in `Session` mode and do not pause the everyday profile.
@@ -152,6 +156,7 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Cold Current window** (2026-12-12). The workload presents from its own window straight from GPU memory at up to 60 FPS, replacing the frame pipe into a GPUI window. Fullscreen, **Hide window** (the test carries on) and **Stop** sit in the window. Hiding keeps the presentation work, so a benchmark's load never changes mid-run. **Run in background** is chosen before the start. The window shows no graph over the scene.
 - **Cold Current in every load** (2026-12-12). The scene never pauses: light frames render it at a smaller size, and game-like frames render it at full size, with the pace setting the load. Both are calibrated on the reference card to match the clocks Classic's loads reached. Light frames keep the full-size look as far as possible (effects scaled to the size, bicubic upscaling) instead of holding the last full frame.
 - **Profile Switcher modes** (2026-12-12). Keep fixed keys, add read-only Current profile and let Cycle profiles show the active profile and visit selected favorites, Stock, saved profiles and compatible presets in list order.
+- **Full graph** (2026-12-13). Center the reading on the key and keep the sensor name at the top. All three styles share per-key colors. Auto uses blue for GPU, purple for CPU and amber for frames.
 - **Gauge title** (2026-12-13). Offer Top and Bottom for the sensor name independently of the graph layout. Bottom stays the default. Keep the dial upright and shift it down for Top. Respect native custom titles.
 - **Sensor history** (2026-12-12). Offer 15, 30 and 60 seconds per key.
 - **Live Sensor Readout uses the Split layout** (2026-12-12). Top and Bottom put the graph between the name and value. Middle puts the value in the center, over a graph that reaches up to the name. All sensor labels use the GPU power label size, including FPS. Values shrink only to fit, and the graph stays aligned when flipped.

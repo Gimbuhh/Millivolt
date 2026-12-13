@@ -331,18 +331,8 @@ fn main() {
                             });
                             continue;
                         }
-                        let affinity_changed = new_layout.exclude_capture != layout.exclude_capture;
                         layout = *new_layout;
                         dpi_override = None;
-                        if affinity_changed
-                            && let Err(err) = window.set_exclude_capture(layout.exclude_capture)
-                        {
-                            warn!(error = %err, "SetWindowDisplayAffinity failed");
-                            emit_stdout_event(&OverlayEvent::Error {
-                                code: OverlayErrorCode::DisplayAffinityFailed,
-                                message: err,
-                            });
-                        }
                         let _ = apply_geometry_update(
                             &window,
                             &mut renderer,

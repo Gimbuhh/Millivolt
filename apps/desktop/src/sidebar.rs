@@ -343,10 +343,14 @@ impl MainView {
         let s = &self.snapshot;
         let mode = s.overlay_visibility_mode;
         let overlay_on = mode != OverlayVisibilityMode::Off;
-        let overlay_sub = match mode {
-            OverlayVisibilityMode::InGamesOnly => "In games",
-            OverlayVisibilityMode::AlwaysOn => "Always on",
-            OverlayVisibilityMode::Off => "Off",
+        let overlay_sub = if s.settings.tuning_only {
+            "Tuning only"
+        } else {
+            match mode {
+                OverlayVisibilityMode::InGamesOnly => "In games",
+                OverlayVisibilityMode::AlwaysOn => "Always on",
+                OverlayVisibilityMode::Off => "Off",
+            }
         };
 
         let uv = undervolt_row(s);
@@ -400,7 +404,7 @@ impl MainView {
                     .child(switch(
                         "quick-overlay-switch",
                         overlay_on,
-                        true,
+                        !s.settings.tuning_only,
                         cx.listener(|this, _, _, cx| {
                             this.core.toggle_overlay();
                             this.refresh(cx);

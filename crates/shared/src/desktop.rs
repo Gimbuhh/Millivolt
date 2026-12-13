@@ -136,6 +136,9 @@ pub struct AppSettings {
     pub active_overlay_preset_id: String,
     #[serde(default)]
     pub overlay_visibility_mode: OverlayVisibilityMode,
+    /// Suspend game tracking without overwriting the preferred overlay mode.
+    #[serde(default)]
+    pub tuning_only: bool,
     /// Legacy boolean kept for backward-compatible migration of existing v1 settings files.
     #[serde(default = "default_true")]
     pub overlay_visible_on_start: bool,
@@ -218,6 +221,7 @@ impl Default for AppSettings {
             ws_apply_mode: ApplyMode::Session,
             active_overlay_preset_id: default_active_overlay_preset(),
             overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
+            tuning_only: false,
             overlay_visible_on_start: true,
             custom_profiles: Vec::new(),
             ignored_game_exes: Vec::new(),
@@ -240,6 +244,15 @@ pub enum SettingsValidationError {
 }
 
 impl AppSettings {
+    /// Tuning only suspends the overlay without changing the saved visibility preference.
+    pub fn effective_overlay_mode(&self) -> OverlayVisibilityMode {
+        if self.tuning_only {
+            OverlayVisibilityMode::Off
+        } else {
+            self.overlay_visibility_mode
+        }
+    }
+
     /// Theme applied to the in-game overlay (defaults to the app theme when unset).
     pub fn effective_overlay_theme(&self) -> AppTheme {
         self.overlay_theme.unwrap_or(self.theme)

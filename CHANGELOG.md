@@ -2,59 +2,74 @@
 
 ## v1.1.0 - Unreleased
 
-<!-- DRAFT: Auto-tune hardware validation is pending. Remove this line before release. -->
-Millivolt v1.1.0 adds Auto-tune and brings profile switching, overlay controls, live readings and benchmark capture to Stream Deck. You can also add CPU sensors in one step.
+<!-- DRAFT: Review before publishing v1.1.0. -->
+Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock and lets you save the results. The redesigned desktop, Cold Current benchmark and Stream Deck plugin give you new ways to test and switch profiles.
+
+### Before you update
+
+- **Your overlay can appear in recordings.** Millivolt no longer offers **Hide from screen recordings** or the `--exclude-capture` option in the overlay test tool. This also applies to saved layouts. Set the overlay to **Off** before recording if you want to keep it out.
 
 ### Tuning and appearance
 
-- **Tuning** shows the active profile above **Balanced**, **Efficiency** and **Performance**. Expand **Strength** to change the default **Standard** setting. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
+- **Tuning** shows the active profile above **Balanced**, **Efficiency** and **Performance**. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
 - Live GPU readings and **Reset to Stock** stay visible in the footer as you move between pages, while the active profile sits in the title bar.
-- Switching **Undervolt** off or choosing **Reset to Stock** now keeps the graphics card at Stock after a restart while remembering your everyday profile, so turning **Undervolt** back on re-applies it and resumes sign-in auto-apply.
-- Choose **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
+- Switching **Undervolt** off or choosing **Reset to Stock** keeps the card at Stock across restarts. Millivolt remembers your everyday profile so you can turn **Undervolt** back on to restore it.
+- You can choose **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
 
 ### Auto-tune
 
-- **Auto-tune** tests voltage and clock speed together in the background and verifies up to three results: **Balanced**, **Efficiency** (Stock speed at the lowest power) and **Performance** (the most speed within Stock's power). Choose the ones you want before you start; the page shows about how long the search takes. Compare FPS and power use with Stock before you choose **Make it my everyday profile**.
-- **Save profile** saves an Auto-tune result to **Custom profiles** (marked with an **Auto-tune** badge on the **Tuning** page, showing its voltage, clock, memory offset and FPS/power change vs Stock) without using a favorite slot, and **Favorite** saves and stars it so you can switch between results later. Completed runs are archived under **Past runs** on the Auto-tune page, where you can review, save, favorite or export any individual run. When an everyday profile is already saved, each result shows how its settings differ.
-- Auto-tune raises the memory clock only when it measures more memory bandwidth, and only up to the limit it reads from your card. If it cannot verify the limit, memory stays at Stock.
-- Save your work and close games first. Testing can reset the graphics driver or freeze your PC. After a restart, **Resume** continues a saved search.
-- If a game crashes with your Auto-tuned everyday profile, **Improve stability** tests a larger voltage margin.
+- **Auto-tune** measures Stock and searches for voltage and clock settings for your card. You can choose one, two or all three goals and see a time estimate before testing.
+  - **Balanced** aims for more FPS while saving power. **Efficiency** aims for Stock speed at a lower voltage. **Performance** aims for the highest FPS within Stock’s power budget.
+  - Balanced and Performance can also use faster memory when the card reports a usable limit and the tests measure a bandwidth gain.
+  - Each result passes a five-minute stress test and a Cold Current comparison with Stock. A close result gets a second comparison.
+- **Save your work and close games before testing.** The graphics driver can reset or the PC can freeze. After a restart, **Resume** continues a saved search.
+- Results show FPS and power compared with Stock and highlight settings that differ from your everyday profile. You decide which results to keep.
+  - **Save profile** adds a result to **Custom profiles** with an **Auto-tune** badge. **Favorite** also stars it. **Make it my everyday profile** applies your choice at sign-in.
+  - **Past runs** lets you review completed searches, save or favorite a result, or export the verified profiles from one run.
+  - **Improve stability** tests a larger voltage margin if your Auto-tuned everyday profile crashes in a game.
 
 ### Stream Deck
 
-- **Updates** and **Settings** offer **Plugin only** and **Plugin + profile** for Stream Deck 7.1 or later. Pairing is automatic. **Import profile** adds the optional MK.2 layout later, with seven sensor keys and a key that applies Favorite 1 or restores Stock if the slot is empty.
+- **Updates** and **Settings** offer the Millivolt plugin (v1.0.0.0) as **Plugin only** and **Plugin + profile** for Stream Deck 7.1 or later. Pairing is automatic. **Import profile** adds the optional MK.2 layout later, with seven sensor keys and a key that applies Favorite 1 or restores Stock if the slot is empty.
 - **Profile Switcher** can apply a fixed profile, show the current profile or cycle through selected favorites, Stock, saved profiles and compatible presets. A spinner shows when a switch is in progress. A checkmark confirms the new profile is active. **Until reboot** and **Every day** in Millivolt’s **Settings** control how long changes last.
 - **Overlay Toggle & Preset Cycler** switches layouts or cycles through any two or all three visibility modes. Each key remembers its own selection of **Off**, **In games** and **Always on**.
-- **Live Sensor Readout** shows GPU, CPU and frame readings as a **Graph** (15, 30 or 60 seconds of history, three value positions), **Full graph** (full-key soft backdrop graph behind the centered label and value) or **Gauge** (an upright dial with the title above or below), all with selectable colors (defaulting to blue for GPU, purple for CPU and amber for frame stats) and adjustable per-sensor limits. Pressing a key or turning a Stream Deck + dial changes the reading.
+- **Live Sensor Readout** shows GPU, CPU and frame readings. Pressing a key or turning a Stream Deck + dial changes sensors.
+  - **Graph** offers three value positions. **Full graph** centers the value over a soft graph with the sensor name at the top. Both show 15, 30 or 60 seconds of history.
+  - **Gauge** shows the value inside an upright dial with the title above or below.
+  - Each key has its own color and per-sensor limits. **Auto** uses blue for GPU, purple for CPU and amber for frame readings.
 - **Benchmark Capture Trigger** starts or stops an in-game capture.
 
 ### Benchmark and stress test
 
 - Starting a Stock test just after applying your everyday profile no longer risks counting a crash during the test against that profile in Safe Mode.
-- New built-in benchmarks and stress tests show **Cold Current** in its own window at full resolution, up to 60 FPS. Watch the route through a mountain station and turbine hall, check GPU readings or press **F11** for fullscreen. The scene keeps moving in every load. **Hide window** keeps the test running, and **Show window** on the Benchmark or Stress test page brings it back. Turn on **Run in background** to skip the window.
+- Built-in benchmarks and stress tests use **Cold Current**, a moving 3D scene set in a mountain station and turbine hall.
+  - The window shows GPU readings and displays up to 60 FPS. **F11** switches to fullscreen.
+  - **Hide window** keeps the test running. **Show window** brings it back. **Run in background** skips the window from the start.
 - **Stress test** now offers **Stock** so you can test factory GPU and memory settings without clearing your everyday profile.
-- A running benchmark or stress test shows the clock and voltage caps the card runs at, under the profile name.
+- During a benchmark or stress test, the clock and voltage caps appear below the profile name.
 - Results distinguish windowed and background runs. Results and unfinished queues from v1.0.1 keep the original **Classic** workload.
 
 ### Profiles
 
-- **Custom profiles** now has its own section on the **Tuning** page instead of sitting under **Advanced**. An active everyday custom profile can also be switched straight to **Try** (until reboot) in one click.
+- **Custom profiles** has its own section on **Tuning**. **Try** switches an active everyday custom profile to temporary use until reboot.
 - **Export** and **Import** under **Custom profiles** and on the **Auto-tune** page save your custom profiles and favorites to a file and bring them back, for example from a cloud drive folder, so Auto-tune results survive a reinstall or a new PC. Importing never replaces a saved profile.
 
 ### Overlay
 
+- **Off** stops the overlay process. Game identification and frame monitoring continue.
+- **Settings** > **Games** > **Tuning only** also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. This setting leaves installed drivers and shared services running.
 - The overlay and its preview have a refreshed look with matching **Glacial**, **Graphite** and **Obsidian** palettes. Your saved layouts stay in place. Choose **+ Minimal** to add a small bar with FPS, frame time and its graph.
 - Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity and bar style under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
 
 ### Keyboard shortcuts
 
-- **Ctrl+Shift+O** still hides the overlay and restores the last enabled mode by default. **Cycle modes** under **Settings** > **Keyboard shortcuts** lets you choose a separate set of visibility modes for the shortcut.
+- **Ctrl+Shift+O** switches between **Off** and your last enabled overlay mode by default. **Cycle modes** under **Settings** > **Keyboard shortcuts** lets you choose a separate set of visibility modes for the shortcut.
 
 ### Setup and updates
 
 - **Install PawnIO CPU sensors** on **Updates** installs the driver and its modules if you skipped them during setup. If the driver needs a restart, Millivolt installs the modules after Windows restarts or tells you if the driver still isn’t running. The command line offers the same action with `millivolt-cli components install-cpu-sensors`.
-- **Choose Components** shows optional download sizes and updates the space estimate as you select components. The installer and uninstaller now use the Millivolt icon.
-- **Uninstall options** lets you remove Intel PresentMon, PawnIO, settings, benchmark/stress/Auto-tune results and logs individually or with **Select all**, and clears Millivolt's taskbar jump list. Millivolt keeps optional components and user data by default because other apps may use the shared components and you may want to keep your data.
+- **Choose Components** shows where Millivolt installs, lists optional download sizes and updates the space estimate as you select components. The installer and uninstaller now use the Millivolt icon.
+- The uninstaller clears Millivolt’s taskbar jump list. **Uninstall options** keeps shared components and user data by default. You can remove Intel PresentMon, PawnIO, settings, logs and test results individually or with **Select all**. The Stream Deck plugin stays installed until you remove it in Stream Deck.
 - Millivolt's version now starts with a **v**, such as **v1.1.0**, in the app, on the releases page and in the installer's name (`Millivolt-Setup-v1.1.0.exe`).
 
 ### Fixes

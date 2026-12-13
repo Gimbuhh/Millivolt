@@ -79,7 +79,6 @@ pub enum OverlayErrorCode {
     InvalidLayout,
     GraphicsDeviceLost,
     GraphicsInitFailed,
-    DisplayAffinityFailed,
     Internal,
 }
 
@@ -381,9 +380,6 @@ pub struct OverlayLayout {
     /// UI scale factor applied on top of system DPI (`0.75..=2.0`).
     #[serde(default = "default_scale")]
     pub scale: f32,
-    /// Apply `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so OBS/Discord hide the HUD.
-    #[serde(default)]
-    pub exclude_capture: bool,
     /// Periodically shift rendered pixels by +/- 2 DIPs to reduce OLED static burn-in. On by
     /// default: the shift is invisible in practice and protects OLED panels.
     #[serde(default = "default_true")]
@@ -447,7 +443,6 @@ impl OverlayLayout {
             text_hz: 2,
             opacity: 0.88,
             scale: 1.0,
-            exclude_capture: false,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
             theme: AppTheme::default(),
@@ -503,7 +498,6 @@ impl OverlayLayout {
             text_hz: 2,
             opacity: 0.90,
             scale: 1.0,
-            exclude_capture: false,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
             theme: AppTheme::default(),
@@ -706,6 +700,8 @@ fn migrate_layout_json(value: &mut Value) -> Result<(), LayoutValidationError> {
         });
     };
 
+    // Pre-1.1 presets may request capture exclusion. Never apply or re-save it.
+    obj.remove("exclude_capture");
     let version = match obj.get("schema_version") {
         Some(v) => v
             .as_u64()
@@ -1180,6 +1176,16 @@ mod tests {
     use crate::protocol::{read_frame, write_frame};
     use crate::traits::TelemetrySource;
     use std::io::Cursor;
+
+    #[test]
+    fn legacy_capture_exclusion_is_discarded() {
+        let layout = OverlayLayout::classic_compact();
+        let mut old = serde_json::to_value(&layout).unwrap();
+        old["exclude_capture"] = true.into();
+        let loaded = OverlayLayout::from_json_str(&old.to_string()).unwrap();
+        assert_eq!(loaded, layout);
+        assert!(!loaded.to_json_pretty().unwrap().contains("exclude_capture"));
+    }
 
     #[test]
     fn overlay_commands_and_events_round_trip_over_framed_pipe() {

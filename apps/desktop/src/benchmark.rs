@@ -116,6 +116,16 @@ pub struct BenchForm {
     dismissed_notice: Option<String>,
 }
 
+impl BenchForm {
+    fn effective_mode(&self, tuning_only: bool) -> BenchMode {
+        if tuning_only {
+            BenchMode::Workload
+        } else {
+            self.mode
+        }
+    }
+}
+
 impl Default for BenchForm {
     fn default() -> Self {
         Self {
@@ -386,7 +396,9 @@ impl MainView {
             .filter_map(|id| self.core.resolve_profile(id))
             .collect();
         let def = BenchQueueDefinition {
-            mode: self.bench.mode,
+            mode: self
+                .bench
+                .effective_mode(self.snapshot.settings.tuning_only),
             profiles,
             runs_per_profile: self.bench.runs,
             capture_s: self.bench.capture_s,
@@ -778,7 +790,9 @@ impl MainView {
 
     fn render_bench_builder(&mut self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
+        let tuning_only = self.snapshot.settings.tuning_only;
         let f = &self.bench;
+        let mode = f.effective_mode(tuning_only);
 
         // ---- What to compare: your own profiles, then one strength track per goal (the same
         // track as the Tuning page); tap the stops to test.
@@ -811,15 +825,19 @@ impl MainView {
         let e_mode = entity.clone();
         let mode_row = row(
             "Mode",
-            Some(match f.mode {
-                BenchMode::GameCapture => "Play the same scene for every run.".into(),
-                BenchMode::Workload => "Hands-free GPU load. Close games first.".into(),
+            Some(if tuning_only {
+                "Turn off Tuning only in Settings > Games for in-game capture.".into()
+            } else {
+                match mode {
+                    BenchMode::GameCapture => "Play the same scene for every run.".into(),
+                    BenchMode::Workload => "Hands-free GPU load. Close games first.".into(),
+                }
             }),
             segmented(
                 "bench-mode",
                 &mode_options,
-                f.mode,
-                true,
+                mode,
+                !tuning_only,
                 move |m, _, cx| {
                     e_mode.update(cx, |this, cx| {
                         this.bench.mode = m;
@@ -854,7 +872,7 @@ impl MainView {
             )
             .into_any_element(),
         ];
-        if f.mode == BenchMode::Workload {
+        if mode == BenchMode::Workload {
             let e_scene = entity.clone();
             options.insert(
                 1,
@@ -866,7 +884,7 @@ impl MainView {
                 }),
             );
         }
-        options.push(match f.mode {
+        options.push(match mode {
             BenchMode::GameCapture => {
                 let mut length_options: Vec<(Option<u32>, SharedString)> = CAPTURE_LENGTHS_S
                     .iter()
@@ -922,7 +940,7 @@ impl MainView {
         // ---- Start: the run order and the estimate next to the button.
         let picked = f.selected.len();
         let total_runs = (1 + picked as u64) * u64::from(f.runs);
-        let estimate = match f.mode {
+        let estimate = match mode {
             BenchMode::Workload => {
                 let (p1, p2) = f.preset.phase_durations_ms();
                 // Warm-up until settled (typically 1–2 minutes) plus the two phases and checks.
@@ -1702,6 +1720,16 @@ mod tests {
 #[cfg(test)]
 mod workload_defaults {
     use super::*;
+    #[test]
+    fn tuning_only_temporarily_overrides_game_capture() {
+        let form = BenchForm {
+            mode: BenchMode::GameCapture,
+            ..Default::default()
+        };
+        assert_eq!(form.effective_mode(true), BenchMode::Workload);
+        assert_eq!(form.effective_mode(false), BenchMode::GameCapture);
+    }
+
     #[test]
     fn new_forms_start_with_cold_current() {
         let bench = BenchForm::default();

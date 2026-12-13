@@ -387,9 +387,11 @@ impl AppCore {
     pub fn start_benchmark(self: &Arc<Self>, def: BenchQueueDefinition) -> Result<(), String> {
         def.validate().map_err(|e| e.to_string())?;
         let prior = self.prior_tuning();
-        self.spawn_bench_job(SessionKind::Queue, move |engine| {
-            engine.start_queue(def, prior)
-        })
+        self.spawn_checked_job(
+            SessionKind::Queue,
+            def.mode == BenchMode::GameCapture,
+            move |engine| engine.start_queue(def, prior),
+        )
     }
 
     /// Starts a stress test of one profile. The current tuning is restored
@@ -403,7 +405,22 @@ impl AppCore {
     }
 
     pub fn resume_benchmark(self: &Arc<Self>) -> Result<(), String> {
-        self.spawn_bench_job(SessionKind::Queue, BenchEngine::resume)
+        let queue = self
+            .bench
+            .store
+            .load_queue()
+            .map_err(|e| e.to_string())?
+            .ok_or("No paused benchmark.")?;
+        let session = self
+            .bench
+            .store
+            .load_session(&queue.session_id)
+            .map_err(|e| e.to_string())?;
+        self.spawn_checked_job(
+            SessionKind::Queue,
+            session.definition.mode == BenchMode::GameCapture,
+            BenchEngine::resume,
+        )
     }
 
     /// Ends a paused queue, keeping its completed results.
@@ -479,14 +496,51 @@ impl AppCore {
             .active_profile_id()
             .and_then(|id| self.resolve_profile(&id))
             .unwrap_or_else(stock_profile);
-        self.spawn_bench_job(SessionKind::QuickCapture, move |engine| {
+        self.spawn_checked_job(SessionKind::QuickCapture, true, move |engine| {
             engine.quick_capture(profile)
         })
+    }
+
+    pub fn set_tuning_only(&self, enabled: bool) -> Result<(), String> {
+        let slot = self
+            .bench
+            .job
+            .lock()
+            .map_err(|_| "Benchmark state unavailable.")?;
+        if slot.is_some() {
+            return Err("Finish the current test before changing Tuning only.".into());
+        }
+        let mut g = self.state.write().map_err(|_| "Settings unavailable.")?;
+        let mut settings = g.settings.clone();
+        settings.tuning_only = enabled;
+        self.persist_settings(&settings)?;
+        if enabled {
+            g.preview_frames.clear();
+            if let Some(s) = &mut g.telemetry {
+                s.game = None;
+                s.frames = None;
+            }
+        }
+        g.settings = settings;
+        drop(g);
+        drop(slot);
+        self.send_hub_control(super::HubControl::RefreshMonitoring);
+        self.emit_state_changed();
+        Ok(())
     }
 
     fn spawn_bench_job<R: std::fmt::Debug>(
         self: &Arc<Self>,
         kind: SessionKind,
+        job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
+    ) -> Result<(), String> {
+        self.spawn_checked_job(kind, false, job)
+    }
+
+    fn spawn_checked_job<R: std::fmt::Debug>(
+        self: &Arc<Self>,
+        kind: SessionKind,
+        needs_game: bool,
         job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
         let mut slot = self
@@ -496,6 +550,10 @@ impl AppCore {
             .map_err(|_| "benchmark state unavailable".to_string())?;
         if slot.is_some() {
             return Err("A benchmark is already running.".into());
+        }
+        // Serialize with the settings switch. Restoration and discard never need a game.
+        if needs_game && self.tuning_only() {
+            return Err("Turn off Tuning only in Settings > Games to capture a game.".into());
         }
         let (tx, rx) = mpsc::channel::<BenchEvent>();
         let workload: Box<dyn WorkloadHost> = if self.mock_mode {
@@ -1317,7 +1375,12 @@ mod tests {
         core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
         let pid = ProfileId::new("rtx50-gddr7-power-2-moderate").unwrap();
         let profile = core.resolve_profile(&pid).unwrap();
+        core.set_tuning_only(true).unwrap();
+        assert!(core.start_benchmark(game_capture(profile.clone())).is_err());
+        assert!(!core.bench_running());
+        core.set_tuning_only(false).unwrap();
         core.start_benchmark(game_capture(profile.clone())).unwrap();
+        assert!(core.set_tuning_only(true).is_err());
         assert!(core.bench_running());
         assert!(core.snapshot().capture_active);
 

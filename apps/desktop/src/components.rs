@@ -53,8 +53,7 @@ fn purpose(id: ComponentId) -> &'static str {
             "Intel's frame-time service behind FPS and the frame graph."
         }
         ComponentId::PawnIoDriver => {
-            "Optional signed driver for CPU temperature and power. Some anti-cheats are wary of any \
-             third-party driver."
+            "Optional signed driver for CPU temperature and power. Some games block third-party drivers. Tuning only does not disable PawnIO."
         }
         ComponentId::PawnIoModules => "Signed CPU sensor modules the PawnIO driver loads.",
         ComponentId::MillivoltApp => "This app, the service, overlay and command-line tool.",

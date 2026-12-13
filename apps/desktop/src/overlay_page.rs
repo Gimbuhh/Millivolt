@@ -228,12 +228,16 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Show overlay"))
+            .child(label(if self.snapshot.settings.tuning_only {
+                "Off in Tuning only"
+            } else {
+                "Show overlay"
+            }))
             .child(segmented_full_width(
                 "overlay-mode",
                 &modes,
                 mode,
-                true,
+                !self.snapshot.settings.tuning_only,
                 move |m, _, cx| {
                     entity.update(cx, |this, cx| this.set_overlay_mode(m, cx));
                 },
@@ -301,7 +305,9 @@ impl MainView {
         let s = &self.snapshot;
         let pm = &s.present_mode;
         let pm_down = matches!(s.presentmon_status, PresentMonStatus::Unavailable { .. });
-        let dot = if pm_down {
+        let dot = if s.settings.tuning_only {
+            SLATE
+        } else if pm_down {
             CORAL
         } else if pm.fallback_detected {
             AMBER
@@ -311,6 +317,7 @@ impl MainView {
             SLATE
         };
         let text: String = match &pm.game_exe {
+            _ if s.settings.tuning_only => "Game monitoring is paused in Tuning only.".into(),
             _ if pm_down => {
                 "FPS needs Intel’s PresentMon service, which isn’t running. See Settings › Sensors."
                     .into()
@@ -1135,23 +1142,6 @@ impl MainView {
         };
         rows.extend([
             row(
-                "Hide from screen recordings",
-                Some(
-                    "Display capture in OBS or Discord won’t show it. Leave this off in competitive \
-                     games — some anti-cheats flag capture-hidden overlays."
-                        .into(),
-                ),
-                switch(
-                    "capture",
-                    layout.exclude_capture,
-                    true,
-                    cx.listener(|this, _, _, cx| {
-                        this.patch_layout(cx, |d| d.exclude_capture = !d.exclude_capture);
-                    }),
-                ),
-            )
-            .into_any_element(),
-            row(
                 "OLED burn-in protection",
                 None,
                 switch(
@@ -1340,7 +1330,6 @@ fn minimal_layout(source: &OverlayLayout) -> OverlayLayout {
     layout.scale = source.scale;
     layout.opacity = source.opacity;
     layout.monitor = source.monitor;
-    layout.exclude_capture = source.exclude_capture;
     layout.oled_pixel_shift = source.oled_pixel_shift;
     layout.sections.gpu.enabled = false;
     layout.sections.gpu.show_vram = false;
@@ -1408,12 +1397,10 @@ mod tests {
 
     #[test]
     fn minimal_is_an_independent_frame_only_layout() {
-        let mut original = OverlayLayout::classic_compact();
-        original.exclude_capture = true;
+        let original = OverlayLayout::classic_compact();
         let copy = minimal_layout(&original);
         copy.validate().unwrap();
         assert_ne!(copy.preset_id, original.preset_id);
-        assert!(copy.exclude_capture);
         assert_eq!(
             effective_order(&copy)
                 .into_iter()
