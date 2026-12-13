@@ -161,6 +161,7 @@ function outlined(text: string, strokeWidth = 7) {
 // Use the widest sensor label as the reference so adjacent keys share a type scale.
 const sensorLabelSize = 138 / width("GPU power");
 const sensorValueSize = 39;
+const centeredSensorValueSize = 46;
 const gaugeLabelSize = Math.min(21, 130 / width("GPU power"));
 
 function polar(cx: number, cy: number, r: number, deg: number): [number, number] {
@@ -243,13 +244,13 @@ function sensor(settings: Settings, snapshot: Snapshot | undefined, samples: Sam
         const metricText = compact && number ? number + " " + unit : value;
         const metricColor = sample === undefined ? "#94A3B8" : white;
         if (!title) {
-            const name = line(label, 24, sensorLabelSize, color, 134);
-            const metric = line(metricText, 73, 46, metricColor, 136);
+            const name = line(label, 21, sensorLabelSize, color, 134);
+            const metric = line(metricText, 72, centeredSensorValueSize, metricColor, 136);
             return graph + outlined(name, 4) + outlined(metric, 6);
         }
         const { center, space } = room(title);
         if (space < 22) return graph;
-        const metric = line(metricText, center, Math.min(42, space * .82), metricColor, 136);
+        const metric = line(metricText, center, Math.min(centeredSensorValueSize, space * .82), metricColor, 136);
         return graph + outlined(metric, 7);
     }
     if (!title) {
@@ -257,7 +258,7 @@ function sensor(settings: Settings, snapshot: Snapshot | undefined, samples: Sam
         const flipped = settings.valuePosition === "top";
         const name = line(label, flipped ? 122 : 21, sensorLabelSize, color, 138);
         const metric = line(compact && number ? number + " " + unit : value,
-            centered ? 72 : flipped ? 24 : 119, sensorValueSize, white, 136);
+            centered ? 72 : flipped ? 24 : 119, centered ? centeredSensorValueSize : sensorValueSize, white, 136);
         // Middle: the graph fills the key from under the name to the bottom, behind the value.
         const graph = number ? trend(samples, historyMs(settings.history), color, percent !== undefined, settings.ranges?.[id],
             centered ? 136 : 99, centered ? 98 : 54) : "";

@@ -163,9 +163,10 @@ test("all sensor keys share title sizing and graph bounds within each layout", (
             assert.equal(name[3], label);
             sizes.add(Number(name[2]));
             baselines.add(name[1]);
-            assert.ok(Number(metric[2]) <= 39);
-            if (sensor === "frames.fps") assert.equal(Number(metric[2]), 39);
-            if (sensor === "gpu.clock_mhz") assert.ok(Number(metric[2]) < 39);
+            const maxSize = valuePosition === "middle" ? 46 : 39;
+            assert.ok(Number(metric[2]) <= maxSize);
+            if (sensor === "frames.fps") assert.equal(Number(metric[2]), maxSize);
+            if (sensor === "gpu.clock_mhz") assert.ok(Number(metric[2]) < maxSize);
             if (valuePosition === "middle") {
                 // The graph reaches up to just under the name, and the value is outlined over it.
                 assert.match(svg, /M132\.4 136\.0L137\.0 38\.0/);
