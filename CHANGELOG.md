@@ -56,7 +56,7 @@ Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a
 - **Tuning only** (on **Overlay**, under **Settings** > **Games**, or from the tray menu) also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. This setting leaves installed drivers and shared services running.
 - The **Hide from screen recordings** option has been removed for game compatibility; visible overlays may appear in recordings, including on saved layouts.
 - The overlay and its preview have a refreshed look with matching **Glacial**, **Graphite** and **Obsidian** palettes. Your saved layouts stay in place. Choose **+ Minimal** to add a small bar with FPS, frame time and its graph.
-- Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity and bar style under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
+- Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity, bar style and distance from edge under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
 
 ### Keyboard shortcuts
 
@@ -77,6 +77,7 @@ Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a
 - Text fields no longer shift text slightly when moving the cursor or selecting text.
 - Labels in icon buttons, badge rows, sidebar items, text fields and the footer now sit centered vertically.
 - **Attached to edge** overlay bars now sit flush against the screen edge with no top gap, and the frame time readout (`ms`) updates smoothly alongside FPS instead of flickering on every individual frame.
+- Millivolt now remembers the window’s size, position and maximized state across closes and restarts, and minimizing keeps the window on the taskbar while closing (`×`) hides it to the system tray.
 
 ## v1.0.1 - 2026-12-12
 

@@ -1,24 +1,24 @@
 //! Root window view: sidebar, integrated title bar and the active page. All state comes from
 //! the shared `AppCore`; this view only renders it and forwards user actions to the backend.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, ScrollHandle,
-    SharedString, Subscription, Window, div, point, prelude::*, px,
+    App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
 use millivolt_shared::{
     ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal, PresetRiskTier,
-    ProfileId, TelemetrySnapshot,
+    ProfileId, SavedWindowBounds, TelemetrySnapshot,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::overlay_preview::HudPreview;
 use crate::settings::PendingConflict;
@@ -123,6 +123,11 @@ pub struct MainView {
     // Stress test page
     pub stress: crate::stress::StressForm,
 
+    /// Most recent visible, non-minimized window bounds; flushed on close/quit and
+    /// debounced after move/resize.
+    last_window_bounds: Rc<RefCell<Option<SavedWindowBounds>>>,
+    bounds_save_task: Option<Task<()>>,
+
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,17 +151,43 @@ impl MainView {
         .map(|k| (k, Rc::new(Cell::new(Bounds::default()))))
         .collect();
 
-        // Minimizing destroys the window just like closing it, so nothing is kept alive in
-        // the tray. GPUI reports minimize as a visibility change; `IsIconic` tells it apart from
-        // simply being covered by another window.
-        let visibility = window.observe_window_visibility(|visibility, window, _cx| {
-            if !visibility.is_visible()
-                && millivolt_win32::window::is_window_minimized(hwnd_of(window))
+        let last_window_bounds: Rc<RefCell<Option<SavedWindowBounds>>> =
+            Rc::new(RefCell::new(snapshot.settings.window_bounds.clone()));
+
+        // Save window position and size before closing via the X button or Alt+F4.
+        {
+            let core_close = Arc::clone(&core);
+            let last_close = Rc::clone(&last_window_bounds);
+            window.on_window_should_close(cx, move |window, cx| {
+                let bounds = crate::shell::capture_window_bounds(window, cx)
+                    .or_else(|| last_close.borrow().clone());
+                if let Some(bounds) = bounds {
+                    core_close.save_window_bounds(bounds);
+                }
+                true
+            });
+        }
+
+        // Track move/resize/maximize changes and persist once dragging settles.
+        let bounds_obs = cx.observe_window_bounds(window, |this, window, cx| {
+            let Some(bounds) = crate::shell::capture_window_bounds(window, cx) else {
+                return;
+            };
             {
-                info!("Main window minimized -> destroying window to release RAM (tray-first)");
-                window.remove_window();
+                let mut last = this.last_window_bounds.borrow_mut();
+                if last.as_ref() == Some(&bounds) {
+                    return;
+                }
+                *last = Some(bounds);
             }
+            this.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |this, _| this.flush_window_bounds());
+            }));
         });
+
         // The app is dark-only: keep the frame (and so the Mica tint) dark even when Windows uses
         // the light theme. GPUI re-applies the system theme whenever it changes, so follow it.
         millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
@@ -229,8 +260,27 @@ impl MainView {
             tune_curve_goal: 0,
             stress: crate::stress::StressForm::new(stress_records),
             snapshot,
-            _subscriptions: vec![visibility, appearance, pid_submit],
+            last_window_bounds,
+            bounds_save_task: None,
+            _subscriptions: vec![bounds_obs, appearance, pid_submit],
         }
+    }
+
+    /// Persist the latest observed window bounds to `settings.json` (if any).
+    pub fn flush_window_bounds(&mut self) {
+        self.bounds_save_task = None;
+        if let Some(bounds) = self.last_window_bounds.borrow().clone() {
+            self.core.save_window_bounds(bounds);
+        }
+    }
+
+    /// Capture live window bounds (falling back to the last observed visible bounds) and persist
+    /// them immediately before quitting.
+    pub fn save_window_bounds_now(&mut self, window: &Window, cx: &App) {
+        if let Some(bounds) = crate::shell::capture_window_bounds(window, cx) {
+            *self.last_window_bounds.borrow_mut() = Some(bounds);
+        }
+        self.flush_window_bounds();
     }
 
     /// Run a backend call that may block (a `hw-service` pipe round-trip) off the UI thread.

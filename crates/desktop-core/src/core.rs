@@ -31,8 +31,8 @@ use millivolt_shared::{
     MemorySpec, MonitorInfo, OverlayLayout, OverlayPresentModeStatus, OverlayShortcut,
     OverlayVisibilityMode, PIPE_NAME, PRESET_CLASSIC_COMPACT_ID, PRESET_TOP_BAR_ID,
     PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier, ProfileId,
-    ReferenceCurveDocument, SafetyState, ServiceError, ServiceRequest, ServiceResponse,
-    ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
+    ReferenceCurveDocument, SafetyState, SavedWindowBounds, ServiceError, ServiceRequest,
+    ServiceResponse, ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
     UndervoltIndicator, WsProfileEntry, WsProfileGroup, built_in_overlay_presets, find_preset,
     list_presets, normalize_game_exe, validate_auto_apply, validate_profile,
 };
@@ -585,6 +585,32 @@ impl AppCore {
     /// [`Self::persist_settings`] for actions that report no error (hotkeys, tray).
     fn persist_settings_logged(&self, settings: &AppSettings) {
         let _ = self.persist_settings(settings);
+    }
+
+    /// Last remembered desktop window bounds, if any.
+    pub fn window_bounds(&self) -> Option<SavedWindowBounds> {
+        let g = match self.state.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        g.settings.window_bounds.clone()
+    }
+
+    /// Persist the desktop window's position, size, and maximized state when it changed.
+    /// Does not emit a state-changed broadcast because nothing in the UI depends on it.
+    pub fn save_window_bounds(&self, bounds: SavedWindowBounds) {
+        let settings = {
+            let mut g = match self.state.write() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if g.settings.window_bounds.as_ref() == Some(&bounds) {
+                return;
+            }
+            g.settings.window_bounds = Some(bounds);
+            g.settings.clone()
+        };
+        self.persist_settings_logged(&settings);
     }
 
     fn persist_layout(&self, layout: &OverlayLayout) -> Result<(), String> {

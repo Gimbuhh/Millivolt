@@ -110,6 +110,22 @@ impl OverlayShortcut {
     }
 }
 
+/// Remembered desktop window position, size, and maximized state in GPUI logical pixels
+/// (in the coordinate space of the display it was last shown on).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+    /// Platform display UUID so multi-monitor setups restore on the same monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_uuid: Option<String>,
+}
+
 /// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +168,9 @@ pub struct AppSettings {
     /// favorite's hotkey keeps pointing at it when another favorite is removed.
     #[serde(default)]
     pub favorite_profiles: [Option<ProfileId>; MAX_FAVORITE_PROFILES],
+    /// Remembered desktop window size, position, and maximized state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<SavedWindowBounds>,
 }
 
 /// Number of favorite-profile slots (sidebar quick-select, tray menu, hotkeys).
@@ -226,6 +245,7 @@ impl Default for AppSettings {
             custom_profiles: Vec::new(),
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
+            window_bounds: None,
         }
     }
 }
@@ -329,6 +349,31 @@ impl AppSettings {
                 field: "custom_profiles",
                 message: e.to_string(),
             })?;
+        }
+
+        if let Some(bounds) = &self.window_bounds {
+            if !(1..=16_384).contains(&bounds.width) || !(1..=16_384).contains(&bounds.height) {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "width and height must be 1..=16384".into(),
+                });
+            }
+            if !(-65_536..=65_536).contains(&bounds.x) || !(-65_536..=65_536).contains(&bounds.y) {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "x and y must be -65536..=65536".into(),
+                });
+            }
+            if let Some(uuid) = &bounds.display_uuid
+                && (uuid.is_empty()
+                    || uuid.len() > 64
+                    || !uuid.bytes().all(|b| b.is_ascii_graphic()))
+            {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "display_uuid must be 1..=64 printable ASCII characters".into(),
+                });
+            }
         }
 
         Ok(())
@@ -754,5 +799,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn saved_window_bounds_round_trip_and_validate() {
+        let s = AppSettings {
+            window_bounds: Some(SavedWindowBounds {
+                x: -1200,
+                y: 120,
+                width: 1320,
+                height: 860,
+                maximized: true,
+                display_uuid: Some("12345678-1234-1234-1234-123456789abc".into()),
+            }),
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let parsed = AppSettings::from_json_str(&json).unwrap();
+        assert_eq!(parsed.window_bounds, s.window_bounds);
+
+        // Zero width rejected.
+        let mut bad = s.clone();
+        bad.window_bounds.as_mut().unwrap().width = 0;
+        assert!(bad.validate().is_err());
+
+        // Legacy settings JSON without window_bounds still loads.
+        let legacy = serde_json::json!({ "schema_version": 1 });
+        let loaded = AppSettings::from_json_str(&legacy.to_string()).unwrap();
+        assert_eq!(loaded.window_bounds, None);
     }
 }

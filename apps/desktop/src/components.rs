@@ -212,6 +212,7 @@ impl MainView {
                 match result {
                     Ok(AppInstallerLaunch::Started) => {
                         // The installer replaces our files; leave the tray so it can.
+                        this.flush_window_bounds();
                         this.core.shutdown();
                         cx.quit();
                     }

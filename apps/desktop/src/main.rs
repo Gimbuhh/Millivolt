@@ -3,8 +3,8 @@
 
 //! Millivolt desktop app (`millivolt.exe`): a GPUI window and tray icon on top of the shared
 //! `millivolt-desktop-core` backend (telemetry hub, overlay supervisor, hotkeys, `hw-service`
-//! bridge, loopback WebSocket API). The window is destroyed when closed or minimized; the
-//! backend keeps running in the tray.
+//! bridge, loopback WebSocket API). Closing the window destroys it while the backend keeps
+//! running in the tray; minimizing keeps it on the taskbar normally.
 //!
 //! Flags:
 //! - `--reset-to-stock`: headless one-shot escape that sends `ResetToStock` to `hw-service`,

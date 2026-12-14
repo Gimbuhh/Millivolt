@@ -186,6 +186,16 @@ pub fn is_window_minimized(hwnd: isize) -> bool {
     unsafe { IsIconic(HWND(hwnd as *mut core::ffi::c_void)) }.as_bool()
 }
 
+/// Whether the top-level window `hwnd` (raw handle value) is visible. A stale or zero handle
+/// reports `false`.
+pub fn is_window_visible(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: `IsWindowVisible` only reads window state; an invalid handle simply returns FALSE.
+    unsafe { IsWindowVisible(HWND(hwnd as *mut core::ffi::c_void)) }.as_bool()
+}
+
 /// Resolve the executable basename (e.g. `Hades2.exe`) for a running PID using
 /// `PROCESS_QUERY_LIMITED_INFORMATION` (read-only, non-elevated where permitted).
 pub fn query_process_basename(pid: u32) -> Option<String> {
