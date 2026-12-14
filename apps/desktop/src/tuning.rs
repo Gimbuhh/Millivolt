@@ -20,14 +20,19 @@ use millivolt_shared::{
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
-    muted, text_soft, text_strong, white,
+    muted, text, text_soft, text_strong, white,
 };
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button, button_sm, card_bg, disclosure, error_line, grouped,
-    ico, icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge,
-    section_label, segmented, select_trigger, star_button,
+    Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
+    button_sm_with_icon, card_bg, centered_text, disclosure, error_line, grouped, ico, ico_hover,
+    icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge, section_label,
+    segmented, select_trigger, star_button,
 };
+
+/// Value carried while a custom profile row is being dragged to reorder.
+#[derive(Clone)]
+struct DraggedProfile(ProfileId);
 
 /// VRAM offset unit in the custom-profile form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +56,8 @@ pub struct CustomForm {
 }
 
 pub(crate) const GOALS: [PresetGoal; 3] = [
-    PresetGoal::PowerCutSamePerf,
     PresetGoal::DeepPowerCut,
+    PresetGoal::PowerCutSamePerf,
     PresetGoal::PerfBoost,
 ];
 pub(crate) const STRENGTHS: [PresetRiskTier; 4] = [
@@ -556,7 +561,14 @@ impl MainView {
                 let title = resolve_profile_title(Some(profile_id), s);
                 let detail = sub.join(" \u{b7} ");
                 if show_wire {
-                    crate::trace::hero(compact, title, detail)
+                    crate::trace::hero(
+                        compact,
+                        title,
+                        detail,
+                        true,
+                        hero_curve(s, true),
+                        self.hero_delta(profile_id),
+                    )
                 } else {
                     let preset = preset_for_id(&s.vetted_presets, profile_id.as_str());
                     let icon = preset.map_or(icons::BOLT, |p| goal_icon(p.goal));
@@ -577,10 +589,17 @@ impl MainView {
             }
             Some(ActiveTuningState::Stock) if s.service_connected => {
                 if show_wire {
-                    crate::trace::hero(compact, "Stock".into(), "Factory settings".into())
+                    crate::trace::hero(
+                        compact,
+                        "Stock".into(),
+                        String::new(),
+                        false,
+                        hero_curve(s, false),
+                        None,
+                    )
                 } else {
                     card(SLATE, 0.0, icons::STOCK)
-                        .child(text("Running at stock".into(), "Factory settings".into()))
+                        .child(text("Running at stock".into(), String::new()))
                 }
             }
             _ => {
@@ -589,6 +608,9 @@ impl MainView {
                         compact,
                         "Unavailable".into(),
                         "Waiting for the hardware service".into(),
+                        false,
+                        None,
+                        None,
                     )
                 } else {
                     card(SLATE, 0.0, icons::STOCK).child(text(
@@ -619,6 +641,55 @@ impl MainView {
             .max_by_key(|(s, ..)| s.created_unix_s)
     }
 
+    /// Measured FPS and GPU power change vs Stock for the currently active profile, matching the
+    /// installed GPU and exact profile settings (Auto-tune history first, then Cold Current runs).
+    fn hero_delta(&self, profile_id: &ProfileId) -> Option<crate::trace::HeroDelta> {
+        let s = &self.snapshot;
+        let gpu = s
+            .telemetry
+            .as_ref()
+            .map(|t| t.gpu.name.as_str())
+            .or_else(|| s.tuner_status.as_ref().and_then(|t| t.gpu_name.as_deref()))?;
+        let profile = self.core.resolve_profile(profile_id)?;
+        let fp = millivolt_shared::tuning_fingerprint(&profile);
+
+        for rec in &self.tune_history {
+            if !rec.gpu_name.eq_ignore_ascii_case(gpu)
+                || rec.stock.fps <= 0.0
+                || rec.stock.watts <= 0.0
+            {
+                continue;
+            }
+            if let Some(found) = rec
+                .results
+                .iter()
+                .find(|r| millivolt_shared::tuning_fingerprint(&r.profile) == fp)
+            {
+                return Some(crate::trace::HeroDelta {
+                    fps_pct: (found.measured.fps - rec.stock.fps) / rec.stock.fps * 100.0,
+                    power_pct: (found.measured.watts - rec.stock.watts) / rec.stock.watts * 100.0,
+                });
+            }
+        }
+
+        self.bench
+            .sessions
+            .iter()
+            .filter_map(|sess| {
+                preset_change(sess, &profile, gpu).map(|(power, fps)| {
+                    (
+                        sess.created_unix_s,
+                        crate::trace::HeroDelta {
+                            fps_pct: fps,
+                            power_pct: power,
+                        },
+                    )
+                })
+            })
+            .max_by_key(|(ts, _)| *ts)
+            .map(|(_, d)| d)
+    }
+
     fn render_goals(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let cell = |text: String, width: f32, header: bool, measured: bool| {
             div()
@@ -644,19 +715,18 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(if compact { 1. } else { 5. }))
-            .mt(px(if compact { 6. } else { 18. }))
+            .mt(px(if compact { 12. } else { 20. }))
             .child(
                 div()
                     .flex()
                     .items_end()
                     .justify_between()
-                    .mb(px(if compact { 1. } else { 4. }))
-                    .child(page_header("Choose a preset"))
+                    .mb(px(if compact { 1. } else { 2. }))
+                    .child(section_label("Choose a preset").mt(px(0.)).mb(px(0.)))
                     .child(
                         div()
                             .flex()
                             .pr(px(44.))
-                            .pb(px(2.))
                             .child(cell("GPU power".into(), 88., true, false))
                             .child(cell("FPS".into(), 78., true, false)),
                     ),
@@ -692,24 +762,21 @@ impl MainView {
                 (w.into(), f.into())
             };
             let accent = if selected { cyan() } else { text_strong() };
+            let title_el = div()
+                .h(px(22.))
+                .line_height(crate::theme::cap_centered_line_height(14., 22.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(accent))
+                .child(title);
             let heading = match active_badge {
                 Some(label) => div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(accent))
-                            .child(title),
-                    )
+                    .child(title_el)
                     .child(badge(label, mint())),
-                None => div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(accent))
-                    .child(title),
+                None => title_el,
             };
             let summary = div()
                 .flex_1()
@@ -952,7 +1019,7 @@ impl MainView {
                     .when(starred, |d| {
                         d.child(ico(icons::STAR_FILL, 10.).text_color(c(AMBER)))
                     })
-                    .child(strength_name(tier))
+                    .child(centered_text(strength_name(tier), 12., 20.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.strength = tier;
                         cx.notify();
@@ -1256,15 +1323,11 @@ impl MainView {
                     1 => "1 saved profile".to_owned(),
                     n => format!("{n} saved profiles"),
                 },
-                Some("Export saves your profiles and favorites to a file you can back up.".into()),
-                self.profile_backup_buttons(cx).child(button_sm(
+                None,
+                self.profile_backup_buttons(cx).child(button_sm_with_icon(
                     "new-custom",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(ico(icons::PLUS, 12.).text_color(c(text_soft())))
-                        .child("New profile"),
+                    icons::PLUS,
+                    "New profile",
                     Btn::Secondary,
                     // Greyed out while the blank form is open right under it (its own
                     // Cancel closes it). While a profile is being edited it switches to a
@@ -1398,15 +1461,88 @@ impl MainView {
                 .starts_with("auto-tuned-")
                 .then(|| ("Auto-tune", cyan()));
             let subtitle = profile_subtitle(profile);
-            rows.push(
-                row_with_badge(
-                    profile.name.clone(),
-                    tag,
-                    (!subtitle.is_empty()).then(|| subtitle.into()),
-                    control,
-                )
-                .into_any_element(),
-            );
+            let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
+            let row_el: AnyElement = if saved > 1 {
+                let drag_id = profile.id.clone();
+                let drop_id = profile.id.clone();
+                let drag_title: SharedString = profile.name.clone().into();
+                let heading = match tag {
+                    Some((label, color)) => div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            centered_text(profile.name.clone(), 13., 22.)
+                                .text_size(px(13.))
+                                .text_color(c(text())),
+                        )
+                        .child(badge(label, color)),
+                    None => div()
+                        .text_size(px(13.))
+                        .text_color(c(text()))
+                        .child(profile.name.clone()),
+                };
+                div()
+                    .id(SharedString::from(format!(
+                        "custom-row-{}",
+                        profile.id.as_str()
+                    )))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .min_h(px(46.))
+                    .pl(px(8.))
+                    .pr(px(14.))
+                    .py(px(10.))
+                    .drag_over::<DraggedProfile>(|style, _, _, _| style.bg(ca(cyan(), 0.08)))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedProfile, _, cx| {
+                        let r = this.core.reorder_custom_profile(&dragged.0, &drop_id);
+                        this.local_result(r, cx);
+                    }))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "custom-handle-{}",
+                                profile.id.as_str()
+                            )))
+                            .flex_none()
+                            .p(px(3.))
+                            .rounded(px(5.))
+                            .text_color(c(faint()))
+                            .cursor(REORDER_CURSOR)
+                            .group(ICO_HOST)
+                            .hover(|s| s.bg(white(0.05)))
+                            .child(ico_hover(icons::GRIP, 13., faint(), c(text_soft())))
+                            .on_drag(DraggedProfile(drag_id), move |_, offset, _, cx| {
+                                cx.new(|_| DragGhost {
+                                    title: drag_title.clone(),
+                                    offset,
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading)
+                            .when_some(sub, |d, s| {
+                                d.child(
+                                    div()
+                                        .mt(px(1.))
+                                        .text_size(px(11.5))
+                                        .text_color(c(muted()))
+                                        .child(s),
+                                )
+                            }),
+                    )
+                    .child(control)
+                    .into_any_element()
+            } else {
+                row_with_badge(profile.name.clone(), tag, sub, control).into_any_element()
+            };
+            rows.push(row_el);
             if let Some(form) = self
                 .custom_form
                 .as_ref()
@@ -1772,6 +1908,57 @@ pub fn risk_copy(risk: PresetRiskTier) -> (u32, &'static str) {
             "Only some cards can handle this, and games may crash. Try it first.",
         ),
     }
+}
+
+/// Build real Stock vs. active curve data for the Tuning hero when a matching Stock reference
+/// curve is stored. Returns `None` before capture or if the stored curve belongs to another GPU.
+fn hero_curve(s: &DesktopStateSnapshot, tuned: bool) -> Option<crate::trace::HeroCurve> {
+    let reference = s.reference_curve.as_ref()?;
+    let active_gpu = s
+        .telemetry
+        .as_ref()
+        .map(|t| t.gpu.name.as_str())
+        .or_else(|| s.tuner_status.as_ref().and_then(|t| t.gpu_name.as_deref()));
+    if let (Some(ref_gpu), Some(gpu)) = (reference.gpu_name.as_deref(), active_gpu)
+        && !ref_gpu.eq_ignore_ascii_case(gpu)
+    {
+        return None;
+    }
+    let mut stock: Vec<(u32, u32)> = reference.curve.iter().map(|p| (p.mv, p.mhz)).collect();
+    stock.sort_unstable();
+    stock.dedup_by_key(|p| p.0);
+    if stock.len() < 2 {
+        return None;
+    }
+    let active = if tuned {
+        let mut pts: Vec<(u32, u32)> = s
+            .tuner_status
+            .as_ref()
+            .map(|t| {
+                t.tuning
+                    .curve
+                    .iter()
+                    .filter_map(|p| p.mhz.map(|mhz| (p.mv, mhz)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        pts.sort_unstable();
+        pts.dedup_by_key(|p| p.0);
+        if pts.len() >= 2 { pts } else { Vec::new() }
+    } else {
+        Vec::new()
+    };
+    let cap = if tuned {
+        s.active_cap_mv.map(|mv| (mv, s.active_cap_mhz))
+    } else {
+        None
+    };
+    Some(crate::trace::HeroCurve {
+        stock,
+        active,
+        cap,
+        accent: if tuned { mint() } else { cyan() },
+    })
 }
 
 /// Catalog entry for a profile id, if it is a vetted preset.

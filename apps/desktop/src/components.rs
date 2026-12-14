@@ -17,8 +17,7 @@ use millivolt_shared::{
 use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, cyan, faint, mint, muted};
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label,
-    section_label_with, switch,
+    Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label, switch,
 };
 
 /// Components the service installs, in display order (the app has its own section).
@@ -262,10 +261,7 @@ impl MainView {
             .child(self.render_manifest(&ov, cx))
             .child(section_label("Millivolt"))
             .child(self.render_app_row(&ov, cx))
-            .child(section_label_with(
-                "Components",
-                "Only versions Millivolt has vetted are installed",
-            ))
+            .child(section_label("Components"))
             .child(grouped(
                 SERVICE_COMPONENTS
                     .iter()

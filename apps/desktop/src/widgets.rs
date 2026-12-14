@@ -3,8 +3,9 @@
 //! SVG icons. GPUI 0.3.0 ships no widget library, so these are hand-built.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement, SharedString,
-    Stateful, Svg, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight, Hsla,
+    IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px,
+    svg,
 };
 
 use crate::theme::{
@@ -27,6 +28,53 @@ pub fn centered_label(label: impl IntoElement, font_size: f32, height: f32) -> D
         .line_height(cap_centered_line_height(font_size, height))
         .text_center()
         .child(label)
+}
+
+/// Left-aligned single-line label whose capitals and digits are vertically centred inside a box
+/// of `height` px (for titles beside badges, icons, pills or inputs).
+pub fn centered_text(label: impl IntoElement, font_size: f32, height: f32) -> Div {
+    div()
+        .h(px(height))
+        .line_height(cap_centered_line_height(font_size, height))
+        .child(label)
+}
+
+/// Cursor for drag-to-reorder handles. Windows has no stock grab hand and GPUI 0.3.0 maps
+/// `OpenHand`/`ClosedHand` to the arrow there (`gpui_platform_windows/src/util.rs`), so the
+/// vertical-move cursor (`IDC_SIZENS`) is the closest native signal for "drag up/down to reorder".
+pub const REORDER_CURSOR: CursorStyle = CursorStyle::ResizeUpDown;
+
+/// Floating chip that follows the cursor during a drag-to-reorder interaction.
+pub struct DragGhost {
+    pub title: SharedString,
+    pub offset: Point<Pixels>,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep the reorder cursor for the whole drag, not just while over the handle. Guarded so
+        // the refresh it triggers does not re-render forever.
+        if cx.active_drag_cursor_style() != Some(REORDER_CURSOR) {
+            cx.set_active_drag_cursor_style(REORDER_CURSOR, window);
+        }
+        div().pl(self.offset.x).pt(self.offset.y).child(
+            div()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(ca(cyan(), 0.6))
+                .bg(c(card()))
+                .shadow_lg()
+                .px(px(12.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(text()))
+                .font_family(crate::theme::ui_font())
+                .child(centered_text(self.title.clone(), 12.5, 30.)),
+        )
+    }
 }
 
 /// Monochrome stroke icons (24×24 unless noted), tinted with `text_color`.
@@ -164,10 +212,9 @@ pub fn row_with_badge(
             .items_center()
             .gap(px(8.))
             .child(
-                div()
+                centered_text(title.into(), 13., 22.)
                     .text_size(px(13.))
-                    .text_color(c(text()))
-                    .child(title.into()),
+                    .text_color(c(text())),
             )
             .child(badge(label, color)),
         None => div()
@@ -344,6 +391,11 @@ fn button_base(
         Btn::Warning => (ca(AMBER, 0.16).into(), ca(AMBER, 0.26), c(AMBER_TEXT)),
     };
     let text_size = if height >= 30. { 12.5 } else { 12. };
+    let content_h = if kind == Btn::Secondary {
+        height - 2.
+    } else {
+        height
+    };
     let base = div()
         .id(id)
         .flex()
@@ -366,7 +418,77 @@ fn button_base(
             FontWeight::MEDIUM
         })
         .text_color(text_col)
-        .child(centered_label(label, text_size, height));
+        .child(centered_label(label, text_size, content_h));
+    if enabled {
+        base.cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(on_click)
+    } else {
+        base.opacity(0.45)
+    }
+}
+
+/// Compact 26 px button with a leading icon whose label stays optically centred beside the icon.
+pub fn button_sm_with_icon(
+    id: impl Into<ElementId>,
+    icon: &'static [u8],
+    label: impl Into<SharedString>,
+    kind: Btn,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let pal = crate::theme::palette();
+    let (bg, hover, text_col, icon_col) = match kind {
+        Btn::Primary => (
+            crate::theme::ice(),
+            c(pal.primary_hover),
+            c(pal.primary_text),
+            c(pal.primary_text),
+        ),
+        Btn::Secondary => (
+            crate::theme::secondary_btn_bg(),
+            crate::theme::secondary_btn_hover(),
+            c(text()),
+            c(text_soft()),
+        ),
+        Btn::Danger => (
+            ca(CORAL, 0.14).into(),
+            ca(CORAL, 0.24),
+            c(CORAL_SOFT),
+            c(CORAL_SOFT),
+        ),
+        Btn::Warning => (
+            ca(AMBER, 0.16).into(),
+            ca(AMBER, 0.26),
+            c(AMBER_TEXT),
+            c(AMBER_TEXT),
+        ),
+    };
+    let content_h = if kind == Btn::Secondary { 24. } else { 26. };
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h(px(26.))
+        .px(px(11.))
+        .rounded(crate::theme::control_radius())
+        .bg(bg)
+        .when(kind == Btn::Secondary, |d| {
+            d.border_1()
+                .border_color(crate::theme::secondary_btn_border())
+        })
+        .text_size(px(12.))
+        .font_weight(if kind == Btn::Primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(text_col)
+        .child(ico(icon, 12.).text_color(icon_col))
+        .child(centered_text(label.into(), 12., content_h));
     if enabled {
         base.cursor_pointer()
             .hover(move |s| s.bg(hover))
@@ -469,7 +591,7 @@ pub fn star_button(
             .border_color(crate::theme::secondary_btn_border())
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .child(centered_label(text, 12.5, 36.)),
+            .child(centered_label(text, 12.5, 34.)),
         None => base.size(px(26.)),
     };
     if enabled {
@@ -498,6 +620,7 @@ pub fn disclosure(
         .flex()
         .items_center()
         .gap(px(6.))
+        .h(px(18.))
         .mt(px(22.))
         .mb(px(8.))
         .mx(px(4.))
@@ -517,7 +640,7 @@ pub fn disclosure(
             section(),
             c(text()),
         ))
-        .child(label)
+        .child(centered_text(label, 12., 18.))
         .on_click(on_click)
 }
 
@@ -577,7 +700,11 @@ pub fn keycaps(combo: &str) -> Div {
     let mut keys = div().flex().items_center().gap(px(4.));
     for (i, part) in combo.split('+').filter(|p| !p.is_empty()).enumerate() {
         if i > 0 {
-            keys = keys.child(div().text_size(px(11.)).text_color(c(faint())).child("+"));
+            keys = keys.child(
+                centered_text("+", 11., 24.)
+                    .text_size(px(11.))
+                    .text_color(c(faint())),
+            );
         }
         keys = keys.child(
             div()
@@ -695,8 +822,8 @@ pub fn menu_item(
         .items_center()
         .gap(px(8.))
         .mx(px(4.))
+        .h(px(28.))
         .px(px(10.))
-        .py(px(6.))
         .rounded(px(6.))
         .text_size(px(12.))
         .cursor_pointer()
@@ -706,7 +833,12 @@ pub fn menu_item(
             c(text_soft())
         })
         .hover(|s| s.bg(white(0.07)))
-        .child(div().flex_1().truncate().child(label.into()))
+        .child(
+            centered_text(label.into(), 12., 28.)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
         .when(selected, |d| {
             d.child(ico(icons::CHECK, 12.).text_color(c(cyan())))
         })

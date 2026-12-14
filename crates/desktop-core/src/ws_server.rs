@@ -820,7 +820,7 @@ mod tests {
             WsServerMessage::ProfileList { groups } => {
                 let presets = groups.last().unwrap();
                 assert_eq!(presets.profiles.len(), 12);
-                assert_eq!(presets.profiles[0].label, "Balanced · Gentle");
+                assert_eq!(presets.profiles[0].label, "Efficiency · Gentle");
                 assert!(
                     presets
                         .profiles

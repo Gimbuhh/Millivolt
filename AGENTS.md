@@ -90,12 +90,12 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; details in hardware-notes):
 
 - **Done and confirmed by the maintainer on hardware:**
-  - Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback.
+  - Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback, sensor history, upright gauge, Full graph and per-key colors.
   - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
   - **Install PawnIO CPU sensors.**
+  - Trace Glacial desktop redesign (including Tuning real V/F curve hero, measured vs-Stock delta pills, and Custom profiles drag-to-reorder).
 - **Software coverage only:**
   - Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
-  - Stream Deck sensor history and the upright gauge in both title positions.
   - Installing the PawnIO modules after a restart.
   - The light frame's cost since the post-pass change.
   - Improve stability and recovery paths outside the completed live searches.
@@ -130,7 +130,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Fix: one **Install PawnIO CPU sensors** action that installs the driver and then the modules, carrying on after a restart if the driver asks for one.
   - At the least, the disabled button says "Install the PawnIO driver first".
   - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
-- **Trace Glacial redesign** implemented across the desktop and overlay. Checked in mock mode. Live in-game verification is pending.
+- **Trace Glacial redesign** implemented across the desktop and overlay. Desktop checked on hardware; live in-game overlay verification is pending.
 - **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
 - **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 

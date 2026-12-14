@@ -302,7 +302,7 @@ impl MainView {
                     .hover(|s| s.bg(white(0.045)))
             })
             .child(ico(icon, icon_sz).text_color(if active { c(cyan()) } else { c(muted()) }))
-            .child(div().flex_1().child(label))
+            .child(crate::widgets::centered_text(label, text_sz, item_h - 2.).flex_1())
             .when(running, |d| {
                 // Amber = a benchmark or stress test is running (icon-state palette).
                 d.child(
@@ -482,12 +482,11 @@ impl MainView {
                             },
                         ))
                         .child(
-                            div()
+                            crate::widgets::centered_text(fav.label, 11.5, 24.)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(if active { c(text_strong()) } else { c(muted()) })
-                                .child(fav.label),
+                                .text_color(if active { c(text_strong()) } else { c(muted()) }),
                         )
                         .when(active, |d| d.bg(white(0.04)))
                         .when(clickable, |d| {
@@ -913,11 +912,10 @@ pub fn brand() -> Div {
         .window_control_area(WindowControlArea::Drag)
         .child(img(logo()).flex_none().w(px(LOGO_WIDTH)).h(px(LOGO_HEIGHT)))
         .child(
-            div()
+            crate::widgets::centered_text("Millivolt", 14., 46.)
                 .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(text_strong()))
-                .child("Millivolt"),
+                .text_color(c(text_strong())),
         )
 }
 

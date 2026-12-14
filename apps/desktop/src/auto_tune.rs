@@ -113,6 +113,29 @@ fn goals_heading(goals: &[Goal]) -> String {
             .join(" \u{b7} ")
     }
 }
+fn goal_display_rank(g: Goal) -> usize {
+    match g {
+        Goal::Efficiency => 0,
+        Goal::Balanced => 1,
+        Goal::Performance => 2,
+    }
+}
+
+/// Indices into `results` sorted in Efficiency -> Balanced -> Performance display order,
+/// preserving original indices for archive actions and curve selection.
+fn ordered_result_indices(results: &[AutoTuneRecommendation]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..results.len()).collect();
+    order.sort_by_key(|&i| {
+        results[i]
+            .goals
+            .iter()
+            .map(|&g| goal_display_rank(g))
+            .min()
+            .unwrap_or(usize::MAX)
+    });
+    order
+}
+
 fn goal_note(g: Goal) -> &'static str {
     match g {
         Goal::Balanced => "Faster than Stock at well below its power.",
@@ -375,11 +398,15 @@ fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, 
         "—".into()
     };
     let max_val = stock.max(result);
-    let mut block = div()
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(line_up().child(title(label)).child(badge(pct, color)));
+    let mut block = div().flex().flex_col().gap(px(5.)).child(
+        line_up()
+            .child(
+                title(label)
+                    .h(px(22.))
+                    .line_height(crate::theme::cap_centered_line_height(14., 22.)),
+            )
+            .child(badge(pct, color)),
+    );
     for (name, value, tint) in [("Stock", stock, SLATE), ("Tuned", result, color)] {
         let ratio = if max_val > 0.0 && value.is_finite() {
             (value / max_val).clamp(0.0, 1.0) as f32
@@ -452,13 +479,18 @@ impl MainView {
             .flex_col()
             .gap(px(10.))
             .child(
-                line_up().child(title("Clock speed (MHz)")).child(
-                    line_up()
-                        .child(badge("Stock", SLATE))
-                        .when_some(selected, |d, (v, h)| {
+                line_up()
+                    .child(
+                        title("Clock speed (MHz)")
+                            .h(px(22.))
+                            .line_height(crate::theme::cap_centered_line_height(14., 22.)),
+                    )
+                    .child(line_up().child(badge("Stock", SLATE)).when_some(
+                        selected,
+                        |d, (v, h)| {
                             d.child(badge(format!("Target  {v} mV \u{b7} {h} MHz"), mint()))
-                        }),
-                ),
+                        },
+                    )),
             )
             .child(
                 div()
@@ -500,24 +532,30 @@ impl MainView {
         let selected = results.get(selected_idx).map(|r| &r.profile);
         let mut body = self.curve_body(selected);
         if results.len() > 1 {
-            let switcher = div().flex().items_center().gap(px(6.)).mt(px(4.)).children(
-                results.iter().enumerate().map(|(i, r)| {
-                    button_sm(
-                        SharedString::from(format!("{id_prefix}-{i}")),
-                        goals_heading(&r.goals),
-                        if i == selected_idx {
-                            Btn::Primary
-                        } else {
-                            Btn::Secondary
-                        },
-                        true,
-                        cx.listener(move |this, _, _, cx| {
-                            this.tune_curve_goal = i;
-                            cx.notify();
-                        }),
-                    )
-                }),
-            );
+            let order = ordered_result_indices(results);
+            let switcher =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .mt(px(4.))
+                    .children(order.into_iter().map(|orig_idx| {
+                        let r = &results[orig_idx];
+                        button_sm(
+                            SharedString::from(format!("{id_prefix}-{orig_idx}")),
+                            goals_heading(&r.goals),
+                            if orig_idx == selected_idx {
+                                Btn::Primary
+                            } else {
+                                Btn::Secondary
+                            },
+                            true,
+                            cx.listener(move |this, _, _, cx| {
+                                this.tune_curve_goal = orig_idx;
+                                cx.notify();
+                            }),
+                        )
+                    }));
             body = body.child(switcher);
         }
         body
@@ -543,6 +581,7 @@ impl MainView {
         actions: Div,
     ) -> Div {
         let heading = goals_heading(&result.goals);
+        let is_recommended = result.goals.contains(&Goal::Balanced);
         let detail = result
             .goals
             .first()
@@ -556,7 +595,19 @@ impl MainView {
             .gap(px(10.))
             .child(
                 line_up()
-                    .child(title(heading).text_size(px(19.)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                title(heading)
+                                    .h(px(22.))
+                                    .line_height(crate::theme::cap_centered_line_height(19., 22.))
+                                    .text_size(px(19.)),
+                            )
+                            .when(is_recommended, |d| d.child(badge("Recommended", cyan()))),
+                    )
                     .child(badge("Verification passed", mint())),
             )
             .child(note(detail))
@@ -857,7 +908,8 @@ impl MainView {
                             record.stock.fps, record.stock.watts
                         ))),
                 );
-                for (index, result) in record.results.iter().enumerate() {
+                for index in ordered_result_indices(&record.results) {
+                    let result = &record.results[index];
                     let saved = saved_with_settings(&s.settings.custom_profiles, &result.profile)
                         .map(|p| p.id.clone());
                     let is_saved = saved.is_some();
@@ -959,13 +1011,16 @@ impl MainView {
             .collect()
     }
 
-    /// One switch per result, with what each gives and how long the search takes.
+    /// One switch per result, in Efficiency -> Balanced -> Performance order, with what each
+    /// gives and how long the search takes.
     fn tune_goal_picker(&self, cx: &mut Context<Self>) -> Div {
         let chosen = self.tune_goal_list();
-        let mut rows: Vec<gpui::AnyElement> = Goal::ALL
+        let mut goal_indices: Vec<usize> = (0..Goal::ALL.len()).collect();
+        goal_indices.sort_by_key(|&i| goal_display_rank(Goal::ALL[i]));
+        let mut rows: Vec<gpui::AnyElement> = goal_indices
             .into_iter()
-            .enumerate()
-            .map(|(i, g)| {
+            .map(|i| {
+                let g = Goal::ALL[i];
                 let on = self.tune_goals[i];
                 let name = if g == Goal::Balanced {
                     "Balanced \u{b7} Recommended".to_owned()
@@ -1088,10 +1143,14 @@ impl MainView {
                     .child(
                         line_up()
                             .child(badge("Cold Current \u{b7} Background", AMBER))
-                            .child(note(format!(
-                                "Elapsed {}",
-                                clock(self.core.bench_elapsed().as_secs() as u32)
-                            ))),
+                            .child(
+                                note(format!(
+                                    "Elapsed {}",
+                                    clock(self.core.bench_elapsed().as_secs() as u32)
+                                ))
+                                .h(px(22.))
+                                .line_height(crate::theme::cap_centered_line_height(12., 22.)),
+                            ),
                     )
                     .child(title(heading).text_size(px(19.)))
                     .child(bars)
@@ -1335,9 +1394,7 @@ impl MainView {
                     "The screen may go black during a driver reset. If your PC restarts, reopen Millivolt and choose Resume.",
                     AMBER_TEXT,
                 );
-                let info = "Find a voltage and clock speed that balance performance and power use.";
                 page = page
-                    .child(note(info).mt(px(5.)))
                     .child(intro())
                     .child(self.tune_goal_picker(cx))
                     .child(
@@ -1356,11 +1413,9 @@ impl MainView {
                             .child(
                                 div()
                                     .flex_1()
-                                    .child(note(if s.mock_mode {
-                                        "Demo mode uses simulated readings."
-                                    } else {
-                                        "Memory tuning depends on your card's reported limits."
-                                    }))
+                                    .when(s.mock_mode, |d| {
+                                        d.child(note("Demo mode uses simulated readings."))
+                                    })
                                     .child(note("You choose whether to apply the result.")),
                             )
                             .child(self.tune_button(
@@ -1393,7 +1448,7 @@ impl MainView {
                 }
                 page.child(self.tune_backup(
                     "Ran Auto-tune before?",
-                    "Import brings back profiles you exported, so you don't have to run it again. Export saves your profiles and favorites to a file you can back up.",
+                    "Back up or restore saved profiles and favorites.",
                     cx,
                 ))
             }
@@ -1431,7 +1486,12 @@ impl MainView {
                     .service_state
                     .as_ref()
                     .and_then(|v| v.daily_profile.as_ref());
-                for (index, result) in results.iter().enumerate() {
+                let primary_index = results
+                    .iter()
+                    .position(|r| r.goals.contains(&Goal::Balanced))
+                    .unwrap_or(0);
+                for index in ordered_result_indices(&results) {
+                    let result = &results[index];
                     let shown = result.profile.clone();
                     let to_save = result.profile.clone();
                     let to_favorite = result.profile.clone();
@@ -1484,7 +1544,7 @@ impl MainView {
                         .child(button(
                             SharedString::from(format!("adopt-tune-{index}")),
                             "Make it my everyday profile",
-                            if index == 0 {
+                            if index == primary_index {
                                 Btn::Primary
                             } else {
                                 Btn::Secondary
@@ -1533,7 +1593,7 @@ impl MainView {
                         });
                 page.child(self.tune_backup(
                     "Keep your results",
-                    "Save or star the results you want, then Export saves them with your other profiles and favorites to a file you can back up. Import brings them back on this or another PC.",
+                    "Save or star the results you want, then export them with your other profiles and favorites.",
                     cx,
                 ))
                 .child(self.curve_for_results(&results, "tune-curve", cx))

@@ -723,20 +723,6 @@ impl MainView {
                 }))
                 .into_any_element(),
         );
-        rows.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(14.))
-                .py(px(9.))
-                .text_size(px(11.5))
-                .text_color(c(muted()))
-                .child(ico(icons::STAR, 13.).text_color(c(muted())))
-                .child("Test your everyday profile, or one before you make it everyday.")
-                .into_any_element(),
-        );
-
         let length_options: Vec<(u32, SharedString)> = STRESS_LENGTHS_MIN
             .iter()
             .map(|m| (*m, SharedString::from(format!("{m} min"))))
@@ -810,20 +796,11 @@ impl MainView {
                 .child(goal_header(
                     icons::SHIELD,
                     "Stops at the first sign of trouble",
-                    "A lost or reset driver, a crash, or a wrong calculation result",
+                    format!(
+                        "Checks GPU results every {} s and stops on a driver reset, crash, or error.",
+                        STRESS_CHECK_INTERVAL_MS / 1_000
+                    ),
                 ))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .ml(px(38.))
-                        .text_size(px(11.5))
-                        .text_color(c(faint()))
-                        .child(format!(
-                            "The GPU's results are checked every {} seconds, and your settings \
-                             are read back from the card at the end.",
-                            STRESS_CHECK_INTERVAL_MS / 1_000
-                        )),
-                )
                 .into_any_element(),
         );
         mix.push(
@@ -833,20 +810,8 @@ impl MainView {
                 .child(goal_header(
                     icons::WARNING,
                     "Games can still find what it misses",
-                    "Some undervolts pass here and fail only in certain games",
+                    "Catches profiles that fail quickly; games can still uncover edge cases.",
                 ))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .ml(px(38.))
-                        .text_size(px(11.5))
-                        .text_color(c(faint()))
-                        .child(
-                            "The test catches profiles that fail quickly. For your everyday \
-                             profile, the track record on the Tuning page counts crashes while \
-                             you play, and Safe Mode turns it off after repeated crashes.",
-                        ),
-                )
                 .into_any_element(),
         );
 
@@ -933,7 +898,7 @@ impl MainView {
                     div()
                         .text_size(px(12.))
                         .text_color(c(muted()))
-                        .child("No stress tests yet. Results are kept here, newest first."),
+                        .child("No stress tests yet."),
                 ),
             );
         }

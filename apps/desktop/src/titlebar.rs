@@ -11,7 +11,7 @@ use crate::theme::{
 };
 use crate::tuning::preset_for_id;
 use crate::view::MainView;
-use crate::widgets::{ICO_HOST, ico_hover, icons};
+use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons};
 
 impl MainView {
     pub fn render_titlebar(&self, window: &Window) -> Div {
@@ -78,25 +78,26 @@ impl MainView {
                                             .bg(c(status_dot)),
                                     )
                                     .child(
-                                        div()
+                                        centered_text(status_label, 12., 22.)
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(12.))
-                                            .text_color(c(text_soft()))
-                                            .child(status_label),
+                                            .text_color(c(text_soft())),
                                     ),
                             )
                             .when(s.mock_mode, |d| {
                                 d.child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(20.))
                                         .px(px(7.))
-                                        .py(px(2.))
                                         .rounded(px(5.))
                                         .bg(ca(AMBER, 0.15))
                                         .text_size(px(10.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(AMBER))
-                                        .child("Demo data"),
+                                        .child(centered_label("Demo data", 10.5, 20.)),
                                 )
                             }),
                     )
@@ -143,14 +144,13 @@ impl MainView {
             .border_t_1()
             .border_color(line())
             .child(
-                div()
+                centered_text(gpu, 12., 26.)
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(text_soft()))
-                    .child(gpu),
+                    .text_color(c(text_soft())),
             )
             .children(
                 stats_strip(s)
@@ -160,18 +160,18 @@ impl MainView {
                         div()
                             .flex()
                             .flex_none()
-                            .items_end()
+                            .items_center()
                             .whitespace_nowrap()
                             .gap(px(5.))
+                            .h(px(26.))
                             .px(px(10.))
                             .when(i > 0, |d| d.border_l_1().border_color(line()))
                             .text_size(px(12.))
-                            .child(div().text_color(c(muted())).child(label))
+                            .child(centered_text(label, 12., 26.).text_color(c(muted())))
                             .child(
-                                div()
+                                centered_text(value, 12., 26.)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(text_strong()))
-                                    .child(value),
+                                    .text_color(c(text_strong())),
                             )
                     }),
             )

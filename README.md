@@ -17,7 +17,7 @@
   <a href="DEVELOPMENT.md">Build from source</a>
 </p>
 
-![Millivolt’s Tuning page in Glacial with Stock active and Balanced selected](docs/images/tuning.webp)
+![Millivolt’s Tuning page in Glacial with an Auto-tuned Balanced profile active and its Stock vs. active voltage/clock curve](docs/images/tuning.webp)
 
 Millivolt helps your NVIDIA graphics card run cooler and draw less power while keeping the frame rate you care about.
 
@@ -26,7 +26,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers **v1.1.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Screenshots use simulated readings.
+> This guide covers **v1.1.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
 
 ---
 
@@ -50,8 +50,8 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 ### Your first undervolt
 
 1. Open **Tuning** and choose a goal:
-   - **Balanced** aims for similar FPS with less power.
    - **Efficiency** trades a little speed for lower power.
+   - **Balanced** aims for similar FPS with less power.
    - **Performance** favors higher FPS.
    - **Strength** starts at **Standard**; expand it if you want milder or stronger presets.
 2. Click **Try until reboot** and play a game you know well. Use **Benchmark** to compare FPS, 1% lows, power and temperature against **Stock**.
@@ -63,7 +63,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 
 ## Auto-tune
 
-![Millivolt Auto-tune Past runs showing Balanced, Efficiency and Performance results compared with Stock alongside the Stock vs. Target clock curve](docs/images/auto-tune.webp)
+![Millivolt Auto-tune Past runs showing Efficiency, Balanced and Performance results compared with Stock alongside the Stock vs. Target clock curve](docs/images/auto-tune.webp)
 
 *All three verified Auto-tune results from one run (shown side by side for overview; stacked vertically in the app), comparing FPS, GPU power and the target voltage/clock curve against Stock.*
 
@@ -76,8 +76,8 @@ Don't want to guess voltage and clock values? Auto-tune searches your card autom
 
    | Result | What Auto-tune looks for |
    | :--- | :--- |
-   | **Balanced** | Higher FPS while keeping solid power savings |
    | **Efficiency** | The lowest tested voltage that keeps up with Stock and saves the most power |
+   | **Balanced** *(Recommended)* | Higher FPS while keeping solid power savings |
    | **Performance** | The highest FPS within Stock’s power budget |
 
 2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection—on our RTX 5070 Ti, all three took **49 minutes** (your card may take longer).

@@ -511,11 +511,10 @@ impl Render for TextField {
             field = field.font_family("Consolas");
         }
         let suffix = self.suffix.clone().map(|unit| {
-            div()
+            crate::widgets::centered_text(unit, 12., 26.)
                 .flex_none()
                 .pl(px(6.))
                 .text_color(c(faint()))
-                .child(unit)
         });
 
         // Paint the complete unsplit line, selection highlight and caret in one canvas so
@@ -585,7 +584,7 @@ impl Render for TextField {
                     }
                     let _ = line.paint(
                         origin,
-                        bounds.size.height,
+                        crate::theme::cap_centered_line_height(12., f32::from(bounds.size.height)),
                         TextAlign::Left,
                         None,
                         window,

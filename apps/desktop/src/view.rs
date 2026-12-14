@@ -176,8 +176,8 @@ impl MainView {
         });
         let pid_submit = cx.subscribe(&pid_field, |this, _, _: &Submit, cx| this.submit_pid(cx));
 
-        // Open the Tuning page on whatever built-in preset is actively applied, and leave
-        // no preset selected at Stock or when a custom/Auto-tuned profile is running.
+        // Keep Strength and Card family aligned with an actively applied built-in preset,
+        // while always starting with no preset row pre-selected (active presets show "In use").
         let svc = snapshot.service_state.as_ref();
         let preset =
             initial_preset_selection(svc.map(|s| &s.active_tuning), &snapshot.vetted_presets);
@@ -203,7 +203,7 @@ impl MainView {
             trend_metric: TrendMetric::default(),
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
-            goal: preset.map(|p| p.goal),
+            goal: None,
             strength_open: false,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
             selected_family: preset.map(|p| p.family.clone()),
@@ -305,13 +305,16 @@ impl MainView {
         }
     }
 
-    /// Align the Tuning preset picker with an applied profile: selecting its goal/strength
-    /// if it is a built-in preset, or clearing the selection for Stock and custom profiles.
+    /// Align the Tuning preset picker after the active profile changes: keep the user's
+    /// selection only if they just applied that preset; otherwise clear it so no preset is
+    /// pre-selected unexpectedly.
     fn sync_preset_selection(&mut self, profile_id: Option<&ProfileId>) {
         if let Some(p) =
             profile_id.and_then(|id| preset_for_id(&self.snapshot.vetted_presets, id.as_str()))
         {
-            self.goal = Some(p.goal);
+            if self.goal != Some(p.goal) {
+                self.goal = None;
+            }
             self.strength = p.risk;
             self.selected_family = Some(p.family.clone());
         } else {

@@ -2,12 +2,11 @@
 
 ## v1.1.0 - Unreleased
 
-<!-- DRAFT: Review before publishing v1.1.0. -->
-Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock and lets you save the results. The redesigned desktop, Cold Current benchmark and Stream Deck plugin give you new ways to test and switch profiles.
+Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a new Cold Current benchmark and a new Stream Deck plugin, alongside a redesigned desktop app and overlay.
 
 ### Tuning and appearance
 
-- **Tuning** shows the active profile above **Balanced**, **Efficiency** and **Performance**. Presets start unselected at Stock or with a custom profile, show **In use** when applied, and can be clicked again to deselect. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
+- **Tuning** shows the active profile—with your card’s Stock and active voltage/clock curve once captured, plus measured FPS and power vs. Stock when available—above **Efficiency**, **Balanced** and **Performance**. Presets start unselected, show **In use** when applied, and can be clicked again to deselect. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
 - Live GPU readings and **Reset to Stock** stay visible in the footer as you move between pages, while the active profile sits in the title bar.
 - Switching **Undervolt** off or choosing **Reset to Stock** keeps the card at Stock across restarts. Millivolt remembers your everyday profile so you can turn **Undervolt** back on to restore it.
 - You can choose **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
@@ -17,7 +16,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 ### Auto-tune
 
 - **Auto-tune** measures Stock and searches for voltage and clock settings for your card. You can choose one, two or all three goals and see a time estimate before testing.
-  - **Balanced** aims for more FPS while saving power. **Efficiency** aims for Stock speed at a lower voltage. **Performance** aims for the highest FPS within Stock’s power budget.
+  - **Efficiency** aims for Stock speed at a lower voltage. **Balanced** (recommended) aims for more FPS while saving power. **Performance** aims for the highest FPS within Stock’s power budget.
   - Balanced and Performance can also use faster memory when the card reports a usable limit and the tests measure a bandwidth gain.
   - Each result passes a five-minute stress test and a Cold Current comparison with Stock. A close result gets a second comparison.
 - **Save your work and close games before testing.** The graphics driver can reset or the PC can freeze. After a restart, **Resume** continues a saved search.
@@ -48,7 +47,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 
 ### Profiles
 
-- **Custom profiles** has its own section on **Tuning**. **Try** switches an active everyday custom profile to temporary use until reboot.
+- **Custom profiles** has its own section on **Tuning**. Drag saved profiles by their left handle to reorder them, and click **Try** to switch an active everyday custom profile to temporary use until reboot.
 - **Export** and **Import** under **Custom profiles** and on the **Auto-tune** page save your custom profiles and favorites to a file and bring them back, for example from a cloud drive folder, so Auto-tune results survive a reinstall or a new PC. Importing never replaces a saved profile.
 
 ### Overlay
@@ -76,6 +75,7 @@ Millivolt v1.1.0 searches for an undervolt on your card, compares it with Stock 
 - The title bar shows **Stress test running** during a stress test instead of **Benchmark running**.
 - The **Preset** choices on the **Overlay** page keep their size and position when you select one.
 - Text fields no longer shift text slightly when moving the cursor or selecting text.
+- Labels in icon buttons, badge rows, sidebar items, text fields and the footer now sit centered vertically.
 
 ## v1.0.1 - 2026-12-12
 

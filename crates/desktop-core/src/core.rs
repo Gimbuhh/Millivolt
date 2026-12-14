@@ -918,6 +918,46 @@ impl AppCore {
         Ok(updated)
     }
 
+    /// Move `dragged_id` to the position currently occupied by `target_id` and persist the new
+    /// order. No-op when the IDs match or either profile is missing.
+    pub fn reorder_custom_profile(
+        &self,
+        dragged_id: &ProfileId,
+        target_id: &ProfileId,
+    ) -> Result<Vec<TuningProfile>, String> {
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        if dragged_id == target_id {
+            return Ok(g.settings.custom_profiles.clone());
+        }
+        let Some(from) = g
+            .settings
+            .custom_profiles
+            .iter()
+            .position(|p| &p.id == dragged_id)
+        else {
+            return Ok(g.settings.custom_profiles.clone());
+        };
+        let Some(to) = g
+            .settings
+            .custom_profiles
+            .iter()
+            .position(|p| &p.id == target_id)
+        else {
+            return Ok(g.settings.custom_profiles.clone());
+        };
+        let moved = g.settings.custom_profiles.remove(from);
+        g.settings.custom_profiles.insert(to, moved);
+        let updated = g.settings.custom_profiles.clone();
+        let settings_clone = g.settings.clone();
+        drop(g);
+        self.emit_state_changed();
+        self.persist_settings(&settings_clone)?;
+        Ok(updated)
+    }
+
     pub fn delete_custom_profile(
         &self,
         profile_id: &ProfileId,
@@ -2017,8 +2057,8 @@ fn profile_groups(g: &MutableState) -> Vec<WsProfileGroup> {
         .filter(|p| p.family == family)
         .filter_map(|p| {
             let goal_order = match p.goal {
-                PresetGoal::PowerCutSamePerf => 0,
-                PresetGoal::DeepPowerCut => 1,
+                PresetGoal::DeepPowerCut => 0,
+                PresetGoal::PowerCutSamePerf => 1,
                 PresetGoal::PerfBoost => 2,
             };
             Some((
@@ -2999,6 +3039,63 @@ mod tests {
         assert_eq!(core.state_sync_summary().favorites[0].label, "Quiet 925");
         core.delete_custom_profile(&profile.id).unwrap();
         assert!(core.state_sync_summary().favorites.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reordering_custom_profiles_persists_and_updates_profiles_rev() {
+        let (core, _svc, dir) = temp_core("reorder-custom");
+        let make = |id: &str, name: &str| TuningProfile {
+            id: ProfileId::new(id).unwrap(),
+            name: name.into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: Some(2800),
+            },
+            memory: MemorySpec::Stock,
+        };
+        let a = make("alpha", "Alpha");
+        let b = make("beta", "Beta");
+        let c = make("gamma", "Gamma");
+        for p in [&a, &b, &c] {
+            core.save_custom_profile(p.clone()).unwrap();
+        }
+        let rev_before = core.state_sync_summary().profiles_rev;
+
+        // Move last to first.
+        let moved = core.reorder_custom_profile(&c.id, &a.id).unwrap();
+        let ids: Vec<&str> = moved.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["gamma", "alpha", "beta"]);
+        assert_ne!(
+            core.state_sync_summary().profiles_rev,
+            rev_before,
+            "Stream Deck profile list revision should reflect custom profile order"
+        );
+
+        // Move first to middle.
+        let moved = core.reorder_custom_profile(&c.id, &a.id).unwrap();
+        let ids: Vec<&str> = moved.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["alpha", "gamma", "beta"]);
+
+        // Persisted in settings.json.
+        let persisted: Vec<String> = core
+            .paths()
+            .load_settings()
+            .custom_profiles
+            .into_iter()
+            .map(|p| p.id.as_str().to_owned())
+            .collect();
+        assert_eq!(persisted, vec!["alpha", "gamma", "beta"]);
+
+        // Same ID or unknown ID is a safe no-op.
+        let same = core.reorder_custom_profile(&a.id, &a.id).unwrap();
+        assert_eq!(same.len(), 3);
+        let unknown = ProfileId::new("missing").unwrap();
+        let unchanged = core.reorder_custom_profile(&unknown, &a.id).unwrap();
+        assert_eq!(unchanged[0].id, a.id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

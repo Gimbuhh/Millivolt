@@ -828,7 +828,7 @@ impl MainView {
                     .border_color(line_strong())
                     .text_size(px(12.))
                     .text_color(c(text_soft()))
-                    .child(exe.clone())
+                    .child(crate::widgets::centered_text(exe.clone(), 12., 22.))
                     .child(
                         div()
                             .id(("unignore", idx))

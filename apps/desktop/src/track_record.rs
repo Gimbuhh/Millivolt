@@ -2,7 +2,7 @@
 //! profile has been used in games, the crashes and driver resets seen meanwhile, and its latest
 //! stress test. Wording never claims the profile is "stable": it reports what was seen.
 
-use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use millivolt_desktop_core::track_record::TrackRecordView;
 use millivolt_shared::{StressRecord, StressStatus, tuning_fingerprint};
 
@@ -180,16 +180,6 @@ impl MainView {
                                 })
                                 .child(cell(st_value, st_caption, st_color)),
                         ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(c(faint()))
-                        .child(SharedString::from(
-                            "Gaming time counts while a game runs with this profile. Crashes and \
-                             driver resets are what Windows reported while it was in use. \
-                             Changing the profile’s settings starts a new record.",
-                        )),
                 ),
         )
     }

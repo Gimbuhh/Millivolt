@@ -3,9 +3,8 @@
 //! the less common options behind "More options". The preview mirrors `millivolt-overlay.exe`.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, Focusable, FontWeight, IntoElement, MouseButton, Pixels,
-    Point, Render, SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString,
+    deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
@@ -23,9 +22,10 @@ use crate::theme::{
 };
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, banner, banner_text, button_sm, chip, disclosure, group, grouped, ico_hover,
-    icons, menu_item, menu_panel, page_header, row, section_label, section_label_with, segmented,
-    segmented_full_width, select_trigger, switch,
+    Btn, DragGhost, ICO_HOST, REORDER_CURSOR, banner, banner_text, button_sm, centered_label,
+    centered_text, chip, disclosure, group, grouped, ico_hover, icons, menu_item, menu_panel,
+    page_header, row, section_label, section_label_with, segmented, segmented_full_width,
+    select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
@@ -110,42 +110,6 @@ pub fn move_block(
 /// Value carried while a block card is being dragged.
 #[derive(Clone, Copy)]
 struct DraggedBlock(OverlayBlockId);
-
-/// Floating chip that follows the cursor during a block drag.
-struct DragGhost {
-    title: &'static str,
-    offset: Point<Pixels>,
-}
-
-/// Cursor for block reordering. Windows has no stock grab hand and GPUI 0.3.0 maps
-/// `OpenHand`/`ClosedHand` to the arrow there (`gpui_platform_windows/src/util.rs`), so the
-/// vertical-move cursor (`IDC_SIZENS`) is the closest native signal for "drag up/down to reorder".
-const REORDER_CURSOR: CursorStyle = CursorStyle::ResizeUpDown;
-
-impl Render for DragGhost {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Keep the reorder cursor for the whole drag, not just while over the handle. Guarded so
-        // the refresh it triggers does not re-render forever.
-        if cx.active_drag_cursor_style() != Some(REORDER_CURSOR) {
-            cx.set_active_drag_cursor_style(REORDER_CURSOR, window);
-        }
-        div().pl(self.offset.x).pt(self.offset.y).child(
-            div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(ca(cyan(), 0.6))
-                .bg(c(crate::theme::card()))
-                .shadow_lg()
-                .px(px(12.))
-                .py(px(7.))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(text()))
-                .font_family(crate::theme::ui_font())
-                .child(self.title),
-        )
-    }
-}
 
 impl MainView {
     pub fn render_overlay_page(&mut self, viewport_width: f32, cx: &mut Context<Self>) -> Div {
@@ -642,14 +606,13 @@ impl MainView {
                 )
                 .when(edited_built_in(l), |d| {
                     d.child(
-                        div()
+                        centered_text("Edited", 10.5, 24.)
                             .text_size(px(10.5))
                             .text_color(if selected {
                                 ca(cyan(), 0.75)
                             } else {
                                 c(faint())
-                            })
-                            .child("Edited"),
+                            }),
                     )
                 }),
             );
@@ -690,7 +653,7 @@ impl MainView {
                     .group(ICO_HOST)
                     .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
                     .child(ico_hover(icons::RESET, 11., section(), c(text())))
-                    .child("Reset")
+                    .child(centered_text("Reset", 12., 24.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let r = this.core.reset_overlay_preset(&id);
                         this.local_result(r, cx);
@@ -774,7 +737,10 @@ impl MainView {
                             .hover(|s| s.bg(white(0.05)))
                             .child(ico_hover(icons::GRIP, 13., faint(), c(text_soft())))
                             .on_drag(DraggedBlock(block), move |_, offset, _, cx| {
-                                cx.new(|_| DragGhost { title, offset })
+                                cx.new(|_| DragGhost {
+                                    title: title.into(),
+                                    offset,
+                                })
                             }),
                     )
                     .child(div().flex_none().size(px(6.)).rounded_full().bg(c(accent)))
@@ -1175,7 +1141,7 @@ impl MainView {
         } else {
             row(
                 "Save as new preset",
-                Some("Keep these settings under a new name".into()),
+                None,
                 button_sm(
                     "layout-save-copy",
                     "Save copy",
@@ -1353,10 +1319,11 @@ fn stepper(
             .justify_center()
             .rounded(px(6.))
             .bg(white(0.06))
+            .text_size(px(13.))
             .text_color(c(text_soft()))
             .cursor_pointer()
             .hover(|s| s.bg(white(0.1)))
-            .child(glyph)
+            .child(centered_label(glyph, 13., 24.))
             .on_click(cx.listener(move |this, _, _, cx| this.patch_layout(cx, |d| apply(d, dir))))
     };
     div()
@@ -1367,12 +1334,14 @@ fn stepper(
         .child(
             div()
                 .w(px(38.))
+                .h(px(24.))
                 .flex()
+                .items_center()
                 .justify_center()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(text()))
-                .child(value),
+                .child(centered_label(value, 12.5, 24.)),
         )
         .child(step_button("inc", "+", 1.0, cx))
 }

@@ -295,7 +295,11 @@ fn frame_envelope(frames: &[FrameSample], columns: usize) -> Vec<(f32, f32)> {
 }
 
 /// Icon tile, title and one-line description at the top of a benchmark pick row.
-pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'static str) -> Div {
+pub(crate) fn goal_header(
+    icon: &'static [u8],
+    title: &'static str,
+    body: impl Into<SharedString>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -325,7 +329,12 @@ pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'stat
                         .text_color(c(text_strong()))
                         .child(title),
                 )
-                .child(div().text_size(px(11.5)).text_color(c(muted())).child(body)),
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(muted()))
+                        .child(body.into()),
+                ),
         )
 }
 
@@ -1004,7 +1013,7 @@ impl MainView {
                 div()
                     .text_size(px(12.))
                     .text_color(c(muted()))
-                    .child("Tap a stop above to add a profile"),
+                    .child("Click a stop above to add a profile"),
             );
         }
         let can_start = self.snapshot.service_connected && picked > 0;
@@ -1427,8 +1436,7 @@ impl MainView {
         let mut badges = div().flex().flex_wrap().gap(px(4.)).mt(px(3.));
         let mut any_badge = false;
         if let Some(reason) = &r.unstable {
-            badges =
-                badges.child(badge("Unstable", CORAL).child(format!(" · {}", reason.describe())));
+            badges = badges.child(badge(format!("Unstable · {}", reason.describe()), CORAL));
             any_badge = true;
         }
         if !r.flags.is_empty() {
