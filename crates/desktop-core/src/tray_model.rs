@@ -38,7 +38,9 @@ pub enum TrayShellAction {
 }
 
 /// Longest profile name shown in the tray before it is shortened with an ellipsis.
-const MAX_PROFILE_LABEL_CHARS: usize = 24;
+/// Fits all built-in and Auto-tune names (e.g. "Auto-tuned 10 (Performance)") while keeping
+/// the popup menu and the 127-char Windows tray tooltip (`NOTIFYICONDATAW.szTip`) bounded.
+const MAX_PROFILE_LABEL_CHARS: usize = 48;
 
 /// One-line status for the tray menu (greyed line under the header) and tooltip.
 pub fn tray_status_text(summary: &StateSyncSummary) -> String {
@@ -115,7 +117,7 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         entries.push(item(ID_FAVORITES_HEADING, "Favorites".into(), false));
         entries.extend(summary.favorites.iter().map(|f| TrayMenuEntry::Check {
             id: ID_FAVORITE_BASE + f.slot as u32,
-            label: f.label.clone(),
+            label: shorten(&f.label),
             checked: summary.active_profile.as_ref() == Some(&f.profile_id),
             enabled: !safe_mode,
         }));
@@ -289,13 +291,27 @@ mod tests {
 
     #[test]
     fn long_custom_names_are_shortened() {
+        let auto = summary(
+            Some(("auto-tuned-1", "Auto-tuned 1 (Performance)")),
+            SafetyState::Normal,
+        );
+        assert_eq!(
+            tray_status_text(&auto),
+            "Undervolt on · Auto-tuned 1 (Performance)"
+        );
+
         let s = summary(
-            Some(("my-profile", "A very long custom profile name indeed")),
+            Some((
+                "my-profile",
+                "A genuinely extra-long custom profile name that exceeds the tray menu cap",
+            )),
             SafetyState::Normal,
         );
         let text = tray_status_text(&s);
         assert!(text.ends_with('…'), "{text}");
-        assert!(text.chars().count() <= "Undervolt on · ".chars().count() + 24);
+        assert!(
+            text.chars().count() <= "Undervolt on · ".chars().count() + MAX_PROFILE_LABEL_CHARS
+        );
     }
 
     #[test]

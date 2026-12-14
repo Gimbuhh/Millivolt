@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{App, Bounds, Canvas, PathBuilder, Pixels, RenderImage, Window, canvas, point};
 use millivolt_overlay::renderer::OffscreenHud;
 use millivolt_shared::{
-    AppTheme, FrameRingBuffer, OverlayLayout, OverlayOrientation, TelemetrySnapshot,
+    AppTheme, BarStyle, FrameRingBuffer, OverlayLayout, OverlayOrientation, TelemetrySnapshot,
 };
 use tracing::warn;
 
@@ -42,6 +42,8 @@ pub struct HudPreview {
     image: Option<Arc<RenderImage>>,
     /// Displayed size in logical pixels.
     size: (f32, f32),
+    /// Preview logical pixels per unscaled layout margin DIP (`preview_ratio * layout.scale`).
+    margin_scale: f32,
     dirty: bool,
     failed: bool,
 }
@@ -95,6 +97,7 @@ impl HudPreview {
             OverlayOrientation::Vertical => (screen_w / 780.0).clamp(0.56, 0.72),
             OverlayOrientation::Horizontal => 1.0,
         };
+        let mut margin_scale = 0.0f32;
         let hud = renderer
             .measure_dip(layout, PREVIEW_MONITOR_WIDTH_DIP)
             .and_then(|dip| {
@@ -104,6 +107,7 @@ impl HudPreview {
                 );
                 let fit = fit_scale(desired, room);
                 let preview_ratio = base_preview_scale * fit;
+                margin_scale = preview_ratio * layout.scale.clamp(0.75, 2.0);
                 renderer.render(
                     layout,
                     snapshot,
@@ -125,6 +129,7 @@ impl HudPreview {
         };
         let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         self.size = (hud.width as f32 / scale, hud.height as f32 / scale);
+        self.margin_scale = margin_scale;
         // Every frame is a new atlas entry; release the previous one.
         if let Some(old) = self.image.replace(next) {
             cx.drop_image(old, Some(window));
@@ -138,12 +143,18 @@ impl HudPreview {
             .map(|img| (img, self.size.0, self.size.1))
     }
 
+    /// Preview logical pixels per unscaled layout margin DIP for the last rendered image.
+    pub fn margin_scale(&self) -> f32 {
+        self.margin_scale
+    }
+
     /// Free the renderer and image (leaving the Overlay page).
     pub fn release(&mut self, cx: &mut App) {
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
         self.renderer = None;
+        self.margin_scale = 0.0;
         self.dirty = false;
         self.failed = false;
     }
@@ -312,9 +323,30 @@ fn fit_scale(size: (f32, f32), room: (f32, f32)) -> f32 {
     w.min(h).min(1.0)
 }
 
+/// Logical `(x, y)` edge margins for the HUD inside the preview screen, proportional to the
+/// rendered preview HUD so `0 px` sits flush against the edge and larger values stay inside bounds.
+pub fn preview_margins(
+    layout: &OverlayLayout,
+    screen: (f32, f32),
+    hud: (f32, f32),
+    margin_scale: f32,
+) -> (f32, f32) {
+    let flush = layout.orientation == OverlayOrientation::Horizontal
+        && layout.bar_style == BarStyle::CompactFlush;
+    if flush || margin_scale <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let max_x = (screen.0 - hud.0).max(0.0);
+    let max_y = (screen.1 - hud.1).max(0.0);
+    let mx = (layout.margin_x.max(0) as f32 * margin_scale).clamp(0.0, max_x);
+    let my = (layout.margin_y.max(0) as f32 * margin_scale).clamp(0.0, max_y);
+    (mx, my)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PREVIEW_MIN_WIDTH, fit_scale, preview_screen_size};
+    use super::{PREVIEW_MIN_WIDTH, fit_scale, preview_margins, preview_screen_size};
+    use millivolt_shared::{BarStyle, OverlayLayout};
 
     #[test]
     fn the_preview_screen_is_16_by_9_and_leaves_room_for_the_side_column() {
@@ -333,5 +365,28 @@ mod tests {
         assert_eq!(fit_scale((260.0, 190.0), (528.0, 290.0)), 1.0);
         assert_eq!(fit_scale((1056.0, 32.0), (528.0, 290.0)), 0.5);
         assert_eq!(fit_scale((260.0, 580.0), (528.0, 290.0)), 0.5);
+    }
+
+    #[test]
+    fn preview_margins_match_hud_scale_and_honor_zero_and_flush() {
+        let mut classic = OverlayLayout::classic_compact();
+        classic.margin_x = 0;
+        classic.margin_y = 0;
+        assert_eq!(
+            preview_margins(&classic, (544.0, 306.0), (187.0, 140.0), 0.7),
+            (0.0, 0.0)
+        );
+
+        classic.margin_x = 8;
+        classic.margin_y = 8;
+        let (mx, my) = preview_margins(&classic, (544.0, 306.0), (187.0, 140.0), 0.7);
+        assert!((mx - 5.6).abs() < 1e-4 && (my - 5.6).abs() < 1e-4);
+
+        let mut flush = OverlayLayout::top_bar();
+        flush.bar_style = BarStyle::CompactFlush;
+        assert_eq!(
+            preview_margins(&flush, (544.0, 306.0), (420.0, 28.0), 0.8),
+            (0.0, 0.0)
+        );
     }
 }

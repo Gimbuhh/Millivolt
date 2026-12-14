@@ -13,7 +13,9 @@ use millivolt_shared::{
     default_section_order,
 };
 
-use crate::overlay_preview::{PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_screen_size};
+use crate::overlay_preview::{
+    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_margins, preview_screen_size,
+};
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
@@ -362,33 +364,34 @@ impl MainView {
     fn render_screen(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
         let off = self.snapshot.overlay_visibility_mode == OverlayVisibilityMode::Off;
-        let flush = layout.orientation == OverlayOrientation::Horizontal
-            && layout.bar_style == BarStyle::CompactFlush;
-        let margin = if flush {
-            px(0.)
-        } else {
-            px(6. + layout.margin_x.max(layout.margin_y) as f32 * 0.25)
-        };
+        let preview = self.hud_preview.image();
+        let hud_size = preview
+            .as_ref()
+            .map(|(_, w, h)| (*w, *h))
+            .unwrap_or((0.0, 0.0));
+        let (mx, my) = preview_margins(
+            layout,
+            (width, height),
+            hud_size,
+            self.hud_preview.margin_scale(),
+        );
 
         let mut hud = div().absolute().opacity(if off { 0.18 } else { 1.0 });
         hud = match layout.anchor {
-            OverlayAnchor::TopLeft => hud.top(margin).left(margin),
-            OverlayAnchor::TopCenter => hud.top(margin).left_0().right_0().flex().justify_center(),
-            OverlayAnchor::TopRight => hud.top(margin).right(margin),
-            OverlayAnchor::BottomLeft => hud.bottom(margin).left(margin),
+            OverlayAnchor::TopLeft => hud.top(px(my)).left(px(mx)),
+            OverlayAnchor::TopCenter => hud.top(px(my)).left_0().right_0().flex().justify_center(),
+            OverlayAnchor::TopRight => hud.top(px(my)).right(px(mx)),
+            OverlayAnchor::BottomLeft => hud.bottom(px(my)).left(px(mx)),
             OverlayAnchor::BottomCenter => hud
-                .bottom(margin)
+                .bottom(px(my))
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center(),
-            OverlayAnchor::BottomRight => hud.bottom(margin).right(margin),
+            OverlayAnchor::BottomRight => hud.bottom(px(my)).right(px(mx)),
         };
-        let hud = hud.children(
-            self.hud_preview
-                .image()
-                .map(|(image, w, h)| img(image).flex_none().w(px(w)).h(px(h))),
-        );
+        let hud =
+            hud.children(preview.map(|(image, w, h)| img(image).flex_none().w(px(w)).h(px(h))));
 
         let zones = [
             [
@@ -930,6 +933,12 @@ impl MainView {
             None,
             cx,
         );
+        let flush = layout.orientation == OverlayOrientation::Horizontal
+            && layout.bar_style == BarStyle::CompactFlush;
+        let edge_margin = match layout.anchor {
+            OverlayAnchor::TopCenter | OverlayAnchor::BottomCenter => layout.margin_y,
+            _ => layout.margin_x,
+        };
         let mut rows = vec![
             row(
                 "Size",
@@ -967,6 +976,29 @@ impl MainView {
                 .into_any_element(),
             );
         }
+        if !flush {
+            let margin = self.slider(
+                SliderKey::OverlayMargin,
+                edge_margin as f32,
+                Range::new(0.0, 120.0, 2.0),
+                |this, v, cx| {
+                    this.patch_layout(cx, |d| {
+                        d.margin_x = v.round() as i32;
+                        d.margin_y = v.round() as i32;
+                    })
+                },
+                None,
+                cx,
+            );
+            rows.push(
+                row(
+                    "Distance from edge",
+                    None,
+                    with_value(margin, format!("{edge_margin} px")),
+                )
+                .into_any_element(),
+            );
+        }
         grouped(rows)
     }
 
@@ -987,19 +1019,6 @@ impl MainView {
         let fixed = matches!(y_axis, GraphYAxisMode::Fixed { .. });
         let scales: Vec<(bool, SharedString)> =
             vec![(false, "Auto".into()), (true, "Fixed".into())];
-        let margin = self.slider(
-            SliderKey::OverlayMargin,
-            layout.margin_x as f32,
-            Range::new(0.0, 120.0, 2.0),
-            |this, v, cx| {
-                this.patch_layout(cx, |d| {
-                    d.margin_x = v.round() as i32;
-                    d.margin_y = v.round() as i32;
-                })
-            },
-            None,
-            cx,
-        );
         let active_id = layout.preset_id.clone();
         let is_built_in = BUILT_IN_PRESETS.contains(&active_id.as_str());
         let layout_name = layout.name.clone();
@@ -1176,12 +1195,6 @@ impl MainView {
             )
             .into_any_element(),
             row("Display", None, self.render_display_picker(cx)).into_any_element(),
-            row(
-                "Distance from edge",
-                None,
-                with_value(margin, format!("{} px", layout.margin_x)),
-            )
-            .into_any_element(),
             save_row,
             row(
                 if is_built_in {

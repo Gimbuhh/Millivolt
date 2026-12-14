@@ -247,7 +247,7 @@ pub fn compute_window_placement(
     let raw_x = match layout.anchor {
         OverlayAnchor::TopLeft | OverlayAnchor::BottomLeft => target_rect.left + margin_x,
         OverlayAnchor::TopCenter | OverlayAnchor::BottomCenter => {
-            target_rect.left + (target_rect.width() - phys_w as i32) / 2 + margin_x
+            target_rect.left + (target_rect.width() - phys_w as i32) / 2
         }
         OverlayAnchor::TopRight | OverlayAnchor::BottomRight => {
             target_rect.right - phys_w as i32 - margin_x
@@ -338,7 +338,7 @@ mod tests {
 
         assert_eq!(placed.height, 32);
         assert!(placed.width < 2560); // never full-screen in Auto mode
-        assert!(placed.x > 0); // horizontally centered
+        assert_eq!(placed.x, (2560 - placed.width as i32) / 2); // horizontally centered
         assert_eq!(placed.y, 6);
     }
 
