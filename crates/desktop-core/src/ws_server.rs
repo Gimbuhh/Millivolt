@@ -37,6 +37,13 @@ use crate::core::{AppCore, CoreEvent, StateSyncSummary};
 
 const RATE_LIMIT_BURST: f64 = 30.0;
 const RATE_LIMIT_PER_SEC: f64 = 15.0;
+/// Cap pushed WebSocket telemetry at ~1 Hz (950 ms tolerates slight timer jitter on 2 Hz / 4 Hz
+/// hub loops so Stream Deck keys and dials tick smoothly once per second instead of 2–4×/s).
+const TELEMETRY_PUSH_INTERVAL: Duration = Duration::from_millis(950);
+
+fn should_push_telemetry(last_sent: Option<Instant>, now: Instant) -> bool {
+    last_sent.is_none_or(|prev| now.saturating_duration_since(prev) >= TELEMETRY_PUSH_INTERVAL)
+}
 
 /// Running loopback WebSocket server handle. Dropping or calling `shutdown` stops the server and
 /// removes `api.json`.
@@ -208,6 +215,7 @@ async fn handle_connection(
     adjust_clients(&core, 1).await;
     let mut events_rx = core.subscribe();
     let mut subscribed_telemetry = false;
+    let mut last_telemetry_sent: Option<Instant> = None;
     let mut limiter = TokenBucket::new(RATE_LIMIT_BURST, RATE_LIMIT_PER_SEC);
 
     // Push immediate StateSync upon authenticated connection; later ones only when they differ.
@@ -237,9 +245,13 @@ async fn handle_connection(
                             }).await;
                             continue;
                         }
+                        let was_subscribed = subscribed_telemetry;
                         let reply =
                             dispatch_ws_text(&core, text.to_string(), &mut subscribed_telemetry)
                                 .await;
+                        if subscribed_telemetry && !was_subscribed {
+                            last_telemetry_sent = None;
+                        }
                         if send_json(&mut ws, &reply).await.is_err() {
                             break;
                         }
@@ -289,10 +301,15 @@ async fn handle_connection(
                         }
                     }
                     Ok(CoreEvent::Telemetry(snap)) => {
-                        if subscribed_telemetry
-                            && send_json(&mut ws, &WsServerMessage::Telemetry { snapshot: snap }).await.is_err()
-                        {
-                            break;
+                        let now = Instant::now();
+                        if subscribed_telemetry && should_push_telemetry(last_telemetry_sent, now) {
+                            last_telemetry_sent = Some(now);
+                            if send_json(&mut ws, &WsServerMessage::Telemetry { snapshot: snap })
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                     Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
@@ -896,5 +913,32 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn telemetry_push_throttles_hub_ticks_to_one_hz() {
+        let t0 = Instant::now();
+        assert!(
+            should_push_telemetry(None, t0),
+            "first snapshot sends immediately"
+        );
+        assert!(!should_push_telemetry(
+            Some(t0),
+            t0 + Duration::from_millis(250)
+        ));
+        assert!(!should_push_telemetry(
+            Some(t0),
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(!should_push_telemetry(
+            Some(t0),
+            t0 + Duration::from_millis(750)
+        ));
+        // 995 ms (2 Hz with slight timer jitter) still lands cleanly on the 1 Hz cadence.
+        assert!(should_push_telemetry(
+            Some(t0),
+            t0 + Duration::from_millis(995)
+        ));
+        assert!(should_push_telemetry(Some(t0), t0 + Duration::from_secs(1)));
     }
 }

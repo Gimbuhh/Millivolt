@@ -130,7 +130,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Fix: one **Install PawnIO CPU sensors** action that installs the driver and then the modules, carrying on after a restart if the driver asks for one.
   - At the least, the disabled button says "Install the PawnIO driver first".
   - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
-- **Trace Glacial redesign** implemented across the desktop and overlay. Desktop checked on hardware; live in-game overlay verification is pending.
+- **Trace Glacial redesign** implemented and checked on hardware across the desktop and live overlay.
 - **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
 - **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 

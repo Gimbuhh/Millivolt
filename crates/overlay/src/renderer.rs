@@ -439,13 +439,7 @@ impl HudPainter {
             self.d2d_ctx.BeginDraw();
             self.d2d_ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
 
-            let (sx, sy) = pixel_shift;
-            let card_rect = D2D_RECT_F {
-                left: (0.5 + sx).max(0.5),
-                top: (0.5 + sy).max(0.5),
-                right: (dip_w - 0.5 + sx).min(dip_w - 0.5),
-                bottom: (dip_h - 0.5 + sy).min(dip_h - 0.5),
-            };
+            let card_rect = card_bounds(dip_w, dip_h, pixel_shift, layout);
 
             let latest_ft = ring.latest().map(|s| s.frametime_ms);
             let draw_res = match layout.orientation {
@@ -477,6 +471,8 @@ impl HudPainter {
                     now_local_ms,
                     latest_ft,
                     card_rect,
+                    (dip_w, dip_h),
+                    pixel_shift,
                     &brush_bg,
                     &brush_border,
                     &brushes,
@@ -1445,6 +1441,8 @@ impl HudPainter {
         now_local_ms: f64,
         latest_ft: Option<f32>,
         bounds: D2D_RECT_F,
+        surface_dip: (f32, f32),
+        pixel_shift: (f32, f32),
         brush_bg: &ID2D1SolidColorBrush,
         brush_border: &ID2D1SolidColorBrush,
         brushes: &Brushes<'_>,
@@ -1452,7 +1450,8 @@ impl HudPainter {
         let vm = build_horizontal_view(layout, snapshot, latest_ft);
         let avail_w = (bounds.right - bounds.left).max(120.0);
         let h = bounds.bottom - bounds.top;
-        let cy = bounds.top + h * 0.5;
+        let (content_dx, content_dy) = flush_content_offset(layout, pixel_shift);
+        let cy = bounds.top + h * 0.5 + content_dy;
         let pad_x = BAR_PAD_X;
 
         // Fixed-width tabular slot widths so numbers swinging across 1/2/3 digits (e.g. 8% -> 20%,
@@ -1533,7 +1532,9 @@ impl HudPainter {
             }
             BarStyle::CompactFlush => {
                 // Flush against monitor edge(s): sharp 0 DIP corners on screen edges, subtle
-                // 7 DIP inner corners facing the game viewport.
+                // 7 DIP inner corners facing the game viewport. Attached edges extend 1 DIP
+                // past the clipped surface boundary so the fill meets pixel row/column 0 with
+                // zero gap and the 1 DIP border draws only along the inner game-facing edges.
                 let r = 7.0f32;
                 let (tl, tr, br, bl) = match layout.anchor {
                     OverlayAnchor::TopLeft => (0.0, 0.0, r, 0.0),
@@ -1543,8 +1544,10 @@ impl HudPainter {
                     OverlayAnchor::BottomCenter => (r, r, 0.0, 0.0),
                     OverlayAnchor::BottomRight => (r, 0.0, 0.0, 0.0),
                 };
+                let bg_rect =
+                    flush_bar_rect(pill_rect, surface_dip.0, surface_dip.1, layout.anchor);
                 self.draw_selective_rounded_rect(
-                    pill_rect,
+                    bg_rect,
                     (tl, tr, br, bl),
                     brush_bg,
                     brush_border,
@@ -1552,13 +1555,13 @@ impl HudPainter {
             }
         }
 
-        // Exact centered Y (`pill_rect.top - 0.5` = `0.0`): sits directly between the earlier
-        // `+1.0` (too low) and `-1.0` (too high) so labels, values, `"Stock"`, and pips align.
-        let val_y = pill_rect.top - 0.5;
-        let lbl_y = pill_rect.top - 0.5;
+        // Exact centered Y (`pill_rect.top - 0.5` = `0.0`, plus `content_dy` for flush-bar optical
+        // centering and inner OLED pixel shift): aligns labels, values, `"Stock"`, graph, and pips.
+        let val_y = pill_rect.top - 0.5 + content_dy;
+        let lbl_y = pill_rect.top - 0.5 + content_dy;
 
-        let mut x = (pill_rect.left + pad_x).round();
-        let content_limit = pill_rect.right - pad_x + 2.0;
+        let mut x = (pill_rect.left + pad_x + content_dx).round();
+        let content_limit = (pill_rect.right - pad_x + 2.0 + content_dx).min(pill_rect.right - 4.0);
         let mut need_sep = false;
         let mut drew_frame_group = false;
 
@@ -1626,9 +1629,9 @@ impl HudPainter {
                         }
                         let graph_rect = D2D_RECT_F {
                             left: x,
-                            top: pill_rect.top + 6.5,
+                            top: pill_rect.top + 6.5 + content_dy,
                             right: (x + graph_w).min(content_limit),
-                            bottom: pill_rect.bottom - 6.5,
+                            bottom: pill_rect.bottom - 6.5 + content_dy,
                         };
                         if graph_rect.right > graph_rect.left + 8.0 {
                             self.draw_frametime_graph(
@@ -2501,6 +2504,92 @@ fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
 
+/// Content/card rect inside the `(dip_w, dip_h)` surface. For `CompactFlush` horizontal bars,
+/// the bar shell stays pinned to its surface bounds so it never detaches from a monitor edge;
+/// OLED pixel shift moves the bar's inner content via [`flush_content_offset`] instead.
+fn card_bounds(
+    dip_w: f32,
+    dip_h: f32,
+    pixel_shift: (f32, f32),
+    layout: &OverlayLayout,
+) -> D2D_RECT_F {
+    let flush = layout.orientation == OverlayOrientation::Horizontal
+        && layout.bar_style == BarStyle::CompactFlush;
+    if flush {
+        return D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: dip_w - 0.5,
+            bottom: dip_h - 0.5,
+        };
+    }
+    let (sx, sy) = pixel_shift;
+    D2D_RECT_F {
+        left: (0.5 + sx).max(0.5),
+        top: (0.5 + sy).max(0.5),
+        right: (dip_w - 0.5 + sx).min(dip_w - 0.5),
+        bottom: (dip_h - 0.5 + sy).min(dip_h - 0.5),
+    }
+}
+
+/// Inner content `(dx, dy)` offset for horizontal bars.
+///
+/// For `BarStyle::CompactFlush`, the attached screen edge bleeds past `y = 0` (or `y = dip_h`)
+/// while only the opposite edge draws a `1 DIP` border, shifting the visible interior midpoint by
+/// `±0.5 DIP`. Locking `dy` to that exact midpoint keeps text, icons, and the graph optically
+/// centered inside the thin 28 DIP bar at all times (vertical drift inside a fixed-height bar
+/// reads immediately as off-center), while bounded horizontal `dx` (`±2 DIP`) shifts every
+/// character, divider, and graph column across OLED subpixels without detaching the bar shell.
+fn flush_content_offset(layout: &OverlayLayout, pixel_shift: (f32, f32)) -> (f32, f32) {
+    if layout.bar_style != BarStyle::CompactFlush {
+        return (0.0, 0.0);
+    }
+    let base_dy = match layout.anchor {
+        OverlayAnchor::TopLeft | OverlayAnchor::TopCenter | OverlayAnchor::TopRight => -0.5,
+        OverlayAnchor::BottomLeft | OverlayAnchor::BottomCenter | OverlayAnchor::BottomRight => 0.5,
+    };
+    (pixel_shift.0.clamp(-2.0, 2.0), base_dy)
+}
+
+/// Background/border geometry rect for `BarStyle::CompactFlush`: extends every monitor-attached
+/// edge 1 DIP outside the clipped surface boundary (`-0.5` / `dip + 0.5`) so the fill reaches
+/// pixel row/column 0 solidly and the 1 DIP stroke clips off-screen on attached edges.
+fn flush_bar_rect(
+    pill_rect: D2D_RECT_F,
+    dip_w: f32,
+    dip_h: f32,
+    anchor: OverlayAnchor,
+) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: if matches!(anchor, OverlayAnchor::TopLeft | OverlayAnchor::BottomLeft) {
+            -0.5
+        } else {
+            pill_rect.left
+        },
+        top: if matches!(
+            anchor,
+            OverlayAnchor::TopLeft | OverlayAnchor::TopCenter | OverlayAnchor::TopRight
+        ) {
+            -0.5
+        } else {
+            pill_rect.top
+        },
+        right: if matches!(anchor, OverlayAnchor::TopRight | OverlayAnchor::BottomRight) {
+            dip_w + 0.5
+        } else {
+            pill_rect.right
+        },
+        bottom: if matches!(
+            anchor,
+            OverlayAnchor::BottomLeft | OverlayAnchor::BottomCenter | OverlayAnchor::BottomRight
+        ) {
+            dip_h + 0.5
+        } else {
+            pill_rect.bottom
+        },
+    }
+}
+
 /// Prefer Windows 11's `Segoe UI Variable` (optical-size variable font tuned for crisp grayscale
 /// rendering), falling back gracefully to `Segoe UI` on Windows 10 22H2.
 pub(crate) unsafe fn resolve_ui_font_family(factory: &IDWriteFactory) -> PCWSTR {
@@ -2548,4 +2637,55 @@ pub(crate) unsafe fn create_text_format(
         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     Ok(fmt)
+}
+
+#[cfg(test)]
+mod flush_tests {
+    use super::*;
+
+    #[test]
+    fn compact_flush_pins_attached_edges_against_pixel_shift_and_bleeds_past_clip() {
+        let mut layout = OverlayLayout::top_bar();
+        layout.bar_style = BarStyle::CompactFlush;
+        layout.anchor = OverlayAnchor::TopCenter;
+
+        // OLED pixel shift keeps the flush bar shell pinned and vertically centered while
+        // nudging inner content horizontally across OLED subpixels.
+        let bounds = card_bounds(600.0, 28.0, (2.0, 2.0), &layout);
+        assert_eq!((bounds.left, bounds.top), (0.5, 0.5));
+        assert_eq!(flush_content_offset(&layout, (0.0, 0.0)), (0.0, -0.5));
+        assert_eq!(flush_content_offset(&layout, (2.0, 2.0)), (2.0, -0.5));
+        assert_eq!(flush_content_offset(&layout, (-2.0, -1.0)), (-2.0, -0.5));
+
+        let bg = flush_bar_rect(bounds, 600.0, 28.0, layout.anchor);
+        assert_eq!(bg.top, -0.5, "top edge bleeds past y=0 so fill hits row 0");
+        assert_eq!(
+            bg.left, bounds.left,
+            "free left edge keeps its 1 DIP stroke"
+        );
+        assert_eq!(
+            bg.bottom, bounds.bottom,
+            "free bottom edge keeps its 1 DIP stroke"
+        );
+
+        // TopLeft pins both top and left shell edges while inner content shifts horizontally.
+        layout.anchor = OverlayAnchor::TopLeft;
+        let corner = card_bounds(600.0, 28.0, (2.0, 2.0), &layout);
+        assert_eq!((corner.left, corner.top), (0.5, 0.5));
+        let corner_bg = flush_bar_rect(corner, 600.0, 28.0, layout.anchor);
+        assert_eq!((corner_bg.left, corner_bg.top), (-0.5, -0.5));
+        assert_eq!(flush_content_offset(&layout, (1.0, 1.0)), (1.0, -0.5));
+
+        // BottomRight pins both bottom and right edges and centers content +0.5 DIP for bottom bleed.
+        layout.anchor = OverlayAnchor::BottomRight;
+        let br = card_bounds(600.0, 28.0, (-2.0, -1.0), &layout);
+        assert_eq!((br.right, br.bottom), (599.5, 27.5));
+        let br_bg = flush_bar_rect(br, 600.0, 28.0, layout.anchor);
+        assert_eq!((br_bg.right, br_bg.bottom), (600.5, 28.5));
+        assert_eq!(flush_content_offset(&layout, (0.0, 0.0)), (0.0, 0.5));
+
+        // Floating pill keeps zero extra inner offset (card_bounds shifts the whole pill).
+        layout.bar_style = BarStyle::FloatingPill;
+        assert_eq!(flush_content_offset(&layout, (2.0, 2.0)), (0.0, 0.0));
+    }
 }
