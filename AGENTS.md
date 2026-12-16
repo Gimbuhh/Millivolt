@@ -35,6 +35,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
 
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
 5. **Rebuild the installer** (`installer/build-installer.ps1`) after every change to shipped code, and report its path and SHA-256.
+   **Test installers in Windows Sandbox by default.** Follow DEVELOPMENT.md section 5 for fresh install, upgrade and removal. If Sandbox is unavailable, report the gap. Ask before testing on the host.
+
 6. **Hardware safety.** Never deliberately cause a driver reset without the maintainer's go-ahead. That includes applying a profile expected to fail and running a stress test meant to fail. When you finish, leave the card at stock or at the profile it had before.
 7. **Secrets.** Never handle the manifest signing keys or their passphrases. The maintainer signs with `tools/publish-manifest.ps1`, and the key never reaches CI. Never commit secrets, keys or personal data.
 8. **Git.**
