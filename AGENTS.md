@@ -134,6 +134,10 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
 - **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
 - **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 
+### 1.2.0: Adaptive Tuning
+
+[Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Planning only. Finish and publish v1.1.0 before starting implementation. Calibrate provisional targets in M1 and M3. Every live Auto-tune run still requires explicit approval.
+
 ### Later
 
 - Record the workload and driver version in benchmark results.
