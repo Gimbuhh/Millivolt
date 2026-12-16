@@ -125,7 +125,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         }
         self.paused = paused;
         if paused {
-            info!("pausing PresentMon client for a PresentMon Service update");
+            info!("pausing PresentMon client");
             self.backend.unload();
             self.connected = false;
             self.tracked_pid = None;
@@ -133,7 +133,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
             self.active_swapchain = None;
             self.last_frame_ms = None;
             self.status = PresentMonStatus::Unavailable {
-                reason: "paused while the PresentMon Service is updated".into(),
+                reason: "frame monitoring paused".into(),
             };
         } else {
             info!("resuming PresentMon client");

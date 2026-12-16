@@ -1,0 +1,26 @@
+{
+  "name": "millivolt-streamdeck",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && eslint src && npm run build && node --test src/*.test.ts inspector.test.mjs",
+    "build": "node build.mjs",
+    "pack:profile": "node build.mjs --with-profile && streamdeck pack dist/with-profile/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist/with-profile",
+    "pack": "npm run build && streamdeck pack dist/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.8",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.7",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^24",
+    "@types/ws": "^8",
+    "esbuild": "^0.27",
+    "eslint": "^9",
+    "jsdom": "^31.2.0",
+    "typescript": "^5.9",
+    "typescript-eslint": "^8"
+  }
+}

@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{
     DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink,
 };
-use windows::core::{GUID, HSTRING, Interface, PROPVARIANT};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, PROPVARIANT};
 
 use crate::Win32Error;
 
@@ -72,6 +72,39 @@ pub fn set_user_tasks(exe: &Path, tasks: &[JumpTask<'_>]) -> Result<(), Win32Err
     .join()
     .map_err(|_| Win32Error::Api {
         api: "ICustomDestinationList",
+        message: "jump list thread panicked".into(),
+    })?
+}
+
+/// Delete the calling app's custom jump list from the shell store (`ICustomDestinationList::DeleteList`).
+/// Runs on its own short-lived COM (STA) thread so the caller's apartment is untouched.
+pub fn delete_user_tasks() -> Result<(), Win32Error> {
+    std::thread::spawn(|| {
+        // SAFETY: COM is initialised and uninitialised on this thread only; the COM interface
+        // pointer is dropped before `CoUninitialize`.
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            if init.is_err() {
+                return Err(Win32Error::Api {
+                    api: "CoInitializeEx",
+                    message: init.message(),
+                });
+            }
+            let result = (|| -> windows::core::Result<()> {
+                let list: ICustomDestinationList =
+                    CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+                list.DeleteList(PCWSTR::null())
+            })();
+            CoUninitialize();
+            result.map_err(|e| Win32Error::Api {
+                api: "ICustomDestinationList::DeleteList",
+                message: e.message(),
+            })
+        }
+    })
+    .join()
+    .map_err(|_| Win32Error::Api {
+        api: "ICustomDestinationList::DeleteList",
         message: "jump list thread panicked".into(),
     })?
 }
@@ -157,7 +190,7 @@ mod tests {
             "no fresh jump list file in {} mentions the task",
             dir.display()
         );
-        // Leave no task behind for the test binary.
-        set_user_tasks(&exe, &[]).unwrap();
+        // Leave no jump list file behind for the test binary.
+        delete_user_tasks().unwrap();
     }
 }

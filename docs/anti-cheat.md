@@ -1,0 +1,45 @@
+# Games and anti-cheat compatibility
+
+The 13 December 2026 review covered `841df4b`. The guidance below includes the subsequent v1.1.0 monitoring changes. This is a source and binary import review against public publisher policies. No game sessions, account tests or vendor certifications are part of it.
+
+## Before playing
+
+- **Check the game and event rules.** A tournament may limit software more strictly than the game does. If a tool needs approval, ask the organizer or publisher before using it. No source review can guarantee an account outcome.
+- **Finish testing first.** Auto-tune can reset the graphics driver. An unstable profile can crash a game or disconnect you from a match. If in doubt, choose **Reset to Stock** before playing.
+- **If overlays are restricted**, set the overlay to **Off**. This stops the overlay process. Visible overlays can appear in recordings.
+- **To stop game tracking**, finish any test and enable **Tuning only** (on **Overlay**, under **Settings** > **Games**, or from the tray menu). Millivolt stops identifying games, releases its PresentMon client and blocks in-game capture and the overlay. Tuning and hardware readings continue. Disabling the setting restores the previous overlay mode. The shared PresentMon service and any installed PawnIO driver remain in place.
+- **If background monitors are restricted**, finish any active test and choose **Quit** from the tray. Closing the main window leaves the app running. Quit closes the dashboard, its monitoring client and the overlay. It does not remove the service, reset an applied profile or uninstall shared components.
+- **If a game reports a conflict**, stop using the affected component and follow the publisher's instructions. Record the exact message and versions. Do not disable game protection or try to work around a block. A blocked file, a launch failure, a kick and an account sanction are different outcomes.
+
+## What the public guidance covers
+
+| Game or service | What that means for Millivolt |
+| --- | --- |
+| [Steam VAC](https://help.steampowered.com/en/faqs/view/571A-97DA-70E9-FF74) | Valve distinguishes hardware configuration and updated system drivers from game modifications. This does not certify third-party overlays or drivers. |
+| [FACEIT](https://support.faceit.com/hc/en-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) | The forbidden-driver article specifically names PawnIO.sys and advises updating it. It does not list a guaranteed compatible version. Skip optional PawnIO if you do not need CPU temperature or power. |
+| [Riot third-party apps](https://support.riotgames.com/en-us/riot/events/third-party-applications) and [Vanguard](https://support.riotgames.com/en-us/riot/performance/error-van-incompatible-software) | Riot restricts unfair advantages and automation. Vanguard can separately reject software or drivers. Performance readings do not reveal hidden game information. |
+| [BattlEye](https://www.battleye.com/support/faq/) and [Destiny 2](https://help.bungie.net/hc/en-us/articles/360049199891-Destiny-2-PC-and-Third-Party-Application-Feature-Compatibility) | BattlEye generally permits ordinary overlays subject to game rules. Bungie specifically restricts overlay functionality. Leave the overlay off for Destiny 2. |
+| [Epic / Easy Anti-Cheat](https://www.epicgames.com/help/c-32735058/c-Trending_0/easy-anti-cheat-error-game-security-violation-detected-a19193670) and [EA Javelin](https://help.ea.com/en/articles/platforms/pc-ea-anticheat/) | Background utilities can cause a game to exit or fail to launch. EA explicitly mentions monitoring tools and overlays in its troubleshooting advice. |
+| [Call of Duty](https://support.activision.com/articles/call-of-duty-security-and-enforcement-policy) | Activision prohibits unauthorized software that changes game data or facilitates cheating. Millivolt's Stream Deck actions control Millivolt. Separate macros or input remapping are outside this review. |
+| [Genshin Impact](https://genshin.hoyoverse.com/en/news/detail/103714) and [Honkai: Star Rail](https://hsr.hoyoverse.com/en-us/news/111244) | HoYoverse warns against tools that exploit the game, automate progress or affect game balance. Neither notice approves Millivolt. For an account where uncertainty is unacceptable, leave monitoring off and obtain guidance from support first. |
+| Single-player modes | Solo play does not establish whether protection runs. [EA](https://www.ea.com/security/news/eaac-deep-dive) explains why some solo modes use anti-cheat. [Rockstar](https://support.rockstargames.com/articles/1nenwhZlVrJY6CTFeSS2Fx/grand-theft-auto-online-battleye-faq) distinguishes GTA V Story Mode from GTA Online. Check the actual title and mode. |
+
+## Technical findings
+
+1. **Game identification.** [Window inspection](../crates/win32/src/window.rs) reads window metadata, process ID, executable name and exit status using limited query access. The [watcher](../crates/telemetry/src/game_watcher.rs) can keep tracking after focus changes. The production [graphics API enricher](../crates/telemetry/src/hub.rs) is a no-op despite an older comment about module enumeration. No game-memory reads, writes, remote threads, game DLL injection or graphics hooks were found in the reviewed Millivolt paths.
+2. **Frame data.** The [client](../crates/telemetry/src/presentmon/ffi.rs) asks Intel PresentMon to track a PID. In the pinned 2.6.1 [tracking handler](https://github.com/GameTechDev/PresentMon/blob/95d0312ab564d89f4b98278a3501ba347259f6cb/IntelPresentMon/PresentMonService/acts/StartTracking.h), the process helper defaults to [limited query access](https://github.com/GameTechDev/PresentMon/blob/95d0312ab564d89f4b98278a3501ba347259f6cb/IntelPresentMon/CommonUtilities/win/Utilities.h). Frame events come from ETW. This still involves process identification.
+3. **Overlay lifetime.** Since the review, the [desktop loop](../crates/desktop-core/src/core.rs) stops the overlay child on Off. In games can still hide a running window between games. The [telemetry hub](../crates/telemetry/src/hub.rs) watches games independently unless Tuning only is enabled. Millivolt no longer requests capture exclusion. [Saved layouts](../crates/shared/src/overlay.rs) discard the old flag on load.
+4. **Input.** [Global shortcuts](../crates/win32/src/hotkey.rs) use RegisterHotKey. A separate Shift check runs at startup. [Stream Deck commands](../apps/streamdeck-plugin/src/client.ts) control profiles, visibility, presets, telemetry and benchmark recording. No game input command was found. The desktop imports SendInput. The dependency chain tray-icon 0.27.0 → muda 0.22.2 includes it for predefined edit actions such as Paste. Millivolt's [tray setup](../apps/desktop/src/shell.rs) does not install those actions. An import alone does not demonstrate a runtime call.
+5. **Hardware.** NVML and NVAPI query the driver. The service runs the hash-checked [tuner](https://github.com/vuplea/simple-nvidia-undervolt/tree/4eebe99dcb132cd874c01ac169c88df5aa4658b4) for GPU settings. The optional PawnIO driver provides CPU sensor access. Signing and hash verification establish provenance, not acceptance by a game. The [component list](../components-manifest.json) pins PawnIO 2.2.0. See [driver removal observations](hardware-notes.md) for what the vendor uninstaller leaves behind.
+
+## Automated checks
+
+The [policy check](../tools/check_game_interaction.py) scans first-party source under `apps`, `crates` and `installer` for selected sensitive Windows API names and access flags. Only specific source lines for limited process queries and the startup Shift check are allowed. CI compares named sensitive imports in each of the five release executables against the reviewed list. The release job repeats this on the staged files, excluding the separately pinned third-party tuner. Unexpected imports fail the build pending [review](../DEVELOPMENT.md). The workspace tests also exercise Tuning only with a mock that fails on any foreground or process query.
+
+These checks cannot establish runtime behavior. They can miss dynamically constructed names, ordinal imports, new uses of an existing dependency import and code in external drivers or services. Reassess dependency and policy changes during review. A passing build does not certify game compatibility.
+
+## Before release
+
+- Verify startup with Off, switching from Always on to Off, and tray Quit on a clean Windows installation. Check the process list and the distinction between hidden and stopped. Repeat with saved layouts and Stream Deck controls.
+- Separately test a clean install without optional components, then PresentMon and PawnIO individually and together, only in environments permitted by the publisher. Record the exact build, game, mode, OS, driver and error messages. A successful launch does not prove future compatibility.
+- Recheck vendor notices and dependency versions on updates. Ask vendors about named incompatibilities before advertising support. Keep the service, plugin and desktop free of game automation or game-memory access.

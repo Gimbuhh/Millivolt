@@ -145,7 +145,7 @@ pub fn format_badge(
     match &snap.undervolt_indicator {
         Some(UndervoltIndicator::Stock) => Some(HeaderBadge {
             label: "Stock".into(),
-            sublabel: "UNDERVOLT".into(),
+            sublabel: "Factory settings".into(),
             tone: BadgeTone::Neutral,
         }),
         Some(UndervoltIndicator::CappedMv { mv }) => Some(HeaderBadge {
@@ -222,7 +222,12 @@ pub fn build_vertical_view(
         });
 
     let frametime_text = sec.frametime_ms.then(|| {
-        let ms = latest_frametime_ms.or_else(|| frames.map(|f| f.frametime_ms));
+        // Prefer the windowed snapshot average (matches the FPS cadence and avoids single-frame
+        // jitter flickering at 20–60 Hz); fall back to the latest ring sample only if absent.
+        let ms = frames
+            .map(|f| f.frametime_ms)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or(latest_frametime_ms);
         match ms {
             Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1} ms"),
             _ => "n/a".into(),
@@ -365,7 +370,10 @@ pub fn build_horizontal_view(
     });
 
     let frametime_text = sec.frametime_ms.then(|| {
-        let ms = latest_frametime_ms.or_else(|| frames.map(|f| f.frametime_ms));
+        let ms = frames
+            .map(|f| f.frametime_ms)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or(latest_frametime_ms);
         match ms {
             Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1}ms"),
             _ => "n/a".into(),
@@ -596,7 +604,7 @@ mod tests {
         let snap_stock = mock.poll_snapshot();
         let b_stock = format_badge(&layout, Some(&snap_stock)).unwrap();
         assert_eq!(b_stock.label, "Stock");
-        assert_eq!(b_stock.sublabel, "UNDERVOLT");
+        assert_eq!(b_stock.sublabel, "Factory settings");
         assert_eq!(b_stock.tone, BadgeTone::Neutral);
 
         mock.snapshot.safety = SafetyState::SafeMode {
@@ -640,5 +648,26 @@ mod tests {
         mock.snapshot.capture = None;
         let uv = format_badge(&layout, Some(&mock.poll_snapshot())).unwrap();
         assert_eq!(uv.label, "900 mV");
+    }
+
+    #[test]
+    fn frametime_text_prefers_windowed_snapshot_over_jittery_latest_sample() {
+        let mut mock = MockTelemetry::default();
+        mock.snapshot.frames = Some(millivolt_shared::FrameStats {
+            fps: 226.0,
+            frametime_ms: 4.42,
+            one_pct_low_fps: Some(180.0),
+        });
+        let snap = mock.poll_snapshot();
+
+        let hvm = build_horizontal_view(&OverlayLayout::top_bar(), Some(&snap), Some(0.3));
+        assert_eq!(hvm.frametime_text.as_deref(), Some("4.4ms"));
+
+        let vvm = build_vertical_view(&OverlayLayout::classic_compact(), Some(&snap), Some(0.3));
+        assert_eq!(vvm.frametime_text.as_deref(), Some("4.4 ms"));
+
+        // Falls back to the latest ring sample when snapshot frames are missing.
+        let hvm_fallback = build_horizontal_view(&OverlayLayout::top_bar(), None, Some(6.2));
+        assert_eq!(hvm_fallback.frametime_text.as_deref(), Some("6.2ms"));
     }
 }

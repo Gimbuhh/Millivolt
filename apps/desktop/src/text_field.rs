@@ -13,12 +13,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ShapedLine,
-    SharedString, Window, canvas, div, prelude::*, px,
+    Bounds, ClipboardItem, Context, Corners, DispatchPhase, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    ShapedLine, SharedString, TextAlign, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
-use crate::theme::{CYAN, FAINT, INSET, TEXT, c, ca, white};
+use crate::theme::{c, ca, cyan, faint, inset, text, white};
 
 /// Emitted when the user presses Enter, so the owner can submit its form.
 pub struct Submit;
@@ -367,6 +367,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focused_by_mouse = true;
         self.focus.focus(window, cx);
         let index = self.index_at(event.position.x);
         match event.click_count {
@@ -477,19 +478,6 @@ impl TextField {
     }
 }
 
-/// A zero-width caret, so showing it never shifts the text.
-fn caret() -> gpui::Div {
-    div().flex_none().relative().w(px(0.)).h(px(15.)).child(
-        div()
-            .absolute()
-            .top_0()
-            .left(px(-0.5))
-            .w(px(1.))
-            .h(px(15.))
-            .bg(c(TEXT)),
-    )
-}
-
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
@@ -513,55 +501,104 @@ impl Render for TextField {
             .px(px(10.))
             .rounded(px(6.))
             .border_1()
-            .border_color(if focused { c(CYAN) } else { white(0.1) })
-            .bg(c(INSET))
+            .border_color(if focused { c(cyan()) } else { white(0.1) })
+            .bg(c(inset()))
             .text_size(px(12.))
-            .text_color(c(TEXT))
+            .text_color(c(text()))
             .cursor_text()
             .overflow_hidden();
         if self.monospace {
             field = field.font_family("Consolas");
         }
         let suffix = self.suffix.clone().map(|unit| {
-            div()
+            crate::widgets::centered_text(unit, 12., 26.)
                 .flex_none()
-                .ml_auto()
                 .pl(px(6.))
-                .text_color(c(FAINT))
-                .child(unit)
+                .text_color(c(faint()))
         });
 
-        if show_placeholder {
-            self.layout.replace(None);
-            return field
-                .child(div().text_color(c(FAINT)).child(self.placeholder.clone()))
-                .children(suffix);
-        }
-
-        // Records where the text sits (and, while dragging, follows the mouse outside the field).
-        let measure = {
+        // Paint the complete unsplit line, selection highlight and caret in one canvas so
+        // moving the caret or selecting text never splits text shaping or shifts glyphs.
+        let text_canvas = {
             let cell = self.layout.clone();
-            let text = self.buf.text.clone();
+            let text_str = if show_placeholder {
+                self.placeholder.clone()
+            } else {
+                SharedString::from(self.buf.text.clone())
+            };
+            let cursor = self.buf.cursor;
+            let sel = self.buf.selection();
             let weak = cx.entity().downgrade();
             let selecting = self.selecting;
             canvas(
                 move |bounds, window, _cx| {
-                    let line = if text.is_empty() {
+                    let line = if text_str.is_empty() {
                         ShapedLine::default()
                     } else {
-                        let style = window.text_style();
+                        let mut style = window.text_style();
+                        if show_placeholder {
+                            style.color = c(faint());
+                        }
                         let font_size = style.font_size.to_pixels(window.rem_size());
-                        let run = style.to_run(text.len());
+                        let run = style.to_run(text_str.len());
                         window
                             .text_system()
-                            .shape_line(text.into(), font_size, &[run], None)
+                            .shape_line(text_str.clone(), font_size, &[run], None)
                     };
-                    cell.replace(Some(TextLayout {
-                        origin_x: bounds.left(),
-                        line,
-                    }));
+                    let scroll_x = if !show_placeholder && focused {
+                        let cx_pos = line.x_for_index(cursor);
+                        let avail = (bounds.size.width - px(2.)).max(px(0.));
+                        if cx_pos > avail {
+                            cx_pos - avail
+                        } else {
+                            px(0.)
+                        }
+                    } else {
+                        px(0.)
+                    };
+                    if show_placeholder {
+                        cell.replace(None);
+                    } else {
+                        cell.replace(Some(TextLayout {
+                            origin_x: bounds.left() - scroll_x,
+                            line: line.clone(),
+                        }));
+                    }
+                    (line, scroll_x)
                 },
-                move |_bounds, (), window, _cx| {
+                move |bounds, (line, scroll_x), window, cx| {
+                    let origin = point(bounds.left() - scroll_x, bounds.top());
+                    if focused && !show_placeholder && !sel.is_empty() {
+                        let x0 = (origin.x + line.x_for_index(sel.start)).max(bounds.left());
+                        let x1 = (origin.x + line.x_for_index(sel.end)).min(bounds.right());
+                        if x1 > x0 {
+                            let sel_h = px(16.);
+                            let sel_y = bounds.top() + (bounds.size.height - sel_h) / 2.;
+                            let mut quad = fill(
+                                Bounds::new(point(x0, sel_y), size(x1 - x0, sel_h)),
+                                ca(cyan(), 0.3),
+                            );
+                            quad.corner_radii = Corners::all(px(2.));
+                            window.paint_quad(quad);
+                        }
+                    }
+                    let _ = line.paint(
+                        origin,
+                        crate::theme::cap_centered_line_height(12., f32::from(bounds.size.height)),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    if focused {
+                        let caret_x = origin.x + line.x_for_index(cursor);
+                        let caret_h = px(15.);
+                        let caret_y = bounds.top() + (bounds.size.height - caret_h) / 2.;
+                        window.paint_quad(fill(
+                            Bounds::new(point(caret_x, caret_y), size(px(1.), caret_h)),
+                            c(text()),
+                        ));
+                    }
                     if !selecting {
                         return;
                     }
@@ -571,7 +608,7 @@ impl Render for TextField {
                             let _ = on_move.update(cx, |this, cx| this.drag_to(e, cx));
                         }
                     });
-                    let on_up = weak.clone();
+                    let on_up = weak;
                     window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, cx| {
                         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
                             let _ = on_up.update(cx, |this, _| this.selecting = false);
@@ -579,45 +616,19 @@ impl Render for TextField {
                     });
                 },
             )
-            .absolute()
-            .top_0()
-            .left_0()
             .size_full()
         };
 
-        let text = &self.buf.text;
-        let sel = self.buf.selection();
-        let mut row = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h_full()
-            .child(measure);
-        if !focused {
-            row = row.child(div().flex_none().child(text.clone()));
-        } else if sel.is_empty() {
-            let (before, after) = text.split_at(self.buf.cursor);
-            row = row
-                .child(div().flex_none().child(before.to_string()))
-                .child(caret())
-                .child(div().flex_none().child(after.to_string()));
-        } else {
-            let caret_at_start = self.buf.cursor == sel.start;
-            row = row
-                .child(div().flex_none().child(text[..sel.start].to_string()))
-                .when(caret_at_start, |d| d.child(caret()))
-                .child(
-                    div()
-                        .flex_none()
-                        .rounded(px(2.))
-                        .bg(ca(CYAN, 0.3))
-                        .child(text[sel.clone()].to_string()),
-                )
-                .when(!caret_at_start, |d| d.child(caret()))
-                .child(div().flex_none().child(text[sel.end..].to_string()));
-        }
-        field.child(row).children(suffix)
+        field
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(text_canvas),
+            )
+            .children(suffix)
     }
 }
 

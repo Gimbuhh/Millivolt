@@ -112,11 +112,16 @@ SOFTWARE.
 - **Repositories:** https://github.com/gfx-rs/wgpu (crates `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga` and their `wgpu-*`/`naga-*` sub-crates, all `31.0.1`), https://github.com/zesterer/pollster
 - **License:** MIT OR Apache-2.0 (wgpu, naga, pollster)
 - **Copyright:** The gfx-rs developers; Joshua Barretto (pollster)
-- **Usage in Millivolt:** The headless Mode B benchmark workload (`crates/bench-workload`, `millivolt-bench.exe`) renders and computes on the GPU through wgpu's DX12 (Vulkan fallback) backend, with shaders compiled from WGSL by naga and FXC (`d3dcompiler_47.dll`, part of Windows). No wgpu source is copied into this repository; the shaders and workload are original.
-- **Transitive dependencies of the workload** (all permissive, linked as Cargo dependencies): `ash`, `gpu-allocator`, `renderdoc-sys`, `range-alloc`, `presser`, `profiling`, `half`, `bytemuck`, `arrayvec`, `bit-set`, `bit-vec`, `indexmap`, `hashbrown`, `parking_lot`, `smallvec`, `ordered-float` (MIT), `libm` (MIT), `zmij` (MIT) and the Microsoft `windows` crates are MIT and/or Apache-2.0; `spirv` and `codespan-reporting` are Apache-2.0; `libloading` is ISC; `foldhash` is Zlib; `zerocopy` is BSD-2-Clause OR Apache-2.0 OR MIT. Versions are pinned in `Cargo.lock`.
+- **Usage in Millivolt:** The built-in Mode B benchmark and stress-test workload (`crates/bench-workload`, `millivolt-bench.exe`) renders and computes on the GPU through wgpu's DX12 (Vulkan fallback) backend, either in its own window or headless in background / Auto-tune mode, with shaders compiled from WGSL by naga and FXC (`d3dcompiler_47.dll`, part of Windows). No wgpu source is copied into this repository; the shaders and workload are original.
+- **Transitive dependencies of the workload** (all permissive, linked as Cargo dependencies): `ash`, `gpu-allocator`, `renderdoc-sys`, `range-alloc`, `presser`, `profiling`, `half`, `bytemuck`, `arrayvec`, `bit-set`, `bit-vec`, `indexmap`, `hashbrown`, `parking_lot`, `smallvec`, `ordered-float` (MIT), `libm` (MIT), `zmij` (MIT) and the Microsoft `windows` crates are MIT and/or Apache-2.0; `spirv` and `codespan-reporting` are Apache-2.0; `libloading` is ISC; `foldhash` is Zlib; `zerocopy` is BSD-2-Clause OR Apache-2.0 OR MIT. The compressed Cold Current scene is read with `flate2` and `crc32fast` (MIT OR Apache-2.0), `miniz_oxide` (MIT OR Zlib OR Apache-2.0), `adler2` (0BSD OR MIT OR Apache-2.0) and `simd-adler32` (MIT); the window uses `raw-window-handle` (MIT OR Apache-2.0 OR Zlib). Versions are pinned in `Cargo.lock`.
+
+## Stream Deck plugin
+
+- The plugin bundles [@elgato/streamdeck and @streamdeck/core](https://github.com/elgatosf/streamdeck), @elgato/schemas, @elgato/utils, [ws](https://github.com/websockets/ws), [zod](https://github.com/colinhacks/zod) and [sdpi-components 4.0.1](https://github.com/GeekyEggo/sdpi-components). All use the MIT license. The plugin includes their copyright and license texts in `LICENSE.txt`.
+- The property inspectors load the local copy of sdpi-components in `apps/streamdeck-plugin/vendor`. Its license is beside it. npm versions are pinned in `package-lock.json`. The Elgato CLI, esbuild and resvg are build tools only.
 
 ## NSIS (v3.10) — build tool only
 
 - **Website:** https://nsis.sourceforge.io/
 - **License:** zlib/libpng license (the installer stub and plug-ins; see https://nsis.sourceforge.io/License)
-- **Usage in Millivolt:** Builds `Millivolt-Setup-<version>.exe` from `installer/millivolt.nsi`. The NSIS stub, Modern UI and the bundled `nsExec` plug-in are part of every installer; the zlib license requires no attribution in the product but is recorded here.
+- **Usage in Millivolt:** Builds `Millivolt-Setup-v<version>.exe` from `installer/millivolt.nsi`. The NSIS stub, Modern UI and the bundled `nsExec` plug-in are part of every installer; the zlib license requires no attribution in the product but is recorded here.

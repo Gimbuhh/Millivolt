@@ -1,21 +1,23 @@
 //! Components & Updates page: the signed manifest, Millivolt's own
-//! update, the vetted external components, and the reserved Stream Deck slot (plugin coming in 1.1.0).
+//! update, the vetted external components, and Stream Deck setup.
 //!
 //! Every action is a typed request to `hw-service`; progress arrives through the regular ~1 Hz
 //! `GetState` poll (no extra timers on this page).
 
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use millivolt_desktop_core::core::AppInstallerLaunch;
+use millivolt_desktop_core::streamdeck::{
+    STREAM_DECK_DOWNLOAD_URL, StreamDeckFile, StreamDeckOffer, StreamDeckStatus,
+};
 use millivolt_shared::{
     ComponentActivity, ComponentId, ComponentOperation, ComponentState, ComponentStatus,
     ComponentsOverview, InstallPhase, ManifestSource, compare_versions, display_version,
 };
 
-use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, c};
+use crate::theme::{AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, cyan, faint, mint, muted};
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label,
-    section_label_with, soon_pill, switch,
+    Btn, badge, banner, banner_text, button_sm, grouped, page_header, row, section_label, switch,
 };
 
 /// Components the service installs, in display order (the app has its own section).
@@ -26,6 +28,23 @@ const SERVICE_COMPONENTS: [ComponentId; 4] = [
     ComponentId::PawnIoModules,
 ];
 
+/// The Stream Deck row's subtitle: what the plugin is, plus what Millivolt found.
+fn stream_deck_subtitle(status: &StreamDeckStatus) -> String {
+    let what = purpose(ComponentId::StreamDeckPlugin);
+    match (
+        status.offer(),
+        &status.plugin_version,
+        &status.bundled_version,
+    ) {
+        (StreamDeckOffer::GetStreamDeck, _, _) => format!("{what} Stream Deck isn’t installed."),
+        (StreamDeckOffer::Update, Some(installed), Some(bundled)) => {
+            format!("{what} Installed {installed} · Available {bundled}")
+        }
+        (_, Some(installed), _) => format!("{what} Version {installed}"),
+        _ => what.to_string(),
+    }
+}
+
 fn purpose(id: ComponentId) -> &'static str {
     match id {
         ComponentId::SimpleNvidiaUndervolt => "Applies undervolt curves to your graphics card.",
@@ -33,13 +52,29 @@ fn purpose(id: ComponentId) -> &'static str {
             "Intel's frame-time service behind FPS and the frame graph."
         }
         ComponentId::PawnIoDriver => {
-            "Optional signed driver for CPU temperature and power. Some anti-cheats are wary of any \
-             third-party driver."
+            "Optional signed driver for CPU temperature and power. Some games block third-party drivers. Tuning only does not disable PawnIO."
         }
         ComponentId::PawnIoModules => "Signed CPU sensor modules the PawnIO driver loads.",
         ComponentId::MillivoltApp => "This app, the service, overlay and command-line tool.",
         ComponentId::StreamDeckPlugin => "Keys and dials for Elgato Stream Deck.",
     }
+}
+
+/// Download size of **Install PawnIO CPU sensors** (driver setup plus modules), if both are known.
+fn cpu_sensors_bytes(ov: &ComponentsOverview) -> Option<u64> {
+    let driver = ov.status(ComponentId::PawnIoDriver)?.download_bytes?;
+    let modules = ov.status(ComponentId::PawnIoModules)?.download_bytes?;
+    Some(driver + modules)
+}
+
+/// The modules row offers **Install PawnIO CPU sensors** (driver, then modules) instead of its
+/// own Install while the PawnIO driver isn't installed: the modules can't load without it.
+fn offers_cpu_sensors_install(ov: &ComponentsOverview, id: ComponentId) -> bool {
+    id == ComponentId::PawnIoModules
+        && !ov.cpu_sensors_after_restart
+        && ov
+            .status(ComponentId::PawnIoDriver)
+            .is_some_and(|d| d.installed_version.is_none() && d.vetted_version.is_some())
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -74,8 +109,8 @@ fn phase_text(a: &ComponentActivity) -> String {
 /// Status pill for a row.
 fn state_badge(status: &ComponentStatus) -> Div {
     match &status.state {
-        ComponentState::UpToDate => badge("Up to date", MINT),
-        ComponentState::UpdateAvailable => badge("Update available", CYAN),
+        ComponentState::UpToDate => badge("Up to date", mint()),
+        ComponentState::UpdateAvailable => badge("Update available", cyan()),
         ComponentState::NotInstalled => badge("Not installed", SLATE),
         ComponentState::NewerThanVetted => badge("Newer than vetted", AMBER),
         ComponentState::NotInManifest => badge("Not vetted yet", SLATE),
@@ -86,23 +121,32 @@ fn state_badge(status: &ComponentStatus) -> Div {
 }
 
 fn version_line(status: &ComponentStatus) -> String {
-    let installed = status.installed_version.as_deref().map(display_version);
-    let vetted = status.vetted_version.as_deref().map(display_version);
+    // Millivolt's own versions read "v1.1.0", as on its releases, so they need no "Version" in
+    // front. Other software keeps its own style ("Version 2.6.1").
+    let app = status.id == ComponentId::MillivoltApp;
+    let shown = |v: &str| {
+        let v = display_version(v);
+        if app { format!("v{v}") } else { v.to_string() }
+    };
+    let installed = status.installed_version.as_deref();
+    let vetted = status.vetted_version.as_deref();
     let mut line = match (&status.state, installed, vetted) {
         (ComponentState::Unhealthy { reason }, _, _) => reason.clone(),
         (ComponentState::RequiresNewerMillivolt { min_version }, _, Some(v)) => {
-            format!("{v} needs Millivolt {min_version} or newer")
+            format!("{} needs Millivolt v{min_version} or newer", shown(v))
         }
         // Same comparison as the service's state (`2.6.1.0` equals `2.6.1`).
         (_, Some(i), Some(v)) if compare_versions(i, v).is_ne() => {
-            format!("Installed {i} · vetted {v}")
+            format!("Installed {} · vetted {}", shown(i), shown(v))
         }
-        (_, Some(i), _) => format!("Version {i}"),
-        (_, None, Some(v)) => format!("Vetted version {v}"),
+        (_, Some(i), _) if app => shown(i),
+        (_, Some(i), _) => format!("Version {}", shown(i)),
+        (_, None, Some(v)) if app => format!("Vetted {}", shown(v)),
+        (_, None, Some(v)) => format!("Vetted version {}", shown(v)),
         (_, None, None) => "No vetted version yet".into(),
     };
     if let Some(prev) = &status.rollback_version {
-        line.push_str(&format!(" · {} kept for rollback", display_version(prev)));
+        line.push_str(&format!(" · {} kept for rollback", shown(prev)));
     }
     line
 }
@@ -118,6 +162,14 @@ impl MainView {
     fn set_auto_update(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.run_action("component", None, cx, move |core| {
             core.set_auto_update(enabled)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    fn install_cpu_sensors(&mut self, cx: &mut Context<Self>) {
+        self.run_action("component", None, cx, |core| {
+            core.install_cpu_sensors()
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         });
@@ -160,6 +212,7 @@ impl MainView {
                 match result {
                     Ok(AppInstallerLaunch::Started) => {
                         // The installer replaces our files; leave the tray so it can.
+                        this.flush_window_bounds();
                         this.core.shutdown();
                         cx.quit();
                     }
@@ -201,7 +254,7 @@ impl MainView {
                 .components_error
                 .clone()
                 .unwrap_or_else(|| "Loading…".into());
-            return page.child(div().mt(px(16.)).text_color(c(MUTED)).child(text));
+            return page.child(div().mt(px(16.)).text_color(c(muted())).child(text));
         };
 
         page = page.children(self.render_component_banners(&ov, cx));
@@ -209,10 +262,7 @@ impl MainView {
             .child(self.render_manifest(&ov, cx))
             .child(section_label("Millivolt"))
             .child(self.render_app_row(&ov, cx))
-            .child(section_label_with(
-                "Components",
-                "Only versions Millivolt has vetted are installed",
-            ))
+            .child(section_label("Components"))
             .child(grouped(
                 SERVICE_COMPONENTS
                     .iter()
@@ -222,26 +272,124 @@ impl MainView {
             ))
             .children(self.render_remove_confirmation(&ov, cx))
             .child(section_label("Stream Deck"))
-            .child(grouped(vec![
-                row(
-                    "Stream Deck plugin",
-                    Some(purpose(ComponentId::StreamDeckPlugin).into()),
-                    soon_pill(),
-                )
-                .into_any_element(),
-            ]))
+            .child(grouped(self.stream_deck_rows(false, cx)))
             .child(
                 div()
                     .mt(px(18.))
                     .mx(px(4.))
                     .text_size(px(11.5))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child(
                         "Downloads come from GitHub over HTTPS. Each file is checked against the \
                          SHA-256 in Millivolt's signed list (and the publisher's signature where \
                          it has one) before anything runs.",
                     ),
             )
+    }
+
+    pub(crate) fn stream_deck_rows(
+        &mut self,
+        settings: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let status = &self.snapshot.stream_deck;
+        let action = status.profile_action();
+        let mut rows = vec![
+            row(
+                if settings {
+                    "Plugin"
+                } else {
+                    "Stream Deck plugin"
+                },
+                Some(stream_deck_subtitle(status).into()),
+                self.render_stream_deck_control(settings, cx),
+            )
+            .into_any_element(),
+        ];
+        if let Some(file) = action {
+            let combined = file == StreamDeckFile::PluginWithProfile;
+            rows.push(
+                row(
+                    "Millivolt starter profile (MK.2)",
+                    Some(
+                        "Seven sensor keys and a key for Favorite 1 or Stock if unassigned.".into(),
+                    ),
+                    button_sm(
+                        "stream-deck-profile",
+                        if combined {
+                            "Plugin + profile"
+                        } else {
+                            "Import profile"
+                        },
+                        Btn::Secondary,
+                        self.busy.is_none(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.run_action(
+                                "stream-deck",
+                                combined.then_some("Click Install in Stream Deck to finish"),
+                                cx,
+                                move |core| core.open_stream_deck_file(file),
+                            );
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Badge and button for the Stream Deck plugin (Updates page, and Settings with
+    /// `show_connected`, where a connected plugin shows "N connected").
+    fn render_stream_deck_control(&mut self, show_connected: bool, cx: &mut Context<Self>) -> Div {
+        let status = &self.snapshot.stream_deck;
+        let idle = self.busy.is_none();
+        let mut controls = div().flex().items_center().gap(px(8.));
+        let add = |label: &'static str, cx: &mut Context<Self>| {
+            button_sm(
+                "add-to-stream-deck",
+                label,
+                Btn::Primary,
+                idle,
+                cx.listener(|this, _, _, cx| {
+                    this.run_action(
+                        "stream-deck",
+                        Some("Click Install in Stream Deck to finish"),
+                        cx,
+                        |core| core.open_stream_deck_file(StreamDeckFile::Plugin),
+                    );
+                }),
+            )
+        };
+        match status.offer() {
+            StreamDeckOffer::GetStreamDeck => {
+                controls = controls.child(button_sm(
+                    "get-stream-deck",
+                    "Get Stream Deck",
+                    Btn::Secondary,
+                    true,
+                    |_, _, cx| cx.open_url(STREAM_DECK_DOWNLOAD_URL),
+                ));
+            }
+            StreamDeckOffer::Add => controls = controls.child(add("Plugin only", cx)),
+            StreamDeckOffer::Update => {
+                controls = controls
+                    .child(badge("Update available", cyan()))
+                    .child(add("Update in Stream Deck", cx));
+            }
+            StreamDeckOffer::UpToDate => {
+                let clients = self.snapshot.ws_client_count;
+                controls = controls.child(if show_connected && clients > 0 {
+                    badge(format!("{clients} connected"), mint())
+                } else {
+                    badge("Up to date", mint())
+                });
+            }
+            StreamDeckOffer::NotBundled => {
+                controls = controls.child(badge("Not in this build", SLATE));
+            }
+        }
+        controls
     }
 
     fn render_component_banners(
@@ -265,13 +413,13 @@ impl MainView {
         if let Some(app) = &ov.staged_app_installer {
             let can = self.busy.is_none() && ov.activity.is_none();
             out.push(
-                banner(CYAN)
+                banner(cyan())
                     .mt(px(16.))
                     .child(banner_text(
-                        format!("Millivolt {} is ready to install", app.version),
+                        format!("Millivolt v{} is ready to install", app.version),
                         "Downloaded and verified. Windows asks for permission, then Millivolt \
                          closes while the installer runs.",
-                        0xE4F4FD,
+                        crate::theme::text_strong(),
                     ))
                     .child(button_sm(
                         "app-install-now",
@@ -293,6 +441,9 @@ impl MainView {
             let title = match (out_msg.operation, out_msg.component) {
                 (ComponentOperation::Remove, Some(id)) => {
                     format!("{} wasn’t removed", id.display_name())
+                }
+                (ComponentOperation::InstallCpuSensors, _) => {
+                    "CPU sensors weren’t installed".into()
                 }
                 _ => "The last update didn’t finish".into(),
             };
@@ -381,7 +532,7 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(badge("Signature verified", MINT));
+                    .child(badge("Signature verified", mint()));
                 if m.signing_key_is_dev {
                     chips = chips.child(badge("Dev key", AMBER));
                 }
@@ -444,8 +595,8 @@ impl MainView {
             return grouped(vec![
                 row(
                     "Millivolt",
-                    Some(format!("Version {}", ov.service_version).into()),
-                    badge("Up to date", MINT),
+                    Some(format!("v{}", ov.service_version).into()),
+                    badge("Up to date", mint()),
                 )
                 .into_any_element(),
             ]);
@@ -477,7 +628,7 @@ impl MainView {
             )
             .into_any_element()
         } else if staged {
-            badge("Ready to install", CYAN).into_any_element()
+            badge("Ready to install", cyan()).into_any_element()
         } else {
             state_badge(st).into_any_element()
         };
@@ -495,8 +646,24 @@ impl MainView {
         let id = st.id;
         let idle = self.busy.is_none() && ov.activity.is_none();
         let mut controls = div().flex().items_center().gap(px(8.));
+        let waiting_for_restart = id == ComponentId::PawnIoModules && ov.cpu_sensors_after_restart;
         if let Some(a) = ov.activity.as_ref().filter(|a| a.component == Some(id)) {
             controls = controls.child(progress(a));
+        } else if waiting_for_restart {
+            controls = controls.child(badge("After restart", AMBER));
+        } else if offers_cpu_sensors_install(ov, id) {
+            controls = controls.child(state_badge(st));
+            let label = match cpu_sensors_bytes(ov) {
+                Some(b) => format!("Install PawnIO CPU sensors · {}", megabytes(b)),
+                None => "Install PawnIO CPU sensors".into(),
+            };
+            controls = controls.child(button_sm(
+                "install-cpu-sensors",
+                label,
+                Btn::Primary,
+                idle,
+                cx.listener(|this, _, _, cx| this.install_cpu_sensors(cx)),
+            ));
         } else {
             controls = controls.child(state_badge(st));
             // When the kept copy *is* the vetted update, "Update" alone says it.
@@ -532,13 +699,15 @@ impl MainView {
                 _ => None,
             };
             if let Some(label) = install_label {
+                // Without a vetted driver to install alongside, say what is missing.
                 let blocked_by_driver = id == ComponentId::PawnIoModules
                     && ov
                         .status(ComponentId::PawnIoDriver)
                         .is_some_and(|d| d.installed_version.is_none());
-                let label = match st.download_bytes {
-                    Some(b) => format!("{label} · {}", megabytes(b)),
-                    None => label.to_string(),
+                let label = match (blocked_by_driver, st.download_bytes) {
+                    (true, _) => "Install the PawnIO driver first".to_string(),
+                    (false, Some(b)) => format!("{label} · {}", megabytes(b)),
+                    (false, None) => label.to_string(),
                 };
                 controls = controls.child(button_sm(
                     ("component-install", id as usize),
@@ -549,7 +718,15 @@ impl MainView {
                 ));
             }
         }
-        let subtitle = format!("{} {}", purpose(id), version_line(st));
+        let subtitle = if waiting_for_restart {
+            format!(
+                "{} They install by themselves once the PawnIO driver runs after you restart \
+                 Windows.",
+                purpose(id)
+            )
+        } else {
+            format!("{} {}", purpose(id), version_line(st))
+        };
         row(id.display_name(), Some(subtitle.into()), controls).into_any_element()
     }
 }
@@ -580,8 +757,8 @@ fn progress(a: &ComponentActivity) -> Div {
         .items_center()
         .gap(px(8.))
         .text_size(px(12.))
-        .text_color(c(MUTED))
-        .child(div().size(px(7.)).rounded_full().bg(c(CYAN)))
+        .text_color(c(muted()))
+        .child(div().size(px(7.)).rounded_full().bg(c(cyan())))
         .child(phase_text(a))
 }
 
@@ -649,6 +826,72 @@ mod tests {
             version_line(&s),
             "Version 1.0.11 · 1.0.10 kept for rollback"
         );
+        // Millivolt's own versions carry a "v".
+        let mut app = status(
+            ComponentState::UpdateAvailable,
+            Some("1.0.1"),
+            Some("1.1.0"),
+        );
+        app.id = ComponentId::MillivoltApp;
+        assert_eq!(version_line(&app), "Installed v1.0.1 · vetted v1.1.0");
+        app.state = ComponentState::UpToDate;
+        app.installed_version = Some("1.1.0".into());
+        app.rollback_version = Some("1.0.1".into());
+        assert_eq!(version_line(&app), "v1.1.0 · v1.0.1 kept for rollback");
+        // Windows' four-part form matches the vetted version.
+        app.installed_version = Some("1.1.0.0".into());
+        app.rollback_version = None;
+        assert_eq!(version_line(&app), "v1.1.0");
+    }
+
+    fn pawnio_overview(driver: Option<&str>, after_restart: bool) -> ComponentsOverview {
+        let row = |id, installed: Option<&str>, vetted: &str, bytes| ComponentStatus {
+            id,
+            installed_version: installed.map(Into::into),
+            vetted_version: Some(vetted.into()),
+            state: if installed.is_some() {
+                ComponentState::UpToDate
+            } else {
+                ComponentState::NotInstalled
+            },
+            rollback_version: None,
+            download_bytes: Some(bytes),
+        };
+        ComponentsOverview {
+            service_version: "1.1.0".into(),
+            manifest: None,
+            manifest_error: None,
+            components: vec![
+                row(ComponentId::PawnIoDriver, driver, "2.2.0", 3_410_960),
+                row(ComponentId::PawnIoModules, None, "0.2.12", 83_556),
+            ],
+            activity: None,
+            last_outcome: None,
+            pending_reboot: false,
+            staged_app_installer: None,
+            auto_update: true,
+            last_checked_unix_s: None,
+            cpu_sensors_after_restart: after_restart,
+        }
+    }
+
+    #[test]
+    fn modules_offer_the_cpu_sensors_install_while_the_driver_is_missing() {
+        let ov = pawnio_overview(None, false);
+        assert!(offers_cpu_sensors_install(&ov, ComponentId::PawnIoModules));
+        assert!(!offers_cpu_sensors_install(&ov, ComponentId::PawnIoDriver));
+        assert_eq!(cpu_sensors_bytes(&ov), Some(3_494_516));
+        assert_eq!(megabytes(3_494_516), "3.5 MB");
+        // With the driver installed the modules install on their own.
+        assert!(!offers_cpu_sensors_install(
+            &pawnio_overview(Some("2.2.0.0"), false),
+            ComponentId::PawnIoModules
+        ));
+        // While the modules wait for a restart, nothing is offered again.
+        assert!(!offers_cpu_sensors_install(
+            &pawnio_overview(None, true),
+            ComponentId::PawnIoModules
+        ));
     }
 
     #[test]

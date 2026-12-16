@@ -25,6 +25,22 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Stream Deck plugin
+        working-directory: apps/streamdeck-plugin
+        run: |
+          npm.cmd ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci" }
+          npm.cmd run check
+          if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks" }
+          npm.cmd run pack
+          if ($LASTEXITCODE -ne 0) { throw "Plugin packaging failed" }
+          npm.cmd run pack:profile
+          if ($LASTEXITCODE -ne 0) { throw "Profile packaging failed" }
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -33,3 +49,11 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+      - name: Check game interaction policy
+        run: |
+          python -B -m unittest discover -s tools -p test_game_interaction.py
+          if ($LASTEXITCODE -ne 0) { throw "Policy tests failed" }
+          cargo build --locked --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli -p millivolt-bench-workload
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
+          python tools/check_game_interaction.py

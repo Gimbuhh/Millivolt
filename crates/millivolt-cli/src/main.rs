@@ -117,6 +117,12 @@ enum ComponentsAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Install PawnIO CPU sensors: the PawnIO driver (when it is missing or not working), then
+    /// the PawnIO modules. If the driver asks for a restart, the modules install after it.
+    InstallCpuSensors {
+        #[arg(long)]
+        wait: bool,
+    },
     /// Fetch the newest signed manifest from Millivolt's GitHub Releases.
     Refresh {
         #[arg(long)]
@@ -388,6 +394,7 @@ fn execute_with_client<C: ServiceClient>(
             ComponentsAction::Remove { component, .. } => ServiceRequest::RemoveComponent {
                 component: *component,
             },
+            ComponentsAction::InstallCpuSensors { .. } => ServiceRequest::InstallCpuSensors {},
             ComponentsAction::Refresh { .. } => ServiceRequest::RefreshComponentManifest,
             ComponentsAction::AutoUpdate { state } => ServiceRequest::SetAutoUpdate {
                 enabled: *state == OnOff::On,
@@ -464,7 +471,11 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 state
                     .daily_profile
                     .as_ref()
-                    .map(|p| format!("{} ({})", p.id, p.name))
+                    .map(|p| if state.daily_paused {
+                        format!("{} ({}) [paused]", p.id, p.name)
+                    } else {
+                        format!("{} ({})", p.id, p.name)
+                    })
                     .unwrap_or_else(|| "none".into())
             );
             println!(
@@ -575,7 +586,7 @@ fn describe_state(state: &ComponentState) -> String {
         ComponentState::NewerThanVetted => "newer than vetted".into(),
         ComponentState::NotInManifest => "not in manifest".into(),
         ComponentState::RequiresNewerMillivolt { min_version } => {
-            format!("requires Millivolt {min_version}")
+            format!("requires Millivolt v{min_version}")
         }
         ComponentState::Unhealthy { reason } => format!("unhealthy: {reason}"),
         ComponentState::ManagedByDesktop => "managed by the desktop app".into(),
@@ -634,9 +645,12 @@ fn print_overview(o: &ComponentsOverview) {
     if o.pending_reboot {
         println!("Restart Windows to finish a component install.");
     }
+    if o.cpu_sensors_after_restart {
+        println!("Waiting       : the PawnIO modules install after Windows restarts");
+    }
     if let Some(app) = &o.staged_app_installer {
         println!(
-            "Ready         : Millivolt {} installer downloaded",
+            "Ready         : Millivolt v{} installer downloaded",
             app.version
         );
     }
@@ -875,6 +889,7 @@ fn main() -> Result<()> {
             action: ComponentsAction::Install { wait: true, .. }
                 | ComponentsAction::Rollback { wait: true, .. }
                 | ComponentsAction::Remove { wait: true, .. }
+                | ComponentsAction::InstallCpuSensors { wait: true }
                 | ComponentsAction::Refresh { wait: true }
         }
     );
@@ -924,6 +939,7 @@ mod tests {
                 reference_curve_stored: false,
                 daily_incidents: None,
                 session_profile: None,
+                daily_paused: false,
             }),
         }));
 
@@ -935,7 +951,7 @@ mod tests {
         };
         assert_eq!(*mode, ApplyMode::Daily);
         // A preset keeps the app's name for it.
-        assert_eq!(profile.name, "Same speed, less heat · Balanced");
+        assert_eq!(profile.name, "Balanced · Standard");
 
         let custom = Cli::parse_from(["millivolt-cli", "apply", "--mv", "900"]);
         let Command::Apply(args) = &custom.command else {
@@ -1025,6 +1041,7 @@ mod tests {
             reference_curve_stored: false,
             daily_incidents: None,
             session_profile: None,
+            daily_paused: false,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

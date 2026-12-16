@@ -323,6 +323,7 @@ fn run_engine_loop<T, C, A, E>(
     engine: Arc<Mutex<ServiceEngine<T, C, A, E>>>,
     pipe_name: String,
     ctrl_rx: mpsc::Receiver<ServiceControlEvent>,
+    on_stopping: impl Fn(),
 ) where
     T: GpuTuner + 'static,
     C: Clock + 'static,
@@ -374,6 +375,7 @@ fn run_engine_loop<T, C, A, E>(
             }
             ServiceControlEvent::PreShutdown | ServiceControlEvent::Shutdown => {
                 info!(?ev, "SCM event: system shutdown; recording clean_shutdown");
+                on_stopping();
                 if let Ok(mut guard) = engine.lock() {
                     guard.on_system_shutdown();
                 }
@@ -382,6 +384,7 @@ fn run_engine_loop<T, C, A, E>(
             }
             ServiceControlEvent::Stop => {
                 info!("SCM event: SERVICE_CONTROL_STOP");
+                on_stopping();
                 if let Ok(mut guard) = engine.lock() {
                     guard.on_clean_shutdown();
                 }
@@ -475,7 +478,7 @@ fn main() -> Result<()> {
                 )))
                 .with_component_manager(Arc::new(MockComponentManager::instant())),
             ));
-            run_engine_loop(engine, args.pipe, rx);
+            run_engine_loop(engine, args.pipe, rx, || {});
         } else {
             let tuner_cfg = build_tuner_config(&storage_root, args.force_retargeted_session);
             let acl = Arc::new(RealAclVerifier {
@@ -500,7 +503,7 @@ fn main() -> Result<()> {
                 .with_cpu_reader(cpu_reader)
                 .with_component_manager(components),
             )));
-            run_engine_loop(engine, args.pipe, rx);
+            run_engine_loop(engine, args.pipe, rx, || {});
         }
         return Ok(());
     }
@@ -566,8 +569,9 @@ fn main() -> Result<()> {
                     engine.mark_logon_handled();
                 }
                 status_handle.set_running();
-                run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx);
-                status_handle.set_stop_pending(3_000);
+                run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx, || {
+                    status_handle.set_stop_pending(5_000);
+                });
             }
             Err(e) => {
                 error!(error = %e, "failed to initialize ServiceEngine; stopping service");

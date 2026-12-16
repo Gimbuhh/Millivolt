@@ -669,6 +669,9 @@ pub enum ComponentOperation {
     RefreshManifest,
     /// Uninstall an optional component (PawnIO driver or modules, PresentMon).
     Remove,
+    /// Install the PawnIO driver (when missing or not working), then the PawnIO modules. The
+    /// activity's `component` names the part being installed.
+    InstallCpuSensors,
 }
 
 /// Progress phase of the running operation.
@@ -737,6 +740,10 @@ pub struct ComponentsOverview {
     /// When the last *successful* check for a newer signed list finished.
     #[serde(default)]
     pub last_checked_unix_s: Option<u64>,
+    /// **Install PawnIO CPU sensors** installed the driver, which asked for a restart: the
+    /// modules install at the service's first check after Windows restarts.
+    #[serde(default)]
+    pub cpu_sensors_after_restart: bool,
 }
 
 fn default_auto_update() -> bool {
@@ -845,6 +852,7 @@ pub(crate) mod tests {
             staged_app_installer: None,
             auto_update: true,
             last_checked_unix_s: None,
+            cpu_sensors_after_restart: false,
         }
     }
 

@@ -16,11 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
     RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSIZE, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -193,20 +192,6 @@ impl OverlayWindow {
         // SAFETY: `self.hwnd` is valid.
         unsafe {
             let _ = ShowWindow(self.hwnd, cmd);
-        }
-    }
-
-    /// Configure OBS/Discord capture exclusion via `SetWindowDisplayAffinity`.
-    pub fn set_exclude_capture(&self, exclude: bool) -> Result<(), String> {
-        let affinity = if exclude {
-            WDA_EXCLUDEFROMCAPTURE
-        } else {
-            WDA_NONE
-        };
-        // SAFETY: `self.hwnd` is valid and owned by this process.
-        unsafe {
-            SetWindowDisplayAffinity(self.hwnd, affinity)
-                .map_err(|e| format!("SetWindowDisplayAffinity({exclude}) failed: {e}"))
         }
     }
 

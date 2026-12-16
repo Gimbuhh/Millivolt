@@ -1,0 +1,4 @@
+# Link the C runtime statically, so the programs run on a clean Windows without the
+# Visual C++ Redistributable (VCRUNTIME140.dll). The Universal CRT is linked in too.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

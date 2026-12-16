@@ -22,6 +22,8 @@ pub const ID_FAVORITES_HEADING: u32 = 8;
 pub const ID_UPDATES: u32 = 9;
 /// "Abort benchmark" / "Stop stress test" (only while one runs; restores the previous settings).
 pub const ID_ABORT_BENCH: u32 = 10;
+/// Toggle **Tuning only** mode (stops game detection, frame monitoring, capture and the overlay).
+pub const ID_TUNING_ONLY: u32 = 11;
 /// Favorite slot `n` (0-based) is menu id `ID_FAVORITE_BASE + n`.
 pub const ID_FAVORITE_BASE: u32 = 100;
 
@@ -36,7 +38,9 @@ pub enum TrayShellAction {
 }
 
 /// Longest profile name shown in the tray before it is shortened with an ellipsis.
-const MAX_PROFILE_LABEL_CHARS: usize = 24;
+/// Fits all built-in and Auto-tune names (e.g. "Auto-tuned 10 (Performance)") while keeping
+/// the popup menu and the 127-char Windows tray tooltip (`NOTIFYICONDATAW.szTip`) bounded.
+const MAX_PROFILE_LABEL_CHARS: usize = 48;
 
 /// One-line status for the tray menu (greyed line under the header) and tooltip.
 pub fn tray_status_text(summary: &StateSyncSummary) -> String {
@@ -113,7 +117,7 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         entries.push(item(ID_FAVORITES_HEADING, "Favorites".into(), false));
         entries.extend(summary.favorites.iter().map(|f| TrayMenuEntry::Check {
             id: ID_FAVORITE_BASE + f.slot as u32,
-            label: f.label.clone(),
+            label: shorten(&f.label),
             checked: summary.active_profile.as_ref() == Some(&f.profile_id),
             enabled: !safe_mode,
         }));
@@ -124,8 +128,19 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         item(ID_RESET, "Reset GPU to stock".into(), true),
         item(ID_SKIP_AUTO, skip_label, pending),
         TrayMenuEntry::Separator,
-        item(ID_TOGGLE_OVERLAY, overlay_label.into(), true),
+        item(
+            ID_TOGGLE_OVERLAY,
+            overlay_label.into(),
+            !summary.tuning_only,
+        ),
         item(ID_CYCLE_PRESET, "Next overlay layout".into(), true),
+        TrayMenuEntry::Separator,
+        TrayMenuEntry::Check {
+            id: ID_TUNING_ONLY,
+            label: "Tuning only".into(),
+            checked: summary.tuning_only,
+            enabled: !summary.capture_active,
+        },
         TrayMenuEntry::Separator,
         item(ID_QUIT, "Quit".into(), true),
     ]);
@@ -146,15 +161,25 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
             TrayShellAction::None
         }
         ID_RESET => {
-            if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
-                warn!(error = %err, "tray Reset GPU to Stock failed");
-            }
+            let core = Arc::clone(core);
+            let _ = std::thread::Builder::new()
+                .name("millivolt-tray-reset".into())
+                .spawn(move || {
+                    if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
+                        warn!(error = %err, "tray Reset GPU to Stock failed");
+                    }
+                });
             TrayShellAction::None
         }
         ID_SKIP_AUTO => {
-            if let Err(err) = core.skip_next_auto_apply() {
-                warn!(error = %err, "tray Skip Auto-Apply failed");
-            }
+            let core = Arc::clone(core);
+            let _ = std::thread::Builder::new()
+                .name("millivolt-tray-skip".into())
+                .spawn(move || {
+                    if let Err(err) = core.skip_next_auto_apply() {
+                        warn!(error = %err, "tray Skip Auto-Apply failed");
+                    }
+                });
             TrayShellAction::None
         }
         ID_TOGGLE_OVERLAY => {
@@ -163,6 +188,13 @@ pub fn handle_tray_menu_choice(core: &Arc<AppCore>, id: u32) -> TrayShellAction 
         }
         ID_CYCLE_PRESET => {
             core.cycle_overlay_preset();
+            TrayShellAction::None
+        }
+        ID_TUNING_ONLY => {
+            let next = !core.tuning_only();
+            if let Err(err) = core.set_tuning_only(next) {
+                warn!(error = %err, "tray Tuning only toggle failed");
+            }
             TrayShellAction::None
         }
         ID_QUIT => TrayShellAction::Quit,
@@ -178,17 +210,22 @@ mod tests {
 
     fn summary(profile: Option<(&str, &str)>, safety: SafetyState) -> StateSyncSummary {
         StateSyncSummary {
+            tuning_only: false,
             overlay_visible: true,
             overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
             active_overlay_preset_id: "classic-compact".into(),
+            active_overlay_preset_name: "Classic compact".into(),
+            profile_known: true,
             active_profile: profile.and_then(|(id, _)| ProfileId::new(id).ok()),
             active_profile_label: profile.map(|(_, label)| label.to_string()),
             capture_active: false,
+            capture: None,
             stress_active: false,
             safety,
             tray_state: TrayVisualState::Stock,
             favorites: Vec::new(),
             updates_waiting: 0,
+            profiles_rev: 0,
         }
     }
 
@@ -254,13 +291,27 @@ mod tests {
 
     #[test]
     fn long_custom_names_are_shortened() {
+        let auto = summary(
+            Some(("auto-tuned-1", "Auto-tuned 1 (Performance)")),
+            SafetyState::Normal,
+        );
+        assert_eq!(
+            tray_status_text(&auto),
+            "Undervolt on · Auto-tuned 1 (Performance)"
+        );
+
         let s = summary(
-            Some(("my-profile", "A very long custom profile name indeed")),
+            Some((
+                "my-profile",
+                "A genuinely extra-long custom profile name that exceeds the tray menu cap",
+            )),
             SafetyState::Normal,
         );
         let text = tray_status_text(&s);
         assert!(text.ends_with('…'), "{text}");
-        assert!(text.chars().count() <= "Undervolt on · ".chars().count() + 24);
+        assert!(
+            text.chars().count() <= "Undervolt on · ".chars().count() + MAX_PROFILE_LABEL_CHARS
+        );
     }
 
     #[test]
@@ -325,6 +376,55 @@ mod tests {
                 },
                 TrayMenuEntry::Separator,
             ]
+        );
+    }
+
+    #[test]
+    fn tuning_only_entry_checks_and_disables_while_testing() {
+        let find_tuning = |entries: &[TrayMenuEntry]| {
+            entries
+                .iter()
+                .find(|e| matches!(e, TrayMenuEntry::Check { id, .. } if *id == ID_TUNING_ONLY))
+                .cloned()
+        };
+        let mut s = summary(None, SafetyState::Normal);
+        assert_eq!(
+            find_tuning(&tray_menu_entries(&s)),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: false,
+                enabled: true,
+            })
+        );
+        s.tuning_only = true;
+        let entries = tray_menu_entries(&s);
+        assert_eq!(
+            find_tuning(&entries),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: true,
+                enabled: true,
+            })
+        );
+        assert!(entries.iter().any(|e| matches!(
+            e,
+            TrayMenuEntry::Item {
+                id: ID_TOGGLE_OVERLAY,
+                enabled: false,
+                ..
+            }
+        )));
+        s.capture_active = true;
+        assert_eq!(
+            find_tuning(&tray_menu_entries(&s)),
+            Some(TrayMenuEntry::Check {
+                id: ID_TUNING_ONLY,
+                label: "Tuning only".into(),
+                checked: true,
+                enabled: false,
+            })
         );
     }
 }

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds the Millivolt installer (target\installer\Millivolt-Setup-<version>.exe).
+    Builds the Millivolt installer (target\installer\Millivolt-Setup-v<version>.exe).
 
 .DESCRIPTION
     1. Builds the release binaries (unless -SkipBuild).
@@ -24,10 +24,6 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $Out = Join-Path $Root "target\installer"
 $Stage = Join-Path $Out "stage"
 $Cache = Join-Path $Out "cache"
-
-$TunerVersion = "1.0.10"
-$TunerUrl = "https://github.com/vuplea/simple-nvidia-undervolt/releases/download/v$TunerVersion/simple-nvidia-undervolt.exe"
-$TunerSha256 = "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40"
 
 function Get-Sha256([string]$Path) {
     (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -53,7 +49,21 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     }
 
-    Write-Host "[2/5] Pinned simple-nvidia-undervolt $TunerVersion"
+    Write-Host "[2/5] Verifying the signed components manifest"
+    & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
+    if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
+
+    # NSIS counts embedded files itself. Optional packages download at install time.
+    $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $Root "components-manifest.json") | ConvertFrom-Json
+    $tunerEntry = @($manifest.components | Where-Object { $_.id -eq "simple_nvidia_undervolt" })
+    if ($tunerEntry.Count -ne 1 -or $tunerEntry[0].artifacts.Count -ne 1) {
+        throw "Expected one simple_nvidia_undervolt artifact in components-manifest.json"
+    }
+    $TunerVersion = $tunerEntry[0].version
+    $TunerUrl = $tunerEntry[0].artifacts[0].url
+    $TunerSha256 = $tunerEntry[0].artifacts[0].sha256.ToLowerInvariant()
+
+    Write-Host "[3/5] Pinned simple-nvidia-undervolt $TunerVersion"
     New-Item -ItemType Directory -Force -Path $Cache | Out-Null
     $tuner = Join-Path $Cache "simple-nvidia-undervolt-$TunerVersion.exe"
     if (-not (Test-Path $tuner) -or (Get-Sha256 $tuner) -ne $TunerSha256) {
@@ -64,10 +74,28 @@ try {
         Remove-Item -Force $tuner
         throw "tuner SHA-256 mismatch: expected $TunerSha256, got $h"
     }
-
-    Write-Host "[3/5] Verifying the signed components manifest"
-    & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
-    if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
+    function Get-DownloadBytes([string]$Id) {
+        $items = @($manifest.components | Where-Object { $_.id -eq $Id })
+        if ($items.Count -ne 1) { throw "Expected one manifest component for $Id" }
+        $bytes = 0L
+        foreach ($artifact in $items[0].artifacts) {
+            if ($artifact.size -le 0) { throw "Missing download size for $Id" }
+            $bytes += [long]$artifact.size
+        }
+        if ($bytes -eq 0) { throw "No downloads for $Id" }
+        return $bytes
+    }
+    $sizes = @{
+        PRESENTMON = Get-DownloadBytes "present_mon_service"
+        PAWNIO = (Get-DownloadBytes "pawn_io_driver") + (Get-DownloadBytes "pawn_io_modules")
+    }
+    $sizeArgs = foreach ($name in $sizes.Keys) {
+        $bytes = $sizes[$name]
+        $mb = ($bytes / 1MB).ToString("0.0", [cultureinfo]::InvariantCulture)
+        "/D$($name)_KB=$([Math]::Ceiling($bytes / 1KB))"
+        "/D$($name)_MB=$mb"
+        Write-Host "$name download: $mb MB ($bytes bytes)"
+    }
 
     Write-Host "[4/5] Staging files"
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
@@ -83,9 +111,27 @@ try {
     Copy-Item (Join-Path $Root "components-manifest.json.minisig") $Stage
     Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.md") $Stage
 
+    Write-Host "Building and checking the Stream Deck plugin"
+    Push-Location (Join-Path $Root "apps\streamdeck-plugin")
+    try {
+        & npm.cmd ci --ignore-scripts --no-fund --no-audit
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck dependency installation failed" }
+        & npm.cmd run check
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks failed" }
+        & npm.cmd run pack
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck packaging failed" }
+        Copy-Item -LiteralPath "dist\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination $Stage
+        & npm.cmd run pack:profile
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck profile packaging failed" }
+        Copy-Item -LiteralPath "dist\with-profile\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination (Join-Path $Stage "Millivolt-MK2.streamDeckPlugin")
+        Copy-Item -LiteralPath "profiles\Millivolt.streamDeckProfile" -Destination $Stage
+    } finally {
+        Pop-Location
+    }
+
     Write-Host "[5/5] makensis"
-    $outFile = Join-Path $Out "Millivolt-Setup-$Version.exe"
-    & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
+    $outFile = Join-Path $Out "Millivolt-Setup-v$Version.exe"
+    & $Makensis /V2 /INPUTCHARSET UTF8 @sizeArgs "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
     $size = (Get-Item $outFile).Length

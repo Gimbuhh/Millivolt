@@ -2885,8 +2885,12 @@ dependencies = [
 name = "millivolt-bench-workload"
 version = "1.0.1"
 dependencies = [
+ "flate2",
  "millivolt-build-support",
+ "millivolt-overlay",
  "millivolt-shared",
+ "millivolt-win32",
+ "png",
  "pollster",
  "wgpu",
 ]
@@ -2949,7 +2953,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
- "thiserror",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -3042,6 +3045,7 @@ name = "millivolt-win32"
 version = "1.0.1"
 dependencies = [
  "millivolt-shared",
+ "raw-window-handle",
  "thiserror",
  "windows 0.58.0",
 ]

@@ -46,46 +46,99 @@ pub fn measure_layout_dip(
     match layout.orientation {
         OverlayOrientation::Vertical => {
             let s = &layout.sections;
-            let has_header =
-                s.fps || s.one_pct_low || s.frametime_ms || layout.show_undervolt_indicator;
-            let mut height = 10.0f32 + 9.0f32; // top + bottom padding
+            let has_header = s.fps || s.one_pct_low || s.frametime_ms;
+            let mut height = 10.0f32 + 8.0f32; // top + bottom padding
+            let mut prev: Option<millivolt_shared::OverlayBlockId> = None;
 
-            if has_header {
-                height += 38.0;
-            }
-            if s.frametime_graph.enabled {
-                if has_header {
-                    height += 7.0;
+            for block in layout.effective_section_order() {
+                match block {
+                    millivolt_shared::OverlayBlockId::FpsHeader => {
+                        if !has_header {
+                            continue;
+                        }
+                        if prev.is_some() {
+                            height += 8.0;
+                        }
+                        height += 36.0;
+                        prev = Some(block);
+                    }
+                    millivolt_shared::OverlayBlockId::FrametimeGraph => {
+                        if !s.frametime_graph.enabled {
+                            continue;
+                        }
+                        if prev.is_some() {
+                            height += 8.0;
+                        }
+                        height += (s.frametime_graph.height_dip as f32).clamp(20.0, 120.0);
+                        prev = Some(block);
+                    }
+                    millivolt_shared::OverlayBlockId::Gpu => {
+                        if !s.gpu.enabled {
+                            continue;
+                        }
+                        if let Some(p) = prev {
+                            height += if p == millivolt_shared::OverlayBlockId::Cpu {
+                                9.0
+                            } else {
+                                10.0
+                            };
+                        }
+                        height += 25.0
+                            + if s.gpu.show_name {
+                                HW_NAME_LINE_DIP
+                            } else {
+                                0.0
+                            };
+                        prev = Some(block);
+                    }
+                    millivolt_shared::OverlayBlockId::Cpu => {
+                        if !s.cpu.enabled {
+                            continue;
+                        }
+                        if let Some(p) = prev {
+                            height += if p == millivolt_shared::OverlayBlockId::Gpu {
+                                9.0
+                            } else {
+                                10.0
+                            };
+                        }
+                        height += 25.0
+                            + if s.cpu.show_name {
+                                HW_NAME_LINE_DIP
+                            } else {
+                                0.0
+                            };
+                        prev = Some(block);
+                    }
+                    millivolt_shared::OverlayBlockId::Memory => {
+                        if !(s.ram || s.gpu.show_vram) {
+                            continue;
+                        }
+                        if prev.is_some() {
+                            height += 8.0 + 22.0;
+                        } else {
+                            height += 16.0;
+                        }
+                        prev = Some(block);
+                    }
+                    millivolt_shared::OverlayBlockId::UndervoltBadge => {
+                        if !layout.show_undervolt_indicator {
+                            continue;
+                        }
+                        if prev.is_some() {
+                            height += 8.0 + 22.0;
+                        } else {
+                            height += 18.0;
+                        }
+                        prev = Some(block);
+                    }
                 }
-                height += s.frametime_graph.height_dip as f32;
-            }
-
-            let hw_rows = usize::from(s.cpu.enabled) + usize::from(s.gpu.enabled);
-            if hw_rows > 0 {
-                if has_header || s.frametime_graph.enabled {
-                    height += 9.0;
-                }
-                height += (hw_rows as f32) * 25.0;
-                let named_rows = usize::from(s.cpu.enabled && s.cpu.show_name)
-                    + usize::from(s.gpu.enabled && s.gpu.show_name);
-                height += named_rows as f32 * HW_NAME_LINE_DIP;
-                if hw_rows == 2 {
-                    height += 8.0;
-                }
-            }
-
-            let has_mem = s.ram || (s.gpu.enabled && s.gpu.show_vram);
-            if has_mem {
-                if has_header || s.frametime_graph.enabled || hw_rows > 0 {
-                    height += 8.0;
-                }
-                height += 18.0;
             }
 
             let min_w = if s.frametime_graph.enabled {
-                (s.frametime_graph.width_dip as f32 + pad_x * 2.0).max(258.0)
+                (s.frametime_graph.width_dip as f32 + pad_x * 2.0).max(268.0)
             } else {
-                258.0
+                268.0
             };
             let width = min_w.min((available_width_dip - 16.0).max(220.0));
             DipSize {
@@ -194,7 +247,7 @@ pub fn compute_window_placement(
     let raw_x = match layout.anchor {
         OverlayAnchor::TopLeft | OverlayAnchor::BottomLeft => target_rect.left + margin_x,
         OverlayAnchor::TopCenter | OverlayAnchor::BottomCenter => {
-            target_rect.left + (target_rect.width() - phys_w as i32) / 2 + margin_x
+            target_rect.left + (target_rect.width() - phys_w as i32) / 2
         }
         OverlayAnchor::TopRight | OverlayAnchor::BottomRight => {
             target_rect.right - phys_w as i32 - margin_x
@@ -248,6 +301,15 @@ pub fn oled_pixel_shift_offset(enabled: bool, elapsed_secs: u64) -> (f32, f32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn classic_profile_row_has_its_own_space() {
+        let mut layout = OverlayLayout::classic_compact();
+        let height = |l: &OverlayLayout| measure_layout_dip(l, 1920., None).height;
+        let full = height(&layout);
+        layout.show_undervolt_indicator = false;
+        assert_eq!(full - height(&layout), 30.);
+    }
+
     fn primary_1440p() -> MonitorDescriptor {
         MonitorDescriptor {
             index: 0,
@@ -276,7 +338,7 @@ mod tests {
 
         assert_eq!(placed.height, 32);
         assert!(placed.width < 2560); // never full-screen in Auto mode
-        assert!(placed.x > 0); // horizontally centered
+        assert_eq!(placed.x, (2560 - placed.width as i32) / 2); // horizontally centered
         assert_eq!(placed.y, 6);
     }
 

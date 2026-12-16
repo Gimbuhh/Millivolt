@@ -1,8 +1,89 @@
 # Changelog
 
-## 1.0.1 - 2026-12-12
+## v1.1.0 - Unreleased
 
-Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
+Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a new Cold Current benchmark and a new Stream Deck plugin, alongside a redesigned desktop app and overlay.
+
+### Tuning and appearance
+
+- **Tuning** shows the active profile (with your card’s Stock and active voltage/clock curve once captured, plus measured FPS and power vs. Stock when available) above **Efficiency**, **Balanced** and **Performance**. Presets start unselected, show **In use** when applied, and can be clicked again to deselect. **Strength** opens all four levels with **Standard** selected by default. After a matching Cold Current benchmark, the preset shows how GPU power and FPS changed from Stock.
+- Live GPU readings and **Reset to Stock** stay visible in the footer as you move between pages, while the active profile sits in the title bar.
+- Switching **Undervolt** off or choosing **Reset to Stock** keeps the card at Stock across restarts. Millivolt remembers your everyday profile so you can turn **Undervolt** back on to restore it.
+- You can choose **App theme** (**Glacial**, **Graphite**, **Obsidian** or pre-Glacial **Classic**) and **Overlay theme** (**Match app**, **Glacial**, **Graphite** or **Obsidian**) under **Settings** > **Appearance**.
+- Each sidebar page remembers its own scroll position as you switch tabs. Clicking the active tab again returns to the top.
+- History dates and times across **Benchmark**, **Stress test** and **Track record** now use your PC’s local time instead of UTC.
+
+### Auto-tune
+
+- **Auto-tune** measures Stock and searches for voltage and clock settings for your card. You can choose one, two or all three goals and see a time estimate before testing.
+  - **Efficiency** aims for Stock speed at a lower voltage. **Balanced** aims for more FPS while saving power. **Performance** aims for the highest FPS within Stock’s power budget.
+  - Balanced and Performance can also use faster memory when the card reports a usable limit and the tests measure a bandwidth gain.
+  - Each result passes a five-minute stress test and a Cold Current comparison with Stock. A close result gets a second comparison.
+- **Save your work and close games before testing.** The graphics driver can reset or the PC can freeze. After a restart, **Resume** continues a saved search.
+- Results show FPS and power compared with Stock and highlight settings that differ from your everyday profile. You decide which results to keep.
+  - **Save profile** adds a result to **Custom profiles** with an **Auto-tune** badge. **Favorite** also stars it. **Make it my everyday profile** applies your choice at sign-in.
+  - **Past runs** lets you revisit completed searches with their full FPS and power comparison charts and Stock vs. Target clock curve, save or favorite any result, or export the verified profiles from one run.
+  - **Improve stability** tests a larger voltage margin if your Auto-tuned everyday profile crashes in a game.
+
+### Stream Deck
+
+- **Updates** and **Settings** offer the Millivolt plugin (v1.0.0.0) as **Plugin only** and **Plugin + profile** for Stream Deck 7.1 or later. Pairing is automatic. **Import profile** adds the optional MK.2 layout later, with six GPU and CPU gauges, a Full graph FPS key and a key that applies Favorite 1 or restores Stock if the slot is empty.
+- **Profile Switcher** can apply a fixed profile, show the current profile or cycle through selected favorites, Stock, saved profiles and compatible presets. A spinner shows when a switch is in progress. A checkmark confirms the new profile is active. **Until reboot** and **Every day** in Millivolt’s **Settings** control how long changes last.
+- **Overlay Toggle & Preset Cycler** switches layouts or cycles through any two or all three visibility modes. Each key remembers its own selection of **Off**, **In games** and **Always on**.
+- **Live Sensor Readout** shows GPU, CPU and frame readings. Pressing a key or turning a Stream Deck + dial changes sensors.
+  - **Graph** offers three value positions, and **Full graph** centers the value over a soft graph with the sensor name at the top. Both show 15, 30 or 60 seconds of history.
+  - **Gauge** shows the value inside an upright dial with the title above or below.
+  - Each key has its own color and per-sensor limits. **Auto** uses blue for GPU, purple for CPU and amber for frame readings.
+- **Benchmark Capture Trigger** starts or stops an in-game capture.
+
+### Benchmark and stress test
+
+- Built-in benchmarks and stress tests use **Cold Current**, a moving 3D scene set in a mountain station and turbine hall.
+  - The window shows GPU readings and displays up to 60 FPS. **F11** switches to fullscreen.
+  - **Hide window** keeps the test running. **Show window** brings it back. **Run in background** skips the window from the start.
+- **Stress test** now offers **Stock** so you can test factory GPU and memory settings without clearing your everyday profile.
+- During a benchmark or stress test, the clock and voltage caps appear below the profile name.
+- Results distinguish windowed and background runs. Results and unfinished queues from v1.0.1 keep the original **Classic** workload.
+
+### Profiles
+
+- **Custom profiles** has its own section on **Tuning**. Drag saved profiles by their left handle to reorder them, and click **Try** to switch an active everyday custom profile to temporary use until reboot.
+- **Export** and **Import** under **Custom profiles** and on the **Auto-tune** page save your custom profiles and favorites to a file and bring them back, for example from a cloud drive folder, so Auto-tune results survive a reinstall or a new PC. Importing never replaces a saved profile.
+
+### Overlay
+
+- **Off** stops the overlay process. Game identification and frame monitoring continue.
+- **Tuning only** (on **Overlay**, under **Settings** > **Games**, or from the tray menu) also stops game identification, frame monitoring and in-game capture. Turning it off restores your previous overlay mode. GPU tuning, hardware readings and built-in tests stay available. Affected Stream Deck keys (frame readings, overlay controls and capture) show **Tuning only** while paused, while hardware readings, profile switching and layout cycling stay active. This setting leaves installed drivers and shared services running.
+- The **Hide from screen recordings** option has been removed for game compatibility; visible overlays may appear in recordings, including on saved layouts.
+- The overlay and its preview have a refreshed look with matching **Glacial**, **Graphite** and **Obsidian** palettes. Your saved layouts stay in place. Choose **+ Minimal** to add a small bar with FPS, frame time and its graph.
+- Every change on the **Overlay** page edits the selected preset. A built-in preset you changed now shows **Edited**, and **Reset** beside the preset choices puts it back. The page now combines size, opacity, bar style and distance from edge under **Appearance** and groups toggles under **Metrics**, moving orientation and **Save as new preset** into **More options**.
+
+### Keyboard shortcuts
+
+- **Ctrl+Shift+O** switches between **Off** and your last enabled overlay mode by default. **Cycle modes** under **Settings** > **Keyboard shortcuts** lets you choose a separate set of visibility modes for the shortcut.
+
+### Setup and updates
+
+- **Install PawnIO CPU sensors** on **Updates** installs the driver and its modules if you skipped them during setup. If the driver needs a restart, Millivolt installs the modules after Windows restarts or tells you if the driver still isn’t running. The command line offers the same action with `millivolt-cli components install-cpu-sensors`.
+- **Choose Components** shows where Millivolt installs, lists optional download sizes and updates the space estimate as you select components. The installer and uninstaller now use the Millivolt icon.
+- The uninstaller clears Millivolt’s taskbar jump list. **Uninstall options** keeps shared components and user data by default. You can remove Intel PresentMon, PawnIO, settings, logs and test results individually or with **Select all**. The Stream Deck plugin stays installed until you remove it in Stream Deck.
+- Millivolt's version now starts with a **v**, such as **v1.1.0**, in the app, on the releases page and in the installer's name (`Millivolt-Setup-v1.1.0.exe`).
+
+### Fixes
+
+- Starting a benchmark or Stock test just after applying your everyday profile no longer risks counting a crash during the test against that profile in Safe Mode.
+- The title bar shows **Stress test running** during a stress test instead of **Benchmark running**.
+- The **Preset** choices on the **Overlay** page keep their size and position when you select one.
+- Text fields no longer shift text slightly when moving the cursor or selecting text.
+- Labels in icon buttons, badge rows, sidebar items, text fields and the footer now sit centered vertically.
+- **Attached to edge** overlay bars now sit flush against the screen edge with no top gap, and the frame time readout (`ms`) updates smoothly alongside FPS instead of flickering on every individual frame.
+- Millivolt now remembers the window’s size, position and maximized state across closes and restarts, and minimizing keeps the window on the taskbar while closing (`×`) hides it to the system tray.
+- Setup no longer stops with "Millivolt could not prepare its protected storage" on PCs without the Microsoft Visual C++ runtime. Millivolt now includes the runtime it needs.
+- The overlay no longer appears over Millivolt's uninstaller or other dialog boxes. This could happen in **In games** mode when Intel PresentMon wasn't installed.
+
+## v1.0.1 - 2026-12-12
+
+Millivolt v1.0.1 puts your everyday profile back after a graphics driver restart, lets you remove the optional components and turn off automatic update checks, and fixes a few small display issues.
 
 ### Undervolting
 
@@ -30,7 +111,7 @@ Millivolt 1.0.1 puts your everyday profile back after a graphics driver restart,
 - **Version labels** — Up-to-date components show one version, such as "Version 2.6.1", instead of "Installed 2.6.1.0 · vetted 2.6.1".
 - **Command-line presets** — A preset applied with `millivolt-cli apply --preset` keeps its name, such as "Same speed, less heat · Balanced", instead of "CLI Profile (…)".
 
-## 1.0.0 - 2026-12-11
+## v1.0.0 - 2026-12-11
 
 The first public release of Millivolt: one-click undervolting for NVIDIA graphics cards, a benchmark and stress test to check your undervolt, an in-game overlay that never touches the game, and updates that install only versions Millivolt has checked.
 
@@ -127,9 +208,9 @@ The first public release of Millivolt: one-click undervolting for NVIDIA graphic
 - **Graphics driver updates** — A driver update or reinstall returns the card to stock until your everyday profile is applied again at the next sign-in.
 - **Anti-cheat** — Millivolt is designed to avoid known anti-cheat triggers: no injection, no hooks, no vulnerable drivers. Some anti-cheat systems may still react to any third-party kernel driver, including the optional PawnIO driver.
 
-## 0.5.0 - 2026-12-10
+## v0.5.0 - 2026-12-10
 
-Millivolt 0.5.0 adds the installer and vetted updates for every component Millivolt depends on. It is still a source-only pre-release: nothing is code-signed.
+Millivolt v0.5.0 adds the installer and vetted updates for every component Millivolt depends on. It is still a source-only pre-release: nothing is code-signed.
 
 ### Highlights
 
@@ -155,9 +236,9 @@ Millivolt 0.5.0 adds the installer and vetted updates for every component Milliv
 - **Updates keep your undervolt** — Updating or restarting the service keeps the current profile active instead of reapplying or dropping it.
 - **Sign-in timing** — The service starts with Windows and still applies the everyday profile when a fast automatic sign-in beats it, but never again later in the same boot.
 
-## 0.4.0 - 2026-12-10
+## v0.4.0 - 2026-12-10
 
-Millivolt 0.4.0 adds the desktop app: undervolting, the overlay and settings in one window that lives in the tray. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.4.0 adds the desktop app: undervolting, the overlay and settings in one window that lives in the tray. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -189,9 +270,9 @@ Millivolt 0.4.0 adds the desktop app: undervolting, the overlay and settings in 
 - **Loopback API** — A local, token-protected WebSocket API that only accepts connections from this PC, ready for the Stream Deck plugin.
 - **Mock mode** — `millivolt.exe --mock` runs the whole app with animated test data and no service or graphics card.
 
-## 0.3.0 - 2026-12-07
+## v0.3.0 - 2026-12-07
 
-Millivolt 0.3.0 adds the in-game overlay. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.3.0 adds the in-game overlay. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -208,9 +289,9 @@ Millivolt 0.3.0 adds the in-game overlay. Source only: there is no installer yet
 
 - **`millivolt-cli overlay-test`** — Runs the overlay with live telemetry (or animated mock data) and keyboard shortcuts to show, hide and switch layouts.
 
-## 0.2.0 - 2026-12-07
+## v0.2.0 - 2026-12-07
 
-Millivolt 0.2.0 adds live sensor readings and frame-time capture. Source only: there is no installer yet, and nothing is code-signed.
+Millivolt v0.2.0 adds live sensor readings and frame-time capture. Source only: there is no installer yet, and nothing is code-signed.
 
 ### Highlights
 
@@ -224,7 +305,7 @@ Millivolt 0.2.0 adds live sensor readings and frame-time capture. Source only: t
 - **Frame rate and frame times** — FPS, frame times and 1% lows come from Intel PresentMon for the game in the foreground, along with its graphics API.
 - **No made-up numbers** — Readings a card or driver doesn't report show as n/a, never as zero.
 
-## 0.1.0 - 2026-12-07
+## v0.1.0 - 2026-12-07
 
 The first Millivolt pre-release: the hardware service that applies and resets NVIDIA undervolts, with a command-line tool to drive it. Source only: there is no installer yet, and nothing is code-signed.
 

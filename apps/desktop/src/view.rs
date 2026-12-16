@@ -1,41 +1,46 @@
 //! Root window view: sidebar, integrated title bar and the active page. All state comes from
 //! the shared `AppCore`; this view only renders it and forwards user actions to the backend.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use millivolt_desktop_core::core::{AppCore, DesktopStateSnapshot};
 use millivolt_desktop_core::trend::GpuTrend;
 use millivolt_shared::{
-    ActiveTuningState, ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal,
-    PresetRiskTier, TelemetrySnapshot,
+    ComponentId, HotkeyAction, OverlayLayout, OverlayVisibilityMode, PresetGoal, PresetRiskTier,
+    ProfileId, SavedWindowBounds, TelemetrySnapshot,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::overlay_preview::HudPreview;
 use crate::settings::PendingConflict;
 use crate::sidebar::TrendMetric;
 use crate::text_field::{Submit, TextField};
-use crate::theme::{APP_BG, CORAL, CORAL_SOFT, MICA_TINT, MINT, TEXT, c, ca, white};
-use crate::tuning::{CustomForm, preset_for_id};
+use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, white};
+use crate::tuning::{CustomForm, applied_profile, initial_preset_selection, preset_for_id};
 use crate::widgets::{Btn, banner, banner_text, button_sm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTab {
     Tuning,
+    AutoTune,
     Overlay,
     Settings,
     Benchmark,
     StressTest,
     Components,
+}
+
+impl NavTab {
+    const COUNT: usize = 7;
 }
 
 /// Slider identities, used to remember each track's on-screen bounds.
@@ -51,6 +56,8 @@ pub struct MainView {
     pub core: Arc<AppCore>,
     pub snapshot: DesktopStateSnapshot,
     pub tab: NavTab,
+    /// One scroll handle per sidebar page so each tab remembers its own scroll offset.
+    scroll_handles: [ScrollHandle; NavTab::COUNT],
     /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
     pub mica: bool,
     pub slider_bounds: HashMap<SliderKey, Rc<Cell<Bounds<Pixels>>>>,
@@ -75,8 +82,9 @@ pub struct MainView {
     pub trend_bounds: Rc<Cell<Bounds<Pixels>>>,
 
     // Tuning page
-    pub goal: PresetGoal,
+    pub goal: Option<PresetGoal>,
     pub strength: PresetRiskTier,
+    pub strength_open: bool,
     pub selected_family: Option<String>,
     pub family_menu_open: bool,
     pub custom_form: Option<CustomForm>,
@@ -99,8 +107,26 @@ pub struct MainView {
 
     // Benchmark page
     pub bench: crate::benchmark::BenchForm,
+    // Auto-tune page
+    pub tune_confirm: Option<crate::auto_tune::Confirm>,
+    /// The results to search for, in `AutoTuneGoal::ALL` order (Balanced, Efficiency,
+    /// Performance).
+    pub tune_goals: [bool; 3],
+    /// Completed Auto-tune runs archived on disk, newest first.
+    pub tune_history: Vec<millivolt_desktop_core::core::AutoTuneRecord>,
+    /// Whether the **Past runs** archive view is open on the Auto-tune tab.
+    pub tune_history_open: bool,
+    /// Expanded run ID in **Past runs** on the Auto-tune page.
+    pub expanded_tune_run: Option<String>,
+    /// Which verified result is highlighted on the Stock vs Target clock curve.
+    pub tune_curve_goal: usize,
     // Stress test page
     pub stress: crate::stress::StressForm,
+
+    /// Most recent visible, non-minimized window bounds; flushed on close/quit and
+    /// debounced after move/resize.
+    last_window_bounds: Rc<RefCell<Option<SavedWindowBounds>>>,
+    bounds_save_task: Option<Task<()>>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +139,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = core.snapshot();
+        crate::theme::set_active_theme(snapshot.settings.theme);
         let trend = core.gpu_trend();
         let slider_bounds = [
             SliderKey::OverlaySize,
@@ -124,17 +151,43 @@ impl MainView {
         .map(|k| (k, Rc::new(Cell::new(Bounds::default()))))
         .collect();
 
-        // Minimizing destroys the window just like closing it, so nothing is kept alive in
-        // the tray. GPUI reports minimize as a visibility change; `IsIconic` tells it apart from
-        // simply being covered by another window.
-        let visibility = window.observe_window_visibility(|visibility, window, _cx| {
-            if !visibility.is_visible()
-                && millivolt_win32::window::is_window_minimized(hwnd_of(window))
+        let last_window_bounds: Rc<RefCell<Option<SavedWindowBounds>>> =
+            Rc::new(RefCell::new(snapshot.settings.window_bounds.clone()));
+
+        // Save window position and size before closing via the X button or Alt+F4.
+        {
+            let core_close = Arc::clone(&core);
+            let last_close = Rc::clone(&last_window_bounds);
+            window.on_window_should_close(cx, move |window, cx| {
+                let bounds = crate::shell::capture_window_bounds(window, cx)
+                    .or_else(|| last_close.borrow().clone());
+                if let Some(bounds) = bounds {
+                    core_close.save_window_bounds(bounds);
+                }
+                true
+            });
+        }
+
+        // Track move/resize/maximize changes and persist once dragging settles.
+        let bounds_obs = cx.observe_window_bounds(window, |this, window, cx| {
+            let Some(bounds) = crate::shell::capture_window_bounds(window, cx) else {
+                return;
+            };
             {
-                info!("Main window minimized -> destroying window to release RAM (tray-first)");
-                window.remove_window();
+                let mut last = this.last_window_bounds.borrow_mut();
+                if last.as_ref() == Some(&bounds) {
+                    return;
+                }
+                *last = Some(bounds);
             }
+            this.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |this, _| this.flush_window_bounds());
+            }));
         });
+
         // The app is dark-only: keep the frame (and so the Mica tint) dark even when Windows uses
         // the light theme. GPUI re-applies the system theme whenever it changes, so follow it.
         millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
@@ -154,25 +207,20 @@ impl MainView {
         });
         let pid_submit = cx.subscribe(&pid_field, |this, _, _: &Submit, cx| this.submit_pid(cx));
 
-        // Open the Tuning page on whatever is applied (or saved as Daily), so the goal and
-        // strength controls describe the current state rather than a default.
+        // Keep Strength and Card family aligned with an actively applied built-in preset,
+        // while always starting with no preset row pre-selected (active presets show "In use").
         let svc = snapshot.service_state.as_ref();
-        let current = svc
-            .and_then(|s| match &s.active_tuning {
-                ActiveTuningState::SessionActive { profile_id }
-                | ActiveTuningState::DailyActive { profile_id }
-                | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
-                ActiveTuningState::Stock => None,
-            })
-            .or_else(|| svc.and_then(|s| s.daily_profile.as_ref().map(|p| p.id.clone())));
-        let preset = current
-            .as_ref()
-            .and_then(|id| preset_for_id(&snapshot.vetted_presets, id.as_str()));
+        let preset =
+            initial_preset_selection(svc.map(|s| &s.active_tuning), &snapshot.vetted_presets);
         let stress_records = core.stress_results();
+        let tune_history = core.auto_tune_history();
+        let mut bench = crate::benchmark::BenchForm::default();
+        bench.sessions = core.benchmark_sessions();
 
         Self {
             core,
             tab: NavTab::Tuning,
+            scroll_handles: std::array::from_fn(|_| ScrollHandle::new()),
             mica,
             slider_bounds,
             dragging_slider: None,
@@ -186,7 +234,8 @@ impl MainView {
             trend_metric: TrendMetric::default(),
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
-            goal: preset.map_or(PresetGoal::PowerCutSamePerf, |p| p.goal),
+            goal: None,
+            strength_open: false,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
             selected_family: preset.map(|p| p.family.clone()),
             family_menu_open: false,
@@ -202,11 +251,36 @@ impl MainView {
             overlay_advanced: false,
             display_menu_open: false,
             hud_preview: HudPreview::default(),
-            bench: crate::benchmark::BenchForm::default(),
+            bench,
+            tune_confirm: None,
+            tune_goals: [true; 3],
+            tune_history,
+            tune_history_open: false,
+            expanded_tune_run: None,
+            tune_curve_goal: 0,
             stress: crate::stress::StressForm::new(stress_records),
             snapshot,
-            _subscriptions: vec![visibility, appearance, pid_submit],
+            last_window_bounds,
+            bounds_save_task: None,
+            _subscriptions: vec![bounds_obs, appearance, pid_submit],
         }
+    }
+
+    /// Persist the latest observed window bounds to `settings.json` (if any).
+    pub fn flush_window_bounds(&mut self) {
+        self.bounds_save_task = None;
+        if let Some(bounds) = self.last_window_bounds.borrow().clone() {
+            self.core.save_window_bounds(bounds);
+        }
+    }
+
+    /// Capture live window bounds (falling back to the last observed visible bounds) and persist
+    /// them immediately before quitting.
+    pub fn save_window_bounds_now(&mut self, window: &Window, cx: &App) {
+        if let Some(bounds) = crate::shell::capture_window_bounds(window, cx) {
+            *self.last_window_bounds.borrow_mut() = Some(bounds);
+        }
+        self.flush_window_bounds();
     }
 
     /// Run a backend call that may block (a `hw-service` pipe round-trip) off the UI thread.
@@ -281,9 +355,31 @@ impl MainView {
         }
     }
 
+    /// Align the Tuning preset picker after the active profile changes: keep the user's
+    /// selection only if they just applied that preset; otherwise clear it so no preset is
+    /// pre-selected unexpectedly.
+    fn sync_preset_selection(&mut self, profile_id: Option<&ProfileId>) {
+        if let Some(p) =
+            profile_id.and_then(|id| preset_for_id(&self.snapshot.vetted_presets, id.as_str()))
+        {
+            if self.goal != Some(p.goal) {
+                self.goal = None;
+            }
+            self.strength = p.risk;
+            self.selected_family = Some(p.family.clone());
+        } else {
+            self.goal = None;
+        }
+    }
+
     /// Full refresh from the backend (state/present-mode change or after a user action).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let prev_active = applied_profile(&self.snapshot).0;
         self.snapshot = self.core.snapshot();
+        let next_active = applied_profile(&self.snapshot).0;
+        if prev_active != next_active && !self.snapshot.bench.running {
+            self.sync_preset_selection(next_active.as_ref());
+        }
         self.hud_preview.invalidate();
         cx.notify();
     }
@@ -313,20 +409,39 @@ impl MainView {
         self.refresh(cx);
     }
 
+    pub fn scroll_tab_to_top(&self, tab: NavTab) {
+        self.scroll_handles[tab as usize].set_offset(point(px(0.), px(0.)));
+    }
+
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        let same_tab = self.tab == tab;
+        let leaving_tune_history = self.tab == NavTab::AutoTune && self.tune_history_open;
         self.cancel_recording();
         self.family_menu_open = false;
         self.display_menu_open = false;
+        self.strength_open = false;
+        self.confirm_remove = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
+        self.tune_confirm = None;
+        self.tune_history_open = false;
         self.tab = tab;
+        if same_tab || leaving_tune_history {
+            self.scroll_tab_to_top(tab);
+        }
         self.hud_preview.invalidate();
         if tab == NavTab::Components {
             self.load_components(cx);
         }
+        if matches!(tab, NavTab::Components | NavTab::Settings) {
+            self.core.refresh_stream_deck();
+        }
         if tab == NavTab::Benchmark {
             self.load_bench_sessions();
+        }
+        if tab == NavTab::AutoTune {
+            self.load_tune_history();
         }
         if tab == NavTab::StressTest {
             self.load_stress_records();
@@ -420,11 +535,11 @@ impl MainView {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(white(0.11))
-                        .bg(c(0x1F2630))
+                        .bg(crate::theme::notice_bg())
                         .shadow_lg()
                         .text_size(px(12.5))
-                        .text_color(c(TEXT))
-                        .child(div().size(px(7.)).rounded_full().bg(c(MINT)))
+                        .text_color(c(text()))
+                        .child(div().size(px(7.)).rounded_full().bg(c(mint())))
                         .child(msg),
                 ),
         )
@@ -433,10 +548,12 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.tab == NavTab::Overlay {
+        crate::theme::set_active_theme(self.snapshot.settings.theme);
+        if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
             let frames = self.core.preview_frames();
             self.hud_preview.prepare(
                 &self.snapshot.active_layout,
+                self.snapshot.settings.effective_overlay_theme(),
                 self.snapshot.telemetry.as_ref(),
                 &frames,
                 window,
@@ -444,19 +561,22 @@ impl Render for MainView {
             );
         }
         let page = match self.tab {
-            NavTab::Tuning => self.render_tuning(cx).into_any_element(),
+            NavTab::Tuning => self
+                .render_tuning(f32::from(window.viewport_size().height) < 730., cx)
+                .into_any_element(),
             NavTab::Overlay => self
                 .render_overlay_page(f32::from(window.viewport_size().width), cx)
                 .into_any_element(),
             NavTab::Settings => self.render_settings(cx).into_any_element(),
+            NavTab::AutoTune => self.render_auto_tune(cx).into_any_element(),
             NavTab::Benchmark => self.render_benchmark(cx).into_any_element(),
             NavTab::StressTest => self.render_stress(cx).into_any_element(),
             NavTab::Components => self.render_components(cx).into_any_element(),
         };
         let bg = if self.mica {
-            ca(APP_BG, MICA_TINT)
+            ca(app_bg(), mica_tint())
         } else {
-            c(APP_BG)
+            c(app_bg())
         };
         div()
             .id("root")
@@ -468,37 +588,50 @@ impl Render for MainView {
             .overflow_hidden()
             .bg(bg)
             .font_family(crate::theme::ui_font())
-            .text_color(c(TEXT))
-            .child(self.render_sidebar(window.viewport_size().height, cx))
+            .text_color(c(text()))
+            .flex_col()
+            .when_some(crate::theme::ambient_glow(), |d, glow| {
+                d.child(div().absolute().top_0().right_0().size_full().bg(glow))
+            })
+            .child(self.render_titlebar(window))
             .child(
                 div()
-                    .relative()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_titlebar(window))
+                    .min_h_0()
+                    .child(self.render_sidebar(window.viewport_size().height - px(90.), cx))
                     .child(
                         div()
-                            // One scroll state per page, so switching tabs starts at the top.
-                            .id(("main-scroll", self.tab as usize))
+                            .relative()
+                            .flex()
+                            .flex_col()
                             .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px(px(28.))
-                            .pt(px(18.))
-                            .pb(px(32.))
+                            .min_w_0()
+                            .h_full()
                             .child(
                                 div()
-                                    .max_w(px(760.))
-                                    .mx_auto()
-                                    .children(self.render_error(cx))
-                                    .child(page),
-                            ),
-                    )
-                    .children(self.render_notice()),
+                                    // One tracked scroll handle per page: switching tabs keeps
+                                    // each page's own position without leaking offsets across tabs.
+                                    .id(("main-scroll", self.tab as usize))
+                                    .track_scroll(&self.scroll_handles[self.tab as usize])
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px(px(28.))
+                                    .pt(px(18.))
+                                    .pb(px(32.))
+                                    .child(
+                                        div()
+                                            .max_w(px(760.))
+                                            .mx_auto()
+                                            .children(self.render_error(cx))
+                                            .child(page),
+                                    ),
+                            )
+                            .children(self.render_notice()),
+                    ),
             )
+            .child(self.render_footer(cx))
     }
 }
 

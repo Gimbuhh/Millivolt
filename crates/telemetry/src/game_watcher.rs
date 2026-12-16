@@ -123,6 +123,10 @@ pub const DEFAULT_EXCLUDED_EXE_PREFIXES: &[&str] = &[
 
 /// Default desktop/shell window classes to ignore.
 pub const DEFAULT_EXCLUDED_CLASSES: &[&str] = &[
+    // Standard dialog boxes: installer and uninstaller wizards (NSIS's uninstaller runs from
+    // %TEMP% as `Un.exe`, so no executable name catches it), message boxes and system dialogs.
+    // Without PresentMon the watcher alone decides, and these must never show the overlay.
+    "#32770",
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -232,6 +236,13 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
             pending: None,
             focus_lost_since_ms: None,
         }
+    }
+
+    /// Drop all observed game state while retaining the user's PID preference.
+    pub(crate) fn clear_tracking(&mut self) {
+        self.active = None;
+        self.pending = None;
+        self.focus_lost_since_ms = None;
     }
 
     /// Lock tracking to an explicit PID (bypasses exclusions and dwell hysteresis), or pass `None`
@@ -600,6 +611,35 @@ mod tests {
         // Removing it from the list makes it eligible again.
         watcher.set_user_excluded_exes(Vec::<String>::new());
         assert_eq!(watcher.poll().map(|g| g.pid), Some(77));
+    }
+
+    #[test]
+    fn dialog_windows_are_never_tracked_and_keep_a_running_game() {
+        let mock = Arc::new(MockForeground::default());
+        let clock = Arc::new(MockClock::new(100));
+        let mut watcher =
+            GameWatcher::new(Arc::clone(&mock), Arc::clone(&clock), Default::default());
+        // Millivolt's own uninstaller, as observed in Windows Sandbox: NSIS copies it to %TEMP%
+        // and runs it as `Un.exe`, a standard dialog window.
+        let dialog = |pid: u32, exe: &str| ForegroundWindowInfo {
+            class_name: "#32770".into(),
+            ..win(pid, exe)
+        };
+
+        mock.set_fg(Some(dialog(900, "Un.exe")));
+        assert_eq!(watcher.poll(), None);
+        clock.advance_ms(10_000);
+        assert_eq!(watcher.poll(), None);
+        assert!(watcher.query_eligible_foreground().is_none());
+
+        // A game that shows a message box keeps being tracked.
+        mock.set_fg(Some(win(1001, "Hades2.exe")));
+        assert_eq!(watcher.poll(), None);
+        clock.advance_ms(1_500);
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
+        mock.set_fg(Some(dialog(1001, "Hades2.exe")));
+        clock.advance_ms(5_000);
+        assert_eq!(watcher.poll().unwrap().pid, 1001);
     }
 
     #[test]

@@ -1,54 +1,77 @@
-//! NVML GPU telemetry reader with graceful fallback when `nvml.dll` is unavailable.
+//! NVML GPU telemetry reader with graceful fallback and automatic recovery after driver reloads.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use millivolt_shared::GpuStats;
 use millivolt_win32::nvml::{NvmlFanRpmProbe, NvmlSession};
-use tracing::warn;
+use tracing::{info, warn};
+
+const NVML_REOPEN_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Abstraction over GPU telemetry polling so `TelemetryHub` is unit-testable without an NVIDIA GPU.
 pub trait GpuTelemetryReader: Send + Sync {
     fn read_gpu(&self) -> GpuStats;
 }
 
+struct NvmlState {
+    session: Option<NvmlSession>,
+    cached_name: Option<String>,
+    unavailable_reason: Option<String>,
+    last_reopen_attempt: Option<Instant>,
+}
+
 /// Live NVML GPU telemetry reader backed by `System32\nvml.dll`.
-/// Never panics or fakes metrics when NVML or an individual sensor is unavailable.
+/// Never panics or fakes metrics when NVML or an individual sensor is unavailable, and attempts
+/// rate-limited recovery if a graphics driver reload invalidates the open session.
 pub struct NvmlGpuReader {
     gpu_index: u32,
-    session: Option<NvmlSession>,
-    unavailable_reason: Option<String>,
+    state: Mutex<NvmlState>,
 }
 
 impl NvmlGpuReader {
     /// Open NVML for `gpu_index` (default 0). If `nvml.dll` is absent or initialization fails,
-    /// retains a degraded reader returning `None` for all numeric sensors.
+    /// retains a degraded reader returning `None` for all numeric sensors and retries periodically.
     pub fn open(gpu_index: u32) -> Self {
-        match NvmlSession::open() {
-            Ok(session) => Self {
-                gpu_index,
+        let initial = match NvmlSession::open() {
+            Ok(session) => NvmlState {
                 session: Some(session),
+                cached_name: None,
                 unavailable_reason: None,
+                last_reopen_attempt: None,
             },
             Err(e) => {
                 warn!(error = %e, "NVML unavailable; GPU telemetry sensors will report n/a");
-                Self {
-                    gpu_index,
+                NvmlState {
                     session: None,
+                    cached_name: None,
                     unavailable_reason: Some(e.to_string()),
+                    last_reopen_attempt: Some(Instant::now()),
                 }
             }
+        };
+        Self {
+            gpu_index,
+            state: Mutex::new(initial),
         }
     }
 
     pub fn is_available(&self) -> bool {
-        self.session.is_some()
+        self.state.lock().ok().is_some_and(|s| s.session.is_some())
     }
 
-    pub fn unavailable_reason(&self) -> Option<&str> {
-        self.unavailable_reason.as_deref()
+    pub fn unavailable_reason(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.unavailable_reason.clone())
     }
 
     /// Directly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification.
     pub fn probe_fan_rpm(&self) -> Option<NvmlFanRpmProbe> {
-        self.session
+        let guard = self.state.lock().ok()?;
+        guard
+            .session
             .as_ref()
             .and_then(|s| s.probe_fan_rpm(self.gpu_index).ok())
     }
@@ -56,19 +79,60 @@ impl NvmlGpuReader {
 
 impl GpuTelemetryReader for NvmlGpuReader {
     fn read_gpu(&self) -> GpuStats {
-        let Some(ref session) = self.session else {
+        let Ok(mut state) = self.state.lock() else {
             return GpuStats {
                 name: "NVIDIA GPU unavailable".into(),
                 ..Default::default()
             };
         };
 
+        if state.session.is_none() {
+            let can_retry = state
+                .last_reopen_attempt
+                .is_none_or(|t| t.elapsed() >= NVML_REOPEN_COOLDOWN);
+            if can_retry {
+                state.last_reopen_attempt = Some(Instant::now());
+                match NvmlSession::open() {
+                    Ok(session) => {
+                        info!(gpu = self.gpu_index, "NVML session recovered");
+                        state.session = Some(session);
+                        state.cached_name = None;
+                        state.unavailable_reason = None;
+                    }
+                    Err(e) => {
+                        state.unavailable_reason = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        let Some(ref session) = state.session else {
+            return GpuStats {
+                name: state
+                    .cached_name
+                    .clone()
+                    .unwrap_or_else(|| "NVIDIA GPU unavailable".into()),
+                ..Default::default()
+            };
+        };
+
         match session.read_gpu_stats(self.gpu_index) {
-            Ok(stats) => stats,
+            Ok(stats) => {
+                if state.cached_name.as_deref() != Some(stats.name.as_str()) {
+                    state.cached_name = Some(stats.name.clone());
+                }
+                stats
+            }
             Err(e) => {
-                warn!(gpu = self.gpu_index, error = %e, "NVML poll failed");
+                warn!(gpu = self.gpu_index, error = %e, "NVML poll failed; will reopen session");
+                state.session = None;
+                state.unavailable_reason = Some(e.to_string());
+                state.last_reopen_attempt = Some(Instant::now());
                 GpuStats {
-                    name: format!("NVIDIA GPU #{} (read error)", self.gpu_index),
+                    name: state
+                        .cached_name
+                        .clone()
+                        .unwrap_or_else(|| format!("NVIDIA GPU #{} (read error)", self.gpu_index)),
                     ..Default::default()
                 }
             }

@@ -246,6 +246,11 @@ pub struct ServiceState {
     /// id was edited, deleted or never existed in the app (a CLI apply).
     #[serde(default)]
     pub session_profile: Option<TuningProfile>,
+    /// True after `ResetToStock` (including switching Undervolt off) while `daily_profile` is
+    /// still remembered; keeps the GPU at Stock across reboots until a Daily profile is applied
+    /// again, without changing `auto_apply`.
+    #[serde(default)]
+    pub daily_paused: bool,
 }
 
 /// Running totals of what the safety system saw while one Daily profile was active.

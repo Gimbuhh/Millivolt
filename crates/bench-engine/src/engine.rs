@@ -28,13 +28,17 @@ use crate::metrics::compute_run_metrics;
 use crate::store::{BenchStore, InFlightRun, PlannedRun, QueueFile};
 use crate::time::compact_unix_utc;
 
-/// Temperature settling window (thermal equalization): ≤ 1 °C change over 60 s…
-pub const SETTLE_WINDOW_MS: u64 = 60_000;
-/// …measured for at least 45 s.
-pub const SETTLE_MIN_MS: u64 = 45_000;
-pub const SETTLE_RANGE_C: f32 = 1.0;
+/// Temperature settling window (thermal equalization): ≤ 2 °C change over 30 s
+/// (allowing normal ±1 °C fan hysteresis on air-cooled GPUs), measured for at least 30 s.
+pub const SETTLE_WINDOW_MS: u64 = 30_000;
+/// Minimum warm-up time before a benchmark can declare temperature settled.
+pub const SETTLE_MIN_MS: u64 = 30_000;
+pub const SETTLE_RANGE_C: f32 = 2.0;
 /// Mode B warm-up limit; a run that hits it is flagged "not settled".
-pub const WARMUP_MAX_MS: u64 = 240_000;
+pub const WARMUP_MAX_MS: u64 = 120_000;
+/// Auto-tune comparisons start seconds after 5-minute verification of the same profile,
+/// so the card is already warm and needs at most 60 s to re-equalize.
+pub const AUTO_TUNE_WARMUP_MAX_MS: u64 = 60_000;
 /// Reference curve (captured only at stock, idle and cool): the card counts as idle when its median GPU
 /// usage over the last 10 s is at most 15 % (a desktop with a few open windows, not a game)…
 pub const REFERENCE_IDLE_WINDOW_MS: u64 = 10_000;
@@ -44,6 +48,7 @@ pub const REFERENCE_IDLE_USAGE_PCT: f32 = 15.0;
 pub const REFERENCE_COOL_C: f32 = 60.0;
 pub const REFERENCE_SETTLE_WINDOW_MS: u64 = 30_000;
 pub const REFERENCE_SETTLE_MIN_MS: u64 = 20_000;
+pub const REFERENCE_SETTLE_RANGE_C: f32 = 1.0;
 /// After this long an idle card is captured even if still warm; a card that never went idle
 /// pauses the queue.
 pub const REFERENCE_MAX_WAIT_MS: u64 = 180_000;
@@ -107,11 +112,18 @@ pub trait BenchEnv: Send {
     /// Next event, or `None` once `deadline_ms` has passed.
     fn next_event(&mut self, deadline_ms: u64) -> Option<BenchEvent>;
     fn publish(&mut self, progress: &BenchProgress);
+    /// Additional context for Auto-tune progress. None denotes the Stock baseline.
+    fn tuning_trial(
+        &mut self,
+        _trial: Option<&crate::auto_tune::Trial>,
+        _memory_limit: Option<i32>,
+    ) {
+    }
 }
 
 /// The Mode B workload process.
 pub trait WorkloadHost: Send {
-    fn start(&mut self) -> Result<(), String>;
+    fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String>;
     fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String>;
     /// Ends the process (idempotent).
     fn kill(&mut self);
@@ -383,6 +395,7 @@ impl BenchEngine {
                 runs_per_profile: 1,
                 capture_s: None,
                 workload: WorkloadPreset::Standard,
+                scene: Default::default(),
             },
             gpu_name: None,
             workload_adapter: None,
@@ -395,7 +408,7 @@ impl BenchEngine {
             mode: Some(BenchMode::GameCapture),
             step: BenchStep::Preparing,
             running: true,
-            profile_name: Some(profile.name.clone()),
+            profile_name: Some(profile.name),
             profile_index: 1,
             profile_count: 1,
             run_number: 1,
@@ -691,7 +704,13 @@ impl BenchEngine {
         let measured = match def.mode {
             BenchMode::GameCapture => self.measure_capture(def.capture_s, None, started, false)?,
             BenchMode::Workload => {
-                let m = self.measure_workload(&mut run.session, def.workload);
+                let m = self.measure_workload(
+                    def.scene,
+                    def.workload,
+                    &mut run.session.workload_adapter,
+                    None,
+                    self.config.warmup_max_ms,
+                );
                 self.workload.kill();
                 m?
             }
@@ -907,9 +926,13 @@ impl BenchEngine {
             let cool = match self.last.as_ref().and_then(|s| s.gpu.temp_c) {
                 None => true,
                 Some(t) if t <= REFERENCE_COOL_C => true,
-                Some(_) => {
-                    self.settled_over(now, t0, REFERENCE_SETTLE_WINDOW_MS, REFERENCE_SETTLE_MIN_MS)
-                }
+                Some(_) => self.settled_over(
+                    now,
+                    t0,
+                    REFERENCE_SETTLE_WINDOW_MS,
+                    REFERENCE_SETTLE_MIN_MS,
+                    REFERENCE_SETTLE_RANGE_C,
+                ),
             };
             if idle && (cool || waited >= REFERENCE_MAX_WAIT_MS) {
                 if !cool {
@@ -1211,17 +1234,21 @@ impl BenchEngine {
     /// Mode B: start the workload, warm up until the temperature settles, measure both phases.
     fn measure_workload(
         &mut self,
-        session: &mut BenchSession,
+        scene: millivolt_shared::WorkloadScene,
         preset: WorkloadPreset,
+        adapter_out: &mut Option<String>,
+        expected_gpu: Option<&str>,
+        warmup_max_ms: u64,
     ) -> Result<Measure, Stop> {
         let (p1, p2) = preset.phase_durations_ms();
+        self.progress.fps = None;
         self.progress.step = BenchStep::WarmingUp {
             elapsed_s: 0,
-            max_s: (self.config.warmup_max_ms / 1_000) as u32,
+            max_s: (warmup_max_ms / 1_000) as u32,
         };
         self.publish();
-        match self.launch_workload()? {
-            Ok(adapter) => session.workload_adapter = Some(adapter),
+        match self.launch_workload(scene, expected_gpu)? {
+            Ok(adapter) => *adapter_out = Some(adapter),
             Err(reason) => return Ok(Measure::Unstable(reason)),
         }
 
@@ -1241,10 +1268,14 @@ impl BenchEngine {
                 break;
             }
             let has_temp = self.last.as_ref().is_some_and(|s| s.gpu.temp_c.is_some());
-            if elapsed >= self.config.warmup_max_ms || (!has_temp && elapsed >= SETTLE_MIN_MS) {
+            if elapsed >= warmup_max_ms || (!has_temp && elapsed >= SETTLE_MIN_MS) {
                 break;
             }
-            match self.next((now + 1_000).min(t0 + self.config.warmup_max_ms))? {
+            match self.next((now + 1_000).min(t0 + warmup_max_ms))? {
+                Some(BenchEvent::Workload(WorkloadEvent::WarmUpFps { fps })) => {
+                    self.progress.fps = Some(fps).filter(|v| v.is_finite() && *v > 0.0);
+                    self.publish();
+                }
                 Some(BenchEvent::Workload(ev)) => {
                     if let Some(m) = workload_failure(ev) {
                         return Ok(m);
@@ -1258,7 +1289,7 @@ impl BenchEngine {
                 Some(BenchEvent::Telemetry(_)) => {
                     self.progress.step = BenchStep::WarmingUp {
                         elapsed_s: (elapsed / 1_000) as u32,
-                        max_s: (self.config.warmup_max_ms / 1_000) as u32,
+                        max_s: (warmup_max_ms / 1_000) as u32,
                     };
                     self.progress.temperature_settled = false;
                     self.publish();
@@ -1267,6 +1298,7 @@ impl BenchEngine {
             }
         }
         let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
+        self.progress.fps = None;
 
         // Measure
         if let Err(e) = self.workload.send(&WorkloadCommand::Measure {
@@ -1284,7 +1316,7 @@ impl BenchEngine {
         let mut frames = Vec::new();
         let mut all_telemetry = Vec::new();
         let mut avg_telemetry = Vec::new();
-        let mut checksums_ok = 0u8;
+        let mut checksums_ok = [false; 2];
         self.progress.step = BenchStep::Measuring {
             phase: 1,
             elapsed_s: 0,
@@ -1311,8 +1343,11 @@ impl BenchEngine {
                         frames.extend(samples);
                     }
                 }
-                Some(BenchEvent::Workload(WorkloadEvent::Checksum { ok: true, .. })) => {
-                    checksums_ok += 1;
+                Some(BenchEvent::Workload(WorkloadEvent::Checksum {
+                    ok: true,
+                    phase: p @ 1..=2,
+                })) => {
+                    checksums_ok[usize::from(p - 1)] = true;
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Finished)) => break,
                 Some(BenchEvent::Workload(ev)) => {
@@ -1342,7 +1377,7 @@ impl BenchEngine {
                 _ => {}
             }
         }
-        if checksums_ok < 2 {
+        if !checksums_ok.iter().all(|ok| *ok) {
             return Ok(Measure::Failed(
                 "The benchmark workload finished without its calculation checks.".into(),
             ));
@@ -1362,10 +1397,14 @@ impl BenchEngine {
 
     /// Starts `millivolt-bench.exe` and waits for `Ready`: `Ok(adapter)`, or the instability
     /// that stopped it (a lost device).
-    fn launch_workload(&mut self) -> Result<Result<String, UnstableReason>, Stop> {
+    fn launch_workload(
+        &mut self,
+        scene: millivolt_shared::WorkloadScene,
+        expected_gpu: Option<&str>,
+    ) -> Result<Result<String, UnstableReason>, Stop> {
         // Events of an earlier workload process (e.g. its exit) may still be queued.
         self.drain_pending()?;
-        if let Err(e) = self.workload.start() {
+        if let Err(e) = self.workload.start(scene) {
             return Err(Stop::Pause(format!(
                 "The benchmark workload couldn't start: {e}"
             )));
@@ -1378,7 +1417,25 @@ impl BenchEngine {
                         "The benchmark workload didn't start within 30 seconds.".into(),
                     ));
                 }
-                Some(BenchEvent::Workload(WorkloadEvent::Ready { adapter, backend })) => {
+                Some(BenchEvent::Workload(WorkloadEvent::Ready {
+                    adapter,
+                    backend,
+                    scene: actual,
+                })) => {
+                    if actual != scene {
+                        return Err(Stop::Pause(format!(
+                            "The workload started {} instead of {}. Reinstall Millivolt.",
+                            actual.label(),
+                            scene.label()
+                        )));
+                    }
+                    if expected_gpu
+                        .is_some_and(|gpu| !gpu.trim().eq_ignore_ascii_case(adapter.trim()))
+                    {
+                        return Err(Stop::Pause(
+                            "Cold Current selected a different graphics card.".into(),
+                        ));
+                    }
                     return Ok(Ok(format!("{adapter} ({backend})")));
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Error { message })) => {
@@ -1435,13 +1492,26 @@ impl BenchEngine {
         self.last = Some(snap.clone());
     }
 
-    /// Temperature moved ≤ 1 °C over the last 60 s (at least 45 s of data since `since_ms`).
+    /// Temperature moved ≤ 2 °C over the last 30 s (at least 30 s of data since `since_ms`).
     fn settled(&self, now: u64, since_ms: u64) -> bool {
-        self.settled_over(now, since_ms, SETTLE_WINDOW_MS, SETTLE_MIN_MS)
+        self.settled_over(
+            now,
+            since_ms,
+            SETTLE_WINDOW_MS,
+            SETTLE_MIN_MS,
+            SETTLE_RANGE_C,
+        )
     }
 
-    /// Temperature moved ≤ 1 °C over the last `window_ms` (at least `min_ms` of data since `since_ms`).
-    fn settled_over(&self, now: u64, since_ms: u64, window_ms: u64, min_ms: u64) -> bool {
+    /// Temperature moved ≤ `range_c` over the last `window_ms` (at least `min_ms` of data since `since_ms`).
+    fn settled_over(
+        &self,
+        now: u64,
+        since_ms: u64,
+        window_ms: u64,
+        min_ms: u64,
+        range_c: f32,
+    ) -> bool {
         if now.saturating_sub(since_ms) < min_ms {
             return false;
         }
@@ -1457,7 +1527,7 @@ impl BenchEngine {
         }
         let min = temps.iter().copied().fold(f32::INFINITY, f32::min);
         let max = temps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        max - min <= SETTLE_RANGE_C
+        max - min <= range_c
     }
 
     /// Tracked game with frame data, from the latest telemetry.
@@ -1736,6 +1806,9 @@ pub fn recover_interrupted(
 
 #[path = "stress.rs"]
 mod stress;
+#[path = "auto_tune/runner.rs"]
+mod tune;
+pub use tune::{TuneError, TuneRequest};
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

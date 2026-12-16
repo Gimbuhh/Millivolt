@@ -1,0 +1,22 @@
+/* Standalone equivalents of the chat host's dark theme tokens. */
+:root {
+  color-scheme: dark;
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --foreground: #e8eff9;
+  --muted-foreground: #a6b5c8;
+  --border: #2a3749;
+  --secondary: #233348;
+  --card: #101721;
+  --ring: #add8ff;
+  --primary: #add8ff;
+  --success: #78dfbf;
+  --info: #90cdff;
+  --warning: #ffcb82;
+  --destructive: #ff9999;
+  --radius: 14px;
+  background: #070a0f;
+  color: var(--foreground);
+  font: 14px var(--font-sans);
+}
+html { padding: clamp(8px, 2vw, 24px); }
+html body { max-width: 1000px; margin: auto; }

@@ -7,6 +7,7 @@
 pub mod acl;
 pub mod authenticode;
 pub mod autostart;
+pub mod bench_window;
 pub mod display_reload;
 pub mod dwm;
 pub mod error;
@@ -15,6 +16,7 @@ pub mod http;
 pub mod job;
 pub mod jump_list;
 pub mod monitor;
+pub mod nvapi;
 pub mod nvml;
 pub mod pawnio;
 pub mod pdh;
@@ -25,6 +27,7 @@ pub mod service;
 pub mod shell;
 pub mod single_instance;
 pub mod tdr;
+pub mod time;
 pub mod tray_menu;
 pub mod window;
 

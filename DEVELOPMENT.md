@@ -22,6 +22,7 @@ How the parts fit together and the rules every change keeps: [docs/architecture.
      )
      ```
    * This is required once per dev machine so Rust's `x86_64-pc-windows-msvc` target can link native Windows binaries (including the desktop app's embedded icon resource) and PresentMon `.lib` files. End users installing Millivolt do **not** need this.
+   * [`.cargo/config.toml`](.cargo/config.toml) links the C runtime statically (`+crt-static`), so the shipped programs run on a clean Windows without the Visual C++ Redistributable. Keep it: without it every program imports `VCRUNTIME140.dll`, and setup fails on PCs that lack the runtime (see hardware-notes).
 2. **Rust (`rustup`)**
    * Install from https://rustup.rs/ (choose the default `x86_64-pc-windows-msvc` host).
    * The exact toolchain version and components (`rustfmt`, `clippy`) are pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and auto-installed by `rustup` on the first `cargo` run.
@@ -32,8 +33,8 @@ How the parts fit together and the rules every change keeps: [docs/architecture.
      git config --local user.email "<your-github-email>"
      git config --local user.useConfigOnly true
      ```
-4. **Node.js LTS (Stream Deck plugin, 1.1.0)**
-   * Required only when building `apps/streamdeck-plugin`. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
+4. **Node.js 24 LTS (Stream Deck plugin and installer)**
+   * Required for `apps/streamdeck-plugin` and the installer. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
 
 ## 2. Build & Quality Gates (No GPU Required)
 
@@ -44,9 +45,30 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
+python -B -m unittest discover -s tools -p test_game_interaction.py
+python tools/check_game_interaction.py
 ```
 
-`.github/workflows/ci.yml` runs the first three on every push to `main` and every pull request (Windows runner, no GPU).
+CI runs these gates on pull requests and pushes to `main`, building the five shipped executables for the import check. The release workflow checks `target/installer/stage` before uploading the installer. The checker uses Python 3.10+, Git and Visual Studio's x64 `dumpbin.exe` (on PATH or located through `vswhere.exe`). It reads the binaries without launching them.
+
+If the [game interaction check](tools/check_game_interaction.py) fails, inspect the source line or trace the new import to the responsible crate and feature. Remove unnecessary access. For a legitimate dependency change, document the call path and why it complies in [the compatibility review](docs/anti-cheat.md), then request review of the narrow executable, DLL and symbol exception in the same PR. Never regenerate the baseline blindly. Keep direct game memory access, injection, hooks and simulated input out of Millivolt.
+
+The Stream Deck gates run in CI and in the installer build. To run them separately:
+
+```powershell
+Push-Location apps/streamdeck-plugin
+npm.cmd ci --ignore-scripts
+npm.cmd run check
+npm.cmd run pack
+npm.cmd run pack:profile
+Pop-Location
+```
+
+`check` runs TypeScript, ESLint, the build and Node tests against mock loopback servers. `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
+
+**Plugin version.** Both manifests and the desktop update check read `apps/streamdeck-plugin/version.txt`. The first public plugin is `1.0.0.0`. Increase the four-part version when shipping plugin changes, independently of Cargo. Check both packed manifests before release. Stream Deck skips equal or older versions, so a tester on `1.0.0.12` keeps that preview. Use a clean Windows account to test the first public package.
+
+**Starter layout.** Export a new Millivolt profile from the MK.2 in Stream Deck, check that it contains only Millivolt actions and portable settings, then put it in `apps/streamdeck-plugin/profiles/Millivolt.streamDeckProfile`. Clear the device UUID and remove test titles. The installer stages both variants plus the same standalone profile. Verify the combined package on a clean install and **Import profile** after a plugin-only install. Upgrades use the plugin-only package.
 
 Run the desktop app without the service or hardware (mock service + animated mock telemetry):
 
@@ -104,10 +126,13 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 ## 5. Building the Installer
 
 1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
-2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
-3. The installer is **not code-signed**, so Windows shows **Unknown publisher** and SmartScreen may warn.
+2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-v<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, checks and packs the Stream Deck plugin, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
+3. The **Estimated space** total includes embedded files and selected downloads. The build reads PresentMon and both PawnIO sizes from the verified manifest. Installed packages may use additional space.
+4. The installer is **not code-signed**, so Windows shows **Unknown publisher** and SmartScreen may warn.
 
-Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | rollback <id> [--wait] | remove <id> [--wait] | refresh [--wait] | auto-update on|off` (`remove` takes `pawnio-modules`, `pawnio-driver` or `presentmon-service`). With auto-update on (the default), the service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and installs tuner and PawnIO-module updates without a click; with it off, it checks only when asked.
+Installer-side privileged steps are subcommands of the service binary (run elevated by the installer): `millivolt-hw-service setup storage | pre-uninstall | remove-data [--keep-logs]`. `millivolt.exe --quit` asks a running app to exit. Optional components install through the service: `millivolt-cli components status | install <id> [--wait] | install-cpu-sensors [--wait] | rollback <id> [--wait] | remove <id> [--wait] | refresh [--wait] | auto-update on|off` (`remove` takes `pawnio-modules`, `pawnio-driver` or `presentmon-service`; `install-cpu-sensors` installs the PawnIO driver if needed, then the modules). With auto-update on (the default), the service also checks for a newer signed list by itself (after start, logon and resume, at most hourly) and installs tuner and PawnIO-module updates without a click; with it off, it checks only when asked.
+
+Uninstall closes the desktop and uses `millivolt-cli components remove <id> --wait` for selected shared components while the service is running. If removal fails, the wizard points to Windows Settings and continues removing Millivolt. Silent uninstall preserves shared components and optional data. To check the options page without removing anything, cancel before confirming **Uninstall**.
 
 Every shipped `.exe` carries a Windows version resource (product name "Millivolt", file description, product and file version from `[workspace.package]`), written at build time by `crates/build-support`; Windows shows it in the file's Properties and in Task Manager. A new shipped binary calls `millivolt_build_support::embed_version_resource` from its `build.rs`.
 
@@ -124,7 +149,7 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 
 **Millivolt releases:**
 
-1. **Release notes.** Write `release-notes/X.Y.Z.md` (the GitHub release text) and the same text at the top of `CHANGELOG.md` under `## X.Y.Z - YYYY-MM-DD`, with headings one level smaller (`###` instead of `##`). Use the patch-notes format: for a larger release a one-line summary, `Highlights`, sections by area, then `Fixes`; for a small one only the matching section(s). Each bullet is `**Title** — what it does`, in present tense, for users. The notes describe the change from the previous *published* version, not every commit in between. No `#` title: GitHub shows "Millivolt X.Y.Z". `.\tools\check-release-notes.ps1 -Version X.Y.Z` checks that both exist and match. Until release day the changelog heading may say `## X.Y.Z - Unreleased` (`new-release.ps1` fills in the date), and a `<!-- DRAFT … -->` line keeps unfinished notes from shipping.
+1. **Release notes.** Write `release-notes/X.Y.Z.md` (the GitHub release text) and the same text at the top of `CHANGELOG.md` under `## vX.Y.Z - YYYY-MM-DD`, with headings one level smaller (`###` instead of `##`). Use the patch-notes format: for a larger release a one-line summary, `Highlights`, sections by area, then `Fixes`; for a small one only the matching section(s). Each bullet is `**Title** — what it does`, in present tense, for users. The notes describe the change from the previous *published* version, not every commit in between. No `#` title: GitHub shows "Millivolt vX.Y.Z". `.\tools\check-release-notes.ps1 -Version X.Y.Z` checks that both exist and match. Until release day the changelog heading may say `## vX.Y.Z - Unreleased` (`new-release.ps1` fills in the date), and a `<!-- DRAFT … -->` line keeps unfinished notes from shipping.
 2. `.\tools\new-release.ps1 -Version X.Y.Z` (on `main`, notes may still be uncommitted): checks the notes again, sets `version` in `[workspace.package]` (Cargo.toml) and Cargo.lock, and commits `chore(release): vX.Y.Z` on a new `release/vX.Y.Z` branch. Push it, open a pull request and merge it. Then, on an up-to-date `main`, `.\tools\new-release.ps1 -Version X.Y.Z -Tag` checks the merged version and notes and creates the tag; `git push origin vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag matches the version and the notes match the changelog (a release without notes stops in seconds), runs the quality gates, builds the installer, creates a **draft** release with the installer, the current signed manifest pair and the notes as its text, and opens a pull request pointing the `millivolt_app` entry at the new installer.
 4. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -Tag vX.Y.Z -PublishRelease`: it signs, uploads the list to that draft and publishes it as latest. Always pass `-Tag`: without it the script picks the newest release, which can be a pre-release. Users' services download the installer and the app offers "Install now".
@@ -133,7 +158,7 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 
 ## 7. Benchmark
 
-The orchestrator (`crates/bench-engine`) runs inside the desktop backend; the Mode B workload is a separate headless process, `millivolt-bench.exe` (`crates/bench-workload`), that the app finds next to `millivolt.exe` (dev fallback: `target\release` or `target\debug`).
+The orchestrator (`crates/bench-engine`) runs inside the desktop backend; the Mode B workload is a separate process, `millivolt-bench.exe` (`crates/bench-workload`), running in its own Cold Current window by default or headless in background / Auto-tune mode, found next to `millivolt.exe` (dev fallback: `target\release` or `target\debug`).
 
 ```powershell
 cargo build --release -p millivolt-desktop -p millivolt-bench-workload
@@ -142,10 +167,103 @@ cargo build --release -p millivolt-desktop -p millivolt-bench-workload
 
 In mock mode the workload never touches the GPU, the warm-up is capped at 20 s (the animated mock temperature never settles), and results go to `%LOCALAPPDATA%\Millivolt\mock\benchmarks\`. A mock in-game capture works too: the mock telemetry always "tracks" a game.
 
+Mock jobs open no window. With a real job, check the Cold Current window:
+
+- It follows the current profile, phase and readings. The scene keeps moving in every load, and light frames look slightly softer.
+- `F11` and **Fullscreen** switch fullscreen, and `Esc` leaves it.
+- Close (×) and **Hide window** hide the window without stopping the test. **Show window** on the Benchmark or Stress test page brings it back.
+- **Stop** in the window ends the test and restores the previous settings.
+- Between benchmark runs the window reopens where it was.
+
+Repeat with **Run in background** enabled and check that history distinguishes the two runs.
+
 Live checks on a real NVIDIA card (manual, `#[ignore]`):
 
 ```powershell
-cargo test --release -p millivolt-bench-workload -- --ignored --nocapture   # 3 s of heavy frames + calculation check
+cargo test --release -p millivolt-bench-workload --bin millivolt-bench tests::live_workload_measures_and_passes_the_calculation_check -- --ignored --exact --nocapture
 ```
 
 Real results live in `%LOCALAPPDATA%\Millivolt\benchmarks\`: `queue.json` exists only while a queue is unfinished (deleting it while the app is closed abandons the queue; the session stays as it was), `sessions\<id>\session.json` holds the results, `runs\<run>.json` the raw frames and 4 Hz telemetry of each run. Every apply during a benchmark is a `Session` apply through `hw-service`; the previous tuning comes back when the queue ends, is aborted, or is finished from the paused state.
+
+### Cold Current scene prototypes
+
+Blender 5.2.5 LTS is optional for development. Run these commands from the repository root in PowerShell to build the two sets, render their opening stills on the CPU and build the connected shot. The checks reopen each file to verify animation, shared geometry and the absence of external assets.
+
+```powershell
+$blender = "$env:LOCALAPPDATA\Programs\Blender Foundation\blender-5.2.5-windows-x64\blender.exe"
+$hall = "target/cold-current/Induction Hall 02.blend"
+$station = "target/cold-current/Glacier Station 02.blend"
+$passage = "target/cold-current/Cold Current 01.blend"
+& $blender -b --factory-startup --python-exit-code 1 -P tools/cold-current/hall.py -f 1
+& $blender -b --factory-startup --python-exit-code 1 -P tools/cold-current/glacier.py -f 1
+& $blender -b --factory-startup --python-exit-code 1 -P tools/cold-current/passage.py
+foreach ($scene in @($hall, $station, $passage)) {
+    & $blender -b --factory-startup $scene --python-exit-code 1 -P tools/cold-current/check_scene.py
+}
+```
+
+Open a scene in Blender and press Space. The standalone shots run for eight seconds. The 16-second connected shot generates a station with a passable entrance and appends the local Induction Hall geometry. Rebuild the hall first after editing its generator. The combined file is self-contained once saved. Timeline markers flag the approach, transfer lock and hall reveal. F12 renders a frame with lighting and materials. Rebuilding replaces the generated scenes, so keep manual edits outside `target/`.
+
+Put ffmpeg and ffprobe on PATH to render H.264 videos. The default preview uses 720p30 with up to 12 samples per frame. Use `--showcase` for 1080p60 at the scene's full sample count. Each showcase frame advances half a source frame. All editable scenes stay at 30 fps. Rendering uses OptiX when available and otherwise keeps the scene's CPU setting.
+
+```powershell
+& $blender -b --factory-startup $passage --python-exit-code 1 -P tools/cold-current/preview.py
+& $blender -b --factory-startup $hall --python-exit-code 1 -P tools/cold-current/preview.py -- --showcase
+```
+
+Append `-- --check` to the first command or `--check` to the second to check frame times without rendering. Replace `--check` with `--verify` to recheck the finished file. The script checks resolution, frame timing and decoded frames before moving each video to `%USERPROFILE%\Downloads\Cold Current Demo Videos`. Rename an existing video before rendering the same preset again. After an interruption, repeat the command with the same scene, Blender version and preset to reuse completed one-second segments in the build folder. FFmpeg joins the segments without re-encoding.
+
+### Cold Current on the DX12 software adapter
+
+After building the connected shot, bake its evaluated meshes and inspect frames from the Rust example. Run from the repository root. The example uses only a DX12 CPU adapter and exits if one is unavailable.
+
+```powershell
+& $blender -b --factory-startup $passage --python-exit-code 1 -P tools/cold-current/export_scene.py
+cargo test -p millivolt-bench-workload --example cold-current
+cargo run -p millivolt-bench-workload --example cold-current -- 1 349 492 493 537 593 741 959
+```
+
+The exporter writes `target/cold-current/passage.ccz`. The example writes numbered 1280 by 720 PNGs alongside it. The route uses 960 poses at 60 Hz. Frames 492 and 493 straddle the room change. The lock remains visible throughout. The renderer records a 1536 by 1536 shadow map, four-sample HDR geometry and a final pass for contact shadows, glow and tone mapping. The lighting approximates the Blender scene. The hall shader integrates animated steam at the four vents instead of loading Blender volume meshes.
+
+The example owns adapter selection, submission and image readback. The renderer takes a device, a decoded scene, a 16:9 extent and the output format. It records into a caller-owned encoder and target. Each frame copies its own camera and motion data in command order. Both rooms stay resident, with only the visible room and the transfer lock drawn. This keeps file I/O, decompression and image export outside the rendering passes.
+
+Use `--1440p` for the benchmark resolution and `--batch` to submit up to four frames together. To check for stale camera or motion data, run the following from the root with Python 3. It compares all RGBA bytes via SHA-256 on the same adapter, including the room change, a short final batch and a return to the first frame.
+
+```powershell
+cargo build -p millivolt-bench-workload --example cold-current
+python tools/cold-current/check_renderer.py
+```
+
+For a 16-second preview, run this from **Command Prompt**. Windows PowerShell 5.1 can corrupt a binary pipeline. The command streams RGBA directly to FFmpeg without saving intermediate frames. Create the demo folder first if needed.
+
+```bat
+cargo run -p millivolt-bench-workload --example cold-current -- --sequence --rgba | ffmpeg -n -f rawvideo -pixel_format rgba -video_size 1280x720 -framerate 60 -i pipe:0 -c:v libx264 -crf 15 -preset fast -pix_fmt yuv420p -movflags +faststart "%USERPROFILE%\Downloads\Cold Current Demo Videos\Cold Current 02 - wgpu 720p60.mp4"
+```
+
+#### Workload integration checks
+
+The workload and its integration checks use the committed bake. Run the following check on the software adapter to exercise the workload's 1440p target and calculation counter with two intentionally incorrect reference words. It verifies the full, partial and skipped checks and clears the counter. It also draws the Cold Current window's picture off screen and checks that every load changes the scene, that a light-size frame looks like the full-size one and that the HUD is drawn. This check uses no NVIDIA adapter. The software-adapter checks take turns, because Microsoft's software renderer can crash when two of them render at once.
+
+```powershell
+cargo test --release -p millivolt-bench-workload --bin millivolt-bench route_check::software_route -- --ignored --exact --nocapture
+```
+
+The window check opens the real Cold Current window on the software adapter for about two seconds, presents into it, hides it and checks the reported window state. It uses no NVIDIA adapter.
+
+```powershell
+cargo test --release -p millivolt-bench-workload --bin millivolt-bench display::tests::software_window_presents_hides_and_reports -- --ignored --exact --nocapture
+```
+
+The load calibration runs on the NVIDIA card at its current settings and applies no tuning. For about four minutes it runs Classic's measured light and game-like loads for reference, then Cold Current's light sizes and game-like paces, and prints the settled clock, power and usage of each. Choose `LIGHT_DIVISOR` and `COLD_CURRENT_GAME_LIKE_US` so Cold Current matches Classic. `MILLIVOLT_LIGHT_DIVISORS` (default `4,3,2`) and `MILLIVOLT_GAME_LIKE_US` (default `6000,5000,4000,3000,2500`) change the candidates. Run it only with the maintainer's go-ahead.
+
+```powershell
+cargo test --release -p millivolt-bench-workload --bin millivolt-bench route_check::nvidia_loads -- --ignored --exact --nocapture
+```
+
+The following **manual NVIDIA check** uses the card's current settings. It runs a two-second warm-up and a single unscored 16-second route with the full integer check and 64 MiB copy on each frame. It never requests a tuning change. The reported intervals measure time between completed submissions, including CPU scheduling. No benchmark session is saved. Use the exact test filter to avoid starting other hardware tests.
+
+```powershell
+cargo test --release -p millivolt-bench-workload --bin millivolt-bench route_check::nvidia_route -- --ignored --exact --nocapture
+```
+
+The only generated scene asset in Git is `crates/bench-workload/src/cold_current/passage.ccz`. Rust embeds it in `millivolt-bench.exe`. A normal build needs no Blender installation or local bake. Keep editable Blender files, intermediate renders and videos outside Git. To update the bundled scene, review the exported preview, then copy `target/cold-current/passage.ccz` over the committed file and run the integration checks above. A change to the workload that materially affects scores needs a new scene identifier before release.

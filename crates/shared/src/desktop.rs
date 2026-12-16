@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bench::CaptureIndicator;
 use crate::bounds::validate_profile;
 use crate::overlay::{HotkeyConfig, HotkeySpec, PRESET_CLASSIC_COMPACT_ID};
 use crate::telemetry::TelemetrySnapshot;
@@ -13,10 +14,33 @@ use crate::types::{ApplyMode, ProfileId, SafetyState, TuningProfile};
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// Loopback WebSocket API protocol version written into `%LOCALAPPDATA%\Millivolt\api.json`.
-pub const WS_API_PROTOCOL_VERSION: u32 = 1;
+///
+/// v2 (1.1.0, Stream Deck plugin): `list_profiles` and `toggle_benchmark_capture`, the
+/// `profile_list` reply, and more state in `state_sync` (overlay mode and layout name, profile
+/// label, favorites, capture progress). v1 clients keep working: nothing was removed.
+pub const WS_API_PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum incoming WebSocket text/binary frame size (64 KiB).
 pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Desktop application colour and surface theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    /// Trace · Glacial: near-black surfaces, ice-blue glass and ambient glow.
+    #[default]
+    Glacial,
+    /// Charcoal surfaces with high-contrast text (the intermediate 1.5 Library palette).
+    Graphite,
+    /// Deep obsidian surfaces with electric cyan and mint, keeping the Glacial header.
+    Obsidian,
+    /// Pre-Glacial 1.0 visual style: obsidian Mica translucency, crisp cards and plain Tuning header.
+    Classic,
+}
+
+impl AppTheme {
+    pub const ALL: [Self; 4] = [Self::Glacial, Self::Graphite, Self::Obsidian, Self::Classic];
+}
 
 /// User preference for CPU sensor backend tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,13 +67,79 @@ pub enum OverlayVisibilityMode {
     Off,
 }
 
+/// Skipping at most one mode guarantees a useful cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayShortcut {
+    #[default]
+    RestoreLast,
+    Cycle {
+        skip: Option<OverlayVisibilityMode>,
+    },
+}
+
+impl OverlayShortcut {
+    pub fn next(
+        self,
+        current: OverlayVisibilityMode,
+        last: OverlayVisibilityMode,
+    ) -> OverlayVisibilityMode {
+        use OverlayVisibilityMode::*;
+        let advance = |mode| match mode {
+            Off => InGamesOnly,
+            InGamesOnly => AlwaysOn,
+            AlwaysOn => Off,
+        };
+        match self {
+            Self::RestoreLast => {
+                if current == Off {
+                    last
+                } else {
+                    Off
+                }
+            }
+            Self::Cycle { skip } => {
+                let next = advance(current);
+                if skip == Some(next) {
+                    advance(next)
+                } else {
+                    next
+                }
+            }
+        }
+    }
+}
+
+/// Remembered desktop window position, size, and maximized state in GPUI logical pixels
+/// (in the coordinate space of the display it was last shown on).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+    /// Platform display UUID so multi-monitor setups restore on the same monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_uuid: Option<String>,
+}
+
 /// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppSettings {
     pub schema_version: u32,
+    #[serde(default)]
+    pub theme: AppTheme,
+    /// Optional theme override for the in-game overlay (`None` matches [`Self::theme`]).
+    #[serde(default)]
+    pub overlay_theme: Option<AppTheme>,
     #[serde(default = "default_hotkeys")]
     pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub overlay_shortcut: OverlayShortcut,
     #[serde(default)]
     pub cpu_sensor_backend: CpuSensorBackendPreference,
     #[serde(default)]
@@ -62,6 +152,9 @@ pub struct AppSettings {
     pub active_overlay_preset_id: String,
     #[serde(default)]
     pub overlay_visibility_mode: OverlayVisibilityMode,
+    /// Suspend game tracking without overwriting the preferred overlay mode.
+    #[serde(default)]
+    pub tuning_only: bool,
     /// Legacy boolean kept for backward-compatible migration of existing v1 settings files.
     #[serde(default = "default_true")]
     pub overlay_visible_on_start: bool,
@@ -75,6 +168,9 @@ pub struct AppSettings {
     /// favorite's hotkey keeps pointing at it when another favorite is removed.
     #[serde(default)]
     pub favorite_profiles: [Option<ProfileId>; MAX_FAVORITE_PROFILES],
+    /// Remembered desktop window size, position, and maximized state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<SavedWindowBounds>,
 }
 
 /// Number of favorite-profile slots (sidebar quick-select, tray menu, hotkeys).
@@ -135,16 +231,21 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
+            theme: AppTheme::default(),
+            overlay_theme: None,
             hotkeys: default_hotkeys(),
+            overlay_shortcut: OverlayShortcut::default(),
             cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
             manual_pid: None,
             ws_apply_mode: ApplyMode::Session,
             active_overlay_preset_id: default_active_overlay_preset(),
             overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
+            tuning_only: false,
             overlay_visible_on_start: true,
             custom_profiles: Vec::new(),
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
+            window_bounds: None,
         }
     }
 }
@@ -163,6 +264,20 @@ pub enum SettingsValidationError {
 }
 
 impl AppSettings {
+    /// Tuning only suspends the overlay without changing the saved visibility preference.
+    pub fn effective_overlay_mode(&self) -> OverlayVisibilityMode {
+        if self.tuning_only {
+            OverlayVisibilityMode::Off
+        } else {
+            self.overlay_visibility_mode
+        }
+    }
+
+    /// Theme applied to the in-game overlay (defaults to the app theme when unset).
+    pub fn effective_overlay_theme(&self) -> AppTheme {
+        self.overlay_theme.unwrap_or(self.theme)
+    }
+
     /// Validate every field in [`AppSettings`].
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
         if self.schema_version != APP_SETTINGS_SCHEMA_VERSION {
@@ -234,6 +349,31 @@ impl AppSettings {
                 field: "custom_profiles",
                 message: e.to_string(),
             })?;
+        }
+
+        if let Some(bounds) = &self.window_bounds {
+            if !(1..=16_384).contains(&bounds.width) || !(1..=16_384).contains(&bounds.height) {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "width and height must be 1..=16384".into(),
+                });
+            }
+            if !(-65_536..=65_536).contains(&bounds.x) || !(-65_536..=65_536).contains(&bounds.y) {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "x and y must be -65536..=65536".into(),
+                });
+            }
+            if let Some(uuid) = &bounds.display_uuid
+                && (uuid.is_empty()
+                    || uuid.len() > 64
+                    || !uuid.bytes().all(|b| b.is_ascii_graphic()))
+            {
+                return Err(SettingsValidationError::InvalidField {
+                    field: "window_bounds",
+                    message: "display_uuid must be 1..=64 printable ASCII characters".into(),
+                });
+            }
         }
 
         Ok(())
@@ -436,9 +576,39 @@ pub enum WsClientMessage {
     },
     ResetToStock {},
     ToggleOverlay {},
+    CycleOverlayMode {
+        #[serde(default)]
+        skip: Option<OverlayVisibilityMode>,
+    },
     CycleOverlayPreset {},
     StartBenchmarkCapture {},
     StopBenchmarkCapture {},
+    /// v2: the profiles a key can apply, answered with `profile_list`.
+    ListProfiles {},
+    /// v2: the same as the benchmark-capture shortcut (start or stop).
+    ToggleBenchmarkCapture {},
+}
+
+/// One starred profile, in slot order (`slot` 0 is "Favorite 1").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsFavorite {
+    pub slot: usize,
+    pub profile_id: ProfileId,
+    pub label: String,
+}
+
+/// A profile a client can apply by id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WsProfileEntry {
+    pub profile_id: ProfileId,
+    pub label: String,
+}
+
+/// A titled group of profiles ("Your profiles", or the card family's presets).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WsProfileGroup {
+    pub label: String,
+    pub profiles: Vec<WsProfileEntry>,
 }
 
 /// Typed WebSocket error codes returned to loopback clients.
@@ -466,20 +636,96 @@ pub enum WsServerMessage {
         message: String,
     },
     StateSync {
+        #[serde(default)]
+        tuning_only: bool,
         overlay_visible: bool,
         active_overlay_preset_id: String,
         active_profile: Option<ProfileId>,
+        /// A benchmark or stress-test job is running.
         capture_active: bool,
         safety: SafetyState,
+        /// v2: "In games", "Always" or "Off".
+        #[serde(default)]
+        overlay_visibility_mode: OverlayVisibilityMode,
+        /// v2: the active overlay layout's name.
+        #[serde(default)]
+        active_overlay_preset_name: String,
+        /// False when the service is unreachable or the profile failed read-back.
+        #[serde(default)]
+        profile_known: bool,
+        /// v2: short name of `active_profile` ("Balanced", or a custom profile's name).
+        #[serde(default)]
+        active_profile_label: Option<String>,
+        /// v2: starred profiles that still resolve, in slot order.
+        #[serde(default)]
+        favorites: Vec<WsFavorite>,
+        /// v2: an in-game capture waiting to start or recording; `None` otherwise.
+        #[serde(default)]
+        capture: Option<CaptureIndicator>,
+        /// v2: the running job is a stress test.
+        #[serde(default)]
+        stress_active: bool,
+        /// v2: changes whenever `list_profiles` would return a different list (the card's
+        /// family became known, a profile was saved or deleted). Clients ask again when it
+        /// changes.
+        #[serde(default)]
+        profiles_rev: u32,
     },
     Telemetry {
         snapshot: Box<TelemetrySnapshot>,
+    },
+    /// v2: reply to `list_profiles`. Favorites and Stock aren't listed; `state_sync` carries
+    /// the favorites and `reset_to_stock` is its own action.
+    ProfileList {
+        groups: Vec<WsProfileGroup>,
     },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {
+        use OverlayVisibilityMode::*;
+        let legacy = AppSettings::from_json_str(r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(legacy.theme, AppTheme::Glacial);
+        for theme in AppTheme::ALL {
+            let settings = AppSettings {
+                theme,
+                ..Default::default()
+            };
+            assert_eq!(
+                AppSettings::from_json_str(&serde_json::to_string(&settings).unwrap())
+                    .unwrap()
+                    .theme,
+                theme
+            );
+        }
+        assert_eq!(legacy.overlay_shortcut, OverlayShortcut::RestoreLast);
+        for (skip, expected) in [
+            (None, [InGamesOnly, AlwaysOn, Off]),
+            (Some(Off), [InGamesOnly, AlwaysOn, InGamesOnly]),
+            (Some(InGamesOnly), [AlwaysOn, AlwaysOn, Off]),
+            (Some(AlwaysOn), [InGamesOnly, Off, Off]),
+        ] {
+            let shortcut = OverlayShortcut::Cycle { skip };
+            assert_eq!(
+                [Off, InGamesOnly, AlwaysOn].map(|mode| shortcut.next(mode, AlwaysOn)),
+                expected
+            );
+            let settings = AppSettings {
+                overlay_shortcut: shortcut,
+                ..Default::default()
+            };
+            assert_eq!(
+                AppSettings::from_json_str(&serde_json::to_string(&settings).unwrap())
+                    .unwrap()
+                    .overlay_shortcut,
+                shortcut
+            );
+        }
+    }
 
     #[test]
     fn ignored_game_exes_are_normalized_and_validated() {
@@ -555,5 +801,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn saved_window_bounds_round_trip_and_validate() {
+        let s = AppSettings {
+            window_bounds: Some(SavedWindowBounds {
+                x: -1200,
+                y: 120,
+                width: 1320,
+                height: 860,
+                maximized: true,
+                display_uuid: Some("12345678-1234-1234-1234-123456789abc".into()),
+            }),
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let parsed = AppSettings::from_json_str(&json).unwrap();
+        assert_eq!(parsed.window_bounds, s.window_bounds);
+
+        // Zero width rejected.
+        let mut bad = s.clone();
+        bad.window_bounds.as_mut().unwrap().width = 0;
+        assert!(bad.validate().is_err());
+
+        // Legacy settings JSON without window_bounds still loads.
+        let legacy = serde_json::json!({ "schema_version": 1 });
+        let loaded = AppSettings::from_json_str(&legacy.to_string()).unwrap();
+        assert_eq!(loaded.window_bounds, None);
     }
 }

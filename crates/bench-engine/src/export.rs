@@ -16,7 +16,7 @@ struct ExportDocument<'a> {
 /// Full session plus raw run data as pretty JSON.
 pub fn session_to_json(session: &BenchSession, runs: &[RunSamples]) -> String {
     serde_json::to_string_pretty(&ExportDocument {
-        exported_by: concat!("Millivolt ", env!("CARGO_PKG_VERSION")),
+        exported_by: concat!("Millivolt v", env!("CARGO_PKG_VERSION")),
         session,
         runs,
     })
@@ -59,7 +59,7 @@ pub fn session_to_csv(session: &BenchSession) -> String {
         session.id,
         match session.definition.mode {
             millivolt_shared::BenchMode::GameCapture => "game capture",
-            millivolt_shared::BenchMode::Workload => "efficiency & screening workload",
+            millivolt_shared::BenchMode::Workload => session.definition.scene.label(),
         },
         format_unix_utc(session.created_unix_s)
     ));
@@ -87,10 +87,10 @@ pub fn session_to_csv(session: &BenchSession) -> String {
                     result.profile.id.to_string(),
                     result.profile.name.clone(),
                     summary.runs.to_string(),
-                    status.clone(),
+                    status,
                 ],
                 &row,
-                &[String::new(), String::new(), String::new(), notes.clone()],
+                &[String::new(), String::new(), String::new(), notes],
             );
         } else {
             push_row(
@@ -100,10 +100,10 @@ pub fn session_to_csv(session: &BenchSession) -> String {
                     result.profile.id.to_string(),
                     result.profile.name.clone(),
                     "0".into(),
-                    status.clone(),
+                    status,
                 ],
                 &std::array::from_fn::<String, 15, _>(|_| String::new()),
-                &[String::new(), String::new(), String::new(), notes.clone()],
+                &[String::new(), String::new(), String::new(), notes],
             );
         }
         for run in &result.runs {

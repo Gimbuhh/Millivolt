@@ -9,7 +9,6 @@ use millivolt_shared::{
     PresentMonStatus, ProfileId, SafetyState, SystemClock, TelemetrySnapshot, TelemetrySource,
     UndervoltIndicator,
 };
-use millivolt_win32::window::detect_graphics_api_from_modules;
 
 use crate::cpu::{PdhCpuSensorProvider, PipeServiceCpuClient, TieredCpuSensorProvider};
 use crate::game_watcher::{
@@ -25,13 +24,15 @@ pub trait GraphicsApiEnricher: Send + Sync {
     fn detect_api(&self, pid: u32) -> Option<GraphicsApi>;
 }
 
-/// Real Win32 `CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)` read-only API enricher.
+/// No-op production graphics API enricher: Millivolt relies strictly on PresentMon ETW
+/// (`PM_METRIC_PRESENT_RUNTIME`) and never calls `CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)` on
+/// game PIDs (which internally requests `PROCESS_VM_READ` and reads target PEB memory).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Win32GraphicsApiEnricher;
 
 impl GraphicsApiEnricher for Win32GraphicsApiEnricher {
-    fn detect_api(&self, pid: u32) -> Option<GraphicsApi> {
-        detect_graphics_api_from_modules(pid)
+    fn detect_api(&self, _pid: u32) -> Option<GraphicsApi> {
+        None
     }
 }
 
@@ -92,6 +93,8 @@ where
     clock: Arc<Clk>,
     ring_buffer: FrameRingBuffer,
     pending_batches: Vec<FrameBatch>,
+    tuning_only: bool,
+    service_paused: bool,
     active_game: Option<WatchedGame>,
     probe_candidate: Option<(WatchedGame, u32)>,
     last_pid: Option<u32>,
@@ -172,6 +175,8 @@ where
             clock,
             ring_buffer: FrameRingBuffer::new(ring_capacity),
             pending_batches: Vec::new(),
+            tuning_only: false,
+            service_paused: false,
             active_game: None,
             probe_candidate: None,
             last_pid: None,
@@ -225,9 +230,26 @@ where
         self.safety = safety;
     }
 
+    /// Stop both foreground/PID queries and frame collection, including fallback
+    /// detection when PresentMon is unavailable. Keep hardware sensors live.
+    pub fn set_tuning_only(&mut self, enabled: bool) {
+        self.tuning_only = enabled;
+        self.presentmon.set_paused(enabled || self.service_paused);
+        if enabled {
+            self.watcher.clear_tracking();
+            self.probe_candidate = None;
+            self.active_game = None;
+            self.cached_enriched_api = None;
+            self.last_pid = None;
+            self.ring_buffer.clear();
+            self.pending_batches.clear();
+        }
+    }
+
     /// Pause/resume the PresentMon client while the PresentMon Service is being updated.
     pub fn set_presentmon_paused(&mut self, paused: bool) {
-        self.presentmon.set_paused(paused);
+        self.service_paused = paused;
+        self.presentmon.set_paused(paused || self.tuning_only);
         if paused {
             self.probe_candidate = None;
         }
@@ -249,8 +271,7 @@ where
     }
 
     fn resolve_graphics_api(&mut self, pid: u32, pm_api: GraphicsApi) -> GraphicsApi {
-        // PresentMon ETW distinguishes DXGI vs D3D9. When it reports DXGI or Unknown, enrich via
-        // read-only module enumeration (cached per PID so we don't rescan every tick).
+        // Production uses only PresentMon. Tests may supply an enricher.
         if matches!(pm_api, GraphicsApi::D3d9) {
             return GraphicsApi::D3d9;
         }
@@ -359,7 +380,11 @@ where
         let cpu = self.cpu.read_cpu_stats();
         let mem = self.cpu.read_mem_stats();
 
-        let watched = self.resolve_target_game();
+        let watched = if self.tuning_only {
+            None
+        } else {
+            self.resolve_target_game()
+        };
         let target_pid = watched.as_ref().map(|w| w.pid);
 
         if target_pid != self.last_pid {
@@ -484,6 +509,41 @@ mod tests {
     }
 
     #[test]
+    fn tuning_only_never_queries_windows_or_processes_even_with_a_manual_pid() {
+        struct NoQueries;
+        impl ForegroundWindowProvider for NoQueries {
+            fn query_foreground(&self) -> Option<ForegroundWindowInfo> {
+                panic!("queried the foreground window");
+            }
+            fn query_process_name(&self, _: u32) -> Option<String> {
+                panic!("looked up a process");
+            }
+            fn is_process_alive(&self, _: u32) -> bool {
+                panic!("checked a process");
+            }
+        }
+
+        let clock = Arc::new(MockClock::new(100));
+        let mut hub = TelemetryHub::new(
+            MockGpuReader::default(),
+            MockCpuSensors::default(),
+            GameWatcher::new(NoQueries, Arc::clone(&clock), GameWatcherConfig::default()),
+            PresentMonClient::new(StubPm, Arc::clone(&clock)),
+            StubEnricher(None),
+            clock,
+            300,
+        );
+        hub.set_tuning_only(true);
+        for pid in [None, Some(1234)] {
+            hub.set_override_pid(pid);
+            let snap = hub.poll_snapshot();
+            assert!(snap.game.is_none() && snap.frames.is_none());
+            assert!(hub.presentmon.is_paused());
+            assert!(hub.poll_frames_only().is_none());
+        }
+    }
+
+    #[test]
     fn hub_combines_gpu_cpu_game_enrichment_and_frame_batches() {
         let clock = Arc::new(MockClock::new(100));
         let cfg = GameWatcherConfig {
@@ -528,6 +588,22 @@ mod tests {
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].samples.len(), 2);
         assert!(hub.drain_frame_batches().is_empty());
+        hub.set_tuning_only(true);
+        hub.set_override_pid(Some(1234));
+        hub.set_presentmon_paused(true);
+        hub.set_presentmon_paused(false);
+        assert!(hub.presentmon.is_paused());
+        let quiet = hub.poll_snapshot();
+        assert!(quiet.game.is_none() && quiet.frames.is_none());
+        assert!(hub.poll_frames_only().is_none());
+        assert!(hub.drain_frame_batches().is_empty());
+        assert_eq!(hub.ring_buffer().len(), 0);
+        hub.set_presentmon_paused(true);
+        hub.set_tuning_only(false);
+        assert!(hub.presentmon.is_paused());
+        hub.set_presentmon_paused(false);
+        hub.set_override_pid(None);
+        assert!(hub.poll_snapshot().game.is_some());
     }
 
     #[test]

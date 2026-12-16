@@ -6,17 +6,28 @@
 //! Runs as a separate, unelevated child of the desktop backend so a lost device, a driver
 //! reset or a hang can never take down the tray app. It talks only over inherited anonymous
 //! pipes (stdin: [`WorkloadCommand`], stdout: [`WorkloadEvent`], length-prefixed JSON) and
-//! exits when stdin closes. It opens no window, network or file.
+//! exits when stdin closes. It opens no network connection or file. In the visible scene it
+//! opens one window of its own and presents Cold Current into it straight from GPU memory
+//! (`display.rs`); otherwise it opens no window.
 //!
 //! Flow: `Ready` → `WarmUp` (unscored heavy load until the next command) → `Measure`
 //! (Phase 1: seeded transient load steps; Phase 2: sustained heavy load; a calculation check
 //! after each phase) → `Finished` → exit. A stress test instead sends `Stress`: the one-minute
 //! load mix of `STRESS_CYCLE` (sustained load, load steps, light load at full boost, game-like
 //! paced frames at medium clocks) repeated for the whole test, with the calculation check read
-//! back every few seconds.
+//! back every few seconds. Auto-tune's memory trials add the memory bandwidth load after it
+//! (`bandwidth.rs`).
 
+mod bandwidth;
 mod check;
+mod cold_current;
+mod display;
 mod gpu;
+mod present;
+#[cfg(test)]
+mod route_check;
+#[cfg(test)]
+mod software_adapter;
 
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -27,6 +38,7 @@ use millivolt_shared::{
     WorkloadEvent,
 };
 
+use crate::display::{Display, DisplayCommand};
 use crate::gpu::{FrameLoad, Gpu, GpuFailure};
 
 /// Frames per message (keeps every frame well under the 64 KiB limit).
@@ -36,11 +48,14 @@ const BATCH_INTERVAL: Duration = Duration::from_millis(250);
 const IN_FLIGHT: usize = 2;
 /// Longest stress test the workload accepts (the UI offers up to 60 minutes).
 const MAX_STRESS_MS: u32 = 60 * 60_000;
+/// Longest memory bandwidth load the workload accepts (Auto-tune asks for 5 s).
+const MAX_BANDWIDTH_MS: u32 = 60_000;
 /// Stress test light load: uncapped light frames for this long, then [`LIGHT_GAP`] idle.
 /// Measured 2026-12-11 (RTX 5070 Ti, driver 621.47, stock): uncapped light frames kept the GPU
 /// 99 % busy at 245 W (heavy: 261 W, 2767 MHz); evenly paced frames let the driver drop to
 /// P5/P8 (600–2480 MHz); 30 ms bursts + 20 ms gaps held P0 at 2805 MHz and 165 W. Shorter
-/// bursts (5/10 ms) let the clock sag to ~2300 MHz.
+/// bursts (5/10 ms) let the clock sag to ~2300 MHz. Those were Classic's light frames; Cold
+/// Current's light-size frames hold the same clock with the same burst and gap (`LIGHT_DIVISOR`).
 const LIGHT_BURST: Duration = Duration::from_millis(30);
 const LIGHT_GAP: Duration = Duration::from_millis(20);
 
@@ -52,18 +67,30 @@ fn main() {
     std::process::exit(code);
 }
 
-fn send(event: &WorkloadEvent) -> Result<(), i32> {
+/// While the window is open, a waiting workload still presents at this rate.
+const IDLE_PRESENT: Duration = Duration::from_millis(16);
+
+pub(crate) fn send(event: &WorkloadEvent) -> Result<(), i32> {
     let mut out = std::io::stdout().lock();
     millivolt_shared::write_frame(&mut out, event).map_err(|_| 10)?;
     out.flush().map_err(|_| 10)
 }
 
-fn spawn_stdin_reader() -> Receiver<Option<WorkloadCommand>> {
+/// Reads stdin on its own thread. Window and HUD commands go to the display, beside the load;
+/// everything else goes to the runner.
+fn spawn_stdin_reader() -> (Receiver<Option<WorkloadCommand>>, Receiver<DisplayCommand>) {
     let (tx, rx) = mpsc::channel();
+    let (display_tx, display_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         loop {
             match millivolt_shared::read_frame::<_, WorkloadCommand>(&mut stdin) {
+                Ok(WorkloadCommand::Window { window }) => {
+                    let _ = display_tx.send(DisplayCommand::Window(window));
+                }
+                Ok(WorkloadCommand::Hud { hud }) => {
+                    let _ = display_tx.send(DisplayCommand::Hud(hud));
+                }
                 Ok(cmd) => {
                     if tx.send(Some(cmd)).is_err() {
                         return;
@@ -77,7 +104,7 @@ fn spawn_stdin_reader() -> Receiver<Option<WorkloadCommand>> {
             }
         }
     });
-    rx
+    (rx, display_rx)
 }
 
 fn fail(f: GpuFailure) -> i32 {
@@ -94,13 +121,23 @@ fn fail(f: GpuFailure) -> i32 {
 }
 
 fn run() -> Result<(), i32> {
-    let commands = spawn_stdin_reader();
+    let (commands, display_commands) = spawn_stdin_reader();
     let expected = check::check_reference(
         check::check_seed(WORKLOAD_SEED),
         gpu::CHECK_COUNT,
         gpu::CHECK_ROUNDS,
     );
-    let gpu = match Gpu::new(WORKLOAD_SEED, &expected) {
+    let scene = match std::env::args_os().nth(1) {
+        None => millivolt_shared::WorkloadScene::Classic,
+        Some(arg) if arg == millivolt_shared::WorkloadScene::COLD_CURRENT_ARG => {
+            millivolt_shared::WorkloadScene::ColdCurrent
+        }
+        Some(arg) if arg == millivolt_shared::WorkloadScene::VISIBLE_ARG => {
+            millivolt_shared::WorkloadScene::ColdCurrentVisible
+        }
+        Some(_) => return Err(2),
+    };
+    let gpu = match Gpu::new(WORKLOAD_SEED, &expected).and_then(|gpu| gpu.with_scene(scene)) {
         Ok(g) => g,
         Err(message) => {
             let _ = send(&WorkloadEvent::Error { message });
@@ -108,14 +145,18 @@ fn run() -> Result<(), i32> {
         }
     };
     send(&WorkloadEvent::Ready {
+        scene,
         adapter: gpu.adapter_name.clone(),
         backend: gpu.backend.clone(),
     })?;
 
     let mut runner = Runner::new(&gpu);
+    if scene == millivolt_shared::WorkloadScene::ColdCurrentVisible {
+        runner.display = Some(Display::new(display_commands));
+    }
     loop {
-        match commands.recv() {
-            Ok(Some(WorkloadCommand::WarmUp)) => match runner.warm_up(&commands)? {
+        match runner.next_command(&commands) {
+            Some(WorkloadCommand::WarmUp) => match runner.warm_up(&commands)? {
                 Some(next) => {
                     if runner.handle(next, &commands)? {
                         return Ok(());
@@ -123,12 +164,12 @@ fn run() -> Result<(), i32> {
                 }
                 None => return Ok(()),
             },
-            Ok(Some(cmd)) => {
+            Some(cmd) => {
                 if runner.handle(cmd, &commands)? {
                     return Ok(());
                 }
             }
-            Ok(None) | Err(_) => return Ok(()),
+            None => return Ok(()),
         }
     }
 }
@@ -138,6 +179,8 @@ struct Runner<'a> {
     start: Instant,
     pending: std::collections::VecDeque<Option<wgpu::SubmissionIndex>>,
     last_done: Option<Instant>,
+    /// The Cold Current window (visible scene only).
+    display: Option<Display>,
 }
 
 impl<'a> Runner<'a> {
@@ -147,6 +190,41 @@ impl<'a> Runner<'a> {
             start: Instant::now(),
             pending: std::collections::VecDeque::new(),
             last_done: None,
+            display: None,
+        }
+    }
+
+    /// Waits for the next load command (`None`: stdin closed), presenting meanwhile.
+    fn next_command(
+        &mut self,
+        commands: &Receiver<Option<WorkloadCommand>>,
+    ) -> Option<WorkloadCommand> {
+        loop {
+            let Some(display) = &mut self.display else {
+                return commands.recv().ok().flatten();
+            };
+            match commands.recv_timeout(IDLE_PRESENT) {
+                Ok(cmd) => return cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => display.tick(self.gpu),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    /// The load changed (Workload FPS starts over in the window).
+    fn load_changed(&mut self) {
+        if let Some(display) = &mut self.display {
+            display.load_changed();
+        }
+    }
+
+    /// After every frame: counts it for the window's frame rate and presents when due.
+    fn after_frame(&mut self, frame_ms: Option<f32>) {
+        if let Some(display) = &mut self.display {
+            if let Some(ms) = frame_ms {
+                display.frame_done(ms);
+            }
+            display.tick(self.gpu);
         }
     }
 
@@ -170,11 +248,21 @@ impl<'a> Runner<'a> {
                 send(&WorkloadEvent::Finished)?;
                 Ok(true)
             }
-            WorkloadCommand::Stress { duration_ms } => {
-                self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+            WorkloadCommand::Stress {
+                duration_ms,
+                bandwidth_ms,
+            } => {
+                if duration_ms > 0 {
+                    self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+                }
+                if bandwidth_ms > 0 {
+                    self.bandwidth(bandwidth_ms.min(MAX_BANDWIDTH_MS), commands)?;
+                }
                 send(&WorkloadEvent::Finished)?;
                 Ok(true)
             }
+            // The stdin reader hands these to the display.
+            WorkloadCommand::Window { .. } | WorkloadCommand::Hud { .. } => Ok(false),
         }
     }
 
@@ -183,6 +271,9 @@ impl<'a> Runner<'a> {
         &mut self,
         commands: &Receiver<Option<WorkloadCommand>>,
     ) -> Result<Option<WorkloadCommand>, i32> {
+        let mut frames = 0u32;
+        let mut duration_ms = 0.0;
+        self.load_changed();
         loop {
             match commands.try_recv() {
                 Ok(Some(cmd)) => {
@@ -192,7 +283,17 @@ impl<'a> Runner<'a> {
                 Ok(None) | Err(TryRecvError::Disconnected) => return Ok(None),
                 Err(TryRecvError::Empty) => {}
             }
-            self.frame(FrameLoad::Heavy)?;
+            if let Some(ms) = self.frame(FrameLoad::Heavy)? {
+                frames += 1;
+                duration_ms += ms;
+                if duration_ms >= 500.0 {
+                    send(&WorkloadEvent::WarmUpFps {
+                        fps: frames as f32 * 1000.0 / duration_ms,
+                    })?;
+                    frames = 0;
+                    duration_ms = 0.0;
+                }
+            }
         }
     }
 
@@ -206,16 +307,18 @@ impl<'a> Runner<'a> {
         let t0 = Instant::now();
         for (phase, duration_ms) in [(1u8, phase1_ms), (2u8, phase2_ms)] {
             send(&WorkloadEvent::Phase { phase })?;
+            self.load_changed();
             self.gpu.reset_errors();
             let phase_start = Instant::now();
+            if self.gpu.has_route() {
+                self.start = phase_start;
+            }
             let mut batch: Vec<FrameSample> = Vec::new();
             let mut last_flush = Instant::now();
             self.last_done = None;
             while phase_start.elapsed() < Duration::from_millis(u64::from(duration_ms)) {
                 match commands.try_recv() {
-                    Ok(Some(WorkloadCommand::Stop))
-                    | Ok(None)
-                    | Err(TryRecvError::Disconnected) => {
+                    Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
                         return Err(0);
                     }
                     _ => {}
@@ -273,20 +376,22 @@ impl<'a> Runner<'a> {
         let mut last_flush = Instant::now();
         let mut last_check = Instant::now();
         let mut burst_start: Option<Instant> = None;
-        let game_like_period = Duration::from_micros(check::GAME_LIKE_PERIOD_US);
         // When the next game-like frame is due.
         let mut next_paced: Option<Instant> = None;
         self.gpu.reset_errors();
         self.last_done = None;
         while t0.elapsed() < total {
             match commands.try_recv() {
-                Ok(Some(WorkloadCommand::Stop)) | Ok(None) | Err(TryRecvError::Disconnected) => {
+                Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
                     return Err(0);
                 }
                 _ => {}
             }
             let (load, into_ms) = check::stress_at(t0.elapsed().as_millis() as u64);
             if current != Some(load) {
+                if load == StressLoad::Sustained && self.gpu.has_route() {
+                    self.start = Instant::now();
+                }
                 if let Some(prev) = current
                     && !batch.is_empty()
                 {
@@ -298,6 +403,7 @@ impl<'a> Runner<'a> {
                 send(&WorkloadEvent::Phase {
                     phase: load.phase(),
                 })?;
+                self.load_changed();
                 current = Some(load);
                 self.last_done = None;
             }
@@ -331,6 +437,11 @@ impl<'a> Runner<'a> {
             }
             let ft = if paced {
                 // Frames start one period apart; after a stall (a check read-back) start over.
+                let game_like_period = Duration::from_micros(if self.gpu.has_route() {
+                    check::COLD_CURRENT_GAME_LIKE_US[check::game_like_hold(into_ms)]
+                } else {
+                    check::GAME_LIKE_PERIOD_US
+                });
                 let now = Instant::now();
                 let start = next_paced
                     .filter(|due| now.saturating_duration_since(*due) < game_like_period)
@@ -370,6 +481,46 @@ impl<'a> Runner<'a> {
         self.stress_check(load)
     }
 
+    /// Memory bandwidth load: whole-buffer copies for `duration_ms`, then the data check.
+    /// Exits early (without a result) on `Stop` or a closed stdin.
+    fn bandwidth(
+        &mut self,
+        duration_ms: u32,
+        commands: &Receiver<Option<WorkloadCommand>>,
+    ) -> Result<(), i32> {
+        self.drain()?;
+        self.gpu.reset_errors();
+        self.last_done = None;
+        let total = Duration::from_millis(u64::from(duration_ms));
+        let t0 = Instant::now();
+        let mut frames = Vec::new();
+        while t0.elapsed() < total {
+            match commands.try_recv() {
+                Ok(Some(WorkloadCommand::Stop) | None) | Err(TryRecvError::Disconnected) => {
+                    return Err(0);
+                }
+                _ => {}
+            }
+            let index = self.gpu.submit_bandwidth();
+            if let Some(ft) = self.track(index).map_err(fail)? {
+                frames.push(ft);
+            }
+            self.after_frame(None);
+        }
+        self.drain()?;
+        let errors = self.gpu.read_bandwidth_errors().map_err(fail)?;
+        self.last_done = None;
+        let Some(gbs) = bandwidth::throughput_gbs(&frames) else {
+            return Err(fail(GpuFailure::Error(
+                "The memory bandwidth load completed no frames.".into(),
+            )));
+        };
+        send(&WorkloadEvent::Bandwidth {
+            gbs,
+            ok: errors == 0,
+        })
+    }
+
     /// Reads the calculation check, reports it and starts counting again.
     fn stress_check(&mut self, load: StressLoad) -> Result<(), i32> {
         self.drain()?;
@@ -389,7 +540,14 @@ impl<'a> Runner<'a> {
     fn frame(&mut self, load: FrameLoad) -> Result<Option<f32>, i32> {
         let index = self
             .gpu
-            .submit_frame(self.start.elapsed().as_secs_f32(), load);
+            .submit_frame(self.start.elapsed(), load)
+            .map_err(fail)?;
+        let ft = self.track(index).map_err(fail)?;
+        self.after_frame(ft);
+        Ok(ft)
+    }
+
+    fn track(&mut self, index: Option<wgpu::SubmissionIndex>) -> Result<Option<f32>, GpuFailure> {
         self.pending.push_back(index);
         if self.pending.len() <= IN_FLIGHT {
             return Ok(None);
@@ -397,7 +555,7 @@ impl<'a> Runner<'a> {
         let Some(oldest) = self.pending.pop_front() else {
             return Ok(None);
         };
-        self.gpu.wait(oldest).map_err(fail)?;
+        self.gpu.wait(oldest)?;
         let now = Instant::now();
         let ft = self
             .last_done
@@ -412,13 +570,16 @@ impl<'a> Runner<'a> {
         self.drain()?;
         let index = self
             .gpu
-            .submit_frame(self.start.elapsed().as_secs_f32(), load);
+            .submit_frame(self.start.elapsed(), load)
+            .map_err(fail)?;
         self.gpu.wait(index).map_err(fail)?;
         let now = Instant::now();
         let ft = self
             .last_done
             .map(|prev| now.duration_since(prev).as_secs_f32() * 1_000.0);
         self.last_done = Some(now);
+        self.after_frame(ft);
+        let now = Instant::now();
         if due > now {
             std::thread::sleep(due - now);
         }
@@ -438,7 +599,7 @@ impl<'a> Runner<'a> {
 mod tests {
     use super::*;
 
-    /// Live GPU run (manual, `cargo test -p millivolt-bench-workload -- --ignored`).
+    /// Live GPU run (manual, see DEVELOPMENT.md for the exact filter).
     #[test]
     #[ignore = "needs an NVIDIA GPU"]
     fn live_workload_measures_and_passes_the_calculation_check() {

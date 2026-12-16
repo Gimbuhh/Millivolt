@@ -1,26 +1,27 @@
-//! Settings page: startup and auto-apply, keyboard shortcuts (with a recorder), CPU sensor
-//! backend, game tracking, Stream Deck apply mode, and Safe Mode, as grouped lists.
+//! Settings page: appearance, startup and auto-apply, keyboard shortcuts (with a recorder), CPU
+//! sensor backend, game tracking, Stream Deck apply mode, and Safe Mode, as grouped lists.
 
 use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
 use millivolt_shared::{
-    ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier, HotkeyAction,
-    HotkeyConfig, PresentMonStatus, SafetyState,
+    AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
+    HotkeyAction, HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus,
+    SafetyState,
 };
 
 use crate::slider::{Range, with_value};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, MINT, MUTED, SLATE, TEXT, TEXT_SOFT, c, ca,
-    line_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line_strong, mint, muted,
+    text, text_soft, white,
 };
 use crate::tuning::resolve_profile_title;
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, badge, button_sm, grouped, ico_hover, icon_button, icons, keycaps, page_header,
-    row, section_label, segmented, soon_pill, switch,
+    Btn, ICO_HOST, badge, button_sm, chip, grouped, ico_hover, icon_button, icons, keycaps,
+    page_header, row, section_label, segmented, switch,
 };
 
 pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
-    (HotkeyAction::ToggleOverlay, "Show or hide the overlay", ""),
+    (HotkeyAction::ToggleOverlay, "Overlay visibility", ""),
     (
         HotkeyAction::CycleOverlayPreset,
         "Switch overlay layout",
@@ -292,6 +293,8 @@ impl MainView {
             .flex()
             .flex_col()
             .child(page_header("Settings"))
+            .child(section_label("Appearance"))
+            .child(self.render_appearance(cx))
             .child(section_label("Startup"))
             .child(self.render_startup(cx))
             .child(section_label("Keyboard shortcuts"))
@@ -309,12 +312,73 @@ impl MainView {
                     .mt(px(18.))
                     .mx(px(4.))
                     .text_size(px(11.5))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child(
                         "Millivolt is designed to avoid known anti-cheat triggers: no injection, no \
                          hooks, no vulnerable drivers.",
                     ),
             )
+    }
+
+    fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.snapshot.settings.theme;
+        let overlay_current = self.snapshot.settings.overlay_theme;
+        let app_view = cx.entity().downgrade();
+        let overlay_view = cx.entity().downgrade();
+        let app_options: Vec<(AppTheme, SharedString)> = AppTheme::ALL
+            .into_iter()
+            .map(|t| (t, crate::theme::theme_label(t).into()))
+            .collect();
+        // Classic shares the neutral smoked-glass Obsidian overlay palette, so Overlay theme
+        // omits the duplicate Classic choice (selecting Classic + Match app uses Obsidian).
+        let overlay_selected = match overlay_current {
+            Some(AppTheme::Classic) => Some(AppTheme::Obsidian),
+            other => other,
+        };
+        let mut overlay_options: Vec<(Option<AppTheme>, SharedString)> =
+            vec![(None, "Match app".into())];
+        overlay_options.extend(
+            [AppTheme::Glacial, AppTheme::Graphite, AppTheme::Obsidian]
+                .into_iter()
+                .map(|t| (Some(t), crate::theme::theme_label(t).into())),
+        );
+        grouped(vec![
+            row(
+                "App theme",
+                Some(crate::theme::theme_description(current).into()),
+                segmented(
+                    "settings-theme",
+                    &app_options,
+                    current,
+                    true,
+                    move |theme, _, cx| {
+                        let _ = app_view.update(cx, |this, cx| {
+                            crate::theme::set_active_theme(theme);
+                            let r = this.core.set_theme(theme);
+                            this.local_result(r, cx);
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Overlay theme",
+                Some(crate::theme::overlay_theme_description(overlay_selected).into()),
+                segmented(
+                    "settings-overlay-theme",
+                    &overlay_options,
+                    overlay_selected,
+                    true,
+                    move |theme, _, cx| {
+                        let _ = overlay_view.update(cx, |this, cx| {
+                            let r = this.core.set_overlay_theme(theme);
+                            this.local_result(r, cx);
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
+        ])
     }
 
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
@@ -328,7 +392,11 @@ impl MainView {
             .as_ref()
             .and_then(|v| v.daily_profile.as_ref())
             .map(|p| resolve_profile_title(Some(&p.id), s));
+        let daily_paused = s.service_state.as_ref().is_some_and(|v| v.daily_paused);
         let auto_sub = match daily {
+            Some(title) if daily_paused => {
+                format!("Everyday profile: {title} (paused while Undervolt is off)")
+            }
             Some(title) => format!("Everyday profile: {title}"),
             None => "Choose “Use every day” on the Tuning page first.".into(),
         };
@@ -465,7 +533,7 @@ impl MainView {
                 div()
                     .px(px(4.))
                     .text_size(px(12.))
-                    .text_color(c(CYAN))
+                    .text_color(c(cyan()))
                     .child("Press keys…")
                     .into_any_element()
             } else {
@@ -474,7 +542,7 @@ impl MainView {
                     None => div()
                         .px(px(4.))
                         .text_size(px(12.))
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child("Not set")
                         .into_any_element(),
                 }
@@ -486,7 +554,7 @@ impl MainView {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .when(is_recording, |d| {
-                    d.border_1().border_color(c(CYAN)).bg(ca(CYAN, 0.08))
+                    d.border_1().border_color(c(cyan())).bg(ca(cyan(), 0.08))
                 })
                 .when(!is_recording, |d| d.hover(|st| st.bg(white(0.05))))
                 .child(keys)
@@ -516,10 +584,83 @@ impl MainView {
 
             let mut item = div().flex().flex_col().child(
                 row(label, subtitle, control)
+                    .when(action == HotkeyAction::ToggleOverlay, |r| {
+                        r.min_h(px(42.)).pb(px(0.))
+                    })
                     .when(status_conflict.is_some() && !is_recording, |r| {
                         r.text_color(c(CORAL_SOFT))
                     }),
             );
+            if action == HotkeyAction::ToggleOverlay {
+                use OverlayVisibilityMode::{AlwaysOn, InGamesOnly, Off};
+                let shortcut = s.settings.overlay_shortcut;
+                let entity = cx.entity();
+                let mut options = div()
+                    .mx(px(14.))
+                    .mb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(segmented(
+                        "overlay-shortcut",
+                        &[
+                            (false, "Restore last mode".into()),
+                            (true, "Cycle modes".into()),
+                        ],
+                        shortcut != OverlayShortcut::RestoreLast,
+                        true,
+                        move |cycle, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if cycle == (shortcut == OverlayShortcut::RestoreLast) {
+                                    let next = if cycle {
+                                        OverlayShortcut::Cycle { skip: None }
+                                    } else {
+                                        OverlayShortcut::RestoreLast
+                                    };
+                                    let result = this.core.set_overlay_shortcut(next);
+                                    this.local_result(result, cx);
+                                }
+                            });
+                        },
+                    ));
+                if let OverlayShortcut::Cycle { skip } = shortcut {
+                    let mut modes = div().flex().flex_wrap().items_center().gap(px(6.));
+                    for (id, mode, name) in [
+                        ("hk-off", Off, "Off"),
+                        ("hk-games", InGamesOnly, "In games"),
+                        ("hk-always", AlwaysOn, "Always on"),
+                    ] {
+                        let checked = skip != Some(mode);
+                        let locked = skip.is_some() && checked;
+                        modes = modes.child(
+                            chip(
+                                id,
+                                name,
+                                checked,
+                                cx.listener(move |this, _, _, cx| {
+                                    if !locked {
+                                        let result = this.core.set_overlay_shortcut(
+                                            OverlayShortcut::Cycle {
+                                                skip: checked.then_some(mode),
+                                            },
+                                        );
+                                        this.local_result(result, cx);
+                                    }
+                                }),
+                            )
+                            .when(locked, |d| d.cursor_default().opacity(0.7)),
+                        );
+                    }
+                    options = options.child(modes).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(muted()))
+                            .child("Choose at least two modes."),
+                    );
+                }
+                item = item.child(options);
+            }
             if let Some(conflict) = conflict {
                 let moved = conflict.clone();
                 item = item.child(
@@ -570,13 +711,14 @@ impl MainView {
         let s = &self.snapshot;
         let selected = s.settings.cpu_sensor_backend;
         let in_use = match s.telemetry.as_ref().map(|t| t.cpu.source) {
-            Some(CpuSensorTier::PawnIo) => ("Detailed, using the PawnIO driver", MINT),
+            Some(CpuSensorTier::PawnIo) => ("Detailed, using the PawnIO driver", mint()),
             Some(CpuSensorTier::Mock) => ("Demo data", AMBER),
             Some(_) => ("Basic, from Windows", SLATE),
             None => ("Waiting for the first reading", SLATE),
         };
         let (pm_text, pm_dot, pm_sub) = match &s.presentmon_status {
-            PresentMonStatus::Connected { .. } => ("Connected", MINT, None),
+            _ if s.settings.tuning_only => ("Paused", SLATE, Some("Tuning only is on.")),
+            PresentMonStatus::Connected { .. } => ("Connected", mint(), None),
             PresentMonStatus::Reconnecting { .. } => ("Reconnecting…", AMBER, None),
             PresentMonStatus::Unavailable { .. } => (
                 "Not running",
@@ -617,7 +759,7 @@ impl MainView {
                     .items_center()
                     .gap(px(7.))
                     .text_size(px(12.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(div().size(px(7.)).rounded_full().bg(c(in_use.1)))
                     .child(in_use.0),
             )
@@ -630,7 +772,7 @@ impl MainView {
                     .items_center()
                     .gap(px(7.))
                     .text_size(px(12.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(div().size(px(7.)).rounded_full().bg(c(pm_dot)))
                     .child(pm_text),
             )
@@ -640,6 +782,35 @@ impl MainView {
 
     fn render_games(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
+        let enabled = s.settings.tuning_only;
+        let explanation = if s.bench.running {
+            "Finish the current test to change this setting."
+        } else {
+            "Stop game detection, frame monitoring, in-game capture and the overlay. GPU tuning and hardware readings stay available."
+        };
+        let toggle = switch(
+            "tuning-only",
+            enabled,
+            !s.bench.running,
+            cx.listener(move |this, _, _, cx| {
+                let result = this.core.set_tuning_only(!enabled);
+                this.local_result(result, cx);
+            }),
+        );
+        let tuning = div()
+            .flex()
+            .items_center()
+            .pl(px(14.))
+            .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
+            .child(
+                row("Tuning only", Some(explanation.into()), toggle)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .into_any_element();
+        if enabled {
+            return grouped(vec![tuning]);
+        }
         let has_manual = s.settings.manual_pid.is_some();
         let mut ignored = div()
             .flex()
@@ -648,7 +819,12 @@ impl MainView {
             .gap(px(6.))
             .max_w(px(320.));
         if s.settings.ignored_game_exes.is_empty() {
-            ignored = ignored.child(div().text_size(px(12.5)).text_color(c(MUTED)).child("None"));
+            ignored = ignored.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(c(muted()))
+                    .child("None"),
+            );
         }
         for (idx, exe) in s.settings.ignored_game_exes.iter().enumerate() {
             let target = exe.clone();
@@ -664,8 +840,8 @@ impl MainView {
                     .border_1()
                     .border_color(line_strong())
                     .text_size(px(12.))
-                    .text_color(c(TEXT_SOFT))
-                    .child(exe.clone())
+                    .text_color(c(text_soft()))
+                    .child(crate::widgets::centered_text(exe.clone(), 12., 22.))
                     .child(
                         div()
                             .id(("unignore", idx))
@@ -674,11 +850,11 @@ impl MainView {
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .cursor_pointer()
                             .group(ICO_HOST)
-                            .hover(|st| st.bg(white(0.08)).text_color(c(TEXT)))
-                            .child(ico_hover(icons::X, 11., MUTED, c(TEXT)))
+                            .hover(|st| st.bg(white(0.08)).text_color(c(text())))
+                            .child(ico_hover(icons::X, 11., muted(), c(text())))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let r = this.core.unignore_game_exe(&target);
                                 this.local_result(r, cx);
@@ -714,7 +890,7 @@ impl MainView {
             });
 
         let rows = vec![
-            row("Games are found automatically", None, div()).into_any_element(),
+            tuning,
             row(
                 "Track a specific game",
                 Some(
@@ -748,12 +924,7 @@ impl MainView {
             (ApplyMode::Session, "Until reboot".into()),
             (ApplyMode::Daily, "Every day".into()),
         ];
-        let status: AnyElement = if s.ws_client_count > 0 {
-            badge(format!("{} connected", s.ws_client_count), MINT).into_any_element()
-        } else {
-            soon_pill().into_any_element()
-        };
-        grouped(vec![
+        let mut rows = vec![
             row(
                 "When a key applies a profile",
                 Some("“Every day” also makes it your everyday profile.".into()),
@@ -771,8 +942,9 @@ impl MainView {
                 ),
             )
             .into_any_element(),
-            row("Plugin", None, status).into_any_element(),
-        ])
+        ];
+        rows.extend(self.stream_deck_rows(true, cx));
+        grouped(rows)
     }
 
     fn render_safety(&mut self, cx: &mut Context<Self>) -> Div {
@@ -817,7 +989,7 @@ impl MainView {
                         .into(),
                 ),
                 if crashes == 0 {
-                    badge("No crashes", MINT)
+                    badge("No crashes", mint())
                 } else {
                     badge(
                         format!("{crashes} in the last day"),

@@ -40,6 +40,8 @@ struct World {
     fps: HashMap<String, f64>,
     /// GPU W per profile id (default 250).
     power: HashMap<String, f32>,
+    /// Bandwidth load GB/s gained per MHz of memory offset (Stock memory: 900 GB/s).
+    bandwidth_per_mhz: f64,
     /// Workload Measure count per profile id.
     workload_measures: HashMap<String, u32>,
     /// (profile id, measure number) → what goes wrong.
@@ -52,6 +54,7 @@ struct World {
     hooks: Vec<Hook>,
     published: Vec<BenchProgress>,
     workload_running: bool,
+    legacy_workload: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,11 +89,13 @@ impl World {
                 reference_curve_stored: true,
                 daily_incidents: None,
                 session_profile: None,
+                daily_paused: false,
             },
             applied: stock_profile(),
             calls: Vec::new(),
             fps: HashMap::new(),
             power: HashMap::new(),
+            bandwidth_per_mhz: 0.0,
             workload_measures: HashMap::new(),
             workload_script: HashMap::new(),
             verify_script: HashMap::new(),
@@ -99,6 +104,7 @@ impl World {
             hooks: Vec::new(),
             published: Vec::new(),
             workload_running: false,
+            legacy_workload: false,
         }
     }
 
@@ -162,7 +168,7 @@ impl World {
 impl World {
     /// The mock workload's answer to `Stress`: the one-minute cycle with frames, a passing
     /// check every 5 s (unless scripted otherwise) and `Finished`.
-    fn schedule_stress(&mut self, duration_ms: u64) {
+    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64) {
         let id = self.applied.id.to_string();
         let n = {
             let c = self.workload_measures.entry(id.clone()).or_insert(0);
@@ -235,16 +241,27 @@ impl World {
                 self.schedule(fault_at, Src::Workload, BenchEvent::WorkloadExited);
             }
             None => {
+                let end = t0 + duration_ms + bandwidth_ms;
+                if bandwidth_ms > 0 {
+                    let offset = match self.applied.memory {
+                        MemorySpec::OffsetMhz(mhz) => f64::from(mhz),
+                        _ => 0.0,
+                    };
+                    self.schedule(
+                        end,
+                        Src::Workload,
+                        BenchEvent::Workload(WorkloadEvent::Bandwidth {
+                            gbs: 900.0 + offset * self.bandwidth_per_mhz,
+                            ok: true,
+                        }),
+                    );
+                }
                 self.schedule(
-                    t0 + duration_ms + 1,
+                    end + 1,
                     Src::Workload,
                     BenchEvent::Workload(WorkloadEvent::Finished),
                 );
-                self.schedule(
-                    t0 + duration_ms + 20,
-                    Src::Workload,
-                    BenchEvent::WorkloadExited,
-                );
+                self.schedule(end + 20, Src::Workload, BenchEvent::WorkloadExited);
             }
         }
     }
@@ -365,6 +382,8 @@ impl BenchService for MockService {
         }
         w.calls.push(format!("apply:{}:{mode:?}", profile.id));
         w.applied = profile.clone();
+        w.state.session_profile =
+            (mode == ApplyMode::Session && !profile.is_stock()).then(|| profile.clone());
         w.state.active_tuning = if profile.is_stock() {
             ActiveTuningState::Stock
         } else if mode == ApplyMode::Daily {
@@ -384,6 +403,7 @@ impl BenchService for MockService {
         let mut w = self.0.lock().unwrap();
         w.calls.push("reset".into());
         w.applied = stock_profile();
+        w.state.session_profile = None;
         w.state.active_tuning = ActiveTuningState::Stock;
         Ok(())
     }
@@ -423,14 +443,20 @@ impl BenchService for MockService {
 }
 
 impl WorkloadHost for MockWorkload {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String> {
         let mut w = self.0.lock().unwrap();
         w.workload_running = true;
+        let scene = if w.legacy_workload {
+            Default::default()
+        } else {
+            scene
+        };
         let now = w.now_ms;
         w.schedule(
             now + 500,
             Src::Workload,
             BenchEvent::Workload(WorkloadEvent::Ready {
+                scene,
                 adapter: "Mock RTX".into(),
                 backend: "Dx12".into(),
             }),
@@ -440,8 +466,12 @@ impl WorkloadHost for MockWorkload {
 
     fn send(&mut self, cmd: &WorkloadCommand) -> Result<(), String> {
         let mut w = self.0.lock().unwrap();
-        if let WorkloadCommand::Stress { duration_ms } = cmd {
-            w.schedule_stress(u64::from(*duration_ms));
+        if let WorkloadCommand::Stress {
+            duration_ms,
+            bandwidth_ms,
+        } = cmd
+        {
+            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms));
             return Ok(());
         }
         let WorkloadCommand::Measure {
@@ -458,7 +488,7 @@ impl WorkloadHost for MockWorkload {
             *c
         };
         let fault = w.workload_script.get(&(id.clone(), n)).copied();
-        if w.driver_reset_on == Some((id.clone(), n)) {
+        if w.driver_reset_on == Some((id, n)) {
             w.state.last_driver_reset_unix_s = Some(w.now_ms / 1_000 + 2);
         }
         let t0 = w.now_ms;
@@ -626,6 +656,7 @@ fn workload_def(runs: u32, profiles: Vec<TuningProfile>) -> BenchQueueDefinition
         runs_per_profile: runs,
         capture_s: None,
         workload: WorkloadPreset::Quick,
+        scene: Default::default(),
     }
 }
 
@@ -974,9 +1005,7 @@ fn abort_restores_a_try_until_restart_profile_and_skips_restore_in_safe_mode() {
     }));
     let out = h.engine().start_queue(
         workload_def(1, vec![custom("uv-a", 925, 0)]),
-        PriorTuning::Session {
-            profile: trial.clone(),
-        },
+        PriorTuning::Session { profile: trial },
     );
     assert!(matches!(out, BenchOutcome::Aborted { .. }));
     assert_eq!(h.w().calls.last().unwrap(), "apply:trial-950:Session");
@@ -1223,6 +1252,7 @@ fn game_capture_queue_records_frames_and_asks_after_a_game_crash() {
         runs_per_profile: 1,
         capture_s: Some(30),
         workload: WorkloadPreset::Standard,
+        scene: Default::default(),
     };
     let out = h.engine().start_queue(def, PriorTuning::Stock);
     let s = h.session(&out);
@@ -1270,6 +1300,7 @@ fn a_driver_reset_that_hangs_the_game_marks_the_profile_unstable() {
         runs_per_profile: 2,
         capture_s: Some(30),
         workload: WorkloadPreset::Standard,
+        scene: Default::default(),
     };
     let out = h.engine().start_queue(def, PriorTuning::Stock);
     let s = h.session(&out);
@@ -1470,7 +1501,11 @@ fn regression_flags_reach_the_saved_session() {
 // ---------------------------------------------------------------------------------------------
 
 fn stress_def(profile: TuningProfile, minutes: u32) -> StressDefinition {
-    StressDefinition { profile, minutes }
+    StressDefinition {
+        profile,
+        minutes,
+        scene: Default::default(),
+    }
 }
 
 fn stress_record(h: &Harness, outcome: &BenchOutcome) -> millivolt_shared::StressRecord {
@@ -1482,11 +1517,30 @@ fn stress_record(h: &Harness, outcome: &BenchOutcome) -> millivolt_shared::Stres
 }
 
 #[test]
+fn stock_stress_test_uses_factory_settings_then_restores_daily() {
+    let h = Harness::new("stress-stock");
+    let prior = daily_prior(&h);
+    let mut def = stress_def(stock_profile(), 10);
+    def.scene = millivolt_shared::WorkloadScene::ColdCurrentVisible;
+    let outcome = h.engine().start_stress(def, prior);
+    let record = stress_record(&h, &outcome);
+    assert!(record.profile.is_stock());
+    assert_eq!(record.status, StressStatus::Passed);
+    let w = h.w();
+    assert!(w.calls.contains(&"apply:stock:Session".to_string()));
+    assert!(w.calls.contains(&"verify".to_string()));
+    assert_eq!(
+        w.calls.last().map(String::as_str),
+        Some("apply:daily-900:Daily")
+    );
+}
+
+#[test]
 fn stress_test_passes_logs_every_minute_and_restores_the_daily_profile() {
     let h = Harness::new("stress-pass");
     let prior = daily_prior(&h);
     let p = custom("uv-875", 875, 0);
-    let outcome = h.engine().start_stress(stress_def(p.clone(), 10), prior);
+    let outcome = h.engine().start_stress(stress_def(p, 10), prior);
     let r = stress_record(&h, &outcome);
     assert_eq!(r.status, StressStatus::Passed, "{r:?}");
     assert_eq!(r.minutes_log.len(), 10);
@@ -1643,6 +1697,7 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     let daily = h.w().state.daily_profile.clone().unwrap();
     let started = h.w().now_ms / 1_000;
     let rec = millivolt_shared::StressRecord {
+        scene: Default::default(),
         schema_version: BENCH_SCHEMA_VERSION,
         id: "stress-y".into(),
         created_unix_s: started,
@@ -1663,7 +1718,7 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     {
         let mut w = h.w();
         w.state.active_tuning = ActiveTuningState::SessionActive {
-            profile_id: daily.id.clone(),
+            profile_id: daily.id,
         };
         w.state.last_driver_reset_unix_s = Some(started + 5);
     }
@@ -1775,6 +1830,7 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
         let p = custom("uv-875", 875, 0);
         let started = h.w().now_ms / 1_000;
         let mut rec = millivolt_shared::StressRecord {
+            scene: Default::default(),
             schema_version: BENCH_SCHEMA_VERSION,
             id: "stress-x".into(),
             created_unix_s: started,
@@ -1800,9 +1856,7 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
             w.state.active_tuning = if rebooted {
                 ActiveTuningState::Stock
             } else {
-                ActiveTuningState::SessionActive {
-                    profile_id: p.id.clone(),
-                }
+                ActiveTuningState::SessionActive { profile_id: p.id }
             };
         }
         if rebooted {
@@ -1844,3 +1898,62 @@ fn a_capture_counts_only_when_its_frames_cover_it() {
     gap[3_000].frametime_ms = 5_000.0;
     assert!(!frames_cover_capture(&gap, 30_000.0));
 }
+
+#[test]
+fn older_workload_cannot_mix_classic_results_into_a_cold_current_queue() {
+    use millivolt_shared::WorkloadScene;
+    let h = Harness::new("scene-mismatch");
+    let mut def = workload_def(1, vec![custom("uv", 875, 0)]);
+    def.scene = WorkloadScene::ColdCurrent;
+    h.w().legacy_workload = true;
+    let out = h.engine().start_queue(def, PriorTuning::Stock);
+    assert!(
+        matches!(&out,BenchOutcome::Paused{reason,..} if reason.contains("Classic")),
+        "{out:?}"
+    );
+    assert!(h.w().workload_measures.is_empty());
+    assert_eq!(h.session(&out).definition.scene, WorkloadScene::ColdCurrent);
+    h.w().legacy_workload = false;
+    let out = h.engine().resume();
+    assert!(matches!(out, BenchOutcome::Completed { .. }), "{out:?}");
+    let session = h.session(&out);
+    assert_eq!(session.definition.scene, WorkloadScene::ColdCurrent);
+    assert!(
+        crate::session_to_csv(&session)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("Cold Current")
+    );
+}
+
+#[test]
+fn older_results_and_ready_messages_mean_classic() {
+    use millivolt_shared::WorkloadScene;
+    let mut old = serde_json::to_value(workload_def(1, vec![custom("uv", 875, 0)])).unwrap();
+    old.as_object_mut().unwrap().remove("scene");
+    let def: BenchQueueDefinition = serde_json::from_value(old).unwrap();
+    assert_eq!(def.scene, WorkloadScene::Classic);
+    let ready: WorkloadEvent =
+        serde_json::from_str(r#"{"event":"ready","adapter":"gpu","backend":"Dx12"}"#).unwrap();
+    assert!(matches!(
+        ready,
+        WorkloadEvent::Ready {
+            scene: WorkloadScene::Classic,
+            ..
+        }
+    ));
+    let h = Harness::new("stress-scene");
+    let mut def = stress_def(custom("uv", 875, 0), 10);
+    def.scene = WorkloadScene::ColdCurrent;
+    let out = h.engine().start_stress(def, PriorTuning::Stock);
+    let record = stress_record(&h, &out);
+    assert_eq!(record.scene, WorkloadScene::ColdCurrent);
+    let mut old = serde_json::to_value(record).unwrap();
+    old.as_object_mut().unwrap().remove("scene");
+    let record: millivolt_shared::StressRecord = serde_json::from_value(old).unwrap();
+    assert_eq!(record.scene, WorkloadScene::Classic);
+}
+
+#[path = "auto_tune/recovery_tests.rs"]
+mod auto_tune_recovery;

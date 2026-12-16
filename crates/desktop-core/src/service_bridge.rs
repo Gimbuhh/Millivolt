@@ -158,6 +158,7 @@ impl MockServiceBridge {
                     reference_curve_stored: false,
                     daily_incidents: None,
                     session_profile: None,
+                    daily_paused: false,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
@@ -207,6 +208,7 @@ impl MockServiceBridge {
     pub fn set_safe_mode(&self, reason: SafeModeReason, profile: Option<ProfileId>) {
         if let Ok(mut g) = self.inner.lock() {
             g.state.safety = SafetyState::SafeMode { reason, profile };
+            g.state.session_profile = None;
             g.state.active_tuning = ActiveTuningState::Stock;
             g.tuner_status = TunerStatus::from_document(GpuSelector::Index(0), mock_stock_doc());
         }
@@ -235,6 +237,15 @@ impl ServiceBackend for MockServiceBridge {
                     state: Box::new(state),
                 })
             }
+            ServiceRequest::GetReferenceCurve { gpu: _ } => {
+                let stored = g.reference_curve.clone();
+                let curve = stored.ok_or_else(|| ServiceError::Validation {
+                    message: "No saved reference curve for this graphics card.".into(),
+                })?;
+                Ok(ServiceResponse::ReferenceCurve {
+                    curve: Box::new(curve),
+                })
+            }
             ServiceRequest::GetTunerStatus { .. } => Ok(ServiceResponse::TunerStatus {
                 status: Box::new(g.tuner_status.clone()),
             }),
@@ -253,16 +264,19 @@ impl ServiceBackend for MockServiceBridge {
                 g.tuner_status = status.clone();
                 g.state.safety = SafetyState::Normal;
 
+                g.state.session_profile =
+                    (mode == ApplyMode::Session && !profile.is_stock()).then(|| profile.clone());
                 if profile.is_stock() {
                     g.state.active_tuning = ActiveTuningState::Stock;
                     if mode == ApplyMode::Daily {
                         g.state.daily_profile = None;
                         g.state.daily_incidents = None;
+                        g.state.daily_paused = false;
                     }
                 } else {
                     g.state.active_tuning = match mode {
                         ApplyMode::Session => ActiveTuningState::SessionActive {
-                            profile_id: profile.id.clone(),
+                            profile_id: profile.id,
                         },
                         ApplyMode::Daily => {
                             // Like hw-service: a new profile (or changed settings) starts a
@@ -286,8 +300,9 @@ impl ServiceBackend for MockServiceBridge {
                                     });
                             }
                             g.state.daily_profile = Some(profile.clone());
+                            g.state.daily_paused = false;
                             ActiveTuningState::DailyActive {
-                                profile_id: profile.id.clone(),
+                                profile_id: profile.id,
                             }
                         }
                     };
@@ -304,7 +319,9 @@ impl ServiceBackend for MockServiceBridge {
                 })
             }
             ServiceRequest::ResetToStock { gpu } => {
+                g.state.session_profile = None;
                 g.state.active_tuning = ActiveTuningState::Stock;
+                g.state.daily_paused = g.state.daily_profile.is_some();
                 if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {
                     g.state.safety = SafetyState::Normal;
                 }
@@ -327,7 +344,12 @@ impl ServiceBackend for MockServiceBridge {
                     temp_c: Some(34),
                     curve: vec![
                         StockCurvePoint { mv: 800, mhz: 1920 },
+                        StockCurvePoint { mv: 850, mhz: 2445 },
+                        StockCurvePoint { mv: 875, mhz: 2535 },
+                        StockCurvePoint { mv: 900, mhz: 2610 },
                         StockCurvePoint { mv: 925, mhz: 2685 },
+                        StockCurvePoint { mv: 950, mhz: 2730 },
+                        StockCurvePoint { mv: 975, mhz: 2775 },
                         StockCurvePoint {
                             mv: 1040,
                             mhz: 2895,
@@ -377,6 +399,7 @@ impl ServiceBackend for MockServiceBridge {
                         g.state.daily_profile.as_ref().map(|p| p.id.clone())
                     }
                 };
+                g.state.session_profile = None;
                 g.state.active_tuning = ActiveTuningState::Stock;
                 g.state.safety = SafetyState::SafeMode {
                     reason: SafeModeReason::Manual,
@@ -426,6 +449,12 @@ impl ServiceBackend for MockServiceBridge {
                     overview: Box::new(self.components.overview()),
                 })
             }
+            ServiceRequest::InstallCpuSensors {} => {
+                self.components.start_install_cpu_sensors()?;
+                Ok(ServiceResponse::ComponentOperationStarted {
+                    overview: Box::new(self.components.overview()),
+                })
+            }
             ServiceRequest::RefreshComponentManifest => {
                 self.components.start_refresh_manifest()?;
                 Ok(ServiceResponse::ComponentOperationStarted {
@@ -445,6 +474,7 @@ impl ServiceBackend for MockServiceBridge {
                     | ActiveTuningState::DailyActive { profile_id } =
                         g.state.active_tuning.clone()
                     {
+                        g.state.session_profile = None;
                         g.state.active_tuning = ActiveTuningState::ApplyMismatch {
                             profile_id,
                             detail: "applied core curve reverted to stock on read-back".into(),

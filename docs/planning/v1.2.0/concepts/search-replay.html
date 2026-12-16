@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Millivolt · search-replay</title><link rel="stylesheet" href="preview.css"><style>
+body{margin:0;font:13px var(--font-sans);color:var(--foreground)}section,nav,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}section{justify-content:space-between}small,label{color:var(--muted-foreground);font-size:12px}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(265px,100%),1fr));gap:10px;margin:12px 0}article{padding:16px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius)}svg{display:block;width:100%;height:200px;font-size:11px;fill:currentColor}button{background:var(--secondary);border:1px solid var(--border);padding:6px 12px;color:inherit;border-radius:var(--radius);cursor:pointer}input{accent-color:var(--primary);vertical-align:middle}input[type=range]{flex:1;min-width:80px}p{margin:6px 0 0;line-height:1.45}footer{margin-top:10px;font-size:12px}strong{font-variant-numeric:tabular-nums}nav{margin:10px 0}#note{min-height:42px}
+</style></head><body>
+<section><b>Efficiency · Simulated search</b><label><input id="truth" type="checkbox" checked> Reveal model boundary</label></section>
+<main id="plots"></main><section><small>● Passed screening　 × Failed　 ◯ Latest trial</small><small>Stock memory · Fixed workload</small></section>
+<nav><button id="play">Replay</button><input id="step" type="range" min="1" max="6" value="6" aria-label="Trial number"><strong id="counter"></strong></nav>
+<p id="note"></p><small>Illustrative paths only. Neither algorithm was run. The simulated boundary is hidden from both searches.</small>
+<script>
+const $=s=>document.getElementById(s), a=[[920,2700],[870,2700],[820,2700],[770,2700],[795,2700],[820,2700]], b=[...a.slice(0,3),[795,2700],[810,2670],[800,2640]], x=v=>43+(v-760)*1.44,y=f=>152-(f-2580)*.84;
+function plot(data,i,n){
+let t=data.slice(0,n),[v,f]=t.at(-1),fail=(v,f)=>v<800+(f-2700)/3;
+let s='<text x="9" y="12">MHz</text>';
+for(let f=2580;f<=2730;f+=30){s+='<text x="34" text-anchor="end" y="'+(y(f)+4)+'">'+f+'</text>';for(let v=760;v<=920;v+=10)s+='<circle opacity=".18" fill="currentColor" cx="'+x(v)+'" cy="'+y(f)+'" r="1.7"/>'}
+for(let v=760;v<=920;v+=40)s+='<text text-anchor="middle" x="'+x(v)+'" y="174">'+v+'</text>';
+s+='<text x="270" y="191">mV</text>';
+if($('truth').checked)s+='<path d="M43 152 L115 26" stroke="var(--warning)" stroke-width="2" stroke-dasharray="4 4"/><text x="121" y="21" fill="var(--warning)">Model limit</text>';
+s+='<polyline points="'+t.map(([v,f])=>x(v)+','+y(f)).join(' ')+'" fill="none" stroke="currentColor" opacity=".55" stroke-width="1.5"/>';
+t.forEach(([v,f],j)=>s+='<g transform="translate('+x(v)+' '+y(f)+')">'+(j===n-1?'<circle r="10" stroke="currentColor" fill="none"/>':'')+(fail(v,f)?'<path stroke="var(--destructive)" stroke-width="3" d="M-4 -4L4 4M-4 4L4 -4"/>':'<circle fill="var(--success)" r="5"/>')+'</g>');
+return '<article><b>'+(i?'Adaptive clock':'Fixed clock')+'</b><svg viewBox="0 0 300 200">'+s+'</svg><strong>'+v+' mV · '+f+' MHz</strong><p>'+(fail(v,f)?'Failed screening':n===6&&!i?'Rechecked prior point':'Passed screening')+'</p></article>'}
+let timer;function draw(){let n=+$('step').value;$('plots').innerHTML=plot(a,0,n)+plot(b,1,n);$('counter').textContent=n+' / 6';$('note').textContent=n<4?'Both searches lower voltage at 2700 MHz. Each point shows the outcome available at that step.':n===4?'Both hit instability. The fixed path takes a larger step into the failing region.':n===5?'The adaptive path tries a slightly lower clock. The fixed path narrows its voltage range.':'The adaptive path found another candidate at 800 mV. Would it still match Stock FPS and 1% lows while using less power? That takes a separate measurement.'}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Replay'}$('step').oninput=()=>{stop();draw()};$('truth').onchange=draw;$('play').onclick=()=>{if(timer)return stop();$('step').value=1;draw();$('play').textContent='Pause';timer=setInterval(()=>{$('step').value++;draw();if($('step').value==6)stop()},1250)};draw()
+</script></body></html>

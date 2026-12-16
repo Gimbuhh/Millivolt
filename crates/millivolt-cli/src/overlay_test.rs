@@ -57,10 +57,6 @@ pub struct OverlayTestArgs {
     #[arg(long, default_value_t = 60)]
     pub graph_hz: u32,
 
-    /// Apply `WDA_EXCLUDEFROMCAPTURE` so OBS / Discord screen capture excludes the overlay.
-    #[arg(long)]
-    pub exclude_capture: bool,
-
     /// Global hotkey to toggle overlay visibility via Win32 `RegisterHotKey` (or `none` to disable).
     #[arg(long, default_value = "Ctrl+Shift+O")]
     pub hotkey: String,
@@ -161,7 +157,6 @@ pub fn build_layout_from_args(
     let mut layout = base;
     layout.graph_hz = graph_hz;
     layout.monitor = monitor;
-    layout.exclude_capture = args.exclude_capture;
     layout.oled_pixel_shift = !args.no_oled_shift;
     layout.sections.frametime_graph.enabled = !args.no_graph;
     layout.bar_style = match args.bar_style {
@@ -513,13 +508,12 @@ pub fn run_overlay_test(args: &OverlayTestArgs, pipe_name: &str) -> Result<()> {
     overlay.send(&OverlayCommand::Visibility { visible })?;
 
     println!(
-        "Preset: {} ({:?}) | Graph: {} (enabled={}) | Monitor: {:?} | Exclude capture: {} | Mode: {}",
+        "Preset: {} ({:?}) | Graph: {} (enabled={}) | Monitor: {:?} | Mode: {}",
         layout.name,
         layout.orientation,
         layout.graph_hz,
         layout.sections.frametime_graph.enabled,
         layout.monitor,
-        layout.exclude_capture,
         if args.mock { "MOCK" } else { "LIVE" }
     );
     if let Some(ref hk) = toggle_spec {
@@ -944,7 +938,6 @@ mod tests {
             "top-bar",
             "--graph-hz",
             "30",
-            "--exclude-capture",
             "--hotkey",
             "Alt+F10",
             "--monitor",
@@ -957,7 +950,6 @@ mod tests {
         let layout = build_layout_from_args(base, &parsed.args).unwrap();
         assert_eq!(layout.preset_id, "top-bar");
         assert_eq!(layout.graph_hz, GraphCadenceHz::Hz30);
-        assert!(layout.exclude_capture);
         assert_eq!(
             layout.monitor,
             MonitorSelection::Dock {

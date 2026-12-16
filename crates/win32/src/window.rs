@@ -1,17 +1,11 @@
-//! Safe Win32 helpers for foreground-window inspection, process image name/liveness queries,
-//! and read-only loaded-module graphics API detection (no injection, no hooking,
-//! no process memory reads).
+//! Safe Win32 helpers for foreground-window inspection and read-only process image name /
+//! liveness queries (no injection, no hooking, no cross-process memory reads).
 
 use std::path::Path;
 
-use millivolt_shared::GraphicsApi;
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, STILL_ACTIVE};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
-    TH32CS_SNAPMODULE32,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -182,8 +176,6 @@ pub fn fullscreen_monitors_of_process(pid: u32) -> Vec<isize> {
     search.monitors
 }
 
-/// Resolve the executable basename (e.g. `Hades2.exe`) for a running PID using
-/// `PROCESS_QUERY_LIMITED_INFORMATION` (read-only, non-elevated where permitted).
 /// Whether the top-level window `hwnd` (raw handle value) is minimized. A stale or zero handle
 /// reports `false`.
 pub fn is_window_minimized(hwnd: isize) -> bool {
@@ -194,13 +186,25 @@ pub fn is_window_minimized(hwnd: isize) -> bool {
     unsafe { IsIconic(HWND(hwnd as *mut core::ffi::c_void)) }.as_bool()
 }
 
+/// Whether the top-level window `hwnd` (raw handle value) is visible. A stale or zero handle
+/// reports `false`.
+pub fn is_window_visible(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: `IsWindowVisible` only reads window state; an invalid handle simply returns FALSE.
+    unsafe { IsWindowVisible(HWND(hwnd as *mut core::ffi::c_void)) }.as_bool()
+}
+
+/// Resolve the executable basename (e.g. `Hades2.exe`) for a running PID using
+/// `PROCESS_QUERY_LIMITED_INFORMATION` (read-only, non-elevated where permitted).
 pub fn query_process_basename(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
     // SAFETY: Standard read-only `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION`.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let mut buf = vec![0u16; 1024];
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `handle` is valid and `buf` holds `len` UTF-16 code units.
     let ok = unsafe {
@@ -243,77 +247,6 @@ pub fn is_process_alive(pid: u32) -> bool {
         let _ = CloseHandle(handle);
     }
     alive
-}
-
-/// Read-only inspection of loaded DLL basenames in `pid` via `CreateToolhelp32Snapshot`
-/// (`TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32`) to enrich PresentMon's `DXGI` runtime into
-/// `D3D12`, `D3D11`, `Vulkan`, `D3D9`, or `OpenGL`.
-///
-/// Zero injection, zero hooking, zero target memory reads.
-/// Returns `None` cleanly if access is denied (e.g. kernel anti-cheat protected processes) so the
-/// caller falls back to PresentMon's `DXGI` / `D3D9` classification.
-pub fn detect_graphics_api_from_modules(pid: u32) -> Option<GraphicsApi> {
-    if pid == 0 {
-        return None;
-    }
-    // SAFETY: Standard read-only Win32 ToolHelp module snapshot for `pid`.
-    let snap =
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }.ok()?;
-
-    let mut entry = MODULEENTRY32W {
-        dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
-        ..Default::default()
-    };
-
-    let mut has_d3d12 = false;
-    let mut has_vulkan = false;
-    let mut has_d3d11 = false;
-    let mut has_d3d9 = false;
-    let mut has_opengl = false;
-
-    // SAFETY: `snap` is a valid snapshot handle and `entry.dwSize` is initialized.
-    if unsafe { Module32FirstW(snap, &mut entry) }.is_ok() {
-        loop {
-            let end = entry
-                .szModule
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szModule.len());
-            let name = String::from_utf16_lossy(&entry.szModule[..end]).to_ascii_lowercase();
-            match name.as_str() {
-                "d3d12.dll" | "d3d12core.dll" => has_d3d12 = true,
-                "vulkan-1.dll" => has_vulkan = true,
-                "d3d11.dll" => has_d3d11 = true,
-                "d3d9.dll" => has_d3d9 = true,
-                "opengl32.dll" => has_opengl = true,
-                _ => {}
-            }
-            // SAFETY: `snap` and `entry` remain valid for enumeration.
-            if unsafe { Module32NextW(snap, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-
-    // SAFETY: `snap` was returned by `CreateToolhelp32Snapshot` and is closed once.
-    unsafe {
-        let _ = CloseHandle(snap);
-    }
-
-    // Priority order: explicit modern APIs beat D3D11/OpenGL compatibility wrappers.
-    if has_vulkan {
-        Some(GraphicsApi::Vulkan)
-    } else if has_d3d12 {
-        Some(GraphicsApi::D3d12)
-    } else if has_d3d11 {
-        Some(GraphicsApi::D3d11)
-    } else if has_d3d9 {
-        Some(GraphicsApi::D3d9)
-    } else if has_opengl {
-        Some(GraphicsApi::OpenGl)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

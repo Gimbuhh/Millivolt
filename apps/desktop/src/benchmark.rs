@@ -11,14 +11,14 @@ use millivolt_desktop_core::core::BenchExportFormat;
 use millivolt_shared::{
     ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession, BenchStep,
     CAPTURE_LENGTHS_S, DEFAULT_CAPTURE_S, DEFAULT_RUNS_PER_PROFILE, FrameSample,
-    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetGoal, PresetRiskTier,
-    ProfileId, ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile,
-    WorkloadPreset,
+    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetRiskTier, ProfileId,
+    ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile, WorkloadPreset,
+    WorkloadScene,
 };
 
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MINT, MUTED, SECTION, TEXT,
-    TEXT_STRONG, c, ca, line, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cyan, faint, inset, line, mint, muted, section,
+    text, text_strong, white,
 };
 use crate::tuning::{
     GOALS, STRENGTHS, find_preset, goal_copy, goal_icon, preset_for_id, risk_copy,
@@ -28,6 +28,67 @@ use crate::widgets::{
     Btn, badge, banner, banner_text, button, button_sm, chip, group, grouped, ico, icon_button,
     icons, keycaps, page_header, row, section_label, section_label_with, segmented,
 };
+
+/// Show window or Hide window while a test shows Cold Current in its own window. Hiding keeps
+/// the test's load the same.
+pub(crate) fn window_button(
+    core: &millivolt_desktop_core::core::AppCore,
+    id: &'static str,
+    cx: &mut Context<MainView>,
+) -> Option<gpui::Stateful<Div>> {
+    let show = !core.workload_window()?.visible;
+    Some(button_sm(
+        id,
+        if show { "Show window" } else { "Hide window" },
+        Btn::Secondary,
+        true,
+        cx.listener(move |this, _, _, cx| {
+            this.core.set_workload_window_visible(show);
+            this.refresh_bench(cx);
+        }),
+    ))
+}
+
+/// The caps the card runs at right now, from the tuner's read-back: "Clock cap 2857 MHz ·
+/// Voltage cap 860 mV", "Stock clocks and voltage", or `None` while unknown.
+pub(crate) fn caps_text(s: &millivolt_desktop_core::core::DesktopStateSnapshot) -> Option<String> {
+    use millivolt_shared::ActiveTuningState;
+    match s.service_state.as_ref().map(|v| &v.active_tuning)? {
+        ActiveTuningState::Stock => Some("Stock clocks and voltage".into()),
+        ActiveTuningState::ApplyMismatch { .. } => None,
+        ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. } => {
+            let mv = s.active_cap_mv?;
+            Some(match s.active_cap_mhz {
+                Some(mhz) => format!("Clock cap {mhz} MHz · Voltage cap {mv} mV"),
+                None => format!("Voltage cap {mv} mV"),
+            })
+        }
+    }
+}
+
+pub(crate) fn scene_row(
+    id: &'static str,
+    scene: WorkloadScene,
+    select: impl Fn(WorkloadScene, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let background = scene == WorkloadScene::ColdCurrent;
+    row(
+        "Run in background",
+        Some("Run Cold Current without the live window.".into()),
+        crate::widgets::switch(id, background, true, move |_, window, cx| {
+            select(
+                if background {
+                    WorkloadScene::ColdCurrentVisible
+                } else {
+                    WorkloadScene::ColdCurrent
+                },
+                window,
+                cx,
+            );
+        }),
+    )
+    .into_any_element()
+}
 
 /// Columns of the frame-time chart (min/max envelope per column, like the overlay graph).
 const FRAME_CHART_COLUMNS: usize = 150;
@@ -42,6 +103,7 @@ pub struct BenchForm {
     /// Mode A capture length; `None` = until stopped.
     pub capture_s: Option<u32>,
     pub preset: WorkloadPreset,
+    pub scene: WorkloadScene,
     /// Session shown in Results (`None` = newest).
     pub viewing: Option<String>,
     /// Profile index whose first run the frame-time chart shows.
@@ -54,10 +116,21 @@ pub struct BenchForm {
     dismissed_notice: Option<String>,
 }
 
+impl BenchForm {
+    fn effective_mode(&self, tuning_only: bool) -> BenchMode {
+        if tuning_only {
+            BenchMode::Workload
+        } else {
+            self.mode
+        }
+    }
+}
+
 impl Default for BenchForm {
     fn default() -> Self {
         Self {
-            mode: BenchMode::GameCapture,
+            mode: BenchMode::Workload,
+            scene: WorkloadScene::ColdCurrentVisible,
             selected: Vec::new(),
             runs: DEFAULT_RUNS_PER_PROFILE,
             capture_s: Some(DEFAULT_CAPTURE_S),
@@ -158,7 +231,11 @@ fn session_title(s: &BenchSession) -> String {
     let what = match (s.kind, s.definition.mode) {
         (SessionKind::QuickCapture, _) => "Quick capture".to_string(),
         (_, BenchMode::GameCapture) => format!("In-game · {} profiles", s.results.len()),
-        (_, BenchMode::Workload) => format!("Workload · {} profiles", s.results.len()),
+        (_, BenchMode::Workload) => format!(
+            "{} · {} profiles",
+            s.definition.scene.label(),
+            s.results.len()
+        ),
     };
     let status = match &s.status {
         SessionStatus::Running => " · running",
@@ -169,8 +246,19 @@ fn session_title(s: &BenchSession) -> String {
     format!("{when} · {what}{status}")
 }
 
-/// `YYYY-MM-DD HH:MM` (UTC) without pulling a time zone database into the UI.
+/// `YYYY-MM-DD HH:MM` in the PC's local time zone, falling back to UTC if Windows
+/// cannot convert the timestamp.
 pub(crate) fn millivolt_bench_time(unix_s: u64) -> String {
+    if let Some(t) = millivolt_win32::time::unix_to_local_time(unix_s) {
+        return format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        );
+    }
+    format_utc_time(unix_s)
+}
+
+fn format_utc_time(unix_s: u64) -> String {
     let days = unix_s / 86_400;
     let secs = unix_s % 86_400;
     // Howard Hinnant's civil-from-days.
@@ -207,7 +295,11 @@ fn frame_envelope(frames: &[FrameSample], columns: usize) -> Vec<(f32, f32)> {
 }
 
 /// Icon tile, title and one-line description at the top of a benchmark pick row.
-pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'static str) -> Div {
+pub(crate) fn goal_header(
+    icon: &'static [u8],
+    title: &'static str,
+    body: impl Into<SharedString>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -215,13 +307,15 @@ pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'stat
         .child(
             div()
                 .flex_none()
-                .size(px(28.))
-                .rounded(px(8.))
+                .size(px(30.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(line())
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(white(0.06))
-                .child(ico(icon, 15.).text_color(c(0xB9C1CC))),
+                .bg(white(0.05))
+                .child(ico(icon, 15.).text_color(c(crate::theme::text_soft()))),
         )
         .child(
             div()
@@ -232,10 +326,15 @@ pub(crate) fn goal_header(icon: &'static [u8], title: &'static str, body: &'stat
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
+                        .text_color(c(text_strong()))
                         .child(title),
                 )
-                .child(div().text_size(px(11.5)).text_color(c(MUTED)).child(body)),
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(muted()))
+                        .child(body.into()),
+                ),
         )
 }
 
@@ -257,6 +356,7 @@ impl MainView {
         if reload {
             self.load_bench_sessions();
             self.load_stress_records();
+            self.load_tune_history();
         }
         cx.notify();
     }
@@ -316,11 +416,14 @@ impl MainView {
             .filter_map(|id| self.core.resolve_profile(id))
             .collect();
         let def = BenchQueueDefinition {
-            mode: self.bench.mode,
+            mode: self
+                .bench
+                .effective_mode(self.snapshot.settings.tuning_only),
             profiles,
             runs_per_profile: self.bench.runs,
             capture_s: self.bench.capture_s,
             workload: self.bench.preset,
+            scene: self.bench.scene,
         };
         let result = self.core.start_benchmark(def);
         self.bench.viewing = None;
@@ -390,7 +493,7 @@ impl MainView {
                 div()
                     .mt(px(4.))
                     .text_size(px(12.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(
                         "An efficiency & screening benchmark: how your profiles compare with \
                          Stock. Not proof of long-term stability.",
@@ -404,6 +507,9 @@ impl MainView {
                     .mt(px(16.))
                     .child(banner_text(title, body, CORAL_SOFT)),
             );
+        }
+        if p.running && p.kind == SessionKind::AutoTune {
+            return page.child(self.tune_notice(cx));
         }
         if p.running && p.kind == SessionKind::StressTest {
             // The stress test has its own page; the benchmark shares its job slot.
@@ -519,7 +625,7 @@ impl MainView {
             && (p.running || p.notice_warning)
             && self.bench.dismissed_notice.as_ref() != Some(&notice)
         {
-            let accent = if p.running { CYAN } else { AMBER };
+            let accent = if p.running { cyan() } else { AMBER };
             let dismissed = notice.clone();
             out.push(
                 div()
@@ -535,7 +641,7 @@ impl MainView {
                     .border_color(ca(accent, 0.3))
                     .bg(ca(accent, 0.06))
                     .text_size(px(12.))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(div().flex_1().min_w_0().py(px(4.)).child(notice))
                     .child(icon_button(
                         "bench-notice-close",
@@ -559,6 +665,7 @@ impl MainView {
             0.0
         };
         let headline = match (&p.profile_name, p.kind) {
+            (Some(name), SessionKind::AutoTune) => format!("Auto-tune \u{b7} {name}"),
             (Some(name), SessionKind::QuickCapture) => format!("Quick capture · {name}"),
             (Some(name), SessionKind::StressTest) => format!("Stress test · {name}"),
             (Some(name), SessionKind::Queue) => format!(
@@ -601,11 +708,27 @@ impl MainView {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_STRONG))
-                            .child(headline),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(text_strong()))
+                                    .child(headline),
+                            )
+                            .children(caps_text(&self.snapshot).map(|caps| {
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(c(muted()))
+                                    .child(caps)
+                            })),
                     )
+                    .children(window_button(&self.core, "bench-window", cx))
                     .child(button_sm(
                         "bench-abort",
                         "Abort",
@@ -620,12 +743,12 @@ impl MainView {
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(step_text(p)),
             )
             .when(p.total_runs > 0, |d| {
                 d.child(
-                    div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                    div().h(px(6.)).rounded_full().bg(c(inset())).child(
                         div()
                             .h_full()
                             .rounded_full()
@@ -639,7 +762,7 @@ impl MainView {
                     .flex()
                     .justify_between()
                     .text_size(px(11.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(readings)
                     .when(p.total_runs > 0, |d| {
                         d.child(format!(
@@ -658,7 +781,7 @@ impl MainView {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.))
-                    .text_color(c(MUTED));
+                    .text_color(c(muted()));
                 if let Some(combo) = hotkey {
                     hint = hint
                         .child("Press")
@@ -687,7 +810,9 @@ impl MainView {
 
     fn render_bench_builder(&mut self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
+        let tuning_only = self.snapshot.settings.tuning_only;
         let f = &self.bench;
+        let mode = f.effective_mode(tuning_only);
 
         // ---- What to compare: your own profiles, then one strength track per goal (the same
         // track as the Tuning page); tap the stops to test.
@@ -706,8 +831,8 @@ impl MainView {
                 .px(px(14.))
                 .py(px(9.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
-                .child(ico(icons::STOCK, 13.).text_color(c(MUTED)))
+                .text_color(c(muted()))
+                .child(ico(icons::STOCK, 13.).text_color(c(muted())))
                 .child("Stock is always measured first, as the baseline.")
                 .into_any_element(),
         );
@@ -720,15 +845,19 @@ impl MainView {
         let e_mode = entity.clone();
         let mode_row = row(
             "Mode",
-            Some(match f.mode {
-                BenchMode::GameCapture => "Play the same scene for every run.".into(),
-                BenchMode::Workload => "Hands-free GPU load. Close games first.".into(),
+            Some(if tuning_only {
+                "Turn off Tuning only on Overlay, in Settings > Games, or from the tray for in-game capture.".into()
+            } else {
+                match mode {
+                    BenchMode::GameCapture => "Play the same scene for every run.".into(),
+                    BenchMode::Workload => "Hands-free GPU load. Close games first.".into(),
+                }
             }),
             segmented(
                 "bench-mode",
                 &mode_options,
-                f.mode,
-                true,
+                mode,
+                !tuning_only,
                 move |m, _, cx| {
                     e_mode.update(cx, |this, cx| {
                         this.bench.mode = m;
@@ -763,14 +892,26 @@ impl MainView {
             )
             .into_any_element(),
         ];
-        options.push(match f.mode {
+        if mode == BenchMode::Workload {
+            let e_scene = entity.clone();
+            options.insert(
+                1,
+                scene_row("bench-scene", f.scene, move |scene, _, cx| {
+                    e_scene.update(cx, |this, cx| {
+                        this.bench.scene = scene;
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+        options.push(match mode {
             BenchMode::GameCapture => {
                 let mut length_options: Vec<(Option<u32>, SharedString)> = CAPTURE_LENGTHS_S
                     .iter()
                     .map(|s| (Some(*s), SharedString::from(format!("{s} s"))))
                     .collect();
                 length_options.push((None, "Until I stop".into()));
-                let e_len = entity.clone();
+                let e_len = entity;
                 row(
                     "Capture length",
                     None,
@@ -819,7 +960,7 @@ impl MainView {
         // ---- Start: the run order and the estimate next to the button.
         let picked = f.selected.len();
         let total_runs = (1 + picked as u64) * u64::from(f.runs);
-        let estimate = match f.mode {
+        let estimate = match mode {
             BenchMode::Workload => {
                 let (p1, p2) = f.preset.phase_durations_ms();
                 // Warm-up until settled (typically 1–2 minutes) plus the two phases and checks.
@@ -847,12 +988,12 @@ impl MainView {
                 .when(stock, |d| {
                     d.border_color(white(0.14))
                         .bg(white(0.05))
-                        .text_color(c(TEXT))
+                        .text_color(c(crate::theme::text()))
                 })
                 .when(!stock, |d| {
-                    d.border_color(ca(CYAN, 0.35))
-                        .bg(ca(CYAN, 0.1))
-                        .text_color(c(0xE4F4FD))
+                    d.border_color(ca(cyan(), 0.35))
+                        .bg(ca(cyan(), 0.1))
+                        .text_color(c(text_strong()))
                 })
                 .child(text)
         };
@@ -864,15 +1005,15 @@ impl MainView {
             .child(pill("Stock".into(), true));
         for id in &f.selected {
             lineup = lineup
-                .child(div().text_color(c(FAINT)).child("›"))
+                .child(div().text_color(c(faint())).child("›"))
                 .child(pill(self.bench_short_name(id).into(), false));
         }
         if picked == 0 {
             lineup = lineup.child(
                 div()
                     .text_size(px(12.))
-                    .text_color(c(MUTED))
-                    .child("Tap a stop above to add a profile"),
+                    .text_color(c(muted()))
+                    .child("Click a stop above to add a profile"),
             );
         }
         let can_start = self.snapshot.service_connected && picked > 0;
@@ -893,8 +1034,9 @@ impl MainView {
                     .flex_row()
                     .items_center()
                     .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
                     .child(
                         div()
                             .flex()
@@ -904,7 +1046,7 @@ impl MainView {
                             .gap(px(5.))
                             .child(lineup)
                             .when(picked > 0, |d| {
-                                d.child(div().text_size(px(11.5)).text_color(c(MUTED)).child(
+                                d.child(div().text_size(px(11.5)).text_color(c(muted())).child(
                                     format!("{estimate} · your settings come back afterwards"),
                                 ))
                             }),
@@ -982,7 +1124,7 @@ impl MainView {
                     .top(px(12.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(c(0x262D37)),
+                    .bg(white(0.11)),
             );
             let mut labels = div().relative().h(px(18.)).mt(px(3.)).mx(px(40.));
             for (i, risk, id) in stops {
@@ -1003,14 +1145,16 @@ impl MainView {
                         .justify_center()
                         .cursor_pointer()
                         .when(on, |d| {
-                            d.bg(c(CYAN))
-                                .child(ico(icons::CHECK, 12.).text_color(c(0x06222F)))
+                            d.bg(c(cyan())).child(
+                                ico(icons::CHECK, 12.)
+                                    .text_color(c(crate::theme::palette().primary_text)),
+                            )
                         })
                         .when(!on, |d| {
                             d.border_2()
-                                .border_color(c(0x3A4350))
-                                .bg(c(0x1A2029))
-                                .hover(|s| s.border_color(c(0x5D6672)))
+                                .border_color(crate::theme::line_strong())
+                                .bg(c(inset()))
+                                .hover(|s| s.border_color(ca(cyan(), 0.5)))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx))),
                 );
@@ -1029,11 +1173,11 @@ impl MainView {
                         .cursor_pointer()
                         .when(on, |d| {
                             d.font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(TEXT_STRONG))
+                                .text_color(c(text_strong()))
                         })
-                        .when(!on, |d| d.text_color(c(MUTED)))
+                        .when(!on, |d| d.text_color(c(muted())))
                         .child(div().size(px(6.)).rounded_full().bg(c(risk_copy(risk).0)))
-                        .child(risk.strength_label())
+                        .child(crate::tuning::strength_name(risk))
                         .on_click(
                             cx.listener(move |this, _, _, cx| on_pick(this, id_label.clone(), cx)),
                         ),
@@ -1052,15 +1196,10 @@ impl MainView {
         rows
     }
 
-    /// Short name for the run-order pills: "Same speed Balanced", or a custom profile's name.
+    /// Short name for the run-order pills: "Balanced Standard", or a custom profile's name.
     fn bench_short_name(&self, id: &ProfileId) -> String {
         if let Some(p) = preset_for_id(&self.snapshot.vetted_presets, id.as_str()) {
-            let goal = match p.goal {
-                PresetGoal::PowerCutSamePerf => "Same speed",
-                PresetGoal::DeepPowerCut => "Coolest",
-                PresetGoal::PerfBoost => "More speed",
-            };
-            return format!("{goal} {}", p.risk.strength_label());
+            return crate::tuning::human_preset_name(p);
         }
         self.core
             .resolve_profile(id)
@@ -1075,7 +1214,7 @@ impl MainView {
                 div()
                     .mx(px(4.))
                     .text_size(px(12.))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child("No benchmarks yet."),
             );
         }
@@ -1134,7 +1273,7 @@ impl MainView {
                 .mt(px(10.))
                 .mx(px(4.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
+                .text_color(c(muted()))
                 .child(facts.join(" · ")),
         );
 
@@ -1197,7 +1336,7 @@ impl MainView {
                 .w(px(w))
                 .flex_none()
                 .text_size(px(11.))
-                .text_color(c(FAINT))
+                .text_color(c(faint()))
                 .child(text)
         };
         let mut table = group().mt(px(10.)).child(
@@ -1214,7 +1353,7 @@ impl MainView {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(11.))
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child("Profile"),
                 )
                 .child(header("vs Stock", 62.))
@@ -1253,8 +1392,8 @@ impl MainView {
         let m = r.summary.as_ref().map(|s| &s.mean);
         let perf = r.summary.as_ref().and_then(|s| s.perf_vs_stock_pct);
         let perf_color = match (perf, r.summary.as_ref().is_some_and(|s| s.within_noise)) {
-            (Some(_), true) | (None, _) => c(MUTED),
-            (Some(v), false) if v >= 0.0 => c(MINT),
+            (Some(_), true) | (None, _) => c(muted()),
+            (Some(v), false) if v >= 0.0 => c(mint()),
             (Some(_), false) => c(CORAL_SOFT),
         };
         let power = match (
@@ -1274,13 +1413,13 @@ impl MainView {
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(r.profile.name.clone()),
             )
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child(match runs {
                         0 => "no completed runs".to_string(),
                         1 => "1 run".to_string(),
@@ -1297,8 +1436,7 @@ impl MainView {
         let mut badges = div().flex().flex_wrap().gap(px(4.)).mt(px(3.));
         let mut any_badge = false;
         if let Some(reason) = &r.unstable {
-            badges =
-                badges.child(badge("Unstable", CORAL).child(format!(" · {}", reason.describe())));
+            badges = badges.child(badge(format!("Unstable · {}", reason.describe()), CORAL));
             any_badge = true;
         }
         if !r.flags.is_empty() {
@@ -1328,18 +1466,22 @@ impl MainView {
                 62.,
                 perf_color,
             ))
-            .child(cell(opt(m.map(|m| m.avg_fps), 1, ""), 56., c(TEXT)))
+            .child(cell(opt(m.map(|m| m.avg_fps), 1, ""), 56., c(text())))
             .child(cell(
                 opt(m.and_then(|m| m.one_pct_low_fps), 1, ""),
                 52.,
-                c(TEXT),
+                c(text()),
             ))
-            .child(cell(power, 70., c(TEXT)))
-            .child(cell(opt(m.and_then(|m| m.fps_per_w), 2, ""), 48., c(TEXT)))
+            .child(cell(power, 70., c(text())))
+            .child(cell(
+                opt(m.and_then(|m| m.fps_per_w), 2, ""),
+                48.,
+                c(text()),
+            ))
             .child(cell(
                 opt(m.and_then(|m| m.avg_gpu_temp_c), 0, " °C"),
                 44.,
-                c(TEXT),
+                c(text()),
             ))
             .child(
                 div()
@@ -1380,7 +1522,7 @@ impl MainView {
             notes = notes.child(div().text_color(c(AMBER_TEXT)).child(l.clone()));
         }
         if session.kind == SessionKind::Queue {
-            notes = notes.child(div().text_color(c(FAINT)).child(
+            notes = notes.child(div().text_color(c(faint())).child(
                 "NVIDIA cards don't report an effective clock, so clock stretching is estimated \
                  from FPS against the reported clock. Treat flags as hints to re-test, not proof.",
             ));
@@ -1411,7 +1553,7 @@ impl MainView {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(SECTION))
+                        .text_color(c(section()))
                         .child(title),
                 );
             for (name, v) in values {
@@ -1429,12 +1571,12 @@ impl MainView {
                                 .flex()
                                 .justify_between()
                                 .text_size(px(10.5))
-                                .text_color(c(MUTED))
+                                .text_color(c(muted()))
                                 .child(div().truncate().child(name))
                                 .child(opt(v, digits, unit)),
                         )
                         .child(
-                            div().h(px(6.)).rounded_full().bg(c(INSET)).child(
+                            div().h(px(6.)).rounded_full().bg(c(inset())).child(
                                 div()
                                     .h_full()
                                     .rounded_full()
@@ -1456,7 +1598,7 @@ impl MainView {
                 "",
                 1,
                 &|r| r.summary.as_ref().map(|s| s.mean.avg_fps),
-                CYAN,
+                cyan(),
             ))
             .child(metric(
                 "GPU power",
@@ -1470,7 +1612,7 @@ impl MainView {
                 "",
                 2,
                 &|r| r.summary.as_ref().and_then(|s| s.mean.fps_per_w),
-                MINT,
+                mint(),
             ))
     }
 
@@ -1543,7 +1685,7 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .child(div().h(px(h_hi - h_lo)).bg(ca(CYAN, 0.9)).rounded(px(1.)))
+                    .child(div().h(px(h_hi - h_lo)).bg(ca(cyan(), 0.9)).rounded(px(1.)))
                     .child(div().h(px(h_lo))),
             );
         }
@@ -1561,7 +1703,7 @@ impl MainView {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(c(FAINT))
+                            .text_color(c(faint()))
                             .child("Each column shows the fastest and slowest frame in its slice, so single spikes stay visible."),
                     ),
             );
@@ -1589,7 +1731,36 @@ mod tests {
     }
 
     #[test]
-    fn session_time_is_utc() {
-        assert_eq!(millivolt_bench_time(1_796_906_096), "2026-12-10 12:34 UTC");
+    fn session_time_uses_local_pc_time_with_utc_fallback() {
+        assert_eq!(format_utc_time(1_796_906_096), "2026-12-10 12:34 UTC");
+        let local = millivolt_bench_time(1_796_906_096);
+        assert_eq!(local.len(), 16, "expected YYYY-MM-DD HH:MM, got {local}");
+        assert!(!local.ends_with("UTC"));
+        assert!(local.starts_with("2026-12-"));
+    }
+}
+
+#[cfg(test)]
+mod workload_defaults {
+    use super::*;
+    #[test]
+    fn tuning_only_temporarily_overrides_game_capture() {
+        let form = BenchForm {
+            mode: BenchMode::GameCapture,
+            ..Default::default()
+        };
+        assert_eq!(form.effective_mode(true), BenchMode::Workload);
+        assert_eq!(form.effective_mode(false), BenchMode::GameCapture);
+    }
+
+    #[test]
+    fn new_forms_start_with_cold_current() {
+        let bench = BenchForm::default();
+        assert_eq!(bench.mode, BenchMode::Workload);
+        assert_eq!(bench.scene, WorkloadScene::ColdCurrentVisible);
+        assert_eq!(
+            crate::stress::StressForm::new(vec![]).scene,
+            WorkloadScene::ColdCurrentVisible
+        );
     }
 }

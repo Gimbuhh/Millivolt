@@ -31,6 +31,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - `cargo clippy --workspace --all-targets -- -D warnings`;
    - `cargo test --workspace` (mocks only: no GPU, driver or service needed).
 
+   Run the game interaction policy tests and release import check in DEVELOPMENT.md before release. Review new sensitive imports individually.
+
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
 5. **Rebuild the installer** (`installer/build-installer.ps1`) after every change to shipped code, and report its path and SHA-256.
 6. **Hardware safety.** Never deliberately cause a driver reset without the maintainer's go-ahead. That includes applying a profile expected to fail and running a stress test meant to fail. When you finish, leave the card at stock or at the profile it had before.
@@ -51,7 +53,7 @@ When a design rule, a design point or a verified fact changes, update the matchi
 - **Reference machine:** RTX 5070 Ti and Ryzen 7 9800X3D.
 - **Visual language:**
   - Logo: a geometric `mV` ligature.
-  - Palette: obsidian base `#101318`, cyan `#38BDF8`, mint `#34D399` (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
+  - Palette: Trace Glacial uses near-black surfaces, ice blue for selection, mint (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
   - Icon states: Stock = slate outline, undervolt active = cyan/mint, benchmark running = amber dot, Safe Mode = coral dot.
 
 ## Upstream reference clones
@@ -74,6 +76,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - **Release command.** `tools/new-release.ps1 -Version X.Y.Z` creates a release branch for a pull request. After the merge, `-Tag` tags `main`.
 - **Never "latest" for a pre-release.** A pre-release or older release must never become "latest". Installed services fetch `releases/latest/download/components-manifest.json`, so the wrong "latest" breaks every installed copy's update check. Run `tools/publish-manifest.ps1` with an explicit `-Tag vX.Y.Z`.
 - **Re-sign the component list.** Changing `components-manifest.json` without a new signature fails the test `repository_manifest_verifies_with_compiled_in_key` until the maintainer re-signs it.
+- **Versions carry a `v`.** From 1.1.0 on, every release is titled `Millivolt vX.Y.Z`, its CHANGELOG heading is `## vX.Y.Z - YYYY-MM-DD` and its installer is `Millivolt-Setup-vX.Y.Z.exe`. The tools and the release workflow do this; check the draft release's title and installer name before publishing.
 
 ## Roadmap
 
@@ -84,10 +87,35 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 
 ### 1.1.0: Stream Deck and Auto-tune
 
+Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; details in hardware-notes):
+
+- **Done and confirmed by the maintainer on hardware:**
+  - Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback, sensor history, upright gauge, Full graph and per-key colors.
+  - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
+  - **Install PawnIO CPU sensors.**
+  - Trace Glacial desktop redesign (including Tuning real V/F curve hero, measured vs-Stock delta pills, and Custom profiles drag-to-reorder).
+- **Install, upgrade and uninstall checked in Windows Sandbox** (2026-12-16, no GPU access): a fresh install without the Visual C++ Redistributable (after the static runtime fix); upgrades from the published v1.0.0 and v1.0.1 keep custom profiles, favorites, shortcuts, overlay layout and visibility, ignored games and sensor settings; PresentMon stays unticked on an upgrade when it isn't installed; the default uninstall keeps settings and logs, and **Select all** leaves nothing behind. Codex Computer Use checked the setup and uninstall pages. Defender found nothing in the installer.
+- **Software coverage only:**
+  - Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
+  - Installing the PawnIO modules after a restart.
+  - The light frame's cost since the post-pass change.
+  - Improve stability and recovery paths outside the completed live searches.
+  - Auto-tune checkpoint replay, interrupted trial cleanup, explicit resume and Safe Mode isolation with mock services.
+  - Auto-tune workload orchestration with simulated Cold Current events, including the Stock baseline, screening, verification, two comparisons, cancellation and prior-profile restoration.
+  - Desktop Auto-tune jobs, GPU 0 identity checks, interrupted trial recovery, explicit resume, dismissal and everyday adoption with a mock service.
+  - Auto-tune single-goal estimates and **Favorite** with simulated data.
+  - Profile **Export** and **Import** (unit tests only).
+- **First live Auto-tune run** (2026-12-12, approved by the maintainer): completed with the earlier search, which picked 965 mV / 2992 MHz as Balanced; the card ended at Stock with the everyday profile unchanged. It exposed the issues fixed since (see hardware-notes).
+- **Verified read-only:** Dynamic P0 memory limit detection on the reference RTX 5070 Ti, driver 621.47 (+3000 MHz). A mismatched GPU identity disables the sweep. See hardware-notes for the NVAPI and NVML unit discrepancy. The bandwidth load reads 770 GB/s at Stock.
+- **Second live Auto-tune run** (2026-12-13, approved by the maintainer): completed with the three-goal search in about 1 h 40 min. Balanced 890 mV / 2812 MHz with memory +2500 MHz, Efficiency 825 mV / 2692 MHz, Performance 965 mV / 2992 MHz with memory +2500 MHz, all verified. The bandwidth load follows the memory offset, and the card was already warm when verification started.
+- **Third live Auto-tune run** (2026-12-13, approved by the maintainer): completed in 1 h 22 min 43 s with 5-minute verification and the 1 % memory threshold. Balanced 890 mV / 2820 MHz (+3000 mem, 589.3 FPS / 258.6 W), Efficiency 850 mV / 2700 MHz (566.2 FPS / 228.1 W), Performance 965 mV / 3000 MHz (+3000 mem, 607.7 FPS / 297.6 W). Confirmed +3000 MHz memory scaling (926.5 GB/s) and thermally flat 5-minute verification, and exposed the 240 s benchmark warm-up timeout and a pre-failure 825 mV screening watt spike — both fixed afterwards along with coarse-to-fine voltage/memory sweeps, conditional confirmation, **Save profile**, the **Auto-tune** badge, everyday settings diffs and the **Past runs** archive.
+- **Fourth live Auto-tune run** (2026-12-13, approved by the maintainer): completed in **49 min 18 s** (against a 50-minute estimate — 40 % faster than Run 3) with all three goals verified and archived automatically to **Past runs**. Balanced 895 mV / 2820 MHz (+3000 mem, 585.9 FPS / 256.6 W), Efficiency 820 mV / 2700 MHz (571.4 FPS / 222.1 W — 30 mV and 6 W lower than Run 3), Performance 970 mV / 3000 MHz (+3000 mem, 605.5 FPS / 297.6 W). Confirmed warm-up settling (~2 min 13 s per comparison), coarse-to-fine sweeps (781.3 → 926.4 GB/s), Efficiency floor selection, conditional confirmation (skipped on Balanced/Efficiency, ran on borderline Performance) and automatic **Past runs** archiving on hardware. Each live run requires the maintainer's go-ahead.
+
 - **Stream Deck plugin.** `@elgato/streamdeck` with TypeScript, packed with `@elgato/cli`, in `apps/streamdeck-plugin`.
+  - The first public plugin version is `1.0.0.0`. Keep `apps/streamdeck-plugin/version.txt` independent of the app version. See DEVELOPMENT.md.
   - Actions: Profile Switcher, Overlay Toggle & Preset Cycler, Live Sensor Readout (key plus Stream Deck+ dial), Benchmark Capture Trigger.
   - It auto-discovers `%LOCALAPPDATA%\Millivolt\api.json`, never sends an `Origin` header, reconnects with backoff, and shows "Millivolt Offline" when it can't connect.
-  - **Effortless setup is a requirement.** One click on **Add to Stream Deck** (Updates page and Settings, where the "SOON" pills are now) installs the bundled plugin, and updates replace it the same way. Ideally it also ships a ready-made Millivolt profile per device model, without ever changing the user's own profiles. Pairing is automatic. Without Stream Deck installed, the button says so and links to Elgato's download page.
+  - **Effortless setup is a requirement.** Updates and Settings offer **Plugin only** and **Plugin + profile** on first install, then **Import profile**. Pairing is automatic. Without Stream Deck installed, the button says so and links to Elgato's download page.
   - **Verify first**, and record the results in hardware-notes:
     - the SDK major version and the minimum Stream Deck app version;
     - what opening a `.streamDeckPlugin` does (must Stream Deck be running? does it show its own prompt? does it upgrade in place?);
@@ -102,7 +130,14 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - **PawnIO from the Updates page.** When PawnIO was left out in the installer, the modules' Install button is greyed out with no reason while the driver is missing (`blocked_by_driver`, `apps/desktop/src/components.rs`).
   - Fix: one **Install PawnIO CPU sensors** action that installs the driver and then the modules, carrying on after a restart if the driver asks for one.
   - At the least, the disabled button says "Install the PawnIO driver first".
-- **Under consideration (not decided):** a UI redesign of the desktop app.
+  - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
+- **Trace Glacial redesign** implemented and checked on hardware across the desktop and live overlay.
+- **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
+- **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
+
+### 1.2.0: Adaptive Tuning
+
+[Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Planning only. Finish and publish v1.1.0 before starting implementation. Calibrate provisional targets in M1 and M3. Every live Auto-tune run still requires explicit approval.
 
 ### Later
 
@@ -115,6 +150,22 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 ## Decision log
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
+
+- **Game compatibility** (2026-12-13). Off stops the overlay process. Tuning only also stops game identification and frame monitoring while keeping tuning and hardware readings. Keep PawnIO optional and explain driver restrictions. Retire capture exclusion, including on saved layouts.
+- **Trace Glacial** (2026-12-13). Use the three goals in Tuning with the second strength (Standard) selected initially. All four strengths stay available under **Strength**. Restyle the existing overlay layouts and previews together and keep saved settings. Minimal is opt-in.
+- **Desktop and overlay themes and sidebar layout** (2026-12-13). Keep the ice-blue `mV` logo in Glacial and the original cyan-to-mint logo in Graphite, Obsidian, Classic and external branding. Put the active profile in the title bar and the GPU name beside the live readings in the footer, removing the repeated GPU name from the sidebar graph card. Sidebar quick controls use switches with short operating-mode subtitles (no status dots), and navigation uses 184 px width / 40 px rows with adaptive compacting. **Settings** > **Appearance** offers **App theme** (**Glacial** default, **Graphite**, **Obsidian**, and **Classic** for the pre-Glacial 1.0 look without the Tuning wire wave) and **Overlay theme** (**Match app** by default, or Glacial, Graphite or Obsidian independently. Classic uses Obsidian when matched).
+- **Undervolt off / Reset to Stock persists across reboots** (2026-12-13). `ResetToStock` (including switching **Undervolt** off in the sidebar) sets `daily.paused = true` in `state\daily.json` while keeping the saved everyday profile remembered and `auto_apply` unchanged. Sign-in stays at Stock until the user flips **Undervolt** back on or applies an everyday profile. Benchmarks and Stock stress tests apply Stock in `Session` mode and do not pause the everyday profile.
+- **Stock stress tests** (2026-12-12). Offer Stock above the tuned profiles for an independent factory baseline. Preserve the everyday profile.
+- **Workload choice** (2026-12-12). Cold Current runs visibly by default for new built-in benchmarks and stress tests. Offer **Run in background**. Keep Classic only for old queues and results. Distinguish all three in history. Auto-tune will always use background Cold Current.
+- **Cold Current** (2026-12-12). Build the game-like workload before Auto-tune. The camera travels from Glacier Station into Induction Hall. Use original 3D geometry and materials, with no AI-generated imagery. Keep the voltage margin and offer **Improve stability** because a benchmark pass cannot guarantee stability in every game.
+- **Cold Current window** (2026-12-12). The workload presents from its own window straight from GPU memory at up to 60 FPS, replacing the frame pipe into a GPUI window. Fullscreen, **Hide window** (the test carries on) and **Stop** sit in the window. Hiding keeps the presentation work, so a benchmark's load never changes mid-run. **Run in background** is chosen before the start. The window shows no graph over the scene.
+- **Cold Current in every load** (2026-12-12). The scene never pauses: light frames render it at a smaller size, and game-like frames render it at full size, with the pace setting the load. Both are calibrated on the reference card to match the clocks Classic's loads reached. Light frames keep the full-size look as far as possible (effects scaled to the size, bicubic upscaling) instead of holding the last full frame.
+- **Profile Switcher modes** (2026-12-12). Keep fixed keys, add read-only Current profile and let Cycle profiles show the active profile and visit selected favorites, Stock, saved profiles and compatible presets in list order.
+- **Full graph** (2026-12-13). Center the reading on the key and keep the sensor name at the top. All three styles share per-key colors. Auto uses blue for GPU, purple for CPU and amber for frames.
+- **Gauge title** (2026-12-13). Offer Top and Bottom for the sensor name independently of the graph layout. Bottom stays the default. Keep the dial upright and shift it down for Top. Respect native custom titles.
+- **Sensor history** (2026-12-12). Offer 15, 30 and 60 seconds per key.
+- **Live Sensor Readout uses the Split layout** (2026-12-12, updated 2026-12-13). Top and Bottom put the graph between the name and value. Middle puts the value in the center, over a graph that reaches up to the name, sharing Full graph's 46 px reading size and y = 21 title baseline so adjacent keys align. All sensor labels use the GPU power label size, including FPS. Values shrink only to fit, and the graph stays aligned when flipped.
+- **Overlay visibility cycles are independent** (2026-12-12). Each Stream Deck key starts with all three modes. The keyboard shortcut restores the last enabled mode by default. Each can cycle through any two or all three modes.
 
 - **The tuner is not ported.** simple-nvidia-undervolt runs as a pinned, hash-checked tool from the service in Session 0, always with `--no-persist --no-elevate`. The service is the only persistence, so upstream's own logon task can never bypass Safe Mode.
 - **1.0 tunes GPU 0 only.**
@@ -132,6 +183,7 @@ Why things are the way they are. Add a line when the maintainer decides somethin
   - 1.0.0 is the benchmark milestone; Stream Deck and Auto-tune ship in 1.1.0.
   - The earlier milestones are source-only pre-releases (0.n.0) that never become "latest".
   - Releases are not code-signed.
+- **Versions are written with a `v`** (2026-12-12): release titles, CHANGELOG headings, release notes, the installer file name and Millivolt's version in the app and CLI read `v1.1.0`. The published releases v0.1.0–v1.0.1 were renamed the same day. Windows version properties and the uninstall entry's `DisplayVersion` stay numeric, as Windows expects. Other software keeps its own style (PresentMon 2.6.1).
 - **No code signing for now** (2026-12-12). A publicly trusted certificate either costs money or shows the maintainer's legal name as publisher, and the maintainer wants neither. The README's **Code signing** section says so and explains how to check a download.
 - **Repository rules:** the `main` ruleset blocks deletion and force-pushes and requires pull requests, with no review needed. Dependabot alerts and security updates are on, and GitHub Actions are updated monthly. Actions may open pull requests, because the release and upstream-watch workflows need to.
 - **1.0.0 shows the Stream Deck plugin as "SOON"** instead of shipping it.
@@ -141,5 +193,17 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Overlay shortcuts stay `Ctrl+Shift+O` and `Ctrl+Shift+P`** (2026-12-12). `F9`/`F10` were tried for 1.0.1 and dropped: `RegisterHotKey` takes a key from every app, and games use bare function keys (`F9` is often quick-load).
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
+- **Auto-tune page** (2026-12-12). Use the revised A start screen with three illustrated steps, then B for progress and results. Plot the stored Stock curve and mark the requested target separately. Show stages instead of estimating a completion percentage for a variable search.
+- **Auto-tune searches voltage and frequency together.** Stock is the baseline. Look for higher measured performance at lower power when the card allows it. Recommend **Balanced** first. The result waits for one click (**Make it my everyday profile**). After a reboot mid-search it waits for **Resume** and never continues by itself, because a reboot mid-search usually means a hard hang.
+- **Auto-tune goals** (2026-12-12, after the first live run). **Efficiency** is the lowest power at Stock speed, **Performance** the most speed within Stock's power, and **Balanced** the most speed at no more than halfway between their powers. One run verifies all three, each with its own stress test and comparisons. Lowering power matters, and each option covers a different trade-off. The earlier rate (1 % FPS worth 4 % power) put Balanced at the power limit.
+- **Auto-tune verification length** (2026-12-13). Five minutes per goal, with temperature and clock logged per minute. In the second live run the card was already warm from screening and every minute read the same; failures so far came within seconds, and 60 minutes found nothing more.
+- **Auto-tune result choice** (2026-12-13). The start screen lets the user choose any of the three results, all three by default, and shows an estimated length, so a long run isn't a surprise. Efficiency alone skips the clock and memory search.
+- **Saving results and profile files** (2026-12-13). Auto-tune results offer **Save profile** (to Custom profiles without using a favorite slot), **Favorite** (save and star) and **Make it my everyday profile**, plus a settings-only diff against any existing everyday profile. Saved Auto-tune profiles show an **Auto-tune** badge in **Custom profiles** on the Tuning page. **Export** and **Import** write custom profiles and favorites to a user-chosen file for backups (any cloud folder); Millivolt never uploads it, and an import never replaces a saved profile. Custom profiles has its own section on the Tuning page (not under Advanced), and the Auto-tune page offers Import and Export too, because that is where users look after a long search.
+- **Faster, more accurate Auto-tune and warm-up** (2026-12-13, after the third live run). Benchmark warm-up settles at ≤ 2 °C over 30 s (30–120 s; 60 s cap on already-warm Auto-tune comparisons) so air-cooled fan hysteresis stops hitting the old 240 s cap. Auto-tune keeps full 60 s screening cycles and 5-minute verification, uses coarse-to-fine voltage (−50 / −25 mV) and memory (+1000 / +500 MHz, bandwidth-only Stock baseline) sweeps, runs a second confirmation benchmark only when the first is borderline, keeps an unmeasured lower margin anchor, and ranks Efficiency by lowest safe voltage at Stock clock.
+- **Auto-tune memory gain** (2026-12-13). A memory step counts when bandwidth rises more than 1 %. The reading varies by about 0.1 %, and the 3 % FPS allowance stopped the second live run at +2500 MHz.
+- **Auto-tune memory needs a memory-bound load** (2026-12-12). Cold Current's frame rate stayed flat from +500 to +3000 MHz, so memory trials measure a bandwidth load and keep an offset only for a real gain.
+- **The first public Stream Deck plugin version is `1.0.0.0`** (2026-12-12). The plugin has its own version sequence.
+- **The Stream Deck plugin's ID is `io.github.gimbuhh.millivolt`** (2026-12-12). It is permanent: Stream Deck matches upgrades and key settings by it.
+- **The MK.2 starter profile is optional** (2026-12-12, updated 2026-12-13). Only the combined package sets `AutoInstall` and `DontAutoSwitchWhenInstalled`. Offer standalone import after installation. The six GPU and CPU load, temp and power keys use Gauge, the FPS key uses Full graph, and the Middle profile key follows Favorite 1 or Stock when empty.
 - **AI agents are commit authors** (2026-12-12), so they show in GitHub's Contributors list. `Co-authored-by` lines alone don't count there: 20 Claude co-authored commits on `main` left Contributors showing only the maintainer. GitHub only; the maintainer's GitLab work keeps its own identity.
 - **This file was trimmed on 2026-12-11 and is now part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.

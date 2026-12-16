@@ -152,6 +152,16 @@ impl HotkeyListener {
     pub fn start_partial(
         bindings: Vec<HotkeyBinding>,
     ) -> Result<(Self, Vec<HotkeyRegistrationFailure>), Win32Error> {
+        Self::start_partial_with_notify(bindings, None)
+    }
+
+    /// Like [`Self::start_partial`], also invoking `on_hotkey(id)` directly from the Win32 message
+    /// loop thread whenever `WM_HOTKEY` arrives so callers can wake event-driven loops without
+    /// polling.
+    pub fn start_partial_with_notify(
+        bindings: Vec<HotkeyBinding>,
+        on_hotkey: Option<std::sync::Arc<dyn Fn(i32) + Send + Sync>>,
+    ) -> Result<(Self, Vec<HotkeyRegistrationFailure>), Win32Error> {
         let (tx_events, rx_events) = mpsc::channel::<i32>();
         let (tx_init, rx_init) = mpsc::channel::<(u32, Vec<HotkeyRegistrationFailure>)>();
 
@@ -199,7 +209,9 @@ impl HotkeyListener {
                     }
                     if msg.message == WM_HOTKEY {
                         let id = msg.wParam.0 as i32;
-                        if tx_events.send(id).is_err() {
+                        if let Some(ref notify) = on_hotkey {
+                            notify(id);
+                        } else if tx_events.send(id).is_err() {
                             break;
                         }
                     }

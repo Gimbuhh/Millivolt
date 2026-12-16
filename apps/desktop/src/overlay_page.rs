@@ -3,40 +3,43 @@
 //! the less common options behind "More options". The preview mirrors `millivolt-overlay.exe`.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, Focusable, FontWeight, IntoElement, MouseButton, Pixels,
-    Point, Render, SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString,
+    deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
     MpoFallbackSuggestion, OverlayAnchor, OverlayBlockId, OverlayLayout, OverlayOrientation,
-    OverlayVisibilityMode, PresentMode, PresentMonStatus, default_section_order,
+    OverlayVisibilityMode, PresentMode, PresentMonStatus, built_in_overlay_presets,
+    default_section_order,
 };
 
-use crate::overlay_preview::{PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_screen_size};
+use crate::overlay_preview::{
+    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_margins, preview_screen_size,
+};
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CPU_ACCENT, CYAN, FAINT, GPU_ACCENT, MEM_ACCENT, MINT, MUTED,
-    SECTION, SLATE, TEXT, TEXT_SOFT, TEXT_STRONG, c, ca, line, line_strong, white,
+    AMBER, AMBER_TEXT, CORAL, MEM_ACCENT, SLATE, c, ca, cpu_accent, cyan, faint, gpu_accent,
+    line_strong, mint, muted, section, text, text_soft, white,
 };
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, banner, banner_text, button_sm, card_bg, chip, disclosure, group, grouped,
-    ico_hover, icons, menu_item, menu_panel, page_header, row, section_label, section_label_with,
-    segmented, segmented_full_width, select_trigger, switch,
+    Btn, DragGhost, ICO_HOST, REORDER_CURSOR, banner, banner_text, button_sm, centered_label,
+    centered_text, chip, disclosure, group, grouped, ico_hover, icons, menu_item, menu_panel,
+    page_header, row, section_label, section_label_with, segmented, segmented_full_width,
+    select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
 
 fn block_meta(id: OverlayBlockId) -> (&'static str, u32) {
     match id {
-        OverlayBlockId::FpsHeader => ("Frame rate", CYAN),
-        OverlayBlockId::FrametimeGraph => ("Frame time graph", CYAN),
-        OverlayBlockId::Gpu => ("Graphics card", GPU_ACCENT),
-        OverlayBlockId::Cpu => ("Processor", CPU_ACCENT),
+        OverlayBlockId::FpsHeader => ("Frame rate", cyan()),
+        OverlayBlockId::FrametimeGraph => ("Frame time graph", cyan()),
+        OverlayBlockId::Gpu => ("Graphics card", gpu_accent()),
+        OverlayBlockId::Cpu => ("Processor", cpu_accent()),
         OverlayBlockId::Memory => ("Memory", MEM_ACCENT),
-        OverlayBlockId::UndervoltBadge => ("Undervolt status", MINT),
+        OverlayBlockId::UndervoltBadge => ("Undervolt status", mint()),
     }
 }
 
@@ -110,69 +113,103 @@ pub fn move_block(
 #[derive(Clone, Copy)]
 struct DraggedBlock(OverlayBlockId);
 
-/// Floating chip that follows the cursor during a block drag.
-struct DragGhost {
-    title: &'static str,
-    offset: Point<Pixels>,
-}
-
-/// Cursor for block reordering. Windows has no stock grab hand and GPUI 0.3.0 maps
-/// `OpenHand`/`ClosedHand` to the arrow there (`gpui_platform_windows/src/util.rs`), so the
-/// vertical-move cursor (`IDC_SIZENS`) is the closest native signal for "drag up/down to reorder".
-const REORDER_CURSOR: CursorStyle = CursorStyle::ResizeUpDown;
-
-impl Render for DragGhost {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Keep the reorder cursor for the whole drag, not just while over the handle. Guarded so
-        // the refresh it triggers does not re-render forever.
-        if cx.active_drag_cursor_style() != Some(REORDER_CURSOR) {
-            cx.set_active_drag_cursor_style(REORDER_CURSOR, window);
-        }
-        div().pl(self.offset.x).pt(self.offset.y).child(
-            div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(ca(CYAN, 0.6))
-                .bg(c(0x1A2029))
-                .shadow_lg()
-                .px(px(12.))
-                .py(px(7.))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(TEXT))
-                .font_family(crate::theme::ui_font())
-                .child(self.title),
-        )
-    }
-}
-
 impl MainView {
     pub fn render_overlay_page(&mut self, viewport_width: f32, cx: &mut Context<Self>) -> Div {
-        // A 16:9 stand-in screen with the main controls in a column beside it.
+        // A 16:9 stand-in screen with the essential controls beside it.
         let (screen_w, screen_h) = preview_screen_size(viewport_width);
+        let tuning_only = self.snapshot.settings.tuning_only;
+        let bench_running = self.snapshot.bench.running;
+        let tuning_only_bar = if tuning_only {
+            banner(cyan())
+                .mt(px(14.))
+                .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
+                .child(banner_text(
+                    "Tuning only is on",
+                    if bench_running {
+                        "Finish the current test before turning off Tuning only."
+                    } else {
+                        "Game detection, frame monitoring, in-game capture and the overlay are paused."
+                    },
+                    crate::theme::text_strong(),
+                ))
+                .child(button_sm(
+                    "overlay-exit-tuning-only",
+                    "Turn off Tuning only",
+                    Btn::Primary,
+                    !bench_running,
+                    cx.listener(|this, _, _, cx| {
+                        let result = this.core.set_tuning_only(false);
+                        this.local_result(result, cx);
+                    }),
+                ))
+        } else {
+            group()
+                .mt(px(14.))
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(12.))
+                .text_size(px(12.))
+                .text_color(c(text_soft()))
+                .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
+                .child(banner_text(
+                    "Tuning only",
+                    if bench_running {
+                        "Finish the current test to change this setting."
+                    } else {
+                        "Pause game detection, frame monitoring, in-game capture and the overlay."
+                    },
+                    crate::theme::text_strong(),
+                ))
+                .child(button_sm(
+                    "overlay-enter-tuning-only",
+                    "Turn on Tuning only",
+                    Btn::Secondary,
+                    !bench_running,
+                    cx.listener(|this, _, _, cx| {
+                        let result = this.core.set_tuning_only(true);
+                        this.local_result(result, cx);
+                    }),
+                ))
+        };
         div()
             .flex()
             .flex_col()
             .child(page_header("Overlay"))
+            .child(tuning_only_bar)
             .child(
                 div()
                     .mt(px(16.))
                     .flex()
                     .items_start()
                     .gap(px(PREVIEW_GAP))
-                    .child(self.render_screen(screen_w, screen_h, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(self.render_screen(screen_w, screen_h, cx))
+                            .child(
+                                div()
+                                    .px(px(2.))
+                                    .text_size(px(11.5))
+                                    .text_color(c(faint()))
+                                    .child(
+                                        "Click any corner or edge of the preview to move the overlay.",
+                                    ),
+                            ),
+                    )
                     .child(self.render_preview_side(cx)),
             )
             .child(self.render_present_status(cx))
-            .child(section_label("Style"))
-            .child(self.render_style(cx))
+            .child(section_label("Appearance"))
+            .child(self.render_overlay_appearance(cx))
             .child(section_label_with(
-                "What to show",
-                "Drag a group to change the order",
+                "Metrics",
+                "Drag a row to reorder",
             ))
             .child(self.render_blocks(cx))
-            .child(section_label("Look"))
-            .child(self.render_look(cx))
             .child(disclosure(
                 "overlay-more",
                 "More options",
@@ -204,7 +241,7 @@ impl MainView {
                 .mx(px(4.))
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(SECTION))
+                .text_color(c(section()))
                 .child(title)
         };
         let (dot, text, showing, ignore_exe) = self.present_summary();
@@ -214,12 +251,16 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Show overlay"))
+            .child(label(if self.snapshot.settings.tuning_only {
+                "Off in Tuning only"
+            } else {
+                "Show overlay"
+            }))
             .child(segmented_full_width(
                 "overlay-mode",
                 &modes,
                 mode,
-                true,
+                !self.snapshot.settings.tuning_only,
                 move |m, _, cx| {
                     entity.update(cx, |this, cx| this.set_overlay_mode(m, cx));
                 },
@@ -232,7 +273,7 @@ impl MainView {
                     .mx(px(4.))
                     .mb(px(8.))
                     .text_size(px(12.))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(
                         div()
                             .flex()
@@ -260,14 +301,14 @@ impl MainView {
                             .flex()
                             .gap(px(10.))
                             .pl(px(15.))
-                            .child(div().text_color(c(FAINT)).child(showing))
+                            .child(div().text_color(c(faint())).child(showing))
                             .when_some(ignore_exe, |d, exe| {
                                 d.child(
                                     div()
                                         .id("not-a-game")
-                                        .text_color(c(CYAN))
+                                        .text_color(c(cyan()))
                                         .cursor_pointer()
-                                        .hover(|s| s.text_color(c(0x7DD3FC)))
+                                        .hover(|s| s.text_color(c(crate::theme::text_strong())))
                                         .child("Not a game?")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let r = this.core.ignore_game_exe(&exe);
@@ -277,15 +318,8 @@ impl MainView {
                             }),
                     ),
             )
-            .child(label("Layout"))
+            .child(label("Preset"))
             .child(self.render_layouts(cx))
-            .child(
-                div()
-                    .mx(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(c(FAINT))
-                    .child("Click a corner or edge of the screen to move the overlay there."),
-            )
     }
 
     /// Status dot, what the game watcher sees, whether the overlay shows, and the game's exe
@@ -294,16 +328,19 @@ impl MainView {
         let s = &self.snapshot;
         let pm = &s.present_mode;
         let pm_down = matches!(s.presentmon_status, PresentMonStatus::Unavailable { .. });
-        let dot = if pm_down {
+        let dot = if s.settings.tuning_only {
+            SLATE
+        } else if pm_down {
             CORAL
         } else if pm.fallback_detected {
             AMBER
         } else if pm.mpo_active {
-            MINT
+            mint()
         } else {
             SLATE
         };
         let text: String = match &pm.game_exe {
+            _ if s.settings.tuning_only => "Game monitoring is paused in Tuning only.".into(),
             _ if pm_down => {
                 "FPS needs Intel’s PresentMon service, which isn’t running. See Settings › Sensors."
                     .into()
@@ -329,33 +366,34 @@ impl MainView {
     fn render_screen(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
         let off = self.snapshot.overlay_visibility_mode == OverlayVisibilityMode::Off;
-        let flush = layout.orientation == OverlayOrientation::Horizontal
-            && layout.bar_style == BarStyle::CompactFlush;
-        let margin = if flush {
-            px(0.)
-        } else {
-            px(6. + layout.margin_x.max(layout.margin_y) as f32 * 0.25)
-        };
+        let preview = self.hud_preview.image();
+        let hud_size = preview
+            .as_ref()
+            .map(|(_, w, h)| (*w, *h))
+            .unwrap_or((0.0, 0.0));
+        let (mx, my) = preview_margins(
+            layout,
+            (width, height),
+            hud_size,
+            self.hud_preview.margin_scale(),
+        );
 
         let mut hud = div().absolute().opacity(if off { 0.18 } else { 1.0 });
         hud = match layout.anchor {
-            OverlayAnchor::TopLeft => hud.top(margin).left(margin),
-            OverlayAnchor::TopCenter => hud.top(margin).left_0().right_0().flex().justify_center(),
-            OverlayAnchor::TopRight => hud.top(margin).right(margin),
-            OverlayAnchor::BottomLeft => hud.bottom(margin).left(margin),
+            OverlayAnchor::TopLeft => hud.top(px(my)).left(px(mx)),
+            OverlayAnchor::TopCenter => hud.top(px(my)).left_0().right_0().flex().justify_center(),
+            OverlayAnchor::TopRight => hud.top(px(my)).right(px(mx)),
+            OverlayAnchor::BottomLeft => hud.bottom(px(my)).left(px(mx)),
             OverlayAnchor::BottomCenter => hud
-                .bottom(margin)
+                .bottom(px(my))
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center(),
-            OverlayAnchor::BottomRight => hud.bottom(margin).right(margin),
+            OverlayAnchor::BottomRight => hud.bottom(px(my)).right(px(mx)),
         };
-        let hud = hud.children(
-            self.hud_preview
-                .image()
-                .map(|(image, w, h)| img(image).flex_none().w(px(w)).h(px(h))),
-        );
+        let hud =
+            hud.children(preview.map(|(image, w, h)| img(image).flex_none().w(px(w)).h(px(h))));
 
         let zones = [
             [
@@ -389,7 +427,7 @@ impl MainView {
                             .border_dashed()
                             .border_color(white(0.0))
                             .cursor_pointer()
-                            .hover(|s| s.border_color(white(0.35)).bg(ca(CYAN, 0.06)))
+                            .hover(|s| s.border_color(white(0.35)).bg(ca(cyan(), 0.06)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.patch_layout(cx, |d| d.anchor = anchor);
                             })),
@@ -415,24 +453,11 @@ impl MainView {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(gpui::relative(0.69))
+                    .h_full()
                     .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(c(0x15203A), 0.0),
-                        linear_color_stop(c(0x9E6748), 1.0),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(gpui::relative(0.31))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(c(0x1D1A1B), 0.0),
-                        linear_color_stop(c(0x0E0F12), 1.0),
+                        145.,
+                        linear_color_stop(c(0x507EAC), 0.06),
+                        linear_color_stop(c(0xFFF3CF), 0.75),
                     )),
             )
             .child(mountains().absolute().top_0().left_0().size_full())
@@ -452,9 +477,9 @@ impl MainView {
                                 .px(px(10.))
                                 .py(px(5.))
                                 .rounded(px(8.))
-                                .bg(ca(0x0A0C10, 0.7))
+                                .bg(ca(crate::theme::app_bg(), 0.7))
                                 .text_size(px(12.))
-                                .text_color(c(TEXT_SOFT))
+                                .text_color(c(text_soft()))
                                 .child("Overlay is off"),
                         ),
                 )
@@ -499,7 +524,7 @@ impl MainView {
                     div()
                         .px(px(4.))
                         .text_size(px(11.5))
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child(note),
                 )
             })
@@ -566,81 +591,82 @@ impl MainView {
             })
     }
 
-    // ------------------------------------------------------------------ layouts & style
+    // ------------------------------------------------------------------ presets
 
     fn render_layouts(&self, cx: &mut Context<Self>) -> Div {
         let active_id = self.snapshot.active_layout.preset_id.clone();
         let mut chips = div().flex().flex_wrap().gap(px(6.));
         for (idx, l) in self.snapshot.layouts.iter().enumerate() {
             let id = l.preset_id.clone();
+            let selected = id == active_id;
+            chips = chips.child(
+                chip(
+                    ("layout", idx),
+                    l.name.clone(),
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.select_overlay_preset(&id);
+                        this.local_result(r, cx);
+                    }),
+                )
+                .when(edited_built_in(l), |d| {
+                    d.child(
+                        centered_text("Edited", 10.5, 24.)
+                            .text_size(px(10.5))
+                            .text_color(if selected {
+                                ca(cyan(), 0.75)
+                            } else {
+                                c(faint())
+                            }),
+                    )
+                }),
+            );
+        }
+        // An opt-in copy keeps existing layout cycles and custom presets untouched.
+        if !self.snapshot.layouts.iter().any(|l| {
+            l.preset_id.eq_ignore_ascii_case("minimal") || l.name.eq_ignore_ascii_case("Minimal")
+        }) {
             chips = chips.child(chip(
-                ("layout", idx),
-                l.name.clone(),
-                id == active_id,
-                cx.listener(move |this, _, _, cx| {
-                    let r = this.core.select_overlay_preset(&id);
-                    this.local_result(r, cx);
+                "add-minimal",
+                "+ Minimal",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    let layout = minimal_layout(&this.snapshot.active_layout);
+                    let result = this.core.update_overlay_layout(layout);
+                    this.local_result(result, cx);
                 }),
             ));
         }
-        let save_open = self.save_copy_field.is_some();
-        chips = chips.child(
-            div()
-                .id("layout-save-copy")
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .h(px(26.))
-                .px(px(10.))
-                .rounded_full()
-                .border_1()
-                .border_dashed()
-                .border_color(line_strong())
-                .text_size(px(12.))
-                .text_color(c(SECTION))
-                .cursor_pointer()
-                .group(ICO_HOST)
-                .hover(|s| s.text_color(c(TEXT)).border_color(white(0.25)))
-                .child(ico_hover(
-                    if save_open { icons::X } else { icons::PLUS },
-                    11.,
-                    SECTION,
-                    c(TEXT),
-                ))
-                .child(if save_open { "Cancel" } else { "Save as new" })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.save_copy_field.take().is_none() {
-                        let field = cx.new(|cx| {
-                            TextField::new(cx, "", "Name, e.g. Ultrawide minimal").max_chars(44)
-                        });
-                        let sub = cx
-                            .subscribe(&field, |this, _, _: &Submit, cx| this.save_layout_copy(cx));
-                        field.update(cx, |f, cx| f.focus_handle(cx).focus(window, cx));
-                        this.save_copy_field = Some((field, sub));
-                    }
-                    cx.notify();
-                })),
-        );
+        let active = &self.snapshot.active_layout;
+        if edited_built_in(active) {
+            let id = active.preset_id.clone();
+            chips = chips.child(
+                div()
+                    .id("layout-reset-chip")
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(line_strong())
+                    .text_size(px(12.))
+                    .text_color(c(section()))
+                    .cursor_pointer()
+                    .group(ICO_HOST)
+                    .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
+                    .child(ico_hover(icons::RESET, 11., section(), c(text())))
+                    .child(centered_text("Reset", 12., 24.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let r = this.core.reset_overlay_preset(&id);
+                        this.local_result(r, cx);
+                    })),
+            );
+        }
 
-        group().p(px(12.)).gap(px(10.)).child(chips).when_some(
-            self.save_copy_field.as_ref().map(|(f, _)| f.clone()),
-            |d, field| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().child(field))
-                        .child(button_sm(
-                            "save-layout",
-                            "Save",
-                            Btn::Primary,
-                            true,
-                            cx.listener(|this, _, _, cx| this.save_layout_copy(cx)),
-                        )),
-                )
-            },
-        )
+        group().p(px(10.)).child(chips)
     }
 
     /// Save the current layout under a new name (lowercase `a-z0-9-` slug).
@@ -663,163 +689,15 @@ impl MainView {
         self.local_result(r, cx);
     }
 
-    fn render_style(&self, cx: &mut Context<Self>) -> Div {
-        let layout = &self.snapshot.active_layout;
-        let style_card = |id: &'static str,
-                          ori: OverlayOrientation,
-                          title: &'static str,
-                          cx: &mut Context<Self>| {
-            let selected = layout.orientation == ori;
-            let thumb = div()
-                .relative()
-                .h(px(58.))
-                .rounded(px(7.))
-                .overflow_hidden()
-                .mb(px(8.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(c(0x1D2A44), 0.0),
-                    linear_color_stop(c(0x3A3F55), 1.0),
-                ))
-                .child(if ori == OverlayOrientation::Vertical {
-                    div()
-                        .absolute()
-                        .top(px(6.))
-                        .left(px(6.))
-                        .w(px(30.))
-                        .h(px(42.))
-                        .rounded(px(4.))
-                        .bg(ca(0x0A0C10, 0.8))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .pt(px(5.))
-                        .px(px(5.))
-                        .child(div().w(px(12.)).h(px(4.)).rounded(px(2.)).bg(c(0xCBD5E1)))
-                        .child(div().w_full().h(px(3.)).rounded(px(2.)).bg(c(CYAN)))
-                        .child(div().w(px(16.)).h(px(3.)).rounded(px(2.)).bg(c(GPU_ACCENT)))
-                        .child(div().w(px(14.)).h(px(3.)).rounded(px(2.)).bg(c(CPU_ACCENT)))
-                } else {
-                    div()
-                        .absolute()
-                        .top(px(6.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(gpui::relative(0.72))
-                                .h(px(9.))
-                                .rounded_full()
-                                .bg(ca(0x0A0C10, 0.8))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .px(px(6.))
-                                .child(div().w(px(8.)).h(px(3.)).rounded(px(2.)).bg(c(0xCBD5E1)))
-                                .child(div().w(px(14.)).h(px(3.)).rounded(px(2.)).bg(c(CYAN)))
-                                .child(div().w(px(18.)).h(px(3.)).rounded(px(2.)).bg(c(GPU_ACCENT)))
-                                .child(
-                                    div().w(px(16.)).h(px(3.)).rounded(px(2.)).bg(c(CPU_ACCENT)),
-                                ),
-                        )
-                });
-            div()
-                .id(id)
-                .flex_1()
-                .min_w_0()
-                .p(px(10.))
-                .rounded(px(12.))
-                .border_1()
-                .cursor_pointer()
-                .when(selected, |d| {
-                    d.border_color(ca(CYAN, 0.65)).bg(ca(CYAN, 0.06))
-                })
-                .when(!selected, |d| {
-                    d.border_color(line())
-                        .bg(card_bg())
-                        .hover(|s| s.border_color(line_strong()))
-                })
-                .child(thumb)
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
-                        .child(title),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.patch_layout(cx, |d| {
-                        d.orientation = ori;
-                        let g = &mut d.sections.frametime_graph;
-                        if ori == OverlayOrientation::Horizontal {
-                            g.width_dip = g.width_dip.min(120);
-                            g.height_dip = 18;
-                        } else {
-                            g.width_dip = g.width_dip.max(234);
-                            g.height_dip = g.height_dip.max(34);
-                        }
-                    });
-                }))
-        };
-        let entity = cx.entity();
-        let shapes: Vec<(BarStyle, SharedString)> = vec![
-            (BarStyle::FloatingPill, "Floating".into()),
-            (BarStyle::CompactFlush, "Attached to edge".into()),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(style_card(
-                        "style-card",
-                        OverlayOrientation::Vertical,
-                        "Corner card",
-                        cx,
-                    ))
-                    .child(style_card(
-                        "style-bar",
-                        OverlayOrientation::Horizontal,
-                        "Top bar",
-                        cx,
-                    )),
-            )
-            .when(layout.orientation == OverlayOrientation::Horizontal, |d| {
-                d.child(grouped(vec![
-                    row(
-                        "Shape",
-                        None,
-                        segmented(
-                            "bar-shape",
-                            &shapes,
-                            layout.bar_style,
-                            true,
-                            move |b, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.patch_layout(cx, |d| d.bar_style = b)
-                                });
-                            },
-                        ),
-                    )
-                    .into_any_element(),
-                ]))
-            })
-    }
-
-    // ------------------------------------------------------------------ what to show
+    // ------------------------------------------------------------------ metrics
 
     fn render_blocks(&self, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
-        let mut list = div().flex().flex_col().gap(px(8.));
-        for block in effective_order(layout) {
-            list = list.child(self.render_block(layout, block, cx));
-        }
-        list
+        let rows: Vec<AnyElement> = effective_order(layout)
+            .into_iter()
+            .map(|block| self.render_block(layout, block, cx).into_any_element())
+            .collect();
+        grouped(rows)
     }
 
     fn render_block(
@@ -837,13 +715,7 @@ impl MainView {
         };
         div()
             .id(SharedString::from(format!("block-{block:?}")))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(line())
-            .bg(card_bg())
-            .drag_over::<DraggedBlock>(|style, _, _, _| {
-                style.border_color(ca(CYAN, 0.7)).bg(ca(CYAN, 0.06))
-            })
+            .drag_over::<DraggedBlock>(|style, _, _, _| style.bg(ca(cyan(), 0.08)))
             .on_drop(cx.listener(move |this, dragged: &DraggedBlock, _, cx| {
                 let moved = dragged.0;
                 this.patch_layout(cx, |d| {
@@ -854,39 +726,35 @@ impl MainView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .pl(px(6.))
-                    .pr(px(12.))
-                    .py(px(9.))
+                    .gap(px(9.))
+                    .pl(px(8.))
+                    .pr(px(14.))
+                    .py(px(10.))
                     .child(
                         div()
                             .id(SharedString::from(format!("handle-{block:?}")))
                             .flex_none()
                             .p(px(3.))
                             .rounded(px(5.))
-                            .text_color(c(FAINT))
+                            .text_color(c(faint()))
                             .cursor(REORDER_CURSOR)
                             .group(ICO_HOST)
                             .hover(|s| s.bg(white(0.05)))
-                            .child(ico_hover(icons::GRIP, 14., FAINT, c(TEXT_SOFT)))
+                            .child(ico_hover(icons::GRIP, 13., faint(), c(text_soft())))
                             .on_drag(DraggedBlock(block), move |_, offset, _, cx| {
-                                cx.new(|_| DragGhost { title, offset })
+                                cx.new(|_| DragGhost {
+                                    title: title.into(),
+                                    offset,
+                                })
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(3.))
-                            .h(px(14.))
-                            .rounded(px(2.))
-                            .bg(c(accent)),
-                    )
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(c(accent)))
                     .child(
                         div().flex().flex_col().flex_1().min_w_0().child(
                             div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if enabled { c(TEXT) } else { c(MUTED) })
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if enabled { c(text()) } else { c(muted()) })
                                 .child(title),
                         ),
                     )
@@ -905,8 +773,8 @@ impl MainView {
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
-                        .pl(px(39.))
-                        .pr(px(12.))
+                        .pl(px(40.))
+                        .pr(px(14.))
                         .pb(px(11.))
                         .children(metrics),
                 )
@@ -1028,11 +896,11 @@ impl MainView {
             ],
             OverlayBlockId::FrametimeGraph | OverlayBlockId::UndervoltBadge => Vec::new(),
         };
-        // Only the corner card has room for hardware names.
+        // Only the corner card shows hardware names and 1% lows.
         let vertical = layout.orientation == OverlayOrientation::Vertical;
         items
             .into_iter()
-            .filter(|(id, ..)| vertical || !id.ends_with("-name"))
+            .filter(|(id, ..)| vertical || (!id.ends_with("-name") && *id != "m-1pct"))
             .map(|(id, label, get, set)| {
                 let checked = get(layout);
                 chip(
@@ -1046,10 +914,11 @@ impl MainView {
             .collect()
     }
 
-    // ------------------------------------------------------------------ look & more options
+    // ------------------------------------------------------------------ appearance & more options
 
-    fn render_look(&self, cx: &mut Context<Self>) -> Div {
+    fn render_overlay_appearance(&self, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
+        let entity = cx.entity();
         let size = self.slider(
             SliderKey::OverlaySize,
             layout.scale,
@@ -1066,7 +935,13 @@ impl MainView {
             None,
             cx,
         );
-        grouped(vec![
+        let flush = layout.orientation == OverlayOrientation::Horizontal
+            && layout.bar_style == BarStyle::CompactFlush;
+        let edge_margin = match layout.anchor {
+            OverlayAnchor::TopCenter | OverlayAnchor::BottomCenter => layout.margin_y,
+            _ => layout.margin_x,
+        };
+        let mut rows = vec![
             row(
                 "Size",
                 None,
@@ -1079,12 +954,63 @@ impl MainView {
                 with_value(opacity, format!("{:.0}%", layout.opacity * 100.0)),
             )
             .into_any_element(),
-        ])
+        ];
+        if layout.orientation == OverlayOrientation::Horizontal {
+            let shapes: Vec<(BarStyle, SharedString)> = vec![
+                (BarStyle::FloatingPill, "Floating".into()),
+                (BarStyle::CompactFlush, "Attached to edge".into()),
+            ];
+            rows.push(
+                row(
+                    "Bar style",
+                    None,
+                    segmented(
+                        "bar-shape",
+                        &shapes,
+                        layout.bar_style,
+                        true,
+                        move |b, _, cx| {
+                            entity
+                                .update(cx, |this, cx| this.patch_layout(cx, |d| d.bar_style = b));
+                        },
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        if !flush {
+            let margin = self.slider(
+                SliderKey::OverlayMargin,
+                edge_margin as f32,
+                Range::new(0.0, 120.0, 2.0),
+                |this, v, cx| {
+                    this.patch_layout(cx, |d| {
+                        d.margin_x = v.round() as i32;
+                        d.margin_y = v.round() as i32;
+                    })
+                },
+                None,
+                cx,
+            );
+            rows.push(
+                row(
+                    "Distance from edge",
+                    None,
+                    with_value(margin, format!("{edge_margin} px")),
+                )
+                .into_any_element(),
+            );
+        }
+        grouped(rows)
     }
 
     fn render_more_options(&self, cx: &mut Context<Self>) -> Div {
         let layout = &self.snapshot.active_layout;
         let entity = cx.entity();
+        let orientations: Vec<(OverlayOrientation, SharedString)> = vec![
+            (OverlayOrientation::Vertical, "Corner card".into()),
+            (OverlayOrientation::Horizontal, "Top bar".into()),
+        ];
         let rates: Vec<(GraphCadenceHz, SharedString)> = vec![
             (GraphCadenceHz::Hz60, "60".into()),
             (GraphCadenceHz::Hz30, "30".into()),
@@ -1095,26 +1021,40 @@ impl MainView {
         let fixed = matches!(y_axis, GraphYAxisMode::Fixed { .. });
         let scales: Vec<(bool, SharedString)> =
             vec![(false, "Auto".into()), (true, "Fixed".into())];
-        let margin = self.slider(
-            SliderKey::OverlayMargin,
-            layout.margin_x as f32,
-            Range::new(0.0, 120.0, 2.0),
-            |this, v, cx| {
-                this.patch_layout(cx, |d| {
-                    d.margin_x = v.round() as i32;
-                    d.margin_y = v.round() as i32;
-                })
-            },
-            None,
-            cx,
-        );
         let active_id = layout.preset_id.clone();
         let is_built_in = BUILT_IN_PRESETS.contains(&active_id.as_str());
         let layout_name = layout.name.clone();
 
+        let e_ori = entity.clone();
         let e_rate = entity.clone();
-        let e_scale = entity.clone();
+        let e_scale = entity;
         let mut rows: Vec<AnyElement> = vec![
+            row(
+                "Shape",
+                Some("Switch this preset between a corner card and a horizontal bar".into()),
+                segmented(
+                    "overlay-orientation",
+                    &orientations,
+                    layout.orientation,
+                    true,
+                    move |ori, _, cx| {
+                        e_ori.update(cx, |this, cx| {
+                            this.patch_layout(cx, |d| {
+                                d.orientation = ori;
+                                let g = &mut d.sections.frametime_graph;
+                                if ori == OverlayOrientation::Horizontal {
+                                    g.width_dip = g.width_dip.min(120);
+                                    g.height_dip = 18;
+                                } else {
+                                    g.width_dip = g.width_dip.max(234);
+                                    g.height_dip = g.height_dip.max(34);
+                                }
+                            });
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
             row(
                 "Graph updates",
                 Some("Lower uses less GPU time".into()),
@@ -1177,7 +1117,7 @@ impl MainView {
                                 }
                             }
                         }))
-                        .child(div().text_size(px(12.)).text_color(c(MUTED)).child("to"))
+                        .child(div().text_size(px(12.)).text_color(c(muted())).child("to"))
                         .child(stepper("y-max", format!("{max_ms:.1}"), cx, |d, dir| {
                             if let GraphYAxisMode::Fixed { min_ms, max_ms } =
                                 &mut d.sections.frametime_graph.y_axis
@@ -1188,25 +1128,61 @@ impl MainView {
                                 }
                             }
                         }))
-                        .child(div().text_size(px(12.)).text_color(c(MUTED)).child("ms")),
+                        .child(div().text_size(px(12.)).text_color(c(muted())).child("ms")),
                 )
                 .into_any_element(),
             );
         }
-        rows.extend([
-            row(
-                "Hide from screen recordings",
-                Some("Display capture in OBS or Discord won’t show it".into()),
-                switch(
-                    "capture",
-                    layout.exclude_capture,
+        let save_row = if let Some((field, _)) = self.save_copy_field.as_ref() {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(10.))
+                .child(div().flex_1().child(field.clone()))
+                .child(button_sm(
+                    "save-layout",
+                    "Save",
+                    Btn::Primary,
+                    true,
+                    cx.listener(|this, _, _, cx| this.save_layout_copy(cx)),
+                ))
+                .child(button_sm(
+                    "cancel-save-layout",
+                    "Cancel",
+                    Btn::Secondary,
                     true,
                     cx.listener(|this, _, _, cx| {
-                        this.patch_layout(cx, |d| d.exclude_capture = !d.exclude_capture);
+                        this.save_copy_field = None;
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+        } else {
+            row(
+                "Save as new preset",
+                None,
+                button_sm(
+                    "layout-save-copy",
+                    "Save copy",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, window, cx| {
+                        let field = cx.new(|cx| {
+                            TextField::new(cx, "", "Name, e.g. Ultrawide minimal").max_chars(44)
+                        });
+                        let sub = cx
+                            .subscribe(&field, |this, _, _: &Submit, cx| this.save_layout_copy(cx));
+                        field.update(cx, |f, cx| f.focus_handle(cx).focus(window, cx));
+                        this.save_copy_field = Some((field, sub));
+                        cx.notify();
                     }),
                 ),
             )
-            .into_any_element(),
+            .into_any_element()
+        };
+        rows.extend([
             row(
                 "OLED burn-in protection",
                 None,
@@ -1221,12 +1197,7 @@ impl MainView {
             )
             .into_any_element(),
             row("Display", None, self.render_display_picker(cx)).into_any_element(),
-            row(
-                "Distance from edge",
-                None,
-                with_value(margin, format!("{} px", layout.margin_x)),
-            )
-            .into_any_element(),
+            save_row,
             row(
                 if is_built_in {
                     format!("Reset “{layout_name}”")
@@ -1239,7 +1210,7 @@ impl MainView {
                         "layout-reset",
                         "Reset",
                         Btn::Secondary,
-                        true,
+                        edited_built_in(layout),
                         cx.listener(move |this, _, _, cx| {
                             let r = this.core.reset_overlay_preset(&active_id);
                             this.local_result(r, cx);
@@ -1265,7 +1236,7 @@ impl MainView {
                 .mt(px(10.))
                 .mx(px(4.))
                 .text_size(px(11.5))
-                .text_color(c(FAINT))
+                .text_color(c(faint()))
                 .child(
                     "If G-Sync flickers, set millivolt-overlay.exe to Fixed Refresh in the \
                          NVIDIA Control Panel. Games in exclusive fullscreen can’t show any \
@@ -1363,10 +1334,11 @@ fn stepper(
             .justify_center()
             .rounded(px(6.))
             .bg(white(0.06))
-            .text_color(c(TEXT_SOFT))
+            .text_size(px(13.))
+            .text_color(c(text_soft()))
             .cursor_pointer()
             .hover(|s| s.bg(white(0.1)))
-            .child(glyph)
+            .child(centered_label(glyph, 13., 24.))
             .on_click(cx.listener(move |this, _, _, cx| this.patch_layout(cx, |d| apply(d, dir))))
     };
     div()
@@ -1377,14 +1349,43 @@ fn stepper(
         .child(
             div()
                 .w(px(38.))
+                .h(px(24.))
                 .flex()
+                .items_center()
                 .justify_center()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(TEXT))
-                .child(value),
+                .text_color(c(text()))
+                .child(centered_label(value, 12.5, 24.)),
         )
         .child(step_button("inc", "+", 1.0, cx))
+}
+
+fn minimal_layout(source: &OverlayLayout) -> OverlayLayout {
+    let mut layout = OverlayLayout::top_bar();
+    layout.name = "Minimal".into();
+    layout.preset_id = "minimal".into();
+    layout.anchor = OverlayAnchor::TopLeft;
+    layout.scale = source.scale;
+    layout.opacity = source.opacity;
+    layout.monitor = source.monitor;
+    layout.oled_pixel_shift = source.oled_pixel_shift;
+    layout.sections.gpu.enabled = false;
+    layout.sections.gpu.show_vram = false;
+    layout.sections.cpu.enabled = false;
+    layout.sections.ram = false;
+    layout.show_undervolt_indicator = false;
+    layout
+}
+
+/// Whether `layout` is a built-in layout that differs from how Millivolt ships it. Every
+/// change on this page edits the selected layout, so this shows when that happened.
+fn edited_built_in(layout: &OverlayLayout) -> bool {
+    static BUILT_INS: std::sync::LazyLock<Vec<OverlayLayout>> =
+        std::sync::LazyLock::new(built_in_overlay_presets);
+    BUILT_INS
+        .iter()
+        .any(|b| b.preset_id == layout.preset_id && b != layout)
 }
 
 /// Layout id for a "Save as new" name: lowercase `a-z0-9-`, trimmed of dashes, at most 44
@@ -1431,6 +1432,42 @@ mod tests {
             move_block(&order, OverlayBlockId::Gpu, OverlayBlockId::Gpu),
             order
         );
+    }
+
+    #[test]
+    fn minimal_is_an_independent_frame_only_layout() {
+        let original = OverlayLayout::classic_compact();
+        let copy = minimal_layout(&original);
+        copy.validate().unwrap();
+        assert_ne!(copy.preset_id, original.preset_id);
+        assert_eq!(
+            effective_order(&copy)
+                .into_iter()
+                .filter(|id| is_block_enabled(&copy, *id))
+                .collect::<Vec<_>>(),
+            [OverlayBlockId::FpsHeader, OverlayBlockId::FrametimeGraph]
+        );
+    }
+
+    #[test]
+    fn only_changed_built_in_layouts_count_as_edited() {
+        for preset in built_in_overlay_presets() {
+            assert!(!edited_built_in(&preset), "{}", preset.preset_id);
+            // A saved copy read back from disk is unchanged too.
+            let json = preset.to_json_pretty().expect("valid preset");
+            let read = OverlayLayout::from_json_str(&json).expect("round trip");
+            assert!(!edited_built_in(&read), "{}", preset.preset_id);
+            let mut moved = read;
+            moved.orientation = match moved.orientation {
+                OverlayOrientation::Vertical => OverlayOrientation::Horizontal,
+                OverlayOrientation::Horizontal => OverlayOrientation::Vertical,
+            };
+            assert!(edited_built_in(&moved), "{}", preset.preset_id);
+        }
+        let mut copy = OverlayLayout::classic_compact();
+        copy.preset_id = "my-hud".into();
+        copy.orientation = OverlayOrientation::Horizontal;
+        assert!(!edited_built_in(&copy));
     }
 
     #[test]

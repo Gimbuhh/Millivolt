@@ -17,23 +17,32 @@ use millivolt_shared::{
     StressStatus, TuningProfile, tuning_fingerprint,
 };
 
-use crate::benchmark::{clock, goal_header, millivolt_bench_time, step_text};
+use crate::benchmark::{
+    caps_text, clock, goal_header, millivolt_bench_time, step_text, window_button,
+};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, CYAN, FAINT, INSET, MINT, MUTED, SLATE, TEXT,
-    TEXT_STRONG, c, ca, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, inset, line_strong, mint,
+    muted, text, text_strong, white,
 };
 use crate::tuning::preset_for_id;
 use crate::view::{MainView, NavTab};
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button, button_sm, group, grouped, ico, icon_button, icons,
-    page_header, row, section_label, section_label_with, segmented,
+    Btn, badge, banner, banner_text, button, button_sm, disclosure, group, grouped, ico,
+    icon_button, icons, page_header, row, section_label, section_label_with, segmented,
 };
+
+// Keep Stock distinct from any user profile that happens to have the same ID.
+enum StressTarget {
+    Everyday,
+    Stock,
+    Profile(ProfileId),
+}
 
 /// Stress test choices and results (lives in `MainView`).
 pub struct StressForm {
-    /// Profile to test; `None` = the everyday profile, if there is one.
-    pub profile: Option<ProfileId>,
+    target: StressTarget,
     pub minutes: u32,
+    pub scene: millivolt_shared::WorkloadScene,
     pub records: Vec<StressRecord>,
     /// Result whose per-minute chart is shown (`None` = newest).
     pub viewing: Option<String>,
@@ -41,17 +50,21 @@ pub struct StressForm {
     dismissed_notice: Option<String>,
     /// Everyday profile whose "run a stress test" suggestion was dismissed this session.
     pub offer_dismissed_for: Option<ProfileId>,
+    /// Whether the collapsible "What it runs" explanation is expanded.
+    details_open: bool,
 }
 
 impl StressForm {
     pub fn new(records: Vec<StressRecord>) -> Self {
         Self {
-            profile: None,
+            target: StressTarget::Everyday,
             minutes: DEFAULT_STRESS_MIN,
+            scene: millivolt_shared::WorkloadScene::ColdCurrentVisible,
             records,
             viewing: None,
             dismissed_notice: None,
             offer_dismissed_for: None,
+            details_open: false,
         }
     }
 }
@@ -97,11 +110,15 @@ fn block_fill(elapsed_s: u32, total_s: u32) -> Vec<f32> {
 /// second; keying the animation on that second restarts it with every update, so the fill moves
 /// smoothly instead of jumping (capped at 30 redraws a second while the window is open).
 fn growing_fill(key: String, from: f32, to: f32) -> impl IntoElement {
-    div().h_full().bg(c(CYAN)).w(relative(from)).with_animation(
-        SharedString::from(key),
-        Animation::new(Duration::from_secs(1)).with_max_fps(30.),
-        move |fill, t| fill.w(relative(from + (to - from) * t)),
-    )
+    div()
+        .h_full()
+        .bg(c(cyan()))
+        .w(relative(from))
+        .with_animation(
+            SharedString::from(key),
+            Animation::new(Duration::from_secs(1)).with_max_fps(30.),
+            move |fill, t| fill.w(relative(from + (to - from) * t)),
+        )
 }
 
 /// The whole test as solid blocks: done ones soft cyan, the current one filling in.
@@ -117,13 +134,15 @@ fn minute_bar(elapsed_s: u32, total_s: u32) -> Div {
             .rounded(px(3.))
             .overflow_hidden();
         bar = bar.child(if fill >= 1.0 {
-            block.bg(ca(CYAN, 0.55))
-        } else {
+            block.bg(ca(cyan(), 0.55))
+        } else if fill_next > fill {
             block.bg(white(0.06)).child(growing_fill(
                 format!("stress-block-{i}-{elapsed_s}"),
                 fill,
                 fill_next,
             ))
+        } else {
+            block.bg(white(0.06))
         });
     }
     bar
@@ -153,16 +172,16 @@ fn load_tiles(load: StressLoad, elapsed_s: u32) -> Div {
                 .px(px(12.))
                 .py(px(10.))
                 .rounded(px(10.))
-                .when(on, |d| d.bg(ca(CYAN, 0.07)))
+                .when(on, |d| d.bg(ca(cyan(), 0.07)))
                 .child(
                     div()
                         .truncate()
                         .text_size(px(12.5))
                         .when(on, |d| {
-                            d.text_color(c(TEXT_STRONG))
+                            d.text_color(c(text_strong()))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(!on, |d| d.text_color(c(MUTED)))
+                        .when(!on, |d| d.text_color(c(muted())))
                         .child(part.label()),
                 )
                 .child(
@@ -170,7 +189,7 @@ fn load_tiles(load: StressLoad, elapsed_s: u32) -> Div {
                         .mt(px(3.))
                         .truncate()
                         .text_size(px(11.))
-                        .text_color(c(if on { MUTED } else { FAINT }))
+                        .text_color(c(if on { muted() } else { faint() }))
                         .child(format!("{} s · {}", ms / 1_000, load_short(part))),
                 )
                 .when(on, |d| {
@@ -205,7 +224,7 @@ fn length_help(minutes: u32) -> &'static str {
 fn verdict_badge(status: &StressStatus) -> (&'static str, u32) {
     match status {
         StressStatus::Running => ("Running", AMBER),
-        StressStatus::Passed => ("Passed", MINT),
+        StressStatus::Passed => ("Passed", mint()),
         StressStatus::Failed { .. } => ("Failed", CORAL),
         StressStatus::Stopped => ("Stopped", SLATE),
         StressStatus::Interrupted { .. } => ("Interrupted", AMBER),
@@ -290,9 +309,10 @@ impl MainView {
 
     /// The profile the form would test: the user's pick, else the everyday profile.
     fn stress_profile(&self) -> Option<TuningProfile> {
-        match &self.stress.profile {
-            Some(id) => self.core.resolve_profile(id),
-            None => self
+        match &self.stress.target {
+            StressTarget::Stock => Some(millivolt_desktop_core::core::stock_profile()),
+            StressTarget::Profile(id) => self.core.resolve_profile(id),
+            StressTarget::Everyday => self
                 .snapshot
                 .service_state
                 .as_ref()
@@ -302,7 +322,7 @@ impl MainView {
     }
 
     fn pick_stress_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        self.stress.profile = Some(id);
+        self.stress.target = StressTarget::Profile(id);
         cx.notify();
     }
 
@@ -313,6 +333,7 @@ impl MainView {
         let def = StressDefinition {
             profile,
             minutes: self.stress.minutes,
+            scene: self.stress.scene,
         };
         let result = self.core.start_stress_test(def);
         self.stress.viewing = None;
@@ -322,7 +343,7 @@ impl MainView {
 
     /// Opens the Stress test page with `profile` picked (Tuning page suggestion).
     pub fn open_stress_for(&mut self, profile: ProfileId, cx: &mut Context<Self>) {
-        self.stress.profile = Some(profile);
+        self.stress.target = StressTarget::Profile(profile);
         self.stress.minutes = DEFAULT_STRESS_MIN;
         self.switch_tab(NavTab::StressTest, cx);
     }
@@ -447,7 +468,7 @@ impl MainView {
                 div()
                     .mt(px(4.))
                     .text_size(px(12.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(
                         "Runs one profile under a punishing mix of loads and stops at the first \
                          sign of trouble. Passing is a good sign, not a guarantee.",
@@ -479,12 +500,12 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(10.))
+                    .rounded(crate::theme::card_radius())
                     .border_1()
                     .border_color(ca(AMBER, 0.3))
                     .bg(ca(AMBER, 0.06))
                     .text_size(px(12.))
-                    .text_color(c(TEXT))
+                    .text_color(c(text()))
                     .child(div().flex_1().min_w_0().py(px(4.)).child(notice))
                     .child(icon_button(
                         "stress-notice-close",
@@ -496,6 +517,9 @@ impl MainView {
                         }),
                     )),
             );
+        }
+        if p.running && p.kind == SessionKind::AutoTune {
+            return page.child(self.tune_notice(cx));
         }
         if p.running && stress_job {
             page = page
@@ -546,12 +570,26 @@ impl MainView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_STRONG))
-                        .child(name),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(text_strong()))
+                                .child(name),
+                        )
+                        .children(caps_text(&self.snapshot).map(|caps| {
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(c(muted()))
+                                .child(caps)
+                        })),
                 )
+                .children(window_button(&self.core, "stress-window", cx))
                 .child(button_sm(
                     "stress-stop",
                     "Stop",
@@ -581,14 +619,14 @@ impl MainView {
                                 div()
                                     .text_size(px(28.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_STRONG))
+                                    .text_color(c(text_strong()))
                                     .child(clock(elapsed_s)),
                             )
                             .child(
                                 div()
                                     .pb(px(5.))
                                     .text_size(px(13.))
-                                    .text_color(c(FAINT))
+                                    .text_color(c(faint()))
                                     .child(format!("of {}", clock(total_s))),
                             )
                             .child(div().flex_1())
@@ -599,8 +637,8 @@ impl MainView {
                                     .items_center()
                                     .gap(px(6.))
                                     .text_size(px(12.))
-                                    .text_color(c(MUTED))
-                                    .child(ico(icons::CHECK, 13.).text_color(c(MINT)))
+                                    .text_color(c(muted()))
+                                    .child(ico(icons::CHECK, 13.).text_color(c(mint())))
                                     .child(match checks_passed {
                                         1 => "1 check passed".to_string(),
                                         n => format!("{n} checks passed"),
@@ -614,7 +652,7 @@ impl MainView {
                 card = card.child(
                     div()
                         .text_size(px(12.5))
-                        .text_color(c(TEXT))
+                        .text_color(c(text()))
                         .child(step_text(p)),
                 );
             }
@@ -625,11 +663,11 @@ impl MainView {
                 .justify_between()
                 .gap(px(12.))
                 .text_size(px(11.5))
-                .text_color(c(MUTED))
+                .text_color(c(muted()))
                 .child(readings)
                 .child(
                     div()
-                        .text_color(c(FAINT))
+                        .text_color(c(faint()))
                         .child("Keeps running if you close this window"),
                 ),
         )
@@ -638,31 +676,65 @@ impl MainView {
     fn render_stress_builder(&mut self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity();
         let chosen = self.stress_profile();
-        let chosen_id = chosen.as_ref().map(|p| p.id.clone());
+        let stock = chosen.as_ref().is_some_and(TuningProfile::is_stock);
+        let chosen_id = chosen.as_ref().filter(|p| !p.is_stock()).map(|p| &p.id);
         let mut rows = self.profile_picker_rows(
             "stress",
-            &|id| chosen_id.as_ref() == Some(id),
+            &|id| chosen_id == Some(id),
             MainView::pick_stress_profile,
             cx,
         );
-        rows.push(
+        rows.insert(
+            0,
             div()
+                .id("stress-stock")
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .justify_between()
                 .px(px(14.))
-                .py(px(9.))
-                .text_size(px(11.5))
-                .text_color(c(MUTED))
-                .child(ico(icons::STAR, 13.).text_color(c(MUTED)))
-                .child("Test your everyday profile, or one before you make it everyday.")
+                .py(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(white(0.03)))
+                .child(goal_header(
+                    icons::STOCK,
+                    "Stock",
+                    "Test the factory GPU and memory settings",
+                ))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(stock, |d| {
+                            d.bg(c(cyan())).child(
+                                ico(icons::CHECK, 12.)
+                                    .text_color(c(crate::theme::palette().primary_text)),
+                            )
+                        })
+                        .when(!stock, |d| {
+                            d.border_2().border_color(line_strong()).bg(c(inset()))
+                        }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stress.target = StressTarget::Stock;
+                    cx.notify();
+                }))
                 .into_any_element(),
         );
-
         let length_options: Vec<(u32, SharedString)> = STRESS_LENGTHS_MIN
             .iter()
             .map(|m| (*m, SharedString::from(format!("{m} min"))))
             .collect();
+        let e_scene = cx.entity();
+        let workload =
+            crate::benchmark::scene_row("stress-scene", self.stress.scene, move |scene, _, cx| {
+                e_scene.update(cx, |this, cx| {
+                    this.stress.scene = scene;
+                    cx.notify();
+                });
+            });
         let length = row(
             "Test length",
             Some(length_help(self.stress.minutes).into()),
@@ -687,7 +759,7 @@ impl MainView {
                 .px(px(14.))
                 .py(px(10.))
                 .text_size(px(12.))
-                .text_color(c(MUTED))
+                .text_color(c(muted()))
                 .child(
                     "Every minute repeats the same mix, so the minutes can be compared as the \
                      card warms up.",
@@ -711,7 +783,7 @@ impl MainView {
                         div()
                             .flex_none()
                             .text_size(px(12.))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .child(format!("{} s", ms / 1_000)),
                     )
                     .into_any_element(),
@@ -724,20 +796,11 @@ impl MainView {
                 .child(goal_header(
                     icons::SHIELD,
                     "Stops at the first sign of trouble",
-                    "A lost or reset driver, a crash, or a wrong calculation result",
+                    format!(
+                        "Checks GPU results every {} s and stops on a driver reset, crash, or error.",
+                        STRESS_CHECK_INTERVAL_MS / 1_000
+                    ),
                 ))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .ml(px(38.))
-                        .text_size(px(11.5))
-                        .text_color(c(FAINT))
-                        .child(format!(
-                            "The GPU's results are checked every {} seconds, and your settings \
-                             are read back from the card at the end.",
-                            STRESS_CHECK_INTERVAL_MS / 1_000
-                        )),
-                )
                 .into_any_element(),
         );
         mix.push(
@@ -747,20 +810,8 @@ impl MainView {
                 .child(goal_header(
                     icons::WARNING,
                     "Games can still find what it misses",
-                    "Some undervolts pass here and fail only in certain games",
+                    "Catches profiles that fail quickly; games can still uncover edge cases.",
                 ))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .ml(px(38.))
-                        .text_size(px(11.5))
-                        .text_color(c(FAINT))
-                        .child(
-                            "The test catches profiles that fail quickly. For your everyday \
-                             profile, the track record on the Tuning page counts crashes while \
-                             you play, and Safe Mode turns it off after repeated crashes.",
-                        ),
-                )
                 .into_any_element(),
         );
 
@@ -769,6 +820,7 @@ impl MainView {
             Some(p) => format!("{} · {} minutes, hands-free", p.name, self.stress.minutes),
             None => "Pick a profile above".to_string(),
         };
+        let details_open = self.stress.details_open;
         div()
             .flex()
             .flex_col()
@@ -779,18 +831,17 @@ impl MainView {
                     .map_or_else(|| "None picked".to_string(), |p| p.name.clone()),
             ))
             .child(grouped(rows))
-            .child(section_label("Length"))
-            .child(grouped(vec![length]))
-            .child(section_label("What it runs"))
-            .child(grouped(mix))
+            .child(section_label("Test settings"))
+            .child(grouped(vec![workload, length]))
             .child(
                 group()
                     .mt(px(16.))
                     .flex_row()
                     .items_center()
                     .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
                     .child(
                         div()
                             .flex()
@@ -802,11 +853,11 @@ impl MainView {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_STRONG))
+                                    .text_color(c(text_strong()))
                                     .child(summary),
                             )
                             .child(
-                                div().text_size(px(11.5)).text_color(c(MUTED)).child(
+                                div().text_size(px(11.5)).text_color(c(muted())).child(
                                     "Close games first · your settings come back afterwards",
                                 ),
                             ),
@@ -819,6 +870,16 @@ impl MainView {
                         cx.listener(|this, _, _, cx| this.start_stress(cx)),
                     )),
             )
+            .child(disclosure(
+                "stress-what-it-runs",
+                "What it runs",
+                details_open,
+                cx.listener(|this, _, _, cx| {
+                    this.stress.details_open = !this.stress.details_open;
+                    cx.notify();
+                }),
+            ))
+            .when(details_open, |d| d.child(grouped(mix)))
     }
 
     fn render_stress_results(&mut self, cx: &mut Context<Self>) -> Div {
@@ -836,8 +897,8 @@ impl MainView {
                 group().px(px(14.)).py(px(14.)).child(
                     div()
                         .text_size(px(12.))
-                        .text_color(c(MUTED))
-                        .child("No stress tests yet. Results are kept here, newest first."),
+                        .text_color(c(muted()))
+                        .child("No stress tests yet."),
                 ),
             );
         }
@@ -887,22 +948,25 @@ impl MainView {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_STRONG))
+                            .text_color(c(text_strong()))
                             .truncate()
                             .child(r.profile.name.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(c(MUTED))
+                            .text_color(c(muted()))
                             .child(format!(
-                                "{} · {} minutes",
+                                "{} · {} · {} minutes",
                                 millivolt_bench_time(r.created_unix_s),
+                                r.scene.label(),
                                 r.minutes
                             )),
                     ),
             );
-        let can_use = r.status == StressStatus::Passed && daily_id != Some(&r.profile.id);
+        let can_use = !r.profile.is_stock()
+            && r.status == StressStatus::Passed
+            && daily_id != Some(&r.profile.id);
         if can_use {
             let profile = r.profile.clone();
             header = header.child(button_sm(
@@ -923,9 +987,9 @@ impl MainView {
         }
 
         let verdict_color = match r.status {
-            StressStatus::Passed => c(0xBDF5DC),
+            StressStatus::Passed => c(mint()),
             StressStatus::Failed { .. } => c(CORAL_SOFT),
-            _ => c(TEXT),
+            _ => c(text()),
         };
         let mut card = group()
             .id(SharedString::from(format!("stress-record-{id}")))
@@ -948,13 +1012,13 @@ impl MainView {
                     .child(verdict),
             );
         if let Some(d) = detail {
-            card = card.child(div().text_size(px(11.5)).text_color(c(MUTED)).child(d));
+            card = card.child(div().text_size(px(11.5)).text_color(c(muted())).child(d));
         }
         if !r.minutes_log.is_empty() {
             card = card.child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(c(MUTED))
+                    .text_color(c(muted()))
                     .child(stats_text(r)),
             );
         }
@@ -973,9 +1037,9 @@ impl MainView {
             .filter_map(|m| m.sustained_fps)
             .fold(0.0f64, f64::max);
         let color = match r.status {
-            StressStatus::Passed => MINT,
+            StressStatus::Passed => mint(),
             StressStatus::Failed { .. } => CORAL,
-            _ => CYAN,
+            _ => cyan(),
         };
         let mut bars = div().flex().items_end().gap(px(3.)).h(px(44.));
         for m in &r.minutes_log {
@@ -997,7 +1061,7 @@ impl MainView {
             .mt(px(4.))
             .p(px(10.))
             .rounded(px(8.))
-            .bg(c(INSET))
+            .bg(c(inset()))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -1007,7 +1071,7 @@ impl MainView {
                     .flex()
                     .justify_between()
                     .text_size(px(11.))
-                    .text_color(c(FAINT))
+                    .text_color(c(faint()))
                     .child("Sustained-load frame rate, minute by minute")
                     .child("Even bars: the card held its clock as it warmed up"),
             )

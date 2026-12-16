@@ -271,6 +271,7 @@ mod tests {
                 runs_per_profile: 2,
                 capture_s: None,
                 workload: WorkloadPreset::Standard,
+                scene: Default::default(),
             },
             gpu_name: None,
             workload_adapter: None,
