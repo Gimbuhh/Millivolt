@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 - Unreleased
+## v1.1.0 - 2026-12-16
 
 Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a new Cold Current benchmark and a new Stream Deck plugin, alongside a redesigned desktop app and overlay.
 
