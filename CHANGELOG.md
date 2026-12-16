@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 - 2026-12-16
+
+Millivolt v1.1.1 updates the Stream Deck plugin to v1.0.1.0.
+
+### Stream Deck
+
+- **Plugin v1.0.1.0** — The plugin is built with a newer version of its build tool, which includes security and reliability fixes. The keys look and work the same.
+  - If you added the plugin from Millivolt v1.1.0, **Updates** shows **Update available**. Choose **Update in Stream Deck** to install it.
+
 ## v1.1.0 - 2026-12-16
 
 Millivolt v1.1.0 adds Auto-tune to find and verify an undervolt for your card, a new Cold Current benchmark and a new Stream Deck plugin, alongside a redesigned desktop app and overlay.
