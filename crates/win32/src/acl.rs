@@ -250,16 +250,25 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
         unsafe {
             GetAce(dacl_ptr, idx, &mut ace_ptr)
                 .map_err(|e| format!("GetAce({idx}) failed: {e}"))?;
-            let header = &*(ace_ptr as *const ACE_HEADER);
+            let ace = ptr::NonNull::new(ace_ptr)
+                .ok_or_else(|| format!("GetAce({idx}) returned a null entry"))?;
+            // SAFETY: GetAce returns an entry in the live descriptor. Every entry
+            // starts with an ACE_HEADER, but only allow entries have this layout.
+            let header = ace.cast::<ACE_HEADER>().as_ref();
             if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
-                let allowed = &*(ace_ptr as *const ACCESS_ALLOWED_ACE);
-                let ace_sid = PSID((&allowed.SidStart as *const u32 as *mut u32).cast());
+                if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+                    return Err(format!("GetAce({idx}) returned a truncated allow entry"));
+                }
+                let allowed = ace.cast::<ACCESS_ALLOWED_ACE>().as_ptr();
+                // The variable-length SID extends past the fixed struct.
+                let ace_sid = PSID((&raw mut (*allowed).SidStart).cast());
+                let mask = (*allowed).Mask;
                 if !is_privileged_sid(ace_sid, system_sid, admins_sid)
-                    && (allowed.Mask & DANGEROUS_WRITE_MASK) != 0
+                    && (mask & DANGEROUS_WRITE_MASK) != 0
                 {
                     return Err(format!(
                         "non-privileged SID has write/modify mask 0x{:08X} on '{}'",
-                        allowed.Mask,
+                        mask,
                         path.display()
                     ));
                 }
