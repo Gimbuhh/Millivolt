@@ -136,6 +136,26 @@ Uninstall closes the desktop and uses `millivolt-cli components remove <id> --wa
 
 Every shipped `.exe` carries a Windows version resource (product name "Millivolt", file description, product and file version from `[workspace.package]`), written at build time by `crates/build-support`; Windows shows it in the file's Properties and in Task Manager. A new shipped binary calls `millivolt_build_support::embed_version_resource` from its `build.rs`.
 
+### Installer tests in Windows Sandbox (default)
+
+Use a Windows machine with Windows Sandbox enabled and `wsb.exe` available. In PowerShell from the repository root, set `$installer` to the local build or downloaded draft installer path. Compare the printed SHA-256 with the draft asset. If Sandbox is unavailable, record the skipped test and ask before installing on the host.
+
+```powershell
+# For an upcoming release, test a clean install and upgrade from GitHub Latest.
+.\tools\sandbox\Test-Installer.ps1 -Installer $installer
+
+# To repeat the v1.1.1 check after publication, specify its predecessor.
+.\tools\sandbox\Test-Installer.ps1 -Installer $installer -UpgradeFrom v1.1.0
+```
+
+Use `-UpgradeFrom v1.0.0,v1.0.1` for several baselines or `-FreshOnly` for a quick check. The host verifies previous installers against GitHub's SHA-256 digests. The two v1.0 releases also need the x64 Visual C++ runtime, downloaded and signature-checked on the host and installed only in those guests.
+
+Each scenario opens a new offline Sandbox with vGPU and clipboard disabled, read-only inputs and a separate writable results folder. The runner closes that instance on completion or after a ten-minute test timeout. Find each `report.txt` under `target\sandbox\<run>\<scenario>\`. Use `-PrepareOnly` to generate the configurations without starting Sandbox.
+
+A pass checks the uninstall entry, five program versions on the candidate, automatic service startup, both plugin versions against this checkout, preservation of a synthetic settings file across upgrade and default uninstall, and removal of the programs, service and uninstall entry. The offline PresentMon warning is expected. This does not test settings migration inside the desktop app, shared components, or GPU behavior.
+
+For wizard changes, also run the installer interactively in a separate clean Sandbox. Check component defaults and size estimates, launch from Finish, inspect the upgraded settings in the app, and test **Select all** removal. Check that the program, service, shortcuts, settings, logs and benchmark data are gone. Use a separate guest for each upgrade baseline.
+
 ## 6. Keeping Components Up to Date & Releasing
 
 Everything except signing is automated. The signing key stays on your PC; no workflow ever sees it.
@@ -152,7 +172,7 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 1. **Release notes.** Write `release-notes/X.Y.Z.md` (the GitHub release text) and the same text at the top of `CHANGELOG.md` under `## vX.Y.Z - YYYY-MM-DD`, with headings one level smaller (`###` instead of `##`). Use the patch-notes format: for a larger release a one-line summary, `Highlights`, sections by area, then `Fixes`; for a small one only the matching section(s). Each bullet is `**Title** — what it does`, in present tense, for users. The notes describe the change from the previous *published* version, not every commit in between. No `#` title: GitHub shows "Millivolt vX.Y.Z". `.\tools\check-release-notes.ps1 -Version X.Y.Z` checks that both exist and match. Until release day the changelog heading may say `## vX.Y.Z - Unreleased` (`new-release.ps1` fills in the date), and a `<!-- DRAFT … -->` line keeps unfinished notes from shipping.
 2. `.\tools\new-release.ps1 -Version X.Y.Z` (on `main`, notes may still be uncommitted): checks the notes again, sets `version` in `[workspace.package]` (Cargo.toml) and Cargo.lock, and commits `chore(release): vX.Y.Z` on a new `release/vX.Y.Z` branch. Push it, open a pull request and merge it. Then, on an up-to-date `main`, `.\tools\new-release.ps1 -Version X.Y.Z -Tag` checks the merged version and notes and creates the tag; `git push origin vX.Y.Z`.
 3. `.github/workflows/release.yml` checks the tag matches the version and the notes match the changelog (a release without notes stops in seconds), runs the quality gates, builds the installer, creates a **draft** release with the installer, the current signed manifest pair and the notes as its text, and opens a pull request pointing the `millivolt_app` entry at the new installer.
-4. Test the draft's installer, merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -Tag vX.Y.Z -PublishRelease`: it signs, uploads the list to that draft and publishes it as latest. Always pass `-Tag`: without it the script picks the newest release, which can be a pre-release. Users' services download the installer and the app offers "Install now".
+4. Test the draft's installer in Windows Sandbox (section 5), merge the PR, pull, then `.\tools\publish-manifest.ps1 -KeyPath <your key> -Tag vX.Y.Z -PublishRelease`: it signs, uploads the list to that draft and publishes it as latest. Always pass `-Tag`: without it the script picks the newest release, which can be a pre-release. Users' services download the installer and the app offers "Install now".
 
 `main` takes changes only through pull requests and can't be force-pushed or deleted (repository ruleset "main"; merging your own pull request needs no review). One-time repository setting for both workflows: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Releases are not code-signed.
 

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "hotkeys": {
+    "toggle_overlay": "Ctrl+Alt+O",
+    "cycle_overlay_preset": "Ctrl+Shift+P",
+    "toggle_benchmark_capture": "Ctrl+Shift+B",
+    "apply_favorite_1": null,
+    "apply_favorite_2": "Ctrl+Alt+2",
+    "apply_favorite_3": null
+  },
+  "cpu_sensor_backend": "pdh_only",
+  "manual_pid": null,
+  "ws_apply_mode": "daily",
+  "active_overlay_preset_id": "top-bar",
+  "overlay_visibility_mode": "off",
+  "overlay_visible_on_start": true,
+  "custom_profiles": [
+    {
+      "id": "sandbox-v101-875",
+      "name": "Sandbox v1.0.1 875 mV",
+      "description": "Upgrade retention test",
+      "gpu": { "kind": "index", "value": 0 },
+      "curve": { "kind": "custom", "max_mv": 875, "mhz_at_max": 2700 },
+      "memory": { "kind": "offset_mhz", "value": 1000 }
+    }
+  ],
+  "ignored_game_exes": ["recomplauncher.exe"],
+  "favorite_profiles": [null, "sandbox-v101-875", null]
+}
