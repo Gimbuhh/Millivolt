@@ -94,6 +94,7 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
   - **Install PawnIO CPU sensors.**
   - Trace Glacial desktop redesign (including Tuning real V/F curve hero, measured vs-Stock delta pills, and Custom profiles drag-to-reorder).
+- **Install, upgrade and uninstall checked in Windows Sandbox** (2026-12-16, no GPU access): a fresh install without the Visual C++ Redistributable (after the static runtime fix); upgrades from the published v1.0.0 and v1.0.1 keep custom profiles, favorites, shortcuts, overlay layout and visibility, ignored games and sensor settings; PresentMon stays unticked on an upgrade when it isn't installed; the default uninstall keeps settings and logs, and **Select all** leaves nothing behind. Codex Computer Use checked the setup and uninstall pages. Defender found nothing in the installer.
 - **Software coverage only:**
   - Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
   - Installing the PawnIO modules after a restart.
