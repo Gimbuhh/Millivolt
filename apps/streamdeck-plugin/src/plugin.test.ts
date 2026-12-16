@@ -90,6 +90,28 @@ test("cycle saved profiles and presets without favorites, skipping stale and dup
     assert.deepEqual(next("balanced", ["stock", "id:balanced"]), { action: "reset_to_stock" });
 });
 
+test("Tuning only distinguishes paused actions from missing readings and preserves preset cycling", () => {
+    const paused = { ...state, tuning_only: true };
+    for (const [sensor] of sensors) {
+        const image = key("sensor", { sensor }, paused);
+        if (sensor.startsWith("frames.")) {
+            assert.match(image, /Tuning only/);
+            assert.doesNotMatch(image, /n\/a/);
+            assert.match(key("sensor", { sensor }, state), /n\/a/);
+        } else {
+            assert.equal(image, key("sensor", { sensor }, state));
+        }
+    }
+    for (const kind of ["overlay", "capture"]) {
+        assert.match(key(kind, {}, paused), /Tuning only/);
+        assert.equal(command(kind, {}, paused, []), undefined);
+        assert.match(key(kind, {}, undefined), /Offline/);
+    }
+    assert.match(key("overlay", { mode: "cycle" }, paused), /A&amp;B/);
+    assert.equal(command("overlay", { mode: "cycle" }, paused, [])?.action, "cycle_overlay_preset");
+    assert.equal(key("profile", {}, paused), key("profile", {}, state));
+});
+
 test("overlay, capture, offline and XML escaping", () => {
     assert.equal(command("overlay", {}, state, [])?.action, "cycle_overlay_mode");
     assert.equal(command("overlay", { mode: "toggle" }, state, [])?.action, "cycle_overlay_mode");
@@ -483,6 +505,16 @@ test("bundled SDK registers, authenticates without Origin, draws keys and dials,
     assert.equal((await read(host)).payload.value, "n/a");
     send(socket, { type: "telemetry", snapshot: { gpu: { temp_c: 55 } } });
     assert.equal((await read(host)).payload.value, "55°C");
+    send(host, { event: "didReceiveSettings", context: "dial", device: "dev", action: uuid + ".sensor",
+        payload: { controller: "Encoder", settings: { sensor: "frames.fps" } } });
+    assert.equal((await read(host)).payload.value, "n/a");
+    send(socket, { type: "telemetry", snapshot: { frames: { fps: 123 } } });
+    assert.equal((await read(host)).payload.value, "123");
+    const quiet = { ...state, active_profile: "quiet", active_profile_label: "Quiet" };
+    send(socket, { ...quiet, tuning_only: true });
+    assert.equal((await read(host)).payload.value, "Tuning only");
+    send(socket, quiet);
+    assert.equal((await read(host)).payload.value, "n/a");
     const next = once(api, "connection");
     socket.close();
     assert.match(await image(), /Offline/);

@@ -636,6 +636,8 @@ pub enum WsServerMessage {
         message: String,
     },
     StateSync {
+        #[serde(default)]
+        tuning_only: bool,
         overlay_visible: bool,
         active_overlay_preset_id: String,
         active_profile: Option<ProfileId>,

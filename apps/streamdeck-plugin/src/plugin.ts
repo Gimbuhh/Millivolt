@@ -1,6 +1,6 @@
 import deck, { type Action } from "@elgato/streamdeck";
 import { Client } from "./client.ts";
-import { command, reading, recordSample, sensorAt, type Sample, type Settings } from "./model.ts";
+import { command, pausedByTuningOnly, reading, recordSample, sensorAt, type Sample, type Settings } from "./model.ts";
 import { key, type Title } from "./art.ts";
 
 const client = new Client();
@@ -48,7 +48,7 @@ function startSwitch(control: Control, target: string | null) {
 function draw(control: Control) {
     const { action, settings } = control;
     if (action.isKey()) {
-        if (control.sensor !== settings.sensor || !client.state) {
+        if (control.sensor !== settings.sensor || !client.state || pausedByTuningOnly(kind(action), settings, client.state)) {
             control.samples.length = 0;
             control.sensor = settings.sensor;
         }
@@ -59,7 +59,9 @@ function draw(control: Control) {
         control.last = image;
         void action.setImage("data:image/svg+xml;base64," + Buffer.from(image).toString("base64"));
     } else if (action.isDial()) {
-        const { title, value, percent } = client.state ? reading(settings.sensor, client.snapshot)
+        const { title, value, percent } = pausedByTuningOnly("sensor", settings, client.state)
+            ? { title: sensorAt(settings.sensor)[1], value: "Tuning only", percent: undefined }
+            : client.state ? reading(settings.sensor, client.snapshot)
             : { title: "Millivolt", value: "Offline", percent: undefined };
         const feedback = { title, value, icon: "imgs/sensor.svg",
             indicator: percent === undefined ? { opacity: 0 as const } : { opacity: 1 as const, value: percent } };
@@ -139,6 +141,7 @@ deck.actions.onKeyDown<Settings>(({ action, payload }) => {
     if (actionKind === "sensor") return rotate(action, 1);
     if (actionKind === "profile" && (pending || payload.settings.profileMode === "current")) return;
     const request = client.state && command(actionKind, payload.settings, client.state, client.groups);
+    if (!request && pausedByTuningOnly(actionKind, payload.settings, client.state)) return;
     if (!request) return void action.showAlert();
     const control = visible.get(action.id);
     if (control && payload.settings.profileMode === "cycle" &&

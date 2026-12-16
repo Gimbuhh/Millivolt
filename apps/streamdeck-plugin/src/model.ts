@@ -161,7 +161,13 @@ function nextProfile(settings: Settings, state: State, groups: Group[]): Command
     return id === null ? { action: "reset_to_stock" } : { action: "apply_profile", profile_id: id };
 }
 
+export function pausedByTuningOnly(kind: string, settings: Settings, state?: State) {
+    return !!state?.tuning_only && (kind === "overlay" || kind === "capture" ||
+        (kind === "sensor" && sensorAt(settings.sensor)[0].startsWith("frames.")));
+}
+
 export function command(kind: string, settings: Settings, state: State, groups: Group[]): Command | undefined {
+    if (pausedByTuningOnly(kind, settings, state) && !(kind === "overlay" && settings.mode === "cycle")) return;
     switch (kind) {
         case "profile":
             if (settings.profileMode === "current") return;

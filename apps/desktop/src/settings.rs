@@ -783,18 +783,31 @@ impl MainView {
     fn render_games(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let enabled = s.settings.tuning_only;
-        let tuning = row(
-            "Tuning only",
-            Some(if s.bench.running {
-                "Finish the current test to change this setting."
-            } else {
-                "Stop game detection, frame monitoring, in-game capture and the overlay. GPU tuning and hardware readings stay available."
-            }.into()),
-            switch("tuning-only", enabled, !s.bench.running, cx.listener(move |this, _, _, cx| {
+        let explanation = if s.bench.running {
+            "Finish the current test to change this setting."
+        } else {
+            "Stop game detection, frame monitoring, in-game capture and the overlay. GPU tuning and hardware readings stay available."
+        };
+        let toggle = switch(
+            "tuning-only",
+            enabled,
+            !s.bench.running,
+            cx.listener(move |this, _, _, cx| {
                 let result = this.core.set_tuning_only(!enabled);
                 this.local_result(result, cx);
-            })),
-        ).into_any_element();
+            }),
+        );
+        let tuning = div()
+            .flex()
+            .items_center()
+            .pl(px(14.))
+            .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
+            .child(
+                row("Tuning only", Some(explanation.into()), toggle)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .into_any_element();
         if enabled {
             return grouped(vec![tuning]);
         }

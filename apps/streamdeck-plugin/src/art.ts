@@ -1,4 +1,4 @@
-import { gaugeRange, historyMs, profileTarget, reading, resolveSensorColor, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
+import { gaugeRange, historyMs, pausedByTuningOnly, sensorAt, profileTarget, reading, resolveSensorColor, validRange, type Sample, type GraphRange, type Settings } from "./model.ts";
 import type { Group, Snapshot, State } from "./client.ts";
 
 const cyan = "#38BDF8", mint = "#34D399", amber = "#FFB643", white = "#F1F5F9", coral = "#FF737B";
@@ -14,6 +14,7 @@ const paths: Record<string, string> = {
     stock: '<circle cx="50" cy="50" r="39"/><circle cx="50" cy="50" r="12"/>',
     overlay: '<rect x="7" y="13" width="86" height="66" rx="9"/><path d="M22 48h14l9-18 12 33 8-15h13M35 92h30"/>',
     cycle: '<path d="m50 9 42 21-42 21L8 30zM9 49l41 21 41-21M9 69l41 21 41-21"/>',
+    frames: '<path d="M5 63h15l15-38 18 50 12-28h28"/>',
     sensor: '<path d="M7 78h86M7 54l21-9 12 13 20-37 14 17 18-12"/>',
     capture: '<circle cx="50" cy="50" r="39"/><circle stroke="none" fill="currentColor" cx="50" cy="50" r="22"/>',
     recording: '<circle cx="50" cy="50" r="39"/><rect x="33" y="33" width="34" height="34" fill="currentColor" rx="4"/>',
@@ -292,12 +293,28 @@ function switching(frame: number, title?: Title) {
     </g>` + (title ? "" : line("Switching", 118, 26, white, 136));
 }
 
+function pausedKey(kind: string, settings: Settings, state: State, title?: Title) {
+    const cycle = kind === "overlay" && settings.mode === "cycle";
+    const name = kind === "sensor" ? "frames" : cycle ? "cycle" : kind;
+    const label = kind === "sensor" ? sensorAt(settings.sensor)[1] : cycle ? state.active_overlay_preset_name
+        : kind === "overlay" ? "Overlay" : "Capture";
+    const { center, space } = title ? room(title) : { center: 74, space: 76 };
+    const scale = Math.min(1, space / 76);
+    const art = `<g transform="translate(72 ${center}) scale(${scale}) translate(-72 -74)">`
+        + icon(name, "#8097B0", 73, 68)
+        + '<circle cx="98" cy="92" r="22" fill="#AACFF6" stroke="#080C12" stroke-width="5"/>'
+        + '<path stroke="#142337" stroke-width="6" d="M92 84v16m12-16v16"/></g>';
+    return title ? art : line(label, 22, 24, white) + art + line("Tuning only", 125, 21, "#A6CEF4");
+}
+
 export function key(kind: string, settings: Settings, state?: State, groups: Group[] = [], snapshot?: Snapshot,
     title?: Title, samples: Sample[] = [], switchingFrame?: number) {
     let content = "";
     if (!state) {
         const y = title ? room(title).center : 72;
         content = line("Millivolt", y - 14, 22, white) + line("Offline", y + 14, 24, coral);
+    } else if (pausedByTuningOnly(kind, settings, state)) {
+        content = pausedKey(kind, settings, state, title);
     } else if (kind === "profile" && switchingFrame !== undefined) {
         content = switching(switchingFrame, title);
     } else if (kind === "sensor") {

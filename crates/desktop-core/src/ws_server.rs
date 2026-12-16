@@ -450,6 +450,7 @@ fn dispatch_ws_blocking(core: &Arc<AppCore>, msg: WsClientMessage) -> WsServerMe
 
 fn summary_to_ws_msg(summary: StateSyncSummary) -> WsServerMessage {
     WsServerMessage::StateSync {
+        tuning_only: summary.tuning_only,
         overlay_visible: summary.overlay_visible,
         active_overlay_preset_id: summary.active_overlay_preset_id,
         active_profile: summary.active_profile,
@@ -781,6 +782,13 @@ mod tests {
         let sync: serde_json::Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
         assert_eq!(sync["type"], "state_sync");
         assert!(sync["profile_known"].is_boolean());
+        assert_eq!(sync["tuning_only"], false);
+        core.set_tuning_only(true).unwrap();
+        let update = ws.next().await.unwrap().unwrap();
+        let paused: serde_json::Value = serde_json::from_str(update.to_text().unwrap()).unwrap();
+        assert_eq!(paused["tuning_only"], true);
+        assert_eq!(paused["overlay_visibility_mode"], "off");
+        core.set_tuning_only(false).unwrap();
         for key in [
             "overlay_visibility_mode",
             "active_overlay_preset_name",

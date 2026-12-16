@@ -581,7 +581,6 @@ impl MainView {
         actions: Div,
     ) -> Div {
         let heading = goals_heading(&result.goals);
-        let is_recommended = result.goals.contains(&Goal::Balanced);
         let detail = result
             .goals
             .first()
@@ -596,17 +595,10 @@ impl MainView {
             .child(
                 line_up()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                title(heading)
-                                    .h(px(22.))
-                                    .line_height(crate::theme::cap_centered_line_height(19., 22.))
-                                    .text_size(px(19.)),
-                            )
-                            .when(is_recommended, |d| d.child(badge("Recommended", cyan()))),
+                        title(heading)
+                            .h(px(22.))
+                            .line_height(crate::theme::cap_centered_line_height(19., 22.))
+                            .text_size(px(19.)),
                     )
                     .child(badge("Verification passed", mint())),
             )
@@ -1022,13 +1014,8 @@ impl MainView {
             .map(|i| {
                 let g = Goal::ALL[i];
                 let on = self.tune_goals[i];
-                let name = if g == Goal::Balanced {
-                    "Balanced \u{b7} Recommended".to_owned()
-                } else {
-                    g.name().to_owned()
-                };
                 row(
-                    name,
+                    g.name(),
                     Some(goal_note(g).into()),
                     switch(
                         SharedString::from(format!("tune-goal-{i}")),

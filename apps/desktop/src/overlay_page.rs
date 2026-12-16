@@ -122,6 +122,7 @@ impl MainView {
         let tuning_only_bar = if tuning_only {
             banner(cyan())
                 .mt(px(14.))
+                .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
                 .child(banner_text(
                     "Tuning only is on",
                     if bench_running {
@@ -151,6 +152,7 @@ impl MainView {
                 .py(px(12.))
                 .text_size(px(12.))
                 .text_color(c(text_soft()))
+                .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
                 .child(banner_text(
                     "Tuning only",
                     if bench_running {

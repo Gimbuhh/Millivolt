@@ -74,7 +74,7 @@ Auto-tune searches your card for a stable undervolt automatically and verifies e
    | Result | What Auto-tune looks for |
    | :--- | :--- |
    | **Efficiency** | The lowest tested voltage that keeps up with Stock and saves the most power |
-   | **Balanced** *(Recommended)* | Higher FPS while keeping solid power savings |
+   | **Balanced** | Higher FPS while keeping solid power savings |
    | **Performance** | The highest FPS within Stock’s power budget |
 
 2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three took **49 minutes** (your card may take longer).
@@ -170,7 +170,7 @@ Millivolt is built to stay out of games’ way: the overlay is a separate click-
 
 Because game and tournament rules vary (even in some single-player modes), you can control how much runs:
 
-- **Tuning only (safest option):** Stops the overlay process, game detection, frame monitoring and in-game capture while keeping GPU tuning, hardware sensors and built-in tests working. Finish any active test first. Shortcuts and Stream Deck keys can’t re-enable the overlay until you turn **Tuning only** off, which restores your previous overlay mode.
+- **Tuning only (safest option):** Stops the overlay process, game detection, frame monitoring and in-game capture while keeping GPU tuning, hardware sensors and built-in tests working. Finish any active test first. Affected Stream Deck keys (FPS/frame readings, overlay controls and capture) show **Tuning only** while paused; shortcuts and Stream Deck keys can’t re-enable the overlay until you turn **Tuning only** off, which restores your previous overlay mode.
 - **Overlay → Off:** Stops the overlay process completely while leaving game detection and frame readings running. Visible overlays can appear in recordings, even with older layouts that previously tried to hide them.
 - **Tray → Quit:** Closes the desktop app and monitoring completely (your applied undervolt stays active). Neither **Tuning only** nor **Quit** stops shared services or unloads drivers. If you don’t want PresentMon or PawnIO installed at all, you can skip them during setup or remove them anytime on **Updates**.
 - **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power.

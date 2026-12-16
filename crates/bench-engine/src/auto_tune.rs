@@ -102,7 +102,7 @@ pub enum Goal {
 }
 
 impl Goal {
-    /// Verification order. Balanced is the recommended result.
+    /// Verification order, independent of display order.
     pub const ALL: [Self; 3] = [Self::Balanced, Self::Efficiency, Self::Performance];
 
     /// The name the desktop shows.

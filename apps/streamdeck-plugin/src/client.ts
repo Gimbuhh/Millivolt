@@ -10,6 +10,7 @@ export type State = {
     active_profile_label?: string | null;
     profile_known?: boolean;
     favorites: (Profile & { slot: number })[];
+    tuning_only?: boolean;
     overlay_visibility_mode: "always_on" | "in_games_only" | "off";
     active_overlay_preset_name: string;
     capture_active: boolean;
@@ -100,6 +101,8 @@ export class Client {
         switch (msg.type) {
             case "state_sync":
                 if (!Array.isArray(msg.favorites)) throw Error("Invalid state");
+                // Never replay the last game's FPS while waiting for fresh telemetry.
+                if (msg.tuning_only && this.snapshot) this.snapshot.frames = null;
                 if (!this.state) {
                     this.delay = 500;
                     this.state = msg;
@@ -115,6 +118,7 @@ export class Client {
                 break;
             case "telemetry":
                 this.snapshot = msg.snapshot;
+                if (this.state?.tuning_only) this.snapshot.frames = null;
                 this.changed("telemetry");
                 break;
             case "profile_list":
