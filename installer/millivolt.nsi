@@ -374,7 +374,7 @@ FunctionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "The app, the hardware service, the overlay and the command-line tool."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPresentMon} "Intel's service shows FPS, frame times and the frame graph."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPawnIo} "Optional driver for CPU temperature and power. Some games block third-party drivers. Leave unchecked if unsure."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPawnIo} "Optional driver for CPU temperature and power. Some games block it; skip if unsure."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------

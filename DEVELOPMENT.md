@@ -22,6 +22,7 @@ How the parts fit together and the rules every change keeps: [docs/architecture.
      )
      ```
    * This is required once per dev machine so Rust's `x86_64-pc-windows-msvc` target can link native Windows binaries (including the desktop app's embedded icon resource) and PresentMon `.lib` files. End users installing Millivolt do **not** need this.
+   * [`.cargo/config.toml`](.cargo/config.toml) links the C runtime statically (`+crt-static`), so the shipped programs run on a clean Windows without the Visual C++ Redistributable. Keep it: without it every program imports `VCRUNTIME140.dll`, and setup fails on PCs that lack the runtime (see hardware-notes).
 2. **Rust (`rustup`)**
    * Install from https://rustup.rs/ (choose the default `x86_64-pc-windows-msvc` host).
    * The exact toolchain version and components (`rustfmt`, `clippy`) are pinned in [`rust-toolchain.toml`](rust-toolchain.toml) and auto-installed by `rustup` on the first `cargo` run.
