@@ -20,6 +20,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Offline comparison builds the published v1.1.0 search.
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -49,6 +51,12 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+      - name: Offline Auto-tune comparison
+        run: |
+          node --test tools/simulation/test.mjs
+          if ($LASTEXITCODE) { throw "Simulation tests failed" }
+          ./tools/simulation/run.ps1 -Suite regression
 
       - name: Check game interaction policy
         run: |

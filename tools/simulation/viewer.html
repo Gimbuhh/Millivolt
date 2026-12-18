@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>Millivolt · Search replay</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ice: #94cfff;
+      --mint: #70e1bd;
+      --muted: #a3b2c7;
+      --line: #28364b;
+      --red: #f98a91;
+      --gold: #ffbf62;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: auto;
+      padding: clamp(14px, 3vw, 48px);
+      max-width: 1390px;
+      background: #090e16;
+      color: #e3edf8;
+      font:
+        14px/1.5 "Segoe UI",
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    header,
+    nav,
+    footer,
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(24px, 3vw, 34px);
+      letter-spacing: -0.04em;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    small,
+    .hint,
+    footer {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    b,
+    output {
+      color: var(--ice);
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 1px solid #384862;
+      background: #172333;
+      border-radius: 7px;
+      padding: 8px 13px;
+      max-width: 100%;
+      cursor: pointer;
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--ice);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    :focus-visible {
+      outline: 2px solid var(--ice);
+      outline-offset: 3px;
+    }
+    input {
+      accent-color: var(--ice);
+    }
+    nav {
+      margin: 22px 0 12px;
+      border-block: 1px solid var(--line);
+      padding: 14px 0;
+    }
+    input[type="range"] {
+      flex: 1;
+      min-width: 100px;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin: 12px 0;
+    }
+    article {
+      min-width: 0;
+      background: #101926;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: clamp(12px, 1.5vw, 24px);
+    }
+    svg {
+      width: 100%;
+      display: block;
+      overflow: visible;
+      color: var(--muted);
+      font:
+        12px "Segoe UI",
+        sans-serif;
+    }
+    .summary {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line);
+      min-height: 84px;
+    }
+    .chart {
+      margin-top: 16px;
+    }
+    strong {
+      font-weight: 600;
+    }
+    .good {
+      color: var(--mint);
+    }
+    .bad {
+      color: var(--red);
+    }
+    .gold {
+      color: var(--gold);
+    }
+    ol {
+      padding: 0;
+      list-style: none;
+    }
+    li {
+      padding: 7px 0;
+      border-top: 1px solid var(--line);
+    }
+    li button {
+      width: 100%;
+      padding: 4px;
+      text-align: left;
+      background: transparent;
+      border-color: transparent;
+    }
+    li button[aria-current="true"] {
+      border-color: var(--ice);
+      color: var(--ice);
+    }
+    details {
+      margin-top: 12px;
+    }
+    summary {
+      cursor: pointer;
+    }
+    footer {
+      margin-top: 14px;
+    }
+    @media (max-width: 780px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+      nav input[type="range"] {
+        order: 4;
+        flex-basis: 100%;
+      }
+      select {
+        width: 100%;
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <b>mV &nbsp; / &nbsp; SIMULATION LAB</b>
+      <h1>Search replay</h1>
+    </div>
+    <select id="seed" aria-label="Scenario"></select>
+  </header>
+  <p id="info" class="hint"></p>
+  <nav>
+    <button id="prev" aria-label="Previous trial">←</button
+    ><button id="play">Replay</button>
+    <button id="next" aria-label="Next trial">→</button
+    ><input id="step" type="range" min="0" aria-label="Trial" />
+    <output id="count" for="step"></output
+    ><label><input id="truth" type="checkbox" checked /> Model boundary</label>
+  </nav>
+  <div class="row hint">
+    <span
+      ><span class="good">● Passed</span>　<span class="bad">× Unstable</span
+      >　<span class="gold">◆ Inconclusive</span>　◎ Current　★ Selected</span
+    ><span>Dashed line · Stock memory at 70 °C and 80 °C</span>
+  </div>
+  <main id="panels"></main>
+  <footer>
+    Simulation only. Dots in the grid show the available core settings. Model
+    results never authorize a GPU change.
+  </footer>
+  <script type="application/json" id="payload">
+    __M2_DATA__
+  </script>
+  <script>
+    const payload = document.getElementById("payload").textContent.trim();
+    const data = payload.startsWith("{") ? JSON.parse(payload) : null;
+    const el = (id) => document.getElementById(id);
+    const { seed, step, prev, next, play, truth } = Object.fromEntries(
+      ["seed", "step", "prev", "next", "play", "truth"].map((k) => [k, el(k)]),
+    );
+    const time = (s) =>
+      Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+    const settings = (p) =>
+      p[0] + " mV / " + p[1] + " MHz / +" + p[2] + " MHz memory";
+    const fmt = (x) => x.toFixed(1);
+    let timer, d;
+    function chart(run, n, power) {
+      const { scenario: c, stock } = d;
+      const coord = (t) =>
+        power ? [t.evidence.Passed.watts, t.evidence.Passed.fps] : t.effective;
+      const show = (t) => !power || (t.evidence.Passed && t.minutes !== 0);
+      const pts = run.trials.filter(show).map(coord);
+      const xs = pts.map((p) => p[0]),
+        ys = pts.map((p) => p[1]);
+      const x0 = power
+        ? Math.floor(Math.min(stock.watts, ...xs) / 10) * 10 - 10
+        : 750;
+      const x1 = power
+        ? Math.ceil(Math.max(stock.watts, ...xs) / 10) * 10 + 10
+        : 1000;
+      const y0 = power
+        ? Math.floor(Math.min(stock.fps, ...ys) / 10) * 10 - 10
+        : c.clock - 30;
+      const y1 = power
+        ? Math.ceil(Math.max(stock.fps, ...ys) / 10) * 10 + 10
+        : c.clock + 360;
+      const X = (x) => 50 + ((x - x0) / (x1 - x0)) * 448,
+        Y = (y) => 168 - ((y - y0) / (y1 - y0)) * 146;
+      let svg = "";
+      for (let i = 0; i <= 4; i++) {
+        const x = x0 + ((x1 - x0) * i) / 4,
+          y = y0 + ((y1 - y0) * i) / 4;
+        svg +=
+          '<path stroke="var(--line)" d="M50 ' +
+          Y(y) +
+          "H498 M" +
+          X(x) +
+          ' 22V168"/><text x="42" y="' +
+          (Y(y) + 4) +
+          '" text-anchor="end">' +
+          Math.round(y) +
+          '</text><text x="' +
+          X(x) +
+          '" y="188" text-anchor="middle">' +
+          Math.round(x) +
+          "</text>";
+      }
+      if (!power) {
+        for (const [v] of c.anchors)
+          for (let f = c.clock; f <= c.clock + 300; f += 30)
+            if (v < 1000)
+              svg +=
+                '<circle cx="' +
+                X(v) +
+                '" cy="' +
+                Y(f) +
+                '" r="1.7" fill="#43556b"/>';
+        if (truth.checked) {
+          let path = "",
+            move = true;
+          for (const [v, f] of d.boundary) {
+            if (f === null) {
+              move = true;
+              continue;
+            }
+            path += (move ? "M" : "L") + X(v) + " " + Y(f);
+            move = false;
+          }
+          svg +=
+            '<path d="' +
+            path +
+            '" stroke="var(--ice)" stroke-dasharray="5 4" fill="none"/>';
+        }
+      } else
+        svg +=
+          '<text x="' +
+          X(stock.watts) +
+          '" y="' +
+          Y(stock.fps) +
+          '" text-anchor="end" fill="var(--ice)">Stock ◇</text>';
+      const rows = run.trials.slice(0, n);
+      rows.forEach((t, i) => {
+        if (!show(t)) return;
+        const [x, y] = coord(t),
+          selected =
+            n === run.trials.length &&
+            run.picks.some((p) => String(p.point) === String(t.point));
+        const mark = t.evidence.Passed
+          ? '<circle r="4" fill="var(--mint)"/>'
+          : t.evidence === "Unstable"
+            ? '<path d="M-5 -5L5 5M-5 5L5 -5" stroke="var(--red)" stroke-width="2.5"/>'
+            : '<path d="M0 -6L6 0L0 6L-6 0Z" fill="var(--gold)"/>';
+        svg +=
+          '<g transform="translate(' +
+          X(x) +
+          " " +
+          Y(y) +
+          ')"><title>Trial ' +
+          (i + 1) +
+          " · " +
+          settings(t.point) +
+          "</title>" +
+          mark +
+          (i === n - 1
+            ? '<circle r="9" stroke="var(--ice)" fill="none" stroke-width="2"/>'
+            : "") +
+          (selected ? '<text x="7" y="-6" fill="var(--gold)">★</text>' : "") +
+          "</g>";
+      });
+      const label = power
+        ? "Performance (FPS) by power (W)"
+        : "Clock (MHz) by voltage (mV)";
+      return (
+        '<div class="chart"><strong>' +
+        label +
+        '</strong><svg role="img" aria-label="' +
+        label +
+        '" viewBox="0 0 526 200" fill="currentColor">' +
+        svg +
+        "</svg></div>"
+      );
+    }
+    function render() {
+      const k = +step.value;
+      prev.disabled = k === 0;
+      next.disabled = k === +step.max;
+      play.disabled = !+step.max;
+      el("count").textContent = "Trial " + k + " / " + step.max;
+      el("panels").innerHTML = d.runs
+        .map((r, i) => {
+          const n = Math.min(k, r.trials.length),
+            t = r.trials[n - 1],
+            s = t?.evidence.Passed,
+            done = n === r.trials.length;
+          const outcome = t
+            ? (t.cause || "Passed") + (t.repeat ? " · repeated settings" : "")
+            : "Stock baseline";
+          const scores = d.scores[i];
+          const measurements = s
+            ? (t.minutes === 0
+                ? ""
+                : fmt(s.fps) + " FPS · " + fmt(s.watts) + " W") +
+              (s.bandwidth_gbs ? " " + fmt(s.bandwidth_gbs) + " GB/s" : "")
+            : "";
+          const result =
+            done && r.status !== "inconclusive"
+              ? Object.entries(scores.goals)
+                  .map(
+                    ([g, v]) =>
+                      "<li><b>" +
+                      g +
+                      "</b> " +
+                      (v.point ? settings(v.point) : "No selection") +
+                      "<br><small>" +
+                      (v.hotOnly
+                        ? "Failed hot challenge"
+                        : (v.reason ??
+                          (v.gap !== null
+                            ? fmt(v.gap) + "% from optimum"
+                            : v.missed
+                              ? "Missed eligible result"
+                              : "No eligible optimum"))) +
+                      (d.optima[g]
+                        ? " · Best eligible " + settings(d.optima[g].point)
+                        : "") +
+                      "</small></li>",
+                  )
+                  .join("")
+              : "";
+          return (
+            '<article><div class="row"><h2>' +
+            (i ? "Working search" : "Frozen v1.1.0") +
+            "</h2><b>" +
+            time(done ? r.elapsed : (t?.at ?? 255)) +
+            "</b></div><small>" +
+            d.policies[i].revision.slice(0, 10) +
+            " · " +
+            (done ? r.status : "in progress") +
+            '</small><div class="summary"><strong>' +
+            (t ? t.stage + " · " + settings(t.point) : r.cause || "Stock") +
+            "</strong><p>" +
+            (r.cause ? "Inconclusive" : outcome) +
+            (measurements ? " · " + measurements : "") +
+            "</p><small>" +
+            (t
+              ? "Effective " + settings(t.effective) + " · " + t.seconds + " s"
+              : "") +
+            "</small></div>" +
+            chart(r, n, false) +
+            chart(r, n, true) +
+            "<ol>" +
+            result +
+            "</ol><details><summary>Trial log · " +
+            n +
+            "</summary><ol>" +
+            r.trials
+              .slice(0, n)
+              .map(
+                (a, j) =>
+                  '<li><button data-index="' +
+                  (j + 1) +
+                  '" aria-current="' +
+                  (j + 1 === n) +
+                  '">' +
+                  (j + 1) +
+                  " · " +
+                  a.stage +
+                  " · " +
+                  settings(a.point) +
+                  " · " +
+                  (a.cause || "Passed") +
+                  "</button></li>",
+              )
+              .join("") +
+            "</ol></details></article>"
+          );
+        })
+        .join("");
+    }
+    function stop() {
+      clearInterval(timer);
+      play.textContent = "Replay";
+      timer = null;
+    }
+    function jump(n) {
+      stop();
+      step.value = n;
+      render();
+    }
+    function select() {
+      d = data.examples[seed.selectedIndex];
+      const c = d.scenario;
+      el("info").textContent =
+        "Model " +
+        (c.model ? "B · boost bins" : "A · continuous") +
+        "   /   " +
+        c.cap +
+        " W limit   /   " +
+        c.clock +
+        " MHz Stock   /   " +
+        (d.scores[0].elapsed === d.scores[1].elapsed
+          ? "Same duration"
+          : "Different durations");
+      step.max = Math.max(...d.runs.map((r) => r.trials.length));
+      jump(step.max);
+    }
+    if (data) {
+      data.examples.forEach(({ scenario: c }) =>
+        seed.add(new Option("Seed " + c.seed + " · " + c.kind, c.seed)),
+      );
+      seed.value = data.focus;
+      seed.onchange = select;
+      step.oninput = () => jump(step.value);
+      truth.onchange = render;
+      prev.onclick = () => jump(+step.value - 1);
+      next.onclick = () => jump(+step.value + 1);
+      el("panels").onclick = (e) => {
+        if (e.target.dataset.index) jump(e.target.dataset.index);
+      };
+      play.onclick = () => {
+        if (timer) return stop();
+        if (step.value === step.max) jump(0);
+        play.textContent = "Pause";
+        timer = setInterval(() => {
+          step.value = +step.value + 1;
+          render();
+          if (step.value === step.max) stop();
+        }, 850);
+      };
+      select();
+    } else
+      el("info").textContent =
+        "Run the simulation to generate the offline viewer.";
+  </script>
+</html>
