@@ -1731,9 +1731,10 @@ impl MainView {
 
     /// Open **Improve stability** for `profile` on the Auto-tune page.
     pub(crate) fn improve_stability(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
-        self.tune_history_open = false;
-        self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
+        // Switching tabs clears any open confirmation, so open the screen afterwards.
         self.switch_tab(NavTab::AutoTune, cx);
+        self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
+        cx.notify();
     }
 
     fn render_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
@@ -1887,12 +1888,7 @@ impl MainView {
                             self.core.auto_tune_state(),
                             millivolt_desktop_core::core::AutoTuneState::Idle
                         ),
-                    cx.listener(move |this, _, _, cx| {
-                        this.switch_tab(crate::view::NavTab::AutoTune, cx);
-                        this.tune_confirm =
-                            Some(crate::auto_tune::Confirm::Improve(profile.clone()));
-                        cx.notify();
-                    }),
+                    cx.listener(move |this, _, _, cx| this.improve_stability(profile.clone(), cx)),
                 )))
             })
             .when_some(form.error.clone(), |d, err| d.child(error_line(err)))
