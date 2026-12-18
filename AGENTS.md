@@ -35,7 +35,9 @@ When a design rule, a design point or a verified fact changes, update the matchi
 
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
 5. **Rebuild the installer** (`installer/build-installer.ps1`) after every change to shipped code, and report its path and SHA-256.
-   **Test installers in Windows Sandbox by default.** Follow DEVELOPMENT.md section 5 for fresh install, upgrade and removal. If Sandbox is unavailable, report the gap. Ask before testing on the host.
+   **Run the full Windows Sandbox suite** for each release candidate, before every release, and whenever changes affect installation, upgrades, removal, service registration or permissions, runtime dependencies, or settings migration. Follow DEVELOPMENT.md section 5 for fresh install, upgrade and removal.
+   Skip Sandbox for routine UI, application logic, tuning and benchmark changes that do not affect those areas. Documentation-only changes need neither an installer rebuild nor Sandbox. Keep the automated quality gates in rule 4.
+   If a required Sandbox run is unavailable, report the gap. Always ask before testing on the host.
 
 6. **Hardware safety.** Never deliberately cause a driver reset without the maintainer's go-ahead. That includes applying a profile expected to fail and running a stress test meant to fail. When you finish, leave the card at stock or at the profile it had before.
 7. **Secrets.** Never handle the manifest signing keys or their passphrases. The maintainer signs with `tools/publish-manifest.ps1`, and the key never reaches CI. Never commit secrets, keys or personal data.
@@ -140,7 +142,10 @@ Published as v1.1.0 on 2026-12-16. Status at release (branch `release/1.1.0`, st
 
 ### 1.2.0: Adaptive Tuning
 
-[Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Planning only. Finish and publish v1.1.0 before starting implementation. Calibrate provisional targets in M1 and M3. Every live Auto-tune run still requires explicit approval.
+[Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Every live Auto-tune run still requires explicit approval.
+
+- Branch `release/1.2.0`, synced with `main` at v1.1.2 on 2026-12-18. M0 to M11 are implemented; M12 (validation and release gates) is in progress, with its status in [release-validation.md](docs/planning/v1.2.0/release-validation.md).
+- **Before merging 1.2.0 into `main`:** the notes describe the change from v1.1.2, the latest published version; installed v1.1.x copies must update to v1.2.0 with settings intact.
 
 ### Later
 
@@ -200,6 +205,10 @@ Why things are the way they are. Add a line when the maintainer decides somethin
 - **Upgrades don't bring a removed PresentMon back** (2026-12-12): the installer preselects PresentMon on a fresh install, and on an upgrade only while it is still installed.
 - **Auto-tune page** (2026-12-12). Use the revised A start screen with three illustrated steps, then B for progress and results. Plot the stored Stock curve and mark the requested target separately. Show stages instead of estimating a completion percentage for a variable search.
 - **Auto-tune searches voltage and frequency together.** Stock is the baseline. Look for higher measured performance at lower power when the card allows it. Recommend **Balanced** first. The result waits for one click (**Make it my everyday profile**). After a reboot mid-search it waits for **Resume** and never continues by itself, because a reboot mid-search usually means a hard hang.
+- **Auto-tune keepalive** (2026-12-18, after the M12 driver-reset tests). Auto-tune keeps using background Cold Current and runs `millivolt-bench.exe --keepalive` beside it, a tiny offscreen picture drawn about 60 times a second, and holds a Windows system-required power request so the PC stays awake while the displays may sleep. On the reference card a failed trial's driver recovery stayed light whenever another process was busy on the card (a drawing window, or the offscreen helper with the monitors asleep), and escalated to a full card reset, which sometimes stalled until a Windows restart, when nothing else was drawing. A visible Cold Current window and a display-required request were tried first and dropped: they need the monitors on.
+- **No Adaptive search switch at release** (2026-12-18). Auto-tune is a one-click start, so v1.2.0 ships one search. Live runs B2 to B5 decide which: if Adaptive search matches or beats the default search on result quality and duration, it becomes the only search (with **Start fresh**, as planned); otherwise the switch is hidden, v1.2.0 ships the default search and Adaptive search stays development-only. The default-search baseline is the two supervised runs of 2026-12-18 (48:40 and 48:32).
+- **Performance keeps the power noise allowance** (2026-12-18, after the supervised M12 runs). Performance may read up to 2 % above Stock's power, the measurement noise; results show such a change as **Same power as Stock**. A strict at-or-below-Stock rule was tried and dropped: it rejected points over 0.1 W differences, cost about 1.5 % FPS on the third live run's data and lengthened searches. An uncapped Performance goal was not chosen.
+- **Equal Auto-tune results** (2026-12-18, from the agreed v1.2.0 interface plan). The three results get equal prominence and none is marked as recommended or styled as the primary action, superseding "Recommend **Balanced** first" below. Results show as cards by default with a table alternative.
 - **Auto-tune goals** (2026-12-12, after the first live run). **Efficiency** is the lowest power at Stock speed, **Performance** the most speed within Stock's power, and **Balanced** the most speed at no more than halfway between their powers. One run verifies all three, each with its own stress test and comparisons. Lowering power matters, and each option covers a different trade-off. The earlier rate (1 % FPS worth 4 % power) put Balanced at the power limit.
 - **Auto-tune verification length** (2026-12-13). Five minutes per goal, with temperature and clock logged per minute. In the second live run the card was already warm from screening and every minute read the same; failures so far came within seconds, and 60 minutes found nothing more.
 - **Auto-tune result choice** (2026-12-13). The start screen lets the user choose any of the three results, all three by default, and shows an estimated length, so a long run isn't a surprise. Efficiency alone skips the clock and memory search.

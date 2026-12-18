@@ -457,7 +457,7 @@ Additional requirements:
 - Preserve benchmark workload consistency.
 - Avoid graphs over the rendered scene.
 
-Auto-tune continues using background rendering by default.
+Auto-tune continues using background rendering, with a keepalive beside it and the PC kept awake (added 2026-12-18 after the M12 driver-reset tests; see hardware-notes).
 
 ---
 

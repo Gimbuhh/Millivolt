@@ -8,6 +8,8 @@ Establish how we measure success before changing how Millivolt tunes a GPU.
 
 ### M1. Baseline and instrumentation
 
+Completed 2026-12-16. The [live search](../../hardware-notes.md#m1-live-reference-2026-12-16) replayed identically. The [Stock and resource measurements](../../hardware-notes.md#m1-stock-repeatability-and-resources-2026-12-16) establish the v1.1.0 timeout behavior and the tray memory gap. Carry thermal calibration into M3 and memory optimization into M11.
+
 Capture the behavior of v1.1.0 so we have a reliable reference throughout development.
 
 - Preserve the existing Auto-tune algorithm as a development reference.
@@ -34,6 +36,8 @@ These measurements remain historical references. We'll need fresh, matched compa
 
 ### M2. Simulation and validation framework
 
+Completed 2026-12-16. The [comparison harness and findings](../../../tools/simulation/README.md) cover 1,000 regression cases and the M1 hardware trace. M2 established legacy parity. M6 adds fresh and history-assisted comparisons. Held-out assessment remains a release task.
+
 This is arguably the most important development milestone.
 
 Build a development-only environment capable of representing different GPU characteristics without touching physical hardware.
@@ -55,6 +59,8 @@ Use independent simulation models and held-out scenarios so the optimizer cannot
 **Completion criterion:** Both Auto-tune generations can be evaluated against identical, reproducible scenarios, including scenarios the new algorithm was not developed against.
 
 ### M3. Benchmark measurement engine
+
+Implemented with [initial calibration](../../hardware-notes.md#m3-stock-calibration-2026-12-16). Keep full scored routes and fixed confirmation for borderline passes. The wider paired accuracy and winner-selection gates remain open before shortening scored routes.
 
 Before making Auto-tune faster, improve the quality of the information it receives.
 
@@ -81,6 +87,8 @@ This is where most of the technical improvements happen.
 
 ### M4. Cold Current II
 
+Implemented 2026-12-17. [Stock telemetry and balanced HUD comparisons](../../hardware-notes.md#m4-cold-current-ii-2026-12-17) met the provisional mean overhead targets on the reference card. Keep per-card calibration, hands-on presentation checks and the Sandbox setup block visible for release validation.
+
 Develop the improved workload and renderer before using them to make optimization decisions.
 
 - Implement the agreed workload and scene improvements.
@@ -102,7 +110,7 @@ The HUD decisions are now settled.
 | Fullscreen | F11 |
 | HUD cycling | H |
 | Windowed mode | Esc from fullscreen |
-| Auto-tune | Background rendering |
+| Auto-tune | Background rendering, with a keepalive (added 2026-12-18, M12) |
 | Preferences | Remember between runs |
 
 Cold Current II results will have their own workload version so older results remain accessible without misleading direct comparisons.
@@ -110,6 +118,8 @@ Cold Current II results will have their own workload version so older results re
 **Completion criterion:** The new workload demonstrates the intended coverage, behaves consistently between runs and meets the resource budget. HUD changes must have no meaningful impact on scoring.
 
 ### M5. Adaptive curve generation
+
+Implemented 2026-12-17 with a shared generator, protected replay, full offset verification and [offline evidence](../../hardware-notes.md#m5-adaptive-replay-2026-12-17). Adaptive V1 is explicit. Retain the old defaults until live validation. Integration with automatic target selection and preset generation belongs to the later milestones.
 
 Replace assumptions about individual cards with GPU-specific curve generation.
 
@@ -130,7 +140,7 @@ Build it as a shared library with deterministic inputs and outputs so it can be 
 
 ### M6. Adaptive Auto-tune search
 
-This is the flagship milestone of v1.2.0.
+Implemented as the opt-in **Adaptive search** switch. The [matched regression comparison](../../../tools/simulation/README.md#m6-regression-record) met the M6 criteria for trial count, goal quality and modeled instability. Median duration, remaining thermal failures and live hardware validation remain open for release.
 
 Implement the new search using the measurement engine, Cold Current II and adaptive curve generator.
 
@@ -162,7 +172,7 @@ Previous Auto-tune runs can help choose where to search, but they must never rep
 
 ### M7. Memory overclock optimization
 
-Although integrated into Auto-tune, memory optimization deserves its own development and validation milestone.
+Implemented 2026-12-18 for Adaptive search with Performance selected. [Regression results](../../../tools/simulation/README.md#m7-memory-regression-record) cover scaling, regressions, combined verification and Stock fallback. Live GPU validation remains open.
 
 - Dynamic hardware-specific limits.
 - Adaptive coarse-to-fine exploration.
@@ -180,7 +190,7 @@ The algorithm must recognize that the highest available memory offset isn't nece
 
 ### M8. Presets and manual undervolting
 
-Extend the shared curve improvements to users who never run Auto-tune.
+Implemented 2026-12-18. **Focus curve editor** offers an explicit adaptive draft alongside unchanged classic presets. See [offline and mock checks](../../hardware-notes.md#m8-focus-curve-editor-2026-12-18). Interactive and live validation remain open.
 
 - GPU-adaptive presets.
 - Existing three goals and four strength levels.
@@ -200,7 +210,7 @@ An important restriction here is that upgrading Millivolt must never silently ch
 
 ### M9. Intelligent recovery and profile management
 
-Implement the supporting systems before exposing all the new functionality through the interface.
+Implemented 2026-12-18. See [M9 recovery checks](../../hardware-notes.md#m9-recovery-and-profiles-2026-12-18). The supporting systems and review steps are in place. M10 covers the remaining presentation work. Cleanup of abandoned trials remains desktop-owned pending an architecture decision.
 
 ##### Improve stability
 
@@ -233,6 +243,8 @@ Implement the supporting systems before exposing all the new functionality throu
 **Completion criterion:** Simulated interruptions at every meaningful stage recover safely without losing verified results, silently applying settings or corrupting saved profiles.
 
 ### M10. Desktop interface
+
+Implemented 2026-12-18 with mock-service and unit tests. Settings has four tabs with **Active now** and **Next boot**, Safe Mode explains its reason and what leaving it does, **Back up** and **Restore** carry preferences without protective state, an optional emergency reset shortcut and driver-change notice are added, Custom profiles and Auto-tune results offer cards with list and table alternatives, **Improve stability** opens from profiles, failed stress tests and Auto-tune, and every control is reachable with the keyboard. Still open: an interactive visual pass across the four themes, 100–200 % scaling and small windows, and screen-reader support (GPUI 0.3 exposes no accessibility tree).
 
 Implement the interface concepts we've agreed on.
 
@@ -269,6 +281,8 @@ Implement individual screens alongside their corresponding backend milestones wh
 ## Phase 4 · Optimization and release
 
 ### M11. Performance and resource optimization
+
+Completed 2026-12-18. See [M11 resources](../../hardware-notes.md#m11-resources-2026-12-18). The renderer's start-up, shutdown, memory and GPU memory match v1.1.1. The installer grew 2.5 %. Logs keep 14 daily files, profile history and imported runs are bounded, and new benchmark run files are a third smaller. The tray now runs GPUI headless, which brought tray CPU from 0.0154 % (v1.1.0) to 0.0109 % over 30 minutes and desktop plus service memory to about 43 MB, under the 50 MB budget. Opening the window takes about 120 ms instead of 60 ms. No new timers or polling, and the game interaction review found no new imports. The maintainer checked theme-switch cycles by hand.
 
 Performance should be monitored throughout development, with a dedicated final pass once everything is integrated.
 

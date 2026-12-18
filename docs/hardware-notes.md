@@ -266,3 +266,243 @@ At `841df4b`, SHA-256 matched between the five installed Millivolt executables a
 ### Desktop monitoring check (2026-12-13)
 
 A temporary desktop-core harness used isolated settings, simulated telemetry and the real debug overlay child on Windows. The supervisor reported running and visible in Always on, stopped in Off with game data still present, then running again in Always on. Enabling Tuning only stopped the child and cleared game and frame readings. Disabling it restored Always on and game readings. This did not test a live game, driver or anti-cheat product.
+
+### M1 counter check (2026-12-16)
+
+On the reference PC, Windows CIM exposed process ID, start counter (ElapsedTime), private working set, processor time, write bytes and Timestamp_Sys100NS in Win32_PerfRawData_PerfProc_Process. Two observations 30.038 s apart matched the running Millivolt desktop (file version 1.1.0.0) and service. The formatted GPUPerformanceCounters GPUProcessMemory and GPUEngine instances used names beginning with `pid_<decimal PID>_` and exposed DedicatedUsage and UtilizationPercentage. The desktop had matching instances and the service had none. Missing readings stay null.
+
+The [development sampler](../tools/baseline/resources.ps1) observed 0.0195% desktop and 0.0033% service CPU normalized to the whole machine, 50,577,408 and 7,254,016 bytes of private working set respectively, and 58,789,888 bytes of desktop dedicated GPU memory. Benchmark storage stayed at 76,475,519 bytes. Window, monitoring and overlay state were uncontrolled. Do not use this sample as a tray budget or acceptance baseline.
+
+### M1 live reference (2026-12-16)
+
+One approved three-goal run on the RTX 5070 Ti, Windows driver 32.0.16.2147. The isolated headless debug runner used the v1.1.0 desktop core and search at 1aeeeeb, the development timing patch, Tuning only, and the installed v1.1.0 service and background Cold Current workload. The installed desktop stayed open. The workload SHA-256 was AEE6198FA832B1BB179B2534F7EDDD858296C8EEFDA8E23886BDCE756C0819FA.
+
+| Goal | Requested mV / MHz | Memory offset MHz | Median MHz | FPS | W |
+|---|---|---:|---:|---:|---:|
+| Stock | Factory | 0 | 2722 | 559.7 | 296.8 |
+| Balanced | 910 / 2842 | +3000 | 2820 | 582.1 | 260.9 |
+| Efficiency | 835 / 2722 | 0 | 2745 | 564.3 | 219.6 |
+| Performance | 960 / 2962 | +3000 | 2902 | 595.8 | 292.7 |
+
+All three goals passed five-minute verification and one comparison each. No additional confirmation ran. The three unstable trials (785/2722, 810/2722 and 835/2812) took 50.754 s combined. Memory bandwidth at 960/2962 rose from 772.5 GB/s to 830.0, 881.0 and 925.0 at +1000, +2000 and +3000 MHz.
+
+The archive recorded 45:00. Recorded stages accounted for 2694.441 s, including 1808.740 s through the first verified result. Stock benchmark and screening took 255.105 s, voltage and margin 309.097 s, clock probes and boost checks 567.336 s, memory 234.889 s, verification 926.917 s and comparisons 401.097 s. Seven of the 25 trials revisited settings for margin, bandwidth, verification or comparison.
+
+All four benchmark warm-ups reached their caps without meeting the settling criterion (120.009 s for Stock, 60.000, 60.005 and 60.004 s for the goals). These intervals are included in the stage times. The trace lacks the raw temperature series needed to establish why. Use this run for search replay and timing, exclude it from settled repeatability calibration.
+
+A fresh extraction replayed the trace and produced the identical report. Local trace SHA-256 is 5BF1480CB992F916072FA4D138E81A7A33F241A0CC6C8B06E7456D71EFCBF33E. The service's last driver reset timestamp advanced during screening. Before and after service states otherwise matched, including Normal safety, zero everyday incidents and the paused everyday profile. Final tuner read-back showed Stock, no core anchors and +0 MHz memory.
+
+### M1 Stock repeatability and resources (2026-12-16)
+
+The System log for the earlier 19:13:25 to 19:58:30 reference search contains three nvlddmkm 153 events (19:21:18, 19:21:40 and 19:23:04 local time), one during each unstable trial. No Display 4101 was found. These are raw event counts, distinct from the service's debounced everyday incidents. The trace covered 18 distinct settings in 25 trials.
+
+For repeatability, an isolated development runner called v1.1.0's measurement and scoring functions directly at Stock. The normal comparison queue requires a non-Stock profile. The runner requested no tuning changes, checked GPU identity and Stock read-back, performed the busy check and rejected resets. It used the same reference machine, driver and workload binary as above. The adapter reported RTX 5070 Ti (Dx12). Standard background Cold Current uses the 2560 x 1440 target, 20 s first phase and 45 s scored phase. The route restarts at each phase (bench-workload/src/gpu.rs and main.rs at 1aeeeeb). The installed desktop stayed in the tray with Tuning only on and no overlay child.
+
+Five consecutive runs with the original 120 s warm-up limit took 979 s. Each scored interval had 174 to 176 telemetry samples. The final 30 s warm-up windows had 116 to 118 temperature samples each. Every run reached the limit without satisfying the 2 C range criterion.
+
+| Run | Final warm-up range (C) | FPS | 1% low FPS | W | MHz | Mean scored temp (C) |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | 69 to 74 | 560.17 | 268.15 | 296.40 | 2710.4 | 73.1 |
+| 2 | 72 to 75 | 558.38 | 268.62 | 296.87 | 2709.1 | 74.2 |
+| 3 | 72 to 75 | 555.20 | 262.95 | 296.31 | 2710.5 | 74.2 |
+| 4 | 72 to 76 | 555.04 | 263.45 | 296.93 | 2707.8 | 74.7 |
+| 5 | 72 to 76 | 555.00 | 263.35 | 296.56 | 2708.3 | 74.5 |
+
+The complete series averaged 556.76 FPS, 265.30 FPS at the 1% low, 296.61 W and 2709.2 MHz. Sample coefficients of variation were 0.428%, 1.065%, 0.094% and 0.044% respectively. The legacy watts/FPS estimate varied by 0.447%. These measure the behavior of the original timeout path. There were zero settled runs. The first-to-last FPS decrease of 0.92% warrants balanced order and independent confirmation in M3. Keep the provisional limits unchanged pending that work.
+
+**Resource observations.** CPU is normalized to all logical processors. Memory is decimal MB at the interval end. Windows raw GPUEngine RunningTime and Timestamp_Sys100NS deltas were taken per matching engine and process instance. The largest engine ratio is reported. The raw RunningTime and UtilizationPercentage values agreed on the desktop's active instances. The workload's 99.1% interval reading was consistent with a 100% formatted endpoint. Missing GPU instances stay unavailable.
+
+| Process | Tray CPU over 120 s | Tray private MB | Active CPU over 27 s | Active private MB | Active dedicated GPU MB |
+|---|---:|---:|---:|---:|---:|
+| Desktop | 0.0154% | 50.57 | 0.0108% | 50.57 | 58.79 |
+| Service | 0.0057% | 7.63 | 0.0036% | 7.74 | unavailable |
+| Development runner | absent | absent | 0.0253% | 27.56 | 0 |
+| Cold Current | absent | absent | 0.6860% | 150.81 | 796.67 |
+| Stream Deck app | 0.0463% | 53.58 | 0.0325% | 53.66 | 100.58 |
+| PresentMon service | 0% | 2.70 | 0% | 2.70 | 0 |
+
+A second 60 s tray interval measured 0.0358% combined desktop and service CPU and 58.21 MB private working set. Both samples beat the 0.1% CPU target and exceeded the provisional 50 MB memory target. The desktop retained 58.79 MB dedicated GPU memory with zero observed engine time during the 60 s interval. Three warm-up samples (60, 45 and 60 s) measured 98.84 to 99.24% on the renderer's busiest engine. During scoring the renderer measured 99.05%, the desktop and controller 0%. This measures rendering demand, not the FPS cost of an overlay in a game. Installed benchmark storage stayed at 76,475,519 bytes. The isolated reference archive was 2,044 bytes and the private trace 12,917 bytes. Process write counters include non-disk I/O.
+
+**Extended warm-up check.** A separate fixed series of three Stock runs raised only the warm-up ceiling to 300 s and took 1128 s. The last 30 s spanned 72 to 76, 73 to 76 and 73 to 76 C. All three reached the ceiling. Mean FPS was 556.19 (0.259% sample variation), mean 1% low was 264.88 FPS (0.865%) and mean power was 296.80 W (0.098%). Do not pool these with the five standard runs. A longer ceiling alone did not resolve settling. In M3 compare temperature and clock trends with matched longer measurements before changing the criterion. Both Stock series ended with the same service state as before, Stock read-back, zero memory offset and no remaining workload or controller process.
+
+## M3 Stock calibration (2026-12-16)
+
+The Stock-only runner used the M3 settling and integration code with the installed v1.1.0 background Cold Current Standard workload on the reference RTX 5070 Ti. The first series stopped during run 4. Runs 1 to 3 were preserved and runs 4 to 12 were collected in a separate block ending 2026-12-17. All 12 settled. The first run of each block took 73.659 and 88.802 s to settle respectively, the rest 39.276 to 40.829 s. In M1 all runs reached the warm-up limit. Retain the existing 4 Hz subscription for now. This does not establish accuracy against a higher-rate power meter. No tuned settings were applied. The service state before and after matched at Stock.
+
+| Metric | Mean | Sample CV across all 12 | Largest absolute paired error |
+|---|---:|---:|---:|
+| FPS | 565.26 | 0.586% | 0.178% |
+| 1% low FPS | 276.14 | 1.647% | 0.979% |
+| GPU watts | 297.41 | 0.149% | 0.116% |
+| Joules per frame | 0.5262 | 0.458% | 0.150% |
+| GPU MHz | 2701.67 | 0.225% | 0.291% |
+
+All four independent pairs met all five proposed limits. Compare one 45 s scored route against the mean of two other complete routes, alternating order. Singles 1, 6, 7 and 12 are compared with runs 2+3, 4+5, 8+9 and 10+11 respectively. The second block ran faster, so retain the between-block variation in the CV. Four pairs on one card cannot establish 95% agreement across workloads, absence of bias, winner selection across profiles or the accuracy of a truncated route. Keep complete scored routes and independent confirmation. Reproduce the analysis with [paired_stock.py](../tools/baseline/paired_stock.py) and the private local records.
+
+The [NVIDIA go-nvml header](https://github.com/NVIDIA/go-nvml/blob/main/pkg/nvml/nvml.h) retrieved 2026-12-16 (SHA-256 `CDCF0865FA0ECA245FA155831F6D30AF9AF61380DB4201F745629B0FE63E6077`) declares `nvmlDeviceGetUUID(nvmlDevice_t, char *, unsigned int)` and `nvmlSystemGetDriverVersion(char *, unsigned int)` returning nvmlReturn_t. Both corresponding buffer constants are 80 bytes including the terminator. These optional read-only calls use the existing NVML loader. Only the SHA-256 digest of the UUID goes into measurement records. Missing identity disables historical comparison.
+
+## M4 Cold Current II (2026-12-17)
+
+Reference RTX 5070 Ti at Stock, DX12, release workload revision 2. A private pipe controller checked Stock and normal safety state before each child, without applying settings. The installed NVIDIA CLI help (`nvidia-smi --help` and `--help-query-gpu`) and a read-only query confirmed GPU 0 graphics clocks in MHz, board power in W, utilization and memory used with CSV output and a 250 ms loop. On this card `power.draw` is a one-second average. These are independent diagnostics, separate from the benchmark's timestamped NVML integration.
+
+One 60 s background stress cycle passed 12 checks. The median reported clocks were 2752 MHz sustained, 2767 MHz in transitions and 2790 MHz in light boost. The three paced holds measured 2272, 1560 and 2741 MHz. The peak was 2820 MHz. Crediting consecutive samples to their starting band yielded 4.63 s below 60%, 5.99 s at 60 to below 90% and 49.23 s at or above 90%, with four crossings. The paced holds reached intermediate clocks. The short menu intervals reduced demand without taking this card down to idle clocks. Do not infer the reached clock from the requested pace.
+
+The final build ran 16 visible Quick tests at 1280 by 720 window placement, with two checks each. Each mode occupied each position once in four blocks (hidden, Cinematic, Detailed, Compact / Cinematic, Compact, hidden, Detailed / Compact, Detailed, Cinematic, hidden / Detailed, hidden, Compact, Cinematic). The controller sent readings every 250 ms. Each test included 15 s of transitions and the full 30 s scored phase. Mean section rates in route order were 651.30, 460.73, 370.35, 675.44 and 317.55 FPS. These sections also differ in camera position. Compare the same section across tests.
+
+| Layout | Mean workload FPS | Mean 1% low | Mean board W | FPS vs hidden | Low vs hidden | Power vs hidden |
+|---|---:|---:|---:|---:|---:|---:|
+| Hidden | 495.26 | 244.07 | 293.84 | baseline | baseline | baseline |
+| Cinematic | 494.82 | 242.42 | 293.98 | -0.088% | -0.673% | +0.047% |
+| Compact | 496.10 | 244.92 | 294.33 | +0.171% | +0.350% | +0.167% |
+| Detailed | 494.17 | 243.57 | 293.74 | -0.220% | -0.205% | -0.034% |
+
+The observed means meet the provisional HUD limits on this system. Four runs per mode do not establish equivalence across hardware. These direct workload tests omit the desktop warm-up and do not test live Auto-tune. All children exited and service state still reported Stock. Private measurements are in `_local/m4/final.jsonl`. The software DX12 check matched six individual and batched 1440p renders including the room transition and repeated first pose. Interactive resizing, shortcut handling and fullscreen transitions still need hands-on confirmation.
+
+The unsigned installer measured 15,226,648 bytes (+0.31% versus the 15,179,003 bytes in the v1.1.0 manifest at c241942). Windows Sandbox Application Control blocked the candidate before fresh installation in two independent instances. Upgrade and removal were not reached. No policy changes or host installation were attempted.
+
+## M5 adaptive replay (2026-12-17)
+
+Inspected the pinned [v1.0.10 source](https://github.com/vuplea/simple-nvidia-undervolt/tree/4eebe99dcb132cd874c01ac169c88df5aa4658b4/src) in a shallow read-only clone.
+
+* `TuneRequest.cs` lines 117 to 165 accepts `--in-tuning-file` with GPU selection, `--no-persist` and `--no-elevate`. Replay excludes other tuning flags. `Program.cs` lines 831 to 891 checks identity, live anchor matching and memory bounds before `ApplyExact`. `TuningDocuments.cs` lines 429 to 488 resolves integer MHz offsets into kHz. Explicit offsets take precedence over informational MHz. Unnamed offsets start at zero.
+* `GpuTuning.cs` lines 432 to 457 and `TuningDocuments.cs` lines 216 to 259 export the contiguous range between nonzero deltas with interior zeros. Index zero has no control entry. Repeated truncated voltages are possible and matched from the top of a run. Adaptive V1 rejects those tables rather than assuming a unique point. `Program.cs` lines 427 to 455 builds status from applied deltas. Compare offsets, not instantaneous boost clocks.
+* `GpuTuning.cs` lines 678 to 705 and 736 to 759 and `NvApi.cs` line 363 establish the 16-point minimum, 200 mV span, 850 mV upper anchor, 100 to 4000 MHz readable range and 1200 MHz boost threshold. Millivolt's additional shape limits are policy. A floor below the 200 MHz target minimum is valid. The local RTX 5070 Ti reference has 127 points, 450 to 1240 mV and 180 to 3202 MHz.
+* The offline checker sampled every fourth target clock from each candidate voltage. It generated 305 plans on the stored reference and rejected 1775 candidate pairs. Across the 1000 synthetic regression tables it generated 92,200 plans and rejected 403,160 candidates. All accepted plans passed the structural checks. Repeated bins can produce the same plan. Mock verification covered changed intermediate and idle offsets, omitted edges, interior gaps, wrong identity and memory. No real adaptive profile was written. Actual acceptance and stability remain unverified.
+
+The unsigned M5 installer measured 15,280,163 bytes (SHA-256 6224ff19120e3cb379cd72b14d84ee2c763175a19ac34a5d8c5562035254ef67). Windows Sandbox Application Control blocked setup in two fresh instances. Fresh installation, upgrade and removal remain unverified. No host installation or policy change was attempted.
+
+## M6 adaptive search (2026-12-18)
+
+The [offline regression record](../tools/simulation/README.md#m6-regression-record) covers the search, historical replay and remaining modeled faults. No adaptive trial was applied to hardware. Mock recovery reproduced the next trial after deletion of the guiding history and retained the completed recommendation.
+
+The unsigned installer measured 15,288,447 bytes (SHA-256 5af67cd84f1e2eef67d7e304db87d3c2113d32fc4c08d8c2646bfa7fbb5107c4). Windows Sandbox Application Control blocked setup in two independent instances before fresh installation. Upgrade and removal were not reached. No host install or policy change was attempted.
+
+## M7 adaptive memory search (2026-12-18)
+
+The [memory regression record](../tools/simulation/README.md#m7-memory-regression-record) covers 1,000 simulated searches and repeats. The new thresholds are software policy. No live Auto-tune or GPU writes were performed. The mock runner used a 1250 MHz limit, verified +1000 MHz with a fresh bandwidth measurement and replayed the same recommendation.
+
+The unsigned installer measured 15,299,440 bytes (SHA-256 afeddb6b44e197484ea143a76d429a885bd8e69617693fb0ee1426149319a2b7). Windows Sandbox passed fresh install, upgrade from v1.1.1 and default removal. The service ran automatically. PresentMon was unavailable offline. These checks do not cover GPU behavior.
+
+## M8 Focus curve editor (2026-12-18)
+
+The offline curve checker accepted all 12 RTX 50 GDDR7 proposals on the saved M1 reference. Standard selected 900 mV / 2505 MHz for Efficiency, 950 mV / 2662 MHz for Balanced and 1040 mV / 2925 MHz for Performance. These are generated requests only. No driver writes, live workload tests or interactive editor checks were performed.
+
+The synthetic catalog test exercised all 144 entries. Desktop tests compared every preview point with shared regeneration and rejected unsupported bins, excessive memory and a changed GPU. A mock service test captured a reference, kept a classic everyday preset through a temporary adaptive trial, round-tripped the custom copy and favorites, and adopted the copy only through Daily. The demo reference now supplies dense synthetic bins for this path.
+
+Windows Sandbox passed fresh installation, upgrade from v1.1.1 and default removal with the unsigned M8 installer (15,341,357 bytes, SHA-256 f1b4223ee579d0253ee8b1ffef295124aa4848b8bdb4c0340ebf24dd77fbc5a3). PresentMon was unavailable offline.
+
+## M9 recovery and profiles (2026-12-18)
+
+Software checks only. The workspace passed formatting and Clippy with warnings denied. All 515 enabled Rust tests passed. The 11 ignored hardware checks stayed disabled. The game interaction policy passed five tests and checked 169 sources and five release executables. Stream Deck type checking, lint, 19 tests and both package builds passed.
+
+- Simulated process loss at each of the eight Auto-tune stages, from finding voltage through confirmation. Recovery retained completed results, skipped the pending trial, stopped at Stock in the owned session and waited for explicit resume. Separate tests cover manual changes, missing capabilities, failed writes, mismatched read-back, Safe Mode and interruption during the reviewed five-minute check.
+- Tested the provisional budget of three interrupted trials across restarts. A counted everyday reset blocked reapplication on adapter arrival. Ordinary reloads still use the existing read-back rules. Safe Mode exit retained the paused everyday choice.
+- Exercised symptom-specific candidates, rejection of a modified proposal, separate Stock handling, revision and favorite remapping, a changed source file after preview, duplicate IDs, orphan revisions and isolation of imported results. Local stress evidence allowed adoption with matching settings and rejected a different driver.
+- Eight simulation harness tests passed. The 1,000-case regression checked 92,200 generated curves and rejected 403,160 targets. Thermal failures and median search time remain open release gates. These simulated results do not establish hardware stability.
+
+The three-interruption budget, symptom choices and 100-report local history limit are implementation choices. Abandoned trial cleanup still requires desktop recovery. No live search, forced reset, or interactive desktop validation was performed for this milestone.
+
+The unsigned M9 installer passed fresh installation, upgrade from v1.1.1 and default removal in Windows Sandbox. PresentMon was unavailable offline. Size 15,419,571 bytes. SHA-256 `e0b46e6766a0b46771c5ba0fdcf4fba88e69ebd23a666d695079cf1067cb877c`.
+
+## M11 resources (2026-12-18)
+
+Compared with the installed v1.1.1 on the reference PC (RTX 5070 Ti, driver 621.47). No tuning was applied and the service state stayed unchanged.
+
+**Renderer.** Eight alternating trials of each build started background Cold Current (`--cold-current`), waited for `ready`, ran a 3 s warm-up, then sent `stop`. Every child exited with code 0 and none remained afterwards.
+
+| Build | Mean start to `ready` | Stop to exit | Peak commit | Peak working set | Dedicated GPU memory (3 trials) |
+|---|---:|---:|---:|---:|---:|
+| v1.1.1 | 1.51 s (1.42–1.62) | 0.05–0.26 s | 991–994 MB | 221–227 MB | 796.6 MB |
+| v1.2.0 | 1.52 s (1.46–1.75) | 0.05–0.19 s | 988–990 MB | 222–226 MB | 796.6 MB |
+
+The 990 MB peak commit is the same in both builds. It counts reserved memory, so it isn't comparable with M1's 150.81 MB private working set. Start-up includes shader compilation, and its time is unchanged.
+
+**NVML in the desktop.** The desktop's telemetry hub already holds an NVML session (the running v1.1.1 desktop had `nvml.dll` loaded). In a bare process, the first `nvmlInit_v2` added 21.6 MB private memory (21.4 MB after creating a D3D11 device), which stayed after `nvmlShutdown` and `FreeLibrary`; `nvml.dll` stayed mapped. Four more init and shutdown cycles added nothing. The v1.2.0 driver-change check therefore adds no lasting memory to the desktop.
+
+**Storage.** Re-serializing the 89 benchmark JSON files on the reference PC compactly shrank them from 76,475,519 to 48,037,712 bytes (37.2 %). v1.2.0 writes new run sample files compactly, and older indented files still load. serde_json without `float_roundtrip` can change the last bit of an `f64` on reading, in either layout. Profile versions, imported runs and logs were unbounded in v1.1.1 and are now bounded (see architecture.md). tracing-appender 0.2.5 deletes the oldest files by prefix when the appender is created and at each rollover (`src/rolling.rs` lines 616 and 732). The user log folder held 452 KB in 13 files.
+
+**Sizes.**
+
+| File | v1.1.1 | v1.2.0 | Change |
+|---|---:|---:|---:|
+| Installer | 15,183,396 | 15,557,199 | +2.5 % |
+| millivolt.exe | 24,820,736 | 26,449,920 | +6.6 % |
+| millivolt-hw-service.exe | 4,527,616 | 4,573,696 | +1.0 % |
+| millivolt-bench.exe | 10,519,040 | 10,534,400 | +0.1 % |
+| millivolt-overlay.exe | 2,941,952 | 2,945,536 | +0.1 % |
+| millivolt-cli.exe | 2,518,528 | 2,551,808 | +1.3 % |
+
+**Background activity.** Since v1.1.1, the code adds no timers or polling loops. New threads are the one-time driver check (at start and when the window opens) and the emergency reset. The Stream Deck server and plugin are unchanged, and telemetry pushes stay throttled to 1 Hz from hub ticks.
+
+**Installed idle (approved by the maintainer).** v1.2.0 replaced v1.1.1 on the reference PC after a backup of the settings and service state. Tuning only was on and no overlay ran, as in M1. The NVIDIA display ran at 359 Hz. CPU is normalized to 16 logical processors.
+
+| Desktop in the tray | CPU | Private working set | Dedicated GPU memory |
+|---|---:|---:|---:|
+| v1.1.0 (M1, 120 s) | 0.0154 % | 50.57 MB | 58.79 MB |
+| v1.2.0, GPUI windowed (two 120 s samples) | 0.0455 %, 0.0576 % | 41.0 MB | 13.1 MB |
+| v1.2.0, headless tray (120 s) | 0.0049 % | 32.2 MB | 0 |
+| v1.2.0, headless tray (1,800 s) | 0.0109 % | 35.7 MB | 0 |
+
+Per-thread CPU over 60 s put 437 of 500 ms in GPUI's `VSyncProvider` thread with no window open. In gpui_platform_windows 0.3.0 the thread starts when graphics attach and loops on every vsync until `detach_gpu` (`src/platform.rs` lines 425 to 500). `App::request_windowing` switches modes only while no window is open, and the Windows switch completes immediately (lines 642 to 660). v1.1.1 used the same GPUI version, so it had the same thread; the higher refresh rate likely explains the gap to M1. The desktop now starts headless with `--tray`, attaches graphics before opening the window and detaches after it closes. With headless, the remaining 47 ms per minute came from the telemetry hub and the WebSocket thread.
+
+The service measured 0.0024 % CPU and 7.59 MB over 120 s (M1: 0.0057 %, 7.63 MB) and 0.0043 % and 7.42 MB over 1,800 s.
+
+Ten cycles of opening from a second launch, minimize, restore and close all completed. The window showed its first frame 114 to 123 ms after the request; the first open, which creates the device, took 152 ms. Windowed, it took about 60 ms. Private bytes read 118 to 127 MB open and 76.8 to 79.1 MB after each close, with no growth across cycles. Back in the tray, CPU measured 0.0065 % and the private working set 35.7 MB, with no GPU memory.
+
+Over 30 minutes in the tray, sampled every minute, the desktop private working set stayed between 34.03 and 34.23 MB, committed memory between 43.21 and 43.48 MB and handles between 424 and 432. The service stayed between 7.08 and 7.29 MB. Benchmark storage did not change.
+
+GPUI exposes no accessibility tree to drive the controls, so the maintainer switched **App theme** repeatedly by hand on the installed build and found no problems.
+
+## M12 live validation (2026-12-18)
+
+The maintainer approved unattended live runs overnight, including deliberate driver resets.
+
+* **Adaptive replay refuses the lowest anchor.** On the reference RTX 5070 Ti every adaptive trial failed: "The tuning from the tuning file … tunes the curve's lowest anchor (450 mV), which has no control entry and cannot be offset." Adaptive V1 names every reference point, including the untouched 450 mV point with offset 0. Pinned `TuningDocuments.cs` lines 537 to 542 refuse any entry that maps to anchor index 0, whatever its offset, and `CURVE-FILES.md` line 80 says anchors a document doesn't name stay stock. The tuner now leaves out the leading zero-offset anchors when it writes the replay file (`replay_document`); the plan Millivolt stores and checks the read-back against is unchanged, so the applied curve is the same. Mock tests never caught it because the mock does not model upstream's anchor matching.
+* After the fix, `millivolt-cli apply --adaptive --mv 1000 --mhz 2797 --mode session` (Stock clock at 1000 mV, so no overclock) applied on the reference card with a matching read-back: 38 named anchors, offsets -405 to -15 MHz. The card went back to Stock right after.
+* **Desktop telemetry stops after a driver reset (open).** In three unattended default-search runs on 18 December, the 815 mV / 2737 MHz voltage trial reset the driver as intended. In the first two runs the service and tuner recovered (later applies and a 60-minute stress test in a new process worked), but in the same desktop process every later workload run ended its warm-up after 30 s without a GPU temperature, so each trial and the Stock baseline came back incomplete ("Cold Current did not return a complete measurement", "Stock did not pass with complete clock and power readings"). A readings log in the third run showed the backend's telemetry worker published its last reading 3 s before the driver reset and none after, so it is stuck rather than reading empty values. Reopening NVML when every core sensor fails does not help because no call returns. In that third run the driver itself did not recover: the workload, the service's tuner process, `nvidia-smi` and a WMI display-adapter query all hung and could not be ended, and the machine needed a restart. Auto-tune in v1.2.0 has not completed live since these changes.
+* **Waiting on a process stuck in the driver.** In the third run the trial never ended: stopping the stuck workload called `kill` and then waited without a limit, and the service's tuner timeout did the same, while holding the engine lock (so `millivolt-cli status` hung too). Both paths, and the tuner launch in the console session, now wait at most 10 s after ending a process and never wait for its output readers, which a surviving process (or one it started) keeps open. A test showed the readers alone held a timed-out call for 29 s when `cmd.exe` had started `ping`.
+* **Naming the stuck telemetry step.** The telemetry worker now marks each step (GPU sensors, CPU sensors, game watch, PresentMon and so on), and the service poller logs `telemetry worker is stuck in one step` with the step after 15 s. The telemetry code is unchanged since v1.1.0, whose live runs kept measuring after a logged driver reset (for example 815 mV / 2782 MHz in the first and second runs), so the blocking call is not yet known.
+* **Supervised reproduction (12:58, maintainer present).** With the build above, the default search reset the driver at 815 mV / 2737 MHz as intended, and this time the driver and the telemetry worker both recovered (no stuck step was logged). The search still stopped: the next trial launched the workload 9 s after the reset and the workload's device creation failed with "Parent device is lost", and each resume within the next 12 s was refused because NVML read the card 100 % busy at about 86 W with the temperature flat at 46 °C. Two minutes later a fresh `nvidia-smi` read 0 %, 180 MHz and 13 W. v1.1.0 used the same 3 s settle and the same launch handling, so its live runs likely recovered in time by chance. After a failed trial (a failed workload or a driver reset the service saw since the trial began), Auto-tune and built-in benchmark queues now wait until fresh readings show the card idle (median usage at most 15 % over 10 s), for up to 2 minutes, before starting the next run; otherwise the job pauses and says whether the card stayed busy or the readings stopped.
+* **Driver recovery does not always complete (13:12 run, maintainer present).** With the recovery wait in place, 790 mV / 2737 MHz failed at 13:19:30. The wait read the card at 100 % usage, 87 W and 2827 MHz for the full 2 minutes and paused the search, and a fresh `nvidia-smi` agreed: 100 % with 16,163 of 16,303 MiB in use and no process owning it, still unchanged 4 minutes later. The NVIDIA driver log (`nvlddmkm` events 14 and 153) shows the difference from a reset that recovers. At 13:05 it logged an error, "GPU recovery action changed from 0x0 (None) to 0x1 (PF FLR)", then GpuRcReset, Resetting, Reset and Restarting TDR within about 30 s, and the card recovered. At 13:19 it logged the error and the PF FLR change, then only GpuRcReset at 13:21:55, with no Resetting, Reset or Restarting, and no Display event 4101. The 08:12 hang logged UCodeReset and an error, with no completion either. So the driver's own recovery sometimes stops partway, which user-mode code cannot repair; the pause message now says the driver may not have recovered and suggests restarting Windows before **Resume**. Why recoveries escalate this way is below (A/B test, 14:10).
+* **Restarting the display device does not recover it (13:29, maintainer approved).** With the card stuck as above, `pnputil /restart-device` on the RTX 5070 Ti returned "Device restarted successfully" after 88 s, but the driver then failed to start: Device Manager status Error, `CM_PROB_FAILED_POST_START`, `nvlddmkm` event 14 at 13:31:09, NVAPI `NVAPI_NVIDIA_DEVICE_NOT_FOUND`, and the displays on the card went black. Only a Windows restart recovers the card from a stalled driver recovery, so an unattended search cannot rely on a device restart.
+* **A continuously drawing window keeps the driver's recovery light (14:10 to 14:24, maintainer present and approved).** Same card, driver 621.47 and Windows build 26300.10075 as the v1.1 runs; no driver, Windows or display adapter change since 2026-12-04, and no TDR overrides under `GraphicsDrivers`. In the System log, all 18 failed trials of the v1.1 searches (12 to 16 December, at the same points: 785 and 810 mV at 2722 MHz) logged only `nvlddmkm` 153 "Error occurred", with no TDR and no recovery action. Every failure on 18 December escalated: event 14 "GPU recovery action changed from 0x0 (None) to 0x1 (PF FLR)", or UCodeReset, then a TDR, and the card came back as a new device object (`\Device\Video3` became `\Device\000000c2`). The two stalls above were such escalations. Every v1.1 failure happened with the desktop app open, and every 18 December failure with it closed, because the development runner needs the app quit. A 60 s stress cycle at 790 mV / 2737 MHz through the development runner (`ab-790`, Custom profile, background Cold Current) gave:
+
+  | Workload | Desktop app | Driver log | Card afterwards |
+  | :--- | :--- | :--- | :--- |
+  | v1.1.1 (from `main` 0a01d90, reporting revision 2 so the v1.2.0 engine accepts it) | Closed | Error, PF FLR, GpuRcReset, Resetting, Reset, Restarting (3 s) | Idle, 0 %, 778 MiB |
+  | v1.1.1 | Open, window shown | Four "Error occurred", nothing else | Idle, 0 %, 827 MiB |
+  | v1.1.1 | Running in the tray, window closed | UCodeReset, event 14, Resetting, Reset, Restarting (3 s) | Idle, 0 %, 722 MiB |
+  | v1.1.1 (14:22, repeat) | Open, window shown | Six "Error occurred", nothing else | Idle, 1 %, 702 MiB |
+  | v1.1.1, Cold Current window shown (`ab-790-visible`) | Running in the tray, window closed | Three "Error occurred", nothing else | Idle, 0 %, 693 MiB |
+  | v1.1.1 | Closed, Task Manager window shown on the same display | Three errors, PF FLR, GpuRcReset, Resetting, Reset, Restarting (5 s) | Idle, 0 %, 703 MiB |
+  | v1.1.1, Cold Current window shown, both monitors put to sleep 15 s before (`SC_MONITORPOWER` 2, 14:28:37) | Running in the tray, window closed | Error, PF FLR, five GpuRcReset at 14:29:05, then event 14 with only a code (14:29:33); no Resetting, Reset or Restarting | **Stalled**: 100 %, 16,163 MiB, 87 W, 2827 MHz, then Device Manager status Error and `nvidia-smi` unable to reach it. Needed a Windows restart |
+
+  Both monitors (2560 × 1440 at 360 Hz and 120 Hz) run on the RTX 5070 Ti; the windows were on the first. So Cold Current II is not the cause: the v1.1.1 workload escalated too. The running app alone doesn't help, and neither does any visible window: Task Manager, which redraws about once a second, didn't. A shown Millivolt window or a shown Cold Current window, both of which draw continuously, kept the recovery light every time (two and one samples). Why an actively drawing window changes the driver's recovery action isn't known. With the monitors asleep the shown Cold Current window did not protect the recovery, and that failure stalled, so the protection depends on the displays being on. The first six recovered, and the card was at Stock after each.
+* **Keeping the displays on (14:50, reference PC).** `millivolt_win32::power::DisplayRequest` (now `PowerRequest`, with the display part optional) calls `PowerCreateRequest` with a simple reason string, then `PowerSetRequest` for `PowerRequestDisplayRequired` and `PowerRequestSystemRequired` (`windows` 0.58 `Win32::System::Power`), and clears both and closes the handle on drop. A non-elevated `CallNtPowerInformation(SystemExecutionState)` read `0x1` (`ES_SYSTEM_REQUIRED`, already held by another program) before, `0x3` (`ES_DISPLAY_REQUIRED` added) while the request was held, and `0x1` again after it was released. An elevated `powercfg /requests` (14:52, maintainer approved the prompt; Millivolt itself never needs elevation for this) listed the test process under DISPLAY and SYSTEM with the reason "Millivolt Auto-tune is testing the graphics card". That build's Auto-tune jobs held this request and showed Cold Current in its own window (run below); the keepalive design that replaced it holds only the system-required part.
+* **Supervised Auto-tune with the window shown and the displays kept on (14:49 to 15:38, maintainer present and approved).** Installed build `0dcc42bd…` (workload `D553E7E6…`), default search, all three goals, through the development runner with the desktop app closed. The Windows display-off timeout on AC power was 120 s, and the maintainer was asked not to use the PC, so without the power request the displays would have been off during every failure. The search tested 940, 890, 840 and 790 mV at 2730 MHz, then 815, the 835 mV margin and clock probes up to 3060 MHz, and the memory steps to +3000 MHz. Three trials failed (790 mV at 14:55:59, 815 mV at 14:57:09, 835 mV / 2820 MHz at 14:58:40). Each logged one `nvlddmkm` 153 "Error occurred" and nothing else: no PF FLR, no TDR, no Display 4101. Every later measurement was complete, and the search finished in 48 min 40 s with all three goals verified (Performance needed the second confirmation benchmark). Measured against Stock (475.6 FPS, 289.3 W, 2730 MHz):
+
+  | Goal | Settings | FPS | W |
+  | :--- | :--- | ---: | ---: |
+  | Balanced | 910 mV / 2850 MHz, memory +3000 MHz | 496.1 (+4.3 %) | 256.5 (−11.3 %) |
+  | Efficiency | 835 mV / 2730 MHz | 479.7 (+0.9 %) | 215.0 (−25.7 %) |
+  | Performance | 985 mV / 3030 MHz, memory +3000 MHz | 510.0 (+7.2 %) | 292.8 (+1.2 %) |
+
+  The card ended at Stock with the everyday profile unchanged (paused). Performance read 1.2 % above Stock's power in its comparison.
+* **What keeps the recovery light (15:45 to 15:48, maintainer present and approved).** Three more 60 s stress cycles at 790 mV / 2737 MHz with the installed v1.2.0 workload (`D553E7E6…`), through the development runner:
+
+  | Setup | Driver log | Card afterwards |
+  | :--- | :--- | :--- |
+  | Millivolt window shown; Cold Current window opened, then hidden after 5.9 s (`ab-790-hidden`); display request held | Two "Error occurred", nothing else | Idle |
+  | Millivolt closed; Cold Current in the background; a PowerShell WinForms window, fullscreen on the main display, near black (RGB 4, 4, 6) with a small dot redrawn every 16 ms; display request held (`ab-790-lit`) | Three "Error occurred", nothing else | Idle |
+  | Millivolt closed; Cold Current in the background; both monitors put to sleep (`SC_MONITORPOWER` 2) 15 s before; a separate process (a development example, since folded into `millivolt-bench.exe --keepalive`) clearing a 256 × 256 offscreen texture on the RTX 5070 Ti about 60 times a second, no window (`ab-790`) | One "Error occurred", nothing else. The helper's own wait timed out once at that moment | Idle, 0 %, 17 W |
+
+  Together with the earlier rows, the recovery stayed light whenever another process was submitting GPU work continuously when the trial failed: the desktop compositor drawing a Millivolt, Cold Current or other window that changes every frame, or an offscreen renderer with the monitors asleep. It escalated when nothing else was drawing: no window, the app in the tray, Task Manager redrawing about once a second, or the monitors asleep with only the failing workload drawing. One sample per setup; the mechanism inside the driver is not known.
+* **Supervised Auto-tune with the keepalive and the monitors asleep (15:57 to 16:46, maintainer present and approved).** Development runner with the desktop app closed, the freshly built workload (`millivolt-bench.exe --keepalive` beside background Cold Current, started by the desktop core for the job and gone afterwards) and the installed service. The Auto-tune job held only the system-required power request. Both monitors were put to sleep at 15:57:59 and `GetLastInputInfo` showed the last input at 15:45:33, so with the 120 s display timeout they stayed asleep for the whole search. Three trials failed (790 mV at 16:05:02, 815 mV at 16:05:36, 835 mV / 2827 MHz at 16:07:06); each logged one `nvlddmkm` 153 "Error occurred" and nothing else, with no PF FLR, TDR or Display 4101. The search finished in 48 min 32 s with all three goals verified (Performance needed the second confirmation benchmark). Measured against Stock (485.7 FPS, 289.8 W):
+
+  | Goal | Settings | FPS | W |
+  | :--- | :--- | ---: | ---: |
+  | Balanced | 910 mV / 2857 MHz, memory +3000 MHz | 506.0 (+4.2 %) | 255.9 (−11.7 %) |
+  | Efficiency | 835 mV / 2737 MHz | 490.5 (+1.0 %) | 213.1 (−26.5 %) |
+  | Performance | 985 mV / 3037 MHz, memory +3000 MHz | 519.6 (+7.0 %) | 292.9 (+1.1 %) |
+
+  The same settings as the run with the window shown, within one clock step. Performance again read about 1 % above Stock's power. The card ended at Stock with the everyday profile unchanged (paused).

@@ -203,7 +203,7 @@ Live checks on a real NVIDIA card (manual, `#[ignore]`):
 cargo test --release -p millivolt-bench-workload --bin millivolt-bench tests::live_workload_measures_and_passes_the_calculation_check -- --ignored --exact --nocapture
 ```
 
-Real results live in `%LOCALAPPDATA%\Millivolt\benchmarks\`: `queue.json` exists only while a queue is unfinished (deleting it while the app is closed abandons the queue; the session stays as it was), `sessions\<id>\session.json` holds the results, `runs\<run>.json` the raw frames and 4 Hz telemetry of each run. Every apply during a benchmark is a `Session` apply through `hw-service`; the previous tuning comes back when the queue ends, is aborted, or is finished from the paused state.
+Real results live in `%LOCALAPPDATA%\Millivolt\benchmarks\`: `queue.json` exists only while a queue is unfinished (deleting it while the app is closed abandons the queue; the session stays as it was), `sessions\<id>\session.json` holds the results, `runs\<run>.json` the raw frames and 4 Hz telemetry of each run (compact JSON since v1.2.0; older indented files still load). Every apply during a benchmark is a `Session` apply through `hw-service`; the previous tuning comes back when the queue ends, is aborted, or is finished from the paused state.
 
 ### Cold Current scene prototypes
 
