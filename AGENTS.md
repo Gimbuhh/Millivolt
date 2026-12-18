@@ -86,10 +86,13 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - 0.1.0–0.5.0: source-only pre-releases for the first five milestones (core plumbing, telemetry, overlay, desktop app, updater and installer).
 - 1.0.0 (2026-12-11): the first public release, adding the benchmark, the stress test and the track record. It is not code-signed.
 - 1.0.1 (2026-12-12): the everyday profile is applied again after a graphics driver restart; the optional components can be removed; automatic update checks can be turned off; every program has version details; labels are centred. It is not code-signed. Windows Defender flagged its installer as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning false positive; the installed programs scan clean. It hasn't been reported to Microsoft, because the next release follows soon.
+- 1.1.0 (2026-12-16): Auto-tune (Efficiency, Balanced and Performance, each verified with a stress test and Cold Current comparisons), the Cold Current workload for the benchmark and stress test, the Stream Deck plugin v1.0.0.0, the Trace Glacial redesign of the app and overlay, **Tuning only**, profile **Export** and **Import**, and **Install PawnIO CPU sensors**. It is not code-signed. What was checked on hardware, in Windows Sandbox and with mocks only is under "1.1.0: Stream Deck and Auto-tune" below.
+- 1.1.1 (2026-12-16): the Stream Deck plugin v1.0.1.0, built with a newer version of its build tool; **Updates** offers **Update in Stream Deck** to users who added the plugin from v1.1.0. It is not code-signed.
+- 1.1.2 (2026-12-18): **Update** replaces an older PawnIO, including one another app installed, after **Update PawnIO?** (2.0.1 to 2.2.0 confirmed on the reference PC, with a restart; Repair and rollback use the same path, mock tests only); a failed component change shows under its row on **Updates**; **Tuning only** says the PawnIO driver stays installed. Started because a maintainer's friend couldn't update Fan Control's PawnIO 2.0.1. Windows Sandbox passed fresh install and upgrades from v1.1.0 and v1.1.1 on the published installer. It is not code-signed. Not tested: Fan Control running during the update, and Fan Control on 2.2.0 afterwards.
 
 ### 1.1.0: Stream Deck and Auto-tune
 
-Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; details in hardware-notes):
+Published as v1.1.0 on 2026-12-16. Status at release (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; details in hardware-notes):
 
 - **Done and confirmed by the maintainer on hardware:**
   - Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback, sensor history, upright gauge, Full graph and per-key colors.
@@ -134,17 +137,6 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
   - At the least, the disabled button says "Install the PawnIO driver first".
   - Done (2026-12-12; the maintainer removed PawnIO from Updates and installed it again with this action on the reference PC, and it worked): `InstallCpuSensors` (protocol v5) and `millivolt-cli components install-cpu-sensors`. The modules row offers the action while the driver is missing. A restart the driver asks for is recorded in `state\components\cpu-sensors-pending.json`; the modules install at the service's next event-driven check once the driver runs, and the service gives up (and says so) if the driver doesn't run after a restart.
 - **Trace Glacial redesign** implemented and checked on hardware across the desktop and live overlay.
-- **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
-- **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
-
-### 1.1.2: PawnIO updates and Tuning only
-
-Branch `release/1.1.2`, started from `main` (v1.1.1) on 2026-12-18. A maintainer's friend with Fan Control's PawnIO 2.0.1 couldn't update it from **Updates**.
-
-- **Done and confirmed by the maintainer on hardware** (2026-12-18, details in hardware-notes): **Update** replaces an older PawnIO (2.0.1 → 2.2.0) after **Update PawnIO?**, with a restart. Repair and rollback use the same uninstall-then-install path (mock tests only).
-- Failures show under the component's row on **Updates**. The service logs every vetted installer's exit code.
-- **Tuning only** says the PawnIO driver stays installed (**Settings** > **Games**, Overlay banner) and links to **Updates**.
-- Not tested: Fan Control running during the update, and Fan Control on 2.2.0 afterwards.
 
 ### 1.2.0: Adaptive Tuning
 
