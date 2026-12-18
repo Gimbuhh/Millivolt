@@ -233,7 +233,9 @@ fn session_title(s: &BenchSession) -> String {
         (_, BenchMode::GameCapture) => format!("In-game · {} profiles", s.results.len()),
         (_, BenchMode::Workload) => format!(
             "{} · {} profiles",
-            s.definition.scene.label(),
+            s.definition
+                .scene
+                .version_label(s.context.as_ref().map(|c| c.workload_revision)),
             s.results.len()
         ),
     };
@@ -1257,7 +1259,29 @@ impl MainView {
         if let Some(adapter) = &session.workload_adapter {
             facts.push(format!("workload on {adapter}"));
         }
-        if session.kind == SessionKind::Queue {
+        facts.push(millivolt_shared::app_version_label(
+            session.app_version.as_deref(),
+        ));
+        if let Some(ctx) = &session.context {
+            if let Some(driver) = &ctx.driver {
+                facts.push(format!("driver {driver}"));
+            }
+            facts.push(format!("method {}", ctx.methodology));
+            if let Some(stock) = session.results.iter().find(|r| r.profile.is_stock())
+                && let Some(delta) = sessions
+                    .iter()
+                    .filter(|s| s.created_unix_s < session.created_unix_s)
+                    .find_map(|s| {
+                        millivolt_desktop_core::historical_fps_delta_pct(
+                            s,
+                            &session,
+                            &stock.profile,
+                        )
+                    })
+            {
+                facts.push(format!("Stock {delta:+.1}% FPS vs previous matching test"));
+            }
+        } else if session.kind == SessionKind::Queue {
             facts.push(format!(
                 "differences under {:.1}% count as noise{}",
                 session.analysis.noise_threshold_pct,
@@ -1439,9 +1463,28 @@ impl MainView {
             badges = badges.child(badge(format!("Unstable · {}", reason.describe()), CORAL));
             any_badge = true;
         }
+        if let Some(summary) = &r.summary {
+            use millivolt_shared::Comparison;
+            if summary.mean.interference || r.runs.iter().any(|run| !run.thermally_settled) {
+                badges = badges.child(badge("Unsettled or interrupted", AMBER));
+                any_badge = true;
+            } else if !r.profile.is_stock() && r.unstable.is_none() {
+                let label = match summary.comparison {
+                    Comparison::Improvement => "Faster",
+                    Comparison::Regression => "Slower",
+                    Comparison::Equivalent => "Within 1%",
+                    Comparison::Inconclusive => "Inconclusive",
+                };
+                badges = badges.child(badge(label, muted()));
+                any_badge = true;
+            }
+        }
         if !r.flags.is_empty() {
             badges = badges.child(badge("Regression?", AMBER));
             any_badge = true;
+        }
+        if let Some([general, shader, memory, geometry, mixed]) = m.and_then(|m| m.section_fps) {
+            name=name.child(div().text_size(px(11.)).text_color(c(muted())).child(format!("FPS by load: general {general:.1}, shader {shader:.1}, memory {memory:.1}, geometry {geometry:.1}, mixed {mixed:.1}")));
         }
         if any_badge {
             name = name.child(badges);

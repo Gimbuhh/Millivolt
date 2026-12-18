@@ -4,6 +4,7 @@
 
 mod bench;
 mod components;
+mod driver;
 mod profiles;
 mod stream_deck;
 
@@ -12,8 +13,14 @@ pub use bench::{
     AutoTuneState, AutoTuneTrial, BenchExportFormat, auto_tune_minutes,
 };
 pub use components::AppInstallerLaunch;
+pub use driver::{DriverChange, driver_change};
+pub use millivolt_bench_engine::auto_tune::stability::{Review, Symptom};
+pub use millivolt_bench_engine::auto_tune::{SAME_POWER_AS_STOCK, same_power_as_stock};
 pub use millivolt_bench_engine::stock_profile;
-pub use profiles::{free_profile_id, same_settings, saved_with_settings, taken_profile_ids};
+pub use profiles::{
+    ImportPreview, RevisionComparison, free_profile_id, same_settings, saved_with_settings,
+    taken_profile_ids,
+};
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -36,6 +43,7 @@ use millivolt_shared::{
     UndervoltIndicator, WsProfileEntry, WsProfileGroup, built_in_overlay_presets, find_preset,
     list_presets, normalize_game_exe, validate_auto_apply, validate_profile,
 };
+use millivolt_telemetry::stall::{HUB_STAGE, Stage};
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 
 use crate::track_record::{GamingTracker, TRACK_RECORD_FILE, TrackRecordView};
@@ -156,6 +164,12 @@ pub struct DesktopStateSnapshot {
     /// Stream Deck and the Millivolt plugin (Updates and Settings pages).
     #[serde(default)]
     pub stream_deck: StreamDeckStatus,
+    /// The NVIDIA driver changed since the user last saw it (notice until dismissed).
+    #[serde(default)]
+    pub driver_change: Option<DriverChange>,
+    /// NVIDIA driver version read at start-up, if known.
+    #[serde(default)]
+    pub driver_version: Option<String>,
 }
 
 /// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
@@ -259,6 +273,8 @@ struct MutableState {
     /// PresentMon client released while the PresentMon Service is updated.
     presentmon_paused: bool,
     stream_deck: StreamDeckStatus,
+    /// NVIDIA driver version read through NVML at start-up or when the window opened.
+    current_driver: Option<String>,
 }
 
 /// Configuration for initializing [`AppCore`].
@@ -380,6 +396,7 @@ impl AppCore {
                 components_error: None,
                 presentmon_paused: false,
                 stream_deck: crate::streamdeck::detect(),
+                current_driver: None,
             }),
             events_tx,
             hub_tx: Arc::new(Mutex::new(None)),
@@ -513,6 +530,11 @@ impl AppCore {
             components: g.components.clone(),
             components_error: g.components_error.clone(),
             stream_deck: g.stream_deck.clone(),
+            driver_change: driver_change(
+                g.settings.known_driver.as_deref(),
+                g.current_driver.as_deref(),
+            ),
+            driver_version: g.current_driver.clone(),
         }
     }
 
@@ -714,6 +736,8 @@ impl AppCore {
         validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
             message: e.to_string(),
         })?;
+        self.check_imported(&profile, mode == ApplyMode::Daily)
+            .map_err(|message| ServiceError::Validation { message })?;
         match self
             .service
             .send(ServiceRequest::ApplyProfile { profile, mode })?
@@ -926,21 +950,27 @@ impl AppCore {
             .state
             .write()
             .map_err(|_| "state lock poisoned".to_string())?;
-        if let Some(existing) = g
-            .settings
+        let mut settings = g.settings.clone();
+        if let Some(existing) = settings
             .custom_profiles
             .iter_mut()
             .find(|p| p.id == profile.id)
         {
+            if !profiles::same_settings(existing, &profile) {
+                settings.profile_revisions.push(existing.clone());
+            }
             *existing = profile;
         } else {
-            g.settings.custom_profiles.push(profile);
+            settings.custom_profiles.push(profile);
         }
-        let updated = g.settings.custom_profiles.clone();
-        let settings_clone = g.settings.clone();
+        profiles::bound_history(&mut settings);
+        self.paths
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        let updated = settings.custom_profiles.clone();
+        g.settings = settings;
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings_clone)?;
         Ok(updated)
     }
 
@@ -993,6 +1023,7 @@ impl AppCore {
             .write()
             .map_err(|_| "state lock poisoned".to_string())?;
         g.settings.custom_profiles.retain(|p| &p.id != profile_id);
+        g.settings.profile_revisions.retain(|p| &p.id != profile_id);
         for slot in &mut g.settings.favorite_profiles {
             if slot.as_ref() == Some(profile_id) {
                 *slot = None;
@@ -1073,6 +1104,23 @@ impl AppCore {
         if let Err(err) = spawned {
             warn!(error = %err, "failed to spawn favorite apply thread");
             self.favorite_apply_running.store(false, Ordering::Release);
+        }
+    }
+
+    /// Emergency reset shortcut: the same as **Reset GPU to Stock** (a running test stops
+    /// first, and the everyday profile is paused across reboots), on a worker thread so the
+    /// hotkey pump stays responsive. It works in Safe Mode and with Tuning only on.
+    pub fn reset_to_stock_in_background(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("millivolt-emergency-reset".into())
+            .spawn(move || {
+                if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
+                    warn!(error = %err, "emergency reset to Stock failed");
+                }
+            });
+        if let Err(err) = spawned {
+            warn!(error = %err, "failed to spawn emergency reset thread");
         }
     }
 
@@ -1775,6 +1823,7 @@ impl AppCore {
         if let Ok(handle) = thread::Builder::new()
             .name("millivolt-svc-poller".into())
             .spawn(move || {
+                let mut reported_stall = None;
                 while !stop_svc.load(Ordering::Relaxed) {
                     for _ in 0..10 {
                         if stop_svc.load(Ordering::Relaxed) {
@@ -1782,6 +1831,7 @@ impl AppCore {
                         }
                         thread::sleep(Duration::from_millis(100));
                     }
+                    report_hub_stall(&mut reported_stall);
                     core_svc.refresh_service_state(false);
                     core_svc.recover_stress_if_needed();
                     core_svc.restore_paused_queue_if_needed();
@@ -2036,7 +2086,9 @@ fn indicator_from_curve(curve: &CurveSpec) -> UndervoltIndicator {
         CurveSpec::Preset { preset_id } => UndervoltIndicator::CappedMv {
             mv: preset_id.definition().max_mv,
         },
-        CurveSpec::Custom { max_mv, .. } => UndervoltIndicator::CappedMv { mv: *max_mv },
+        CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
+            UndervoltIndicator::CappedMv { mv: *max_mv }
+        }
     }
 }
 
@@ -2134,7 +2186,9 @@ fn resolve_active_cap_mv(
         return match &daily.curve {
             CurveSpec::Stock => None,
             CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
-            CurveSpec::Custom { max_mv, .. } => Some(*max_mv),
+            CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
+                Some(*max_mv)
+            }
         };
     }
 
@@ -2142,7 +2196,9 @@ fn resolve_active_cap_mv(
         return match &custom.curve {
             CurveSpec::Stock => None,
             CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
-            CurveSpec::Custom { max_mv, .. } => Some(*max_mv),
+            CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
+                Some(*max_mv)
+            }
         };
     }
 
@@ -2267,6 +2323,30 @@ fn compute_effective_overlay_visible(mode: OverlayVisibilityMode, game_active: b
     }
 }
 
+/// How long one telemetry step may run before the log names it. A pass normally takes
+/// milliseconds; a driver call can block much longer while the driver resets.
+const HUB_STALL_REPORT_MS: u64 = 15_000;
+
+/// Logs the step the telemetry worker is stuck in, once per stall, and when it moves on.
+fn report_hub_stall(reported: &mut Option<Stage>) {
+    match HUB_STAGE.stalled(HUB_STALL_REPORT_MS) {
+        Some((stage, held_ms)) if *reported != Some(stage) => {
+            warn!(
+                ?stage,
+                held_s = held_ms / 1_000,
+                "telemetry worker is stuck in one step"
+            );
+            *reported = Some(stage);
+        }
+        Some(_) => {}
+        None => {
+            if let Some(stage) = reported.take() {
+                info!(?stage, "telemetry worker moved on");
+            }
+        }
+    }
+}
+
 fn run_hub_loop(
     core: Arc<AppCore>,
     stop: Arc<AtomicBool>,
@@ -2330,6 +2410,7 @@ fn run_hub_loop(
     while !stop.load(Ordering::Relaxed) {
         // A running benchmark gets every snapshot (4 Hz) and every frame batch, whatever the
         // overlay shows.
+        HUB_STAGE.enter(Stage::Controls);
         let bench_tx = core.bench_sender();
         let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 
@@ -2437,10 +2518,14 @@ fn run_hub_loop(
                         core.apply_favorite_in_background(slot);
                     }
                 }
+                HotkeyAction::ResetToStock => {
+                    core.reset_to_stock_in_background();
+                }
             }
         }
 
         // 3. Supervise overlay child health (only auto-spawn when overlay should actually show).
+        HUB_STAGE.enter(Stage::Overlay);
         overlay.poll_events();
         if effective_visible && !overlay.is_running() {
             overlay.ensure_started(&layout, true);
@@ -2466,6 +2551,7 @@ fn run_hub_loop(
 
         // 4. Slow telemetry snapshot (2-4 Hz).
         if now >= next_snapshot {
+            HUB_STAGE.enter(Stage::ServiceState);
             let (active_profile, indicator, safety) = {
                 let g = match core.state.read() {
                     Ok(guard) => guard,
@@ -2505,6 +2591,7 @@ fn run_hub_loop(
             } else {
                 break;
             };
+            HUB_STAGE.enter(Stage::Publish);
             let mut snap = snap;
             let pm_status = if tuning_only {
                 snap.game = None;
@@ -2602,6 +2689,7 @@ fn run_hub_loop(
         let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
         let frames_wanted = !tuning_only && (graph_streaming || bench_tx.is_some());
         if frames_wanted && now >= next_frame {
+            HUB_STAGE.enter(Stage::Frames);
             let batch_opt = if let Some(ref mut hub) = live_hub {
                 hub.poll_frames_only()
             } else {
@@ -2635,6 +2723,7 @@ fn run_hub_loop(
             wake_at = next_frame;
         }
         let wait_dur = wake_at.saturating_duration_since(Instant::now());
+        HUB_STAGE.enter(Stage::Idle);
         if !wait_dur.is_zero() {
             match rx.recv_timeout(wait_dur) {
                 Ok(ctrl) => pending_ctrl = Some(ctrl),
@@ -2700,6 +2789,78 @@ mod tests {
         })
         .unwrap();
         assert_ne!(rev(), rtx40, "a saved profile changes the list");
+    }
+
+    #[test]
+    fn a_revised_profile_keeps_one_stream_deck_entry_under_its_id() {
+        let (core, _mock_svc, _dir) = temp_core("deck-revision");
+        let mut profile = TuningProfile {
+            id: ProfileId::new("daily-uv").unwrap(),
+            name: "Daily UV".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 880,
+                mhz_at_max: Some(2800),
+            },
+            memory: MemorySpec::Stock,
+        };
+        core.save_custom_profile(profile.clone()).unwrap();
+        profile.curve = CurveSpec::Custom {
+            max_mv: 895,
+            mhz_at_max: Some(2800),
+        };
+        core.save_custom_profile(profile).unwrap();
+        assert_eq!(core.snapshot().settings.profile_revisions.len(), 1);
+        let entries: Vec<_> = core
+            .ws_profile_groups()
+            .into_iter()
+            .flat_map(|g| g.profiles)
+            .filter(|p| p.profile_id.as_str() == "daily-uv")
+            .collect();
+        assert_eq!(entries.len(), 1, "a key bound to the profile keeps working");
+    }
+
+    #[test]
+    fn a_new_driver_shows_a_notice_until_dismissed() {
+        let (core, _mock_svc, dir) = temp_core("driver-change");
+        core.note_driver("621.47".into());
+        assert_eq!(
+            core.snapshot().driver_change,
+            None,
+            "the first version is silent"
+        );
+        core.note_driver("622.10".into());
+        let change = core
+            .snapshot()
+            .driver_change
+            .expect("a changed driver is noticed");
+        assert_eq!(
+            (change.previous.as_str(), change.current.as_str()),
+            ("621.47", "622.10")
+        );
+        core.acknowledge_driver().unwrap();
+        assert_eq!(core.snapshot().driver_change, None);
+        let saved = DesktopPaths::from_root(dir).load_settings();
+        assert_eq!(saved.known_driver.as_deref(), Some("622.10"));
+    }
+
+    #[test]
+    fn the_emergency_shortcut_is_unassigned_by_default_and_can_be_bound() {
+        let (core, _mock_svc, _dir) = temp_core("emergency-hotkey");
+        let s = core.snapshot();
+        assert_eq!(s.settings.hotkeys.binding(HotkeyAction::ResetToStock), None);
+        let mut hotkeys = s.settings.hotkeys.clone();
+        *hotkeys.binding_mut(HotkeyAction::ResetToStock) = Some("ctrl+alt+shift+s".into());
+        core.update_hotkeys(hotkeys).unwrap();
+        assert_eq!(
+            core.snapshot()
+                .settings
+                .hotkeys
+                .binding(HotkeyAction::ResetToStock)
+                .map(String::as_str),
+            Some("Ctrl+Shift+Alt+S")
+        );
     }
 
     #[test]

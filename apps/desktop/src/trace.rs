@@ -76,7 +76,7 @@ fn wire(tuned: bool) -> gpui::Canvas<()> {
 }
 
 /// Voltage and clock axis bounds `(lo_mv, hi_mv, min_mhz, max_mhz)` covering all plotted points.
-fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
+pub(crate) fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
     let mut lo_mv = u32::MAX;
     let mut hi_mv = 0;
     let mut min_mhz = u32::MAX;
@@ -105,7 +105,7 @@ fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
     )
 }
 
-fn curve_canvas(data: HeroCurve) -> gpui::Canvas<()> {
+pub(crate) fn curve_canvas(data: HeroCurve) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -333,7 +333,8 @@ pub fn hero(
         })
         .when_some(delta, |d, delta| {
             let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
-            let power_color = if delta.power_pct <= -0.5 {
+            let same_power = millivolt_desktop_core::core::same_power_as_stock(delta.power_pct);
+            let power_color = if delta.power_pct < 0.0 && !same_power {
                 mint()
             } else {
                 SLATE
@@ -347,7 +348,11 @@ pub fn hero(
                     .gap(px(6.))
                     .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
                     .child(badge(
-                        format!("{:+.1}% power", delta.power_pct),
+                        if same_power {
+                            millivolt_desktop_core::core::SAME_POWER_AS_STOCK.to_string()
+                        } else {
+                            format!("{:+.1}% power", delta.power_pct)
+                        },
                         power_color,
                     ))
                     .child(

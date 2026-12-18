@@ -407,6 +407,18 @@ impl MainView {
                     body,
                     CORAL_SOFT,
                 ))
+                .child({
+                    let profile = daily.clone();
+                    button_sm(
+                        "failed-improve",
+                        "Improve stability",
+                        Btn::Secondary,
+                        self.snapshot.service_connected && self.busy.is_none(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.improve_stability(profile.clone(), cx)
+                        }),
+                    )
+                })
                 .child(button_sm(
                     "clear-daily",
                     if busy {
@@ -957,10 +969,11 @@ impl MainView {
                             .text_size(px(11.5))
                             .text_color(c(muted()))
                             .child(format!(
-                                "{} · {} · {} minutes",
+                                "{} · {} · {} minutes · {}",
                                 millivolt_bench_time(r.created_unix_s),
-                                r.scene.label(),
-                                r.minutes
+                                r.scene.version_label(r.workload_revision),
+                                r.minutes,
+                                millivolt_shared::app_version_label(r.app_version.as_deref()),
                             )),
                     ),
             );
@@ -975,6 +988,18 @@ impl MainView {
                 Btn::Secondary,
                 self.snapshot.service_connected && self.busy.is_none(),
                 cx.listener(move |this, _, _, cx| this.set_daily_from_stress(profile.clone(), cx)),
+            ));
+        }
+        if !r.profile.is_stock() && matches!(r.status, StressStatus::Failed { .. }) {
+            let profile = r.profile.clone();
+            header = header.child(button_sm(
+                SharedString::from(format!("stress-improve-{id}")),
+                "Improve stability",
+                Btn::Secondary,
+                self.snapshot.service_connected
+                    && self.busy.is_none()
+                    && !self.snapshot.bench.running,
+                cx.listener(move |this, _, _, cx| this.improve_stability(profile.clone(), cx)),
             ));
         }
         if r.status != StressStatus::Running {

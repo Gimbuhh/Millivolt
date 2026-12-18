@@ -13,6 +13,7 @@ fn checkpoint(core: &Arc<AppCore>) -> Job {
             stock: Score::new(300., 230.),
             screen: Score::new(300., 230.),
             sustained_mhz: 2745,
+            review: None,
             improve: None,
             goals: Goal::ALL.to_vec(),
         },
@@ -32,20 +33,21 @@ fn reopen(dir: &Path, svc: Arc<MockServiceBridge>) -> Arc<AppCore> {
 #[test]
 fn fresh_start_excludes_other_jobs_and_stops_cleanly() {
     let (core, _svc, dir) = temp_core("tune-start");
-    core.start_auto_tune(Goal::ALL.to_vec()).unwrap();
+    core.start_auto_tune(Goal::ALL.to_vec(), false).unwrap();
     wait_for("stock workload", || {
         matches!(
             core.auto_tune_state(),
             AutoTuneState::Running {
                 trial: None,
-                memory_limit: Some(1500)
+                memory_limit: Some(1500),
+                ..
             }
         )
     });
     assert_eq!(core.bench_progress().kind, SessionKind::AutoTune);
     assert!(core.start_quick_capture().is_err());
-    assert!(core.start_auto_tune(Goal::ALL.to_vec()).is_err());
-    assert!(core.start_auto_tune(Vec::new()).is_err());
+    assert!(core.start_auto_tune(Goal::ALL.to_vec(), false).is_err());
+    assert!(core.start_auto_tune(Vec::new(), true).is_err());
     assert!(
         core.apply_profile(stock_profile(), ApplyMode::Session)
             .is_err()

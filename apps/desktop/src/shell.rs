@@ -11,9 +11,9 @@ use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{
-    AnyWindowHandle, App, Bounds, DisplayId, Pixels, QuitMode, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, prelude::*, px,
-    size,
+    AnyWindowHandle, App, Bounds, DisplayId, GraphicalEnvironment, Pixels, QuitMode,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions,
+    WindowingRequest, point, prelude::*, px, size,
 };
 use millivolt_desktop_core::LaunchOptions;
 use millivolt_desktop_core::core::{AppCore, AppCoreConfig, CoreEvent, TrayVisualState};
@@ -63,6 +63,11 @@ struct Shell {
 
 pub fn run(options: LaunchOptions, mut single_instance: PrimaryInstance) -> Result<()> {
     let core = AppCore::new(AppCoreConfig::production(options.mock_mode));
+    {
+        // Driver-change awareness reads NVML once at start-up, off the UI thread.
+        let core = Arc::clone(&core);
+        std::thread::spawn(move || core.check_driver());
+    }
 
     // Holding Shift while the tray app starts at logon sends SkipNextAutoApply.
     if options.shift_held_at_start {
@@ -91,67 +96,75 @@ pub fn run(options: LaunchOptions, mut single_instance: PrimaryInstance) -> Resu
     }
 
     let start_minimized = options.start_minimized;
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx: &mut App| {
-            // Grayscale antialiasing: ClearType assumes an RGB-stripe subpixel layout and fringes
-            // on QD-OLED/WOLED panels; grayscale also matches the overlay's text.
-            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-            crate::theme::init_ui_font(cx);
-            let summary = core.state_sync_summary();
-            let tray = match TrayIconBuilder::new()
-                .with_icon(tray_icon_for_state(summary.tray_state))
-                .with_tooltip(tray_tooltip_for_summary(&summary))
-                .with_menu_on_left_click(false)
-                .build()
-            {
-                Ok(tray) => tray,
-                Err(err) => {
-                    warn!(error = %err, "failed to create tray icon");
-                    cx.quit();
-                    return;
-                }
-            };
-            let tray_tx = tx.clone();
-            TrayIconEvent::set_event_handler(Some(move |event| {
-                let _ = tray_tx.unbounded_send(UiEvent::Tray(event));
-            }));
-
-            let shell = Rc::new(RefCell::new(Shell {
-                core: Arc::clone(&core),
-                tray,
-                tray_state: summary.tray_state,
-                window: None,
-                opening: false,
-                window_open: Arc::clone(&window_open),
-            }));
-
-            {
-                let shell = Rc::clone(&shell);
-                cx.on_window_closed(move |_cx, closed_id| {
-                    let mut sh = shell.borrow_mut();
-                    let ours = sh.window.map(|h| AnyWindowHandle::from(h).window_id());
-                    if ours == Some(closed_id) {
-                        sh.window = None;
-                        sh.window_open.store(false, Ordering::SeqCst);
-                        info!("Main window closed -> destroyed (tray-first)");
-                    }
-                })
-                .detach();
+    let mut app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    if start_minimized {
+        // No graphics device while only the tray icon exists. A windowed GPUI app keeps a
+        // thread waking at every display refresh (359 times a second on the reference PC).
+        app = app.with_windowing(WindowingRequest::Headless);
+    }
+    app.run(move |cx: &mut App| {
+        // Grayscale antialiasing: ClearType assumes an RGB-stripe subpixel layout and fringes
+        // on QD-OLED/WOLED panels; grayscale also matches the overlay's text.
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        crate::theme::init_ui_font(cx);
+        let summary = core.state_sync_summary();
+        let tray = match TrayIconBuilder::new()
+            .with_icon(tray_icon_for_state(summary.tray_state))
+            .with_tooltip(tray_tooltip_for_summary(&summary))
+            .with_menu_on_left_click(false)
+            .build()
+        {
+            Ok(tray) => tray,
+            Err(err) => {
+                warn!(error = %err, "failed to create tray icon");
+                cx.quit();
+                return;
             }
+        };
+        let tray_tx = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            let _ = tray_tx.unbounded_send(UiEvent::Tray(event));
+        }));
 
-            if !start_minimized {
-                open_main_window(&shell, cx);
-            }
+        let shell = Rc::new(RefCell::new(Shell {
+            core: Arc::clone(&core),
+            tray,
+            tray_state: summary.tray_state,
+            window: None,
+            opening: false,
+            window_open: Arc::clone(&window_open),
+        }));
 
-            let shell_for_events = Rc::clone(&shell);
-            cx.spawn(async move |cx| {
-                while let Some(event) = rx.next().await {
-                    handle_ui_event(&shell_for_events, event, cx);
+        {
+            let shell = Rc::clone(&shell);
+            cx.on_window_closed(move |cx, closed_id| {
+                let mut sh = shell.borrow_mut();
+                let ours = sh.window.map(|h| AnyWindowHandle::from(h).window_id());
+                if ours == Some(closed_id) {
+                    sh.window = None;
+                    sh.window_open.store(false, Ordering::SeqCst);
+                    info!("Main window closed -> destroyed (tray-first)");
+                    // The window is gone, so release the graphics device and its vsync
+                    // thread until the next window opens.
+                    cx.request_windowing(WindowingRequest::Headless)
+                        .detach_and_log_err(cx);
                 }
             })
             .detach();
-        });
+        }
+
+        if !start_minimized {
+            open_main_window(&shell, cx);
+        }
+
+        let shell_for_events = Rc::clone(&shell);
+        cx.spawn(async move |cx| {
+            while let Some(event) = rx.next().await {
+                handle_ui_event(&shell_for_events, event, cx);
+            }
+        })
+        .detach();
+    });
 
     Ok(())
 }
@@ -272,11 +285,23 @@ fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut
         show: false,
         ..Default::default()
     };
-    let task = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| MainView::new(core, mica, window, cx))
-    });
+    // Attach the graphics device first if the app went headless in the tray.
+    let windowing = cx
+        .graphical_environment()
+        .is_none()
+        .then(|| cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect())));
     let shell = Rc::clone(shell);
     cx.spawn(async move |cx| {
+        if let Some(windowing) = windowing
+            && let Err(err) = windowing.await
+        {
+            warn!(error = %err, "failed to attach graphics for the Millivolt window");
+        }
+        let task = cx.update(|cx| {
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| MainView::new(core, mica, window, cx))
+            })
+        });
         let result = task.await;
         let mut sh = shell.borrow_mut();
         sh.opening = false;

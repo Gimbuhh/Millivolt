@@ -3,8 +3,8 @@
 //! the less common options behind "More options". The preview mirrors `millivolt-overlay.exe`.
 
 use gpui::{
-    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString,
-    deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString, div,
+    img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
@@ -25,9 +25,9 @@ use crate::theme::{
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, banner, banner_text, button_sm, centered_label,
-    centered_text, chip, disclosure, group, grouped, ico_hover, icons, menu_item, menu_panel,
-    page_header, row, section_label, section_label_with, segmented, segmented_full_width,
-    select_trigger, switch,
+    centered_text, chip, disclosure, dropdown, group, grouped, ico_hover, icons, menu_item,
+    menu_panel, page_header, row, section_label, section_label_with, segmented,
+    segmented_full_width, select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
@@ -1285,9 +1285,6 @@ impl MainView {
             .map_or_else(|| "Main display".to_string(), |(l, _)| l.clone());
         let open = self.display_menu_open;
         let mut menu = menu_panel()
-            .absolute()
-            .top(px(32.))
-            .right_0()
             .w(px(280.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.display_menu_open = false;
@@ -1304,18 +1301,17 @@ impl MainView {
                 ),
             );
         }
-        div()
-            .relative()
-            .child(
-                select_trigger("display-picker", current, open).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.display_menu_open = !open;
-                        cx.notify();
-                    }),
-                ),
-            )
-            .when(open, |d| d.child(deferred(menu).with_priority(1)))
+        dropdown(
+            select_trigger("display-picker", current, open).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.display_menu_open = !open;
+                    cx.notify();
+                }),
+            ),
+            open,
+            menu,
+        )
     }
 }
 
