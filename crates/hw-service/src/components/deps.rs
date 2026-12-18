@@ -140,9 +140,12 @@ pub struct ProcessInstallerRunner;
 
 impl InstallerRunner for ProcessInstallerRunner {
     fn run(&self, exe: &Path, args: &[String], timeout: Duration) -> Result<i32, String> {
-        millivolt_win32::process::run_direct_with_timeout(exe, args, timeout)
+        let code = millivolt_win32::process::run_direct_with_timeout(exe, args, timeout)
             .map(|out| out.exit_code)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // Logged for every run, success included: a setup can exit 0 without changing anything.
+        tracing::info!(exe = %exe.display(), ?args, code, "vetted installer exited");
+        Ok(code)
     }
 }
 

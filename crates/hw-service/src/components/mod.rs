@@ -51,15 +51,25 @@ const INSTALLER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MSIEXEC: &str = r"C:\Windows\System32\msiexec.exe";
 /// `ERROR_SUCCESS_REBOOT_REQUIRED` and `ERROR_SUCCESS_REBOOT_INITIATED`.
 const EXIT_REBOOT_REQUIRED: i32 = 3010;
-/// PawnIO setup's exit code when it declines to install because PawnIO is already installed.
-/// Seen live 2026-12-10 running `PawnIO_setup.exe -install -silent` (2.2.0) with 2.2.0 installed
-/// (= Win32 `ERROR_ALREADY_EXISTS`); the setup source is not public.
+/// PawnIO setup's exit code when it declines to install because PawnIO is already installed, in
+/// any version (= Win32 `ERROR_ALREADY_EXISTS`). Seen live running `PawnIO_setup.exe -install
+/// -silent` (2.2.0) over 2.2.0 (2026-12-10) and over 2.0.1 (2026-12-18); the setup source is not
+/// public. Installs over an installed PawnIO therefore uninstall first (`replace_pawnio`).
 const PAWNIO_EXIT_ALREADY_INSTALLED: i32 = 183;
 const EXIT_REBOOT_INITIATED: i32 = 1641;
 /// `ERROR_UNKNOWN_PRODUCT` from `msiexec /x` when the product is already gone.
 const EXIT_UNKNOWN_PRODUCT: i32 = 1605;
 /// Two boot times (now minus the uptime) this close belong to the same boot.
 const SAME_BOOT_TOLERANCE_S: u64 = 120;
+
+/// A vetted PawnIO setup on disk. Its hash and publisher are checked again right before it runs.
+#[derive(Clone, Copy, Debug)]
+struct PawnIoSetup<'a> {
+    version: &'a str,
+    exe: &'a Path,
+    sha256: &'a str,
+    publisher: Option<&'a str>,
+}
 
 /// Static configuration of the Component Manager.
 #[derive(Clone, Debug)]
@@ -1204,17 +1214,12 @@ impl Inner {
 
     /// Run a verified PawnIO setup with `-install -silent`; returns whether a reboot is
     /// required. Exit code 183 is explained rather than passed through (see
-    /// [`PAWNIO_EXIT_ALREADY_INSTALLED`]).
-    fn run_pawnio_setup(
-        &self,
-        version: &str,
-        exe: &Path,
-        sha256: &str,
-        publisher: Option<&str>,
-    ) -> Result<bool, String> {
-        self.verify_staged(exe, sha256, publisher)?;
+    /// [`PAWNIO_EXIT_ALREADY_INSTALLED`]); it is expected only when no uninstall entry lists the
+    /// installed PawnIO.
+    fn run_pawnio_setup(&self, setup: PawnIoSetup) -> Result<bool, String> {
+        self.verify_staged(setup.exe, setup.sha256, setup.publisher)?;
         let code = self.deps.installer.run(
-            exe,
+            setup.exe,
             &["-install".into(), "-silent".into()],
             INSTALLER_TIMEOUT,
         )?;
@@ -1231,13 +1236,73 @@ impl Inner {
                     .pawnio_installed_version()
                     .unwrap_or_else(|| "unknown".into());
                 Err(format!(
-                    "PawnIO setup {version} declined because PawnIO {installed} is already \
+                    "PawnIO setup {} declined because PawnIO {installed} is already \
                      installed (exit code 183). Uninstall PawnIO from Apps & features, then \
-                     install it again from this page"
+                     install it again from this page",
+                    setup.version
                 ))
             }
             other => Err(format!("PawnIO setup exited with code {other}")),
         }
+    }
+
+    /// Run a verified PawnIO setup with `-uninstall -silent`; returns whether a reboot is
+    /// required. Verified on 2026-12-18 (hardware-notes): the 2.2.0 setup removes its own version
+    /// and an older 2.0.1, exit 0, while a running 2.0.1 driver stays loaded until a restart.
+    fn run_pawnio_uninstall(&self, setup: PawnIoSetup) -> Result<bool, String> {
+        self.verify_staged(setup.exe, setup.sha256, setup.publisher)?;
+        let code = self.deps.installer.run(
+            setup.exe,
+            &["-uninstall".into(), "-silent".into()],
+            INSTALLER_TIMEOUT,
+        )?;
+        match code {
+            0 => Ok(false),
+            EXIT_REBOOT_REQUIRED | EXIT_REBOOT_INITIATED => {
+                lock(&self.state).pending_reboot = true;
+                Ok(true)
+            }
+            other => Err(format!("PawnIO setup (uninstall) exited with code {other}")),
+        }
+    }
+
+    /// Replace an installed PawnIO: uninstall it with `uninstaller`, then install with
+    /// `installer`. PawnIO setup refuses `-install` while any version is installed (exit code 183,
+    /// verified 2026-12-18 with 2.2.0 over 2.0.1), so an update, a repair and a rollback all go
+    /// through here. Returns whether a restart is needed. Runs with PawnIO's dependants suspended.
+    fn replace_pawnio(
+        &self,
+        installed: &str,
+        uninstaller: PawnIoSetup,
+        installer: PawnIoSetup,
+    ) -> Result<bool, String> {
+        let old = display_version(installed);
+        let new_version = installer.version;
+        self.set_phase(InstallPhase::Removing, None);
+        let reboot = self.run_pawnio_uninstall(uninstaller)?;
+        if let Some(still) = self.deps.probe.pawnio_installed_version() {
+            return Err(if reboot {
+                format!(
+                    "PawnIO {old} is removed after a restart. Restart Windows, then install \
+                     PawnIO {new_version} from this page"
+                )
+            } else {
+                format!(
+                    "PawnIO setup finished, but PawnIO {} is still installed. Remove it in \
+                     Windows Settings > Apps > Installed apps, then install PawnIO {new_version} \
+                     from this page",
+                    display_version(&still)
+                )
+            });
+        }
+        self.set_phase(InstallPhase::Installing, None);
+        let install_reboot = self.run_pawnio_setup(installer).map_err(|e| {
+            format!(
+                "PawnIO {old} was removed, but PawnIO {new_version} didn't install: {e}. \
+                     Install it again from this page"
+            )
+        })?;
+        Ok(reboot || install_reboot)
     }
 
     fn install_pawnio_driver(
@@ -1247,14 +1312,24 @@ impl Inner {
     ) -> Result<String, String> {
         let sha = entry.artifacts[0].sha256.clone();
         let publisher = entry.authenticode_publisher.clone();
+        let installed = self.deps.probe.pawnio_installed_version();
+        // Never downgrade a newer PawnIO another app installed.
+        if let Some(v) = installed
+            .as_deref()
+            .filter(|v| compare_versions(v, &entry.version).is_gt())
+        {
+            return Err(format!(
+                "PawnIO {} is installed, which is newer than the vetted {}. Millivolt keeps it",
+                display_version(v),
+                entry.version
+            ));
+        }
         // Like LibreHardwareMonitor (`MainForm.cs:171-185`), don't re-run setup over the same
-        // version: PawnIO setup refuses that with exit code 183. A same-version install that is
-        // *not* working still goes through setup as a repair attempt.
-        let same_version = self
-            .deps
-            .probe
-            .pawnio_installed_version()
-            .is_some_and(|v| compare_versions(&v, &entry.version).is_eq());
+        // version when it works. A same-version install that is *not* working is reinstalled as a
+        // repair attempt.
+        let same_version = installed
+            .as_deref()
+            .is_some_and(|v| compare_versions(v, &entry.version).is_eq());
         if same_version
             && self.deps.probe.service_running(PAWNIO_SERVICE_NAME)
             && self.deps.dependants.pawnio_device_smoke().is_ok()
@@ -1269,19 +1344,37 @@ impl Inner {
                 entry.version
             ));
         }
+        let setup = PawnIoSetup {
+            version: &entry.version,
+            exe: staged,
+            sha256: &sha,
+            publisher: publisher.as_deref(),
+        };
         self.set_phase(InstallPhase::StoppingDependants, None);
         self.deps.dependants.suspend_pawnio();
         let result = (|| {
-            self.set_phase(InstallPhase::Installing, None);
-            // Silent switches verified live: `-install -silent` (exit 0; 3010 = restart needed; 183 = already installed).
-            let reboot =
-                self.run_pawnio_setup(&entry.version, staged, &sha, publisher.as_deref())?;
+            let reboot = match installed.as_deref() {
+                // The vetted setup uninstalls an older or the same version (verified with 2.2.0
+                // over 2.0.1 and over 2.2.0).
+                Some(old) => self.replace_pawnio(old, setup, setup)?,
+                None => {
+                    self.set_phase(InstallPhase::Installing, None);
+                    // Silent switches verified live: `-install -silent` (exit 0; 3010 = restart
+                    // needed; 183 = already installed).
+                    self.run_pawnio_setup(setup)?
+                }
+            };
             self.record_installer(|r| &mut r.pawnio_driver, Self::installer_ref(entry))?;
-            if reboot {
-                return Ok(format!(
-                    "Installed PawnIO {}; restart Windows to finish",
+            let done = match installed.as_deref() {
+                Some(old) if !same_version => format!(
+                    "Updated PawnIO {} to {}",
+                    display_version(old),
                     entry.version
-                ));
+                ),
+                _ => format!("Installed PawnIO {}", entry.version),
+            };
+            if reboot {
+                return Ok(format!("{done}; restart Windows to finish"));
             }
             self.set_phase(InstallPhase::SmokeTest, None);
             let smoke = if !self.deps.probe.service_running(PAWNIO_SERVICE_NAME) {
@@ -1298,7 +1391,7 @@ impl Inner {
                     entry.version
                 ));
             }
-            Ok(format!("Installed PawnIO {}", entry.version))
+            Ok(done)
         })();
         self.deps.dependants.resume_pawnio();
         result
@@ -1513,14 +1606,31 @@ impl Inner {
         self.set_phase(InstallPhase::StoppingDependants, None);
         self.deps.dependants.suspend_pawnio();
         let result = (|| {
-            self.set_phase(InstallPhase::Installing, None);
-            let reboot = self.run_pawnio_setup(
-                &prev.version,
-                &path,
-                &prev.sha256,
-                prev.authenticode_publisher.as_deref(),
-            )?;
-            // Whether PawnIO setup downgrades in place is not documented: check the outcome.
+            let prev_setup = PawnIoSetup {
+                version: &prev.version,
+                exe: &path,
+                sha256: &prev.sha256,
+                publisher: prev.authenticode_publisher.as_deref(),
+            };
+            let reboot = match self.deps.probe.pawnio_installed_version() {
+                // Setup refuses `-install` over any installed version (exit code 183), so the
+                // installed version's own vetted setup removes it first.
+                Some(installed) => {
+                    let (exe, sha256, publisher) = self.pawnio_uninstaller(&installed)?;
+                    let uninstaller = PawnIoSetup {
+                        version: &installed,
+                        exe: &exe,
+                        sha256: &sha256,
+                        publisher: publisher.as_deref(),
+                    };
+                    self.replace_pawnio(&installed, uninstaller, prev_setup)?
+                }
+                None => {
+                    self.set_phase(InstallPhase::Installing, None);
+                    self.run_pawnio_setup(prev_setup)?
+                }
+            };
+            // Check the outcome: the version the setup left installed.
             let installed = self.deps.probe.pawnio_installed_version();
             if !reboot
                 && installed
@@ -1708,20 +1818,12 @@ impl Inner {
         self.deps.dependants.suspend_pawnio();
         let result = (|| {
             self.set_phase(InstallPhase::Removing, None);
-            self.verify_staged(&setup, &sha, publisher.as_deref())?;
-            let code = self.deps.installer.run(
-                &setup,
-                &["-uninstall".into(), "-silent".into()],
-                INSTALLER_TIMEOUT,
-            )?;
-            let reboot = match code {
-                0 => false,
-                EXIT_REBOOT_REQUIRED | EXIT_REBOOT_INITIATED => {
-                    lock(&self.state).pending_reboot = true;
-                    true
-                }
-                other => return Err(format!("PawnIO setup (uninstall) exited with code {other}")),
-            };
+            let reboot = self.run_pawnio_uninstall(PawnIoSetup {
+                version: &installed,
+                exe: &setup,
+                sha256: &sha,
+                publisher: publisher.as_deref(),
+            })?;
             if !reboot && let Some(still) = self.deps.probe.pawnio_installed_version() {
                 return Err(format!(
                     "PawnIO setup finished, but PawnIO {still} is still installed. Remove it in \

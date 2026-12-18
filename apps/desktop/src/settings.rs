@@ -14,7 +14,7 @@ use crate::theme::{
     text, text_soft, white,
 };
 use crate::tuning::resolve_profile_title;
-use crate::view::{MainView, SliderKey};
+use crate::view::{MainView, NavTab, SliderKey};
 use crate::widgets::{
     Btn, ICO_HOST, badge, button_sm, chip, grouped, ico_hover, icon_button, icons, keycaps,
     page_header, row, section_label, segmented, switch,
@@ -808,8 +808,27 @@ impl MainView {
                     .min_w_0(),
             )
             .into_any_element();
+        // Tuning only can't unload a kernel driver other apps may share, so say it stays.
+        let pawnio = self.pawnio_driver_installed().then(|| {
+            row(
+                "PawnIO driver",
+                Some(
+                    "Stays installed when Tuning only is on. If a game blocks it, remove it \
+                     under Updates."
+                        .into(),
+                ),
+                button_sm(
+                    "tuning-only-pawnio",
+                    "Open Updates",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| this.switch_tab(NavTab::Components, cx)),
+                ),
+            )
+            .into_any_element()
+        });
         if enabled {
-            return grouped(vec![tuning]);
+            return grouped(std::iter::once(tuning).chain(pawnio).collect());
         }
         let has_manual = s.settings.manual_pid.is_some();
         let mut ignored = div()
@@ -889,8 +908,9 @@ impl MainView {
                 ))
             });
 
-        let rows = vec![
-            tuning,
+        let mut rows = vec![tuning];
+        rows.extend(pawnio);
+        rows.extend([
             row(
                 "Track a specific game",
                 Some(
@@ -913,7 +933,7 @@ impl MainView {
                 ignored,
             )
             .into_any_element(),
-        ];
+        ]);
         grouped(rows)
     }
 
