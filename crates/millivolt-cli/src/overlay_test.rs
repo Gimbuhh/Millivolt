@@ -449,7 +449,9 @@ fn indicator_from_curve(curve: &CurveSpec) -> UndervoltIndicator {
         CurveSpec::Preset { preset_id } => UndervoltIndicator::CappedMv {
             mv: preset_id.definition().max_mv,
         },
-        CurveSpec::Custom { max_mv, .. } => UndervoltIndicator::CappedMv { mv: *max_mv },
+        CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
+            UndervoltIndicator::CappedMv { mv: *max_mv }
+        }
     }
 }
 
