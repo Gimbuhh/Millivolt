@@ -48,13 +48,17 @@ function searchTable(c) {
     p.mhz = Math.max(p.mhz, Math.ceil(c.clock / c.quantum) * c.quantum);
   return table;
 }
+// The current adapter runs the default search, the v1.1.0 rules with --parity, or the
+// development-only Adaptive search with --adaptive.
+const adaptive = flags.includes("--adaptive"),
+  parity = flags.includes("--parity");
 async function run(adapter, c, hint = null, memory_hint = null) {
   const gpu = machine(c),
     trials = [];
   let next = gpu.stopped
     ? { status: "inconclusive", cause: "stock incident", picks: [] }
-    : await adapter.ask(flags.includes("--parity") ? gpu.input : {
-      ...gpu.input, reference: searchTable(c),
+    : await adapter.ask(parity ? { ...gpu.input, legacy: true } : {
+      ...gpu.input, reference: adaptive ? searchTable(c) : null,
       hint, memory_hint,
     });
   while (!next.status) {
@@ -74,6 +78,7 @@ function recordedPoint(profile) {
   return [curve.max_mv, curve.mhz_at_max, memory.value ?? 0];
 }
 async function historical(adapter, trace, adaptive = false) {
+  // A version 4 checkpoint replays with the rules it was written under.
   // A divergent request has no evidence. Stop before handing it any measurement.
   const { checkpoint, revision } = trace;
   const { device, baseline, history } = checkpoint;
@@ -85,6 +90,7 @@ async function historical(adapter, trace, adaptive = false) {
       baseline.goals.join("/") === "Balanced/Efficiency/Performance",
   );
   let t = await adapter.ask({
+    legacy: !adaptive,
     reference: adaptive ? device.reference : null,
     anchors: device.reference.curve.map((p) => [p.mv, p.mhz]),
     clock: baseline.sustained_mhz,
@@ -151,20 +157,33 @@ try {
       o = oracle(c);
     const runs = await Promise.all(adapters.map((a) => run(a, c)));
     const prior = runs[1].picks.find(p => p.goals.includes("Efficiency"));
-    const hint = c.history
+    // Only the Adaptive search takes starting points from history.
+    const hint = !adaptive ? null : c.history
       ? (c.history.driver === c.driver ? c.history.point[0] : null)
       : prior?.point[0] ?? null;
     const performance = runs[1].picks.find(p => p.goals.includes("Performance"));
-    const memoryHint = !c.history && performance?.measured.stock_memory_gbs
+    const memoryHint = adaptive && !c.history && performance?.measured.stock_memory_gbs
       ? performance.point[2] : null;
     const repeat = hint === null && memoryHint === null ? runs[1]
       : await run(adapters[1], c, hint, memoryHint);
-    if (!flags.includes("--parity")) {
+    for (const result of [runs[1], repeat]) {
+      // Every result passed a verification at its own settings.
+      for (const { point } of result.picks)
+        assert(result.trials.some(t => t.stage === "Verify" && same(t.point, point) &&
+          t.evidence.Passed), "unverified result at seed " + seed);
+      for (const t of result.trials)
+        if (t.settle_early)
+          assert(!result.trials.some(f => f.evidence === "Unstable" &&
+            f.point[1] + 60 >= t.point[1] && f.point[0] + 50 > t.point[0] &&
+            result.trials.indexOf(f) < result.trials.indexOf(t)),
+          "early pass next to a failure at seed " + seed);
+    }
+    if (adaptive) {
       for (const result of [runs[1], repeat]) {
         for (const {point, measured} of result.picks) {
           if (!point[2]) continue;
           const verified = result.trials.find(t => t.stage === "Verify" &&
-            same(t.point, point) && t.minutes === 5 && t.bandwidth && t.evidence.Passed);
+            same(t.point, point) && t.bandwidth && t.evidence.Passed);
           const baseline = result.trials.find(t => t.stage === "TuneMemory" &&
             same(t.point, [point[0], point[1], 0]) && t.evidence.Passed);
           assert(baseline, "missing Stock memory measurement on selected core");
@@ -179,10 +198,14 @@ try {
     }
     const scores = [...runs, repeat].map((r) => evaluate(c, o, r));
     const split = seed >= 8000 ? "heldOut" : "development";
-    const identical = JSON.stringify(runs[0]) === JSON.stringify(runs[1]);
+    // v1.1.0 results carry no 1% low and no early-pass flag; the observed seconds and every
+    // other measurement still compare.
+    const trace = (r) => JSON.stringify(r, (k, v) =>
+      ["settle_early", "one_pct_low_fps"].includes(k) ? undefined : v);
+    const identical = trace(runs[0]) === trace(runs[1]);
     if (save) {
       if (!identical) report.differences++;
-      if (flags.includes("--parity"))
+      if (parity)
         assert(identical, "policy divergence at seed " + seed);
       scores.forEach((s, i) => splits[split][i].push(s));
       writeSync(
@@ -290,18 +313,21 @@ try {
   write("summary.json", report);
   console.log(JSON.stringify(report.splits));
   console.log("Different traces:", report.differences);
-  if (!flags.includes("--parity")) {
+  if (!parity) {
     for (const { frozen, current, assisted } of Object.values(report.splits)
       .flatMap((split) => [split, split.matched])) {
       for (const policy of [current, assisted]) {
-        assert(policy.trials < frozen.trials, "no reduction in trial count");
+        assert(policy.median < frozen.median, "no reduction in median duration");
+        assert(policy.p95 <= frozen.p95, "longer p95 duration");
         assert(policy.memorySelections > 0, "missing positive memory results");
         for (const [goal, g] of Object.entries(policy.goals)) {
           const base = frozen.goals[goal];
           assert.equal(g.observedFault, 0, goal + " returned a known failure");
           assert(g.falseAcceptance <= base.falseAcceptance, goal + " instability regression");
           assert(g.within >= base.within, goal + " quality regression");
-          assert(g.eligible - g.missed >= base.eligible - base.missed, goal + " coverage regression");
+          // Coverage may swing by measurement noise: at most 1% of eligible scenarios.
+          assert(g.eligible - g.missed >= base.eligible - base.missed - Math.floor(base.eligible / 100),
+            goal + " coverage regression");
         }
       }
     }

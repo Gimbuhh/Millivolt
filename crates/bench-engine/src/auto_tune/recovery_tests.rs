@@ -341,6 +341,19 @@ fn interruption_matrix_never_promotes_a_pending_result() {
     }
 }
 
+/// Removes the fields version 8 added, as in a checkpoint written by an earlier build.
+fn strip(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(map) => {
+            map.remove("cycle");
+            map.remove("settle_early");
+            map.values_mut().for_each(strip);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+        _ => {}
+    }
+}
+
 #[test]
 fn legacy_checkpoint_is_cleaned_up_without_mixing_methods() {
     let (h, service, device, mut job) = fixture();
@@ -352,6 +365,7 @@ fn legacy_checkpoint_is_cleaned_up_without_mixing_methods() {
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     doc["version"] = 4.into();
+    strip(&mut doc);
     doc["device"].as_object_mut().unwrap().remove("context");
     std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
     assert!(matches!(
@@ -445,7 +459,7 @@ fn adaptive_history_only_orders_trials_and_verified_results_survive_restart() {
             panic!()
         };
         if trial.stage == Stage::Verify {
-            assert_eq!(trial.stress_minutes(), Some(5));
+            assert_eq!(trial.stress(), Some((5, StressCycle::Full)));
             verified = true;
         }
         let outcome = if max_mv < 890 {
@@ -640,4 +654,32 @@ fn process_loss_at_each_search_stage_keeps_only_completed_results() {
         assert!(seen.contains(&stage), "{stage:?} absent from {seen:?}");
     }
     assert!(!job.verified().is_empty());
+}
+
+#[test]
+fn a_checkpoint_from_before_the_faster_search_resumes_with_its_own_rules() {
+    use millivolt_shared::StressCycle;
+    let (h, service, device, mut job) = fixture();
+    let first = job.begin(&service, BOOT).unwrap();
+    assert_eq!(first.cycle, StressCycle::Screening);
+    job.finish(&service, &first, PASS).unwrap();
+    let Decision::Test(next) = job.decision().clone() else {
+        panic!()
+    };
+    drop(job);
+    let path = h.dir.join("auto-tune.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // A version 7 file has no cycle or early-pass fields.
+    doc["version"] = 7.into();
+    strip(&mut doc);
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let recovered = Job::recover(&h.store, &device, &service).unwrap().unwrap();
+    let Decision::Test(t) = recovered.decision() else {
+        panic!()
+    };
+    assert_eq!(t.cycle, StressCycle::Full);
+    assert!(!t.settle_early);
+    assert_eq!(t.profile, next.profile);
+    assert_eq!(t.stress(), Some((1, StressCycle::Full)));
 }

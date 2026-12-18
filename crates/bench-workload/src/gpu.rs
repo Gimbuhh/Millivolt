@@ -128,6 +128,8 @@ fn check(@builtin(global_invocation_id) gid: vec3<u32>) {
 #[derive(Debug)]
 pub enum GpuFailure {
     DeviceLost(String),
+    /// A frame did not finish within [`FRAME_TIMEOUT`]: the GPU hung.
+    Stalled(String),
     Error(String),
 }
 
@@ -584,8 +586,12 @@ impl Gpu {
             })
             .map(|_| ())
             .map_err(|e| {
-                self.health().err().unwrap_or_else(|| {
-                    GpuFailure::Error(format!("The GPU stopped responding: {e}"))
+                self.health().err().unwrap_or_else(|| match e {
+                    wgpu::PollError::Timeout => GpuFailure::Stalled(format!(
+                        "The GPU stopped responding for {} s.",
+                        FRAME_TIMEOUT.as_secs()
+                    )),
+                    e => GpuFailure::Error(format!("The GPU stopped responding: {e}")),
                 })
             })?;
         self.health()

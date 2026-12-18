@@ -12,6 +12,9 @@ struct Start {
     reference: Option<ReferenceCurveDocument>,
     hint: Option<u32>,
     memory_hint: Option<i32>,
+    /// Replay with the rules of checkpoints written before v1.2.0 (parity with v1.1.0).
+    #[serde(default)]
+    legacy: bool,
     anchors: Vec<[u32; 2]>,
     screen: Score,
     stock: Score,
@@ -84,13 +87,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 input.stock,
                 input.clock,
                 input.limit,
-            )?
+            )
+            .map(|s| if input.legacy { s.legacy() } else { s })?
         };
         loop {
             let msg = match search.decision() {
                 Decision::Test(t) => {
                     json!({"stage":t.stage,"goal":t.goal,"point":point(&t.profile,&input)?,
-                    "minutes":t.stress_minutes(),"bandwidth":t.measures_bandwidth()})
+                    "seconds":t.stress_seconds(),"settle_early":t.settle_early,
+                    "bandwidth":t.measures_bandwidth()})
                 }
                 Decision::Recommend { results, .. } => {
                     let mut picks = Vec::new();

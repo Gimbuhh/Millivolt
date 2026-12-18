@@ -120,7 +120,6 @@ pub struct MainView {
     pub tune_confirm: Option<crate::auto_tune::Confirm>,
     /// The results to search for, in `AutoTuneGoal::ALL` order (Balanced, Efficiency,
     /// Performance).
-    pub tune_adaptive: bool,
     pub tune_goals: [bool; 3],
     /// Completed Auto-tune runs archived on disk, newest first.
     pub tune_history: Vec<millivolt_desktop_core::core::AutoTuneRecord>,
@@ -272,7 +271,6 @@ impl MainView {
             bench,
             profile_import: None,
             tune_confirm: None,
-            tune_adaptive: false,
             tune_goals: [true; 3],
             tune_history,
             tune_history_open: false,

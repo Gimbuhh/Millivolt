@@ -180,6 +180,17 @@ fn driver_reset_during_trial_rejects_that_point_and_continues() {
 }
 
 #[test]
+fn a_stalled_frame_without_a_driver_reset_rejects_that_point_and_continues() {
+    let (h, device) = ready();
+    h.w()
+        .workload_script
+        .insert(("auto-tune".into(), 2), WorkloadFault::Stalled);
+    assert!(matches!(start(&h, &device), Ok(Decision::Recommend { .. })));
+    assert!(h.w().applied.is_stock());
+    assert!(session_applies_only(&h.w().calls));
+}
+
+#[test]
 fn after_a_driver_reset_the_next_trial_waits_for_an_idle_card() {
     let (h, device) = ready();
     h.w().driver_reset_on = Some(("auto-tune".into(), 2));
@@ -420,4 +431,38 @@ fn adaptive_runner_rechecks_bandwidth_and_replays_the_verified_combination() {
         result
     );
     assert!(h.w().applied.is_stock());
+}
+
+#[test]
+fn settled_verification_passes_after_three_minutes() {
+    let (h, device) = ready();
+    start(&h, &device).unwrap();
+    let w = h.w();
+    // The mock reads the same temperature and clock every minute, and the shared profile sits
+    // away from every failure, so its verification ends after three of five minutes.
+    let longest = w
+        .published
+        .iter()
+        .filter_map(|p| match p.step {
+            BenchStep::Stressing {
+                elapsed_s,
+                total_s: 300,
+                ..
+            } => Some(elapsed_s),
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    assert!((175..200).contains(&longest), "{longest}");
+    // Screening trials run the 45-second mix.
+    assert!(
+        w.published
+            .iter()
+            .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 45, .. }))
+    );
+    assert!(
+        !w.published
+            .iter()
+            .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 60, .. }))
+    );
 }

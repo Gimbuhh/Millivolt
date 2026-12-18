@@ -6,7 +6,7 @@ import { oracle, evaluate, stats } from "./evaluate.mjs";
 const trial = (c, minutes = 1) => ({
   point: [950, c.clock, 0],
   stage: minutes === 5 ? "Verify" : "FindVoltage",
-  minutes,
+  seconds: minutes === null ? null : minutes * 60,
   bandwidth: false,
 });
 test("both models cover each category and produce identical input streams on replay", () => {
@@ -138,4 +138,15 @@ test("a hot-only failure is distinct from observed instability", () => {
   };
   const result = evaluate(c, oracle(c), run).goals.Efficiency;
   assert(result.falseAcceptance && result.hotOnly && !result.observedFault);
+});
+
+test("a settled verification away from failures ends after three minutes", () => {
+  const c = scenario(0);
+  const verify = (settle_early) =>
+    machine(c).observe({ ...trial(c, 5), settle_early });
+  const full = verify(false),
+    early = verify(true);
+  assert.equal(full.seconds, 308);
+  assert([188, 248].includes(early.seconds));
+  assert.deepEqual(early.evidence.Passed.clock_mhz, full.evidence.Passed.clock_mhz);
 });

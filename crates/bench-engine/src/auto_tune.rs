@@ -8,7 +8,8 @@ pub mod stability;
 use crate::{analysis::SINGLE_RUN_NOISE_PCT, stock_profile};
 use millivolt_shared::{
     CurveSpec, MAX_CAP_MV, MAX_CORE_CLOCK_MHZ, MAX_MEM_OFFSET_MHZ, MIN_CAP_MV, MIN_CORE_CLOCK_MHZ,
-    MemorySpec, ProfileId, ReferenceCurveDocument, TuningProfile, WorkloadScene, validate_profile,
+    MemorySpec, ProfileId, ReferenceCurveDocument, StressCycle, TuningProfile, WorkloadScene,
+    validate_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,9 @@ const MAX_BOOST: u32 = 300;
 /// The card is already warm from screening when verification starts: on the reference card
 /// every verification minute read the same temperature and clock from minute one (2026-12-13).
 const VERIFY_MINUTES: u32 = 5;
+/// A verification away from every observed failure may end after this many minutes, once the
+/// last two minutes read the same temperature and clock (see `Trial::settle_early`).
+pub const SETTLED_VERIFY_MINUTES: u32 = 3;
 /// The memory bandwidth load after each memory trial's stress minute.
 pub(crate) const BANDWIDTH_MS: u32 = 5_000;
 /// Run-to-run spread of the sustained power reading. Repeated trials of one profile on the
@@ -170,15 +174,17 @@ pub fn same_power_as_stock(power_pct: f64) -> bool {
     power_pct.abs() <= POWER_NOISE_PCT
 }
 
-/// Rough length of a search in minutes, for the start screen. Based on the third live run
-/// on the reference card (2026-12-13) with coarse-to-fine voltage/memory sweeps, settled
-/// warm-ups and conditional confirmation benchmarks.
+/// Rough length of a search in minutes, for the start screen. Based on the default-search
+/// runs on the reference card (2026-12-18: 48 min 40 s and 48 min 32 s with one-minute
+/// screening and five-minute verification), with each screening trial 15 s shorter.
+/// Efficiency's verification sits next to the voltage that failed, so it runs all five minutes;
+/// Balanced and Performance usually pass after three.
 pub fn estimated_minutes(goals: &[Goal]) -> u32 {
     const STOCK: u32 = 4;
-    const VOLTAGE: u32 = 6;
-    const CLOCK: u32 = 12;
+    const VOLTAGE: u32 = 5;
+    const CLOCK: u32 = 10;
     const MEMORY: u32 = 4;
-    const RESULT: u32 = VERIFY_MINUTES + 3;
+    const COMPARE: u32 = 3;
     if goals.is_empty() {
         return 0;
     }
@@ -187,8 +193,19 @@ pub fn estimated_minutes(goals: &[Goal]) -> u32 {
     } else {
         0
     };
-    let results = Goal::ALL.iter().filter(|g| goals.contains(g)).count() as u32;
-    STOCK + VOLTAGE + boost + results * RESULT
+    let results: u32 = Goal::ALL
+        .iter()
+        .filter(|g| goals.contains(g))
+        .map(|g| {
+            COMPARE
+                + if *g == Goal::Efficiency {
+                    VERIFY_MINUTES
+                } else {
+                    SETTLED_VERIFY_MINUTES
+                }
+        })
+        .sum();
+    STOCK + VOLTAGE + boost + results
 }
 
 /// Improve stability adds voltage, so it may not save power. It must not cost speed or
@@ -226,11 +243,19 @@ pub struct Trial {
     /// The goal a verification trial is for. `None` while screening and for Improve stability.
     pub goal: Option<Goal>,
     pub profile: TuningProfile,
+    /// The load mix a screening trial repeats. Verification always runs full minutes.
+    #[serde(default, skip_serializing_if = "StressCycle::is_full")]
+    pub cycle: StressCycle,
+    /// Verification may pass after `SETTLED_VERIFY_MINUTES` full minutes when the last two
+    /// minutes read the same temperature and clock. Only for settings away from every observed
+    /// failure; otherwise, and while the readings still move, it runs all `VERIFY_MINUTES`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settle_early: bool,
 }
 
 /// Every Auto-tune run uses background Cold Current. The desktop runs a keepalive beside it,
 /// because a failed trial's driver recovery stayed light only while another process was busy on
-/// the card (hardware-notes, M12).
+/// the card (hardware-notes, "Driver recovery after a failed trial").
 pub const SCENE: WorkloadScene = WorkloadScene::ColdCurrent;
 
 impl Trial {
@@ -238,16 +263,22 @@ impl Trial {
         SCENE
     }
 
-    /// Every screening minute includes all four loads. Compare is a benchmark.
+    /// How many repetitions of which load mix the trial runs; `None` for a benchmark.
+    /// Every repetition includes all four loads. Compare is a benchmark.
     /// Stock memory's TuneMemory baseline runs only the 5-second bandwidth load because
     /// the core curve at Stock memory was just stressed.
-    pub fn stress_minutes(&self) -> Option<u32> {
+    pub fn stress(&self) -> Option<(u32, StressCycle)> {
         match self.stage {
-            Stage::Verify => Some(VERIFY_MINUTES),
+            Stage::Verify => Some((VERIFY_MINUTES, StressCycle::Full)),
             Stage::Compare | Stage::Confirm => None,
-            Stage::TuneMemory if self.is_bandwidth_only() => Some(0),
-            _ => Some(1),
+            Stage::TuneMemory if self.is_bandwidth_only() => Some((0, self.cycle)),
+            _ => Some((1, self.cycle)),
         }
+    }
+
+    /// The longest the stress part can take, in seconds, without the bandwidth load.
+    pub fn stress_seconds(&self) -> Option<u32> {
+        self.stress().map(|(n, cycle)| n * cycle.ms() / 1000)
     }
 
     /// Adaptive final verification repeats the bandwidth check with the selected offset.
@@ -358,6 +389,11 @@ pub struct Search {
     memory_offset: i32,
     queue: Vec<Goal>,
     attempts: u8,
+    /// Searches started since v1.2.0 screen with the 45 s mix, may end verification early and
+    /// stop the clock search past Stock's power. Checkpoints from earlier builds replay without.
+    fast: bool,
+    /// Every observed failure, `(mV, MHz, memory offset)`. Verification near one runs in full.
+    failures: Vec<(u32, u32, i32)>,
     current: Option<Candidate>,
     comparison: Option<Score>,
     results: Vec<Recommendation>,
@@ -425,6 +461,8 @@ impl Search {
             memory_offset: 0,
             queue: Goal::ALL.to_vec(),
             attempts: 0,
+            fast: true,
+            failures: Vec::new(),
             current: None,
             comparison: None,
             results: Vec::new(),
@@ -447,6 +485,17 @@ impl Search {
             .collect();
         self.explore = self.queue.iter().any(|g| g.needs_boost());
         Ok(self)
+    }
+
+    /// Replay a checkpoint written before v1.2.0's faster search: full-minute screening, full
+    /// verification and no stop at Stock's power, so its saved trials match again.
+    pub fn legacy(mut self) -> Self {
+        self.fast = false;
+        if let Decision::Test(trial) = &mut self.decision {
+            trial.cycle = StressCycle::Full;
+            trial.settle_early = false;
+        }
+        self
     }
 
     /// Recheck a previous recommendation at a higher voltage with stock memory.
@@ -482,12 +531,37 @@ impl Search {
         &self.decision
     }
 
+    fn cycle(&self, stage: Stage) -> StressCycle {
+        if self.fast && stage != Stage::Verify {
+            StressCycle::Screening
+        } else {
+            StressCycle::Full
+        }
+    }
+
+    /// A verification may end early only for a new default search, and only away from every
+    /// observed failure: none within two voltage steps below at a similar or higher clock, and
+    /// no memory failure within one memory step above the offset.
+    fn settles_early(&self, stage: Stage, mv: u32, mhz: u32, memory: i32) -> bool {
+        stage == Stage::Verify
+            && self.fast
+            && !self.improve
+            && self.reviewed.is_none()
+            && self.adaptive.is_none()
+            && !self.failures.iter().any(|&(f_mv, f_mhz, f_mem)| {
+                (f_mhz + CLOCK_STEP >= mhz && f_mv + 2 * STEP_MV > mv)
+                    || (memory > 0 && f_mem > 0 && f_mem <= memory + MEMORY_STEP_MHZ)
+            })
+    }
+
     fn test(&mut self, stage: Stage, goal: Option<Goal>, mv: u32, memory: i32) {
         if let Some(review) = &self.reviewed {
             self.decision = Decision::Test(Trial {
                 stage,
                 goal: review.goal,
                 profile: review.candidate.clone(),
+                cycle: self.cycle(stage),
+                settle_early: false,
             });
             return;
         }
@@ -519,6 +593,8 @@ impl Search {
                 stage,
                 goal,
                 profile,
+                cycle: self.cycle(stage),
+                settle_early: self.settles_early(stage, mv, self.clock, memory),
             })
         } else {
             Decision::KeepStock
@@ -662,14 +738,16 @@ impl Search {
             mhz: self.clock,
             score,
         });
-        if self.adaptive.is_some()
-            && (!score.within_power(self.stock)
+        // Higher points only draw more power, which neither Performance nor Balanced may use.
+        let over_power = !score.within_power(self.stock);
+        let adaptive_stop = self.adaptive.is_some()
+            && (over_power
                 || !adaptive::consistent(score, self.stock)
                 || score
                     .temp_c
                     .zip(self.stock.temp_c)
-                    .is_some_and(|(t, b)| t > b + 5.0))
-        {
+                    .is_some_and(|(t, b)| t > b + 5.0));
+        if (self.fast && over_power) || adaptive_stop {
             self.end_screening();
         } else {
             self.probe(mv, self.clock + CLOCK_STEP);
@@ -1113,6 +1191,9 @@ impl Search {
     /// `unstable`: the trial failed or was cut short, not just missed a target.
     fn reject(&mut self, trial: &Trial, mv: u32, offset: i32, unstable: bool) {
         self.comparison = None;
+        if unstable && let Some((_, mhz)) = adaptive::target(&trial.profile) {
+            self.failures.push((mv, mhz, offset));
+        }
         if self.reviewed.is_some() {
             self.decision = Decision::KeepStock;
             return;

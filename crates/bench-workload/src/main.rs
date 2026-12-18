@@ -35,7 +35,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use millivolt_shared::{
-    FrameSample, STRESS_CHECK_INTERVAL_MS, StressLoad, WORKLOAD_SEED, WorkloadCommand,
+    FrameSample, STRESS_CHECK_INTERVAL_MS, StressCycle, StressLoad, WORKLOAD_SEED, WorkloadCommand,
     WorkloadEvent,
 };
 
@@ -114,6 +114,10 @@ fn fail(f: GpuFailure) -> i32 {
         GpuFailure::DeviceLost(reason) => {
             let _ = send(&WorkloadEvent::DeviceLost { reason });
             3
+        }
+        GpuFailure::Stalled(reason) => {
+            let _ = send(&WorkloadEvent::Stalled { reason });
+            5
         }
         GpuFailure::Error(message) => {
             let _ = send(&WorkloadEvent::Error { message });
@@ -260,9 +264,10 @@ impl<'a> Runner<'a> {
             WorkloadCommand::Stress {
                 duration_ms,
                 bandwidth_ms,
+                cycle,
             } => {
                 if duration_ms > 0 {
-                    self.stress(duration_ms.min(MAX_STRESS_MS), commands)?;
+                    self.stress(duration_ms.min(MAX_STRESS_MS), cycle, commands)?;
                 }
                 if bandwidth_ms > 0 {
                     self.bandwidth(bandwidth_ms.min(MAX_BANDWIDTH_MS), commands)?;
@@ -374,14 +379,16 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
-    /// Stress test: repeats the one-minute load mix for `duration_ms`.
+    /// Stress test: repeats `cycle`'s load mix for `duration_ms`.
     /// Exits early (without `Finished`) on `Stop` or a closed stdin.
     fn stress(
         &mut self,
         duration_ms: u32,
+        cycle: StressCycle,
         commands: &Receiver<Option<WorkloadCommand>>,
     ) -> Result<(), i32> {
-        let steps = check::phase1_schedule(WORKLOAD_SEED, check::stress_steps_ms());
+        let steps = check::phase1_schedule(WORKLOAD_SEED, check::stress_steps_ms(cycle));
+        let holds = cycle.game_like_holds_ms();
         let total = Duration::from_millis(u64::from(duration_ms));
         let check_every = Duration::from_millis(u64::from(STRESS_CHECK_INTERVAL_MS));
         let t0 = Instant::now();
@@ -401,7 +408,7 @@ impl<'a> Runner<'a> {
                 }
                 _ => {}
             }
-            let (load, into_ms) = check::stress_at(t0.elapsed().as_millis() as u64);
+            let (load, into_ms) = cycle.at(t0.elapsed().as_millis() as u64);
             if current != Some(load) {
                 if load == StressLoad::Sustained && self.gpu.has_route() {
                     self.start = Instant::now();
@@ -449,7 +456,7 @@ impl<'a> Runner<'a> {
                 StressLoad::Steps => FrameLoad::Light,
                 StressLoad::LightBoost => FrameLoad::LightChecked,
                 StressLoad::GameLike => FrameLoad::Paced {
-                    steps: check::game_like_steps(into_ms),
+                    steps: check::game_like_steps(holds, into_ms),
                 },
             };
             // Light frames run in short bursts with idle gaps, so the card stays at its top
@@ -474,7 +481,7 @@ impl<'a> Runner<'a> {
             let ft = if paced {
                 // Frames start one period apart; after a stall (a check read-back) start over.
                 let game_like_period = Duration::from_micros(if self.gpu.has_route() {
-                    check::COLD_CURRENT_GAME_LIKE_US[check::game_like_hold(into_ms)]
+                    check::COLD_CURRENT_GAME_LIKE_US[check::game_like_hold(holds, into_ms)]
                 } else {
                     check::GAME_LIKE_PERIOD_US
                 });

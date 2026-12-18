@@ -45,6 +45,74 @@ pub const STRESS_CYCLE: [(StressLoad, u32); 4] = [
     (StressLoad::GameLike, 15_000),
 ];
 
+/// Which load mix a stress run repeats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StressCycle {
+    /// [`STRESS_CYCLE`], one minute: stress tests, Stock screening and Auto-tune verification.
+    #[default]
+    Full,
+    /// [`SCREENING_CYCLE`], 45 s: Auto-tune's screening trials.
+    Screening,
+}
+
+/// Auto-tune's screening mix. The scored sustained part is the full minute's, so screening
+/// scores compare with Stock's one-minute screening. The other three loads keep every pattern
+/// at a shorter length: one 5 s load-step pattern, a shorter light burst and three shorter
+/// game-like holds. Failed screening trials on the reference card ended within about 14 to 26 s
+/// of load (2026-12-18), and each verification still runs full minutes.
+pub const SCREENING_CYCLE: [(StressLoad, u32); 4] = [
+    (StressLoad::Sustained, 25_000),
+    (StressLoad::Steps, 5_000),
+    (StressLoad::LightBoost, 5_000),
+    (StressLoad::GameLike, 10_000),
+];
+
+impl StressCycle {
+    pub const fn is_full(&self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    pub const fn parts(self) -> [(StressLoad, u32); 4] {
+        match self {
+            Self::Full => STRESS_CYCLE,
+            Self::Screening => SCREENING_CYCLE,
+        }
+    }
+
+    /// Length of one repetition.
+    pub const fn ms(self) -> u32 {
+        let p = self.parts();
+        p[0].1 + p[1].1 + p[2].1 + p[3].1
+    }
+
+    /// Length of the scored sustained part.
+    pub const fn sustained_ms(self) -> u32 {
+        self.parts()[0].1
+    }
+
+    /// The game-like part's holds, in order: the first walks the clock down from the top, the
+    /// others step it back up.
+    pub const fn game_like_holds_ms(self) -> [u32; 3] {
+        match self {
+            Self::Full => [8_000, 3_500, 3_500],
+            Self::Screening => [5_000, 2_500, 2_500],
+        }
+    }
+
+    /// Which part of the repeating mix runs `t_ms` into the run, and how far into it.
+    pub fn at(self, t_ms: u64) -> (StressLoad, u32) {
+        let mut t = t_ms % u64::from(self.ms());
+        for (load, ms) in self.parts() {
+            if t < u64::from(ms) {
+                return (load, t as u32);
+            }
+            t -= u64::from(ms);
+        }
+        (StressLoad::Sustained, 0)
+    }
+}
+
 impl StressLoad {
     /// Phase number on the workload pipe (`WorkloadEvent::Phase`, `Frames`, `Checksum`).
     pub fn phase(self) -> u8 {
@@ -386,6 +454,32 @@ mod tests {
     #[test]
     fn cycle_is_one_minute_with_distinct_phases() {
         assert_eq!(STRESS_CYCLE.iter().map(|(_, ms)| ms).sum::<u32>(), 60_000);
+        assert_eq!(StressCycle::Full.ms(), 60_000);
+        assert_eq!(StressCycle::Screening.ms(), 45_000);
+        for cycle in [StressCycle::Full, StressCycle::Screening] {
+            // Same load order and the same scored sustained part in both mixes.
+            assert_eq!(cycle.sustained_ms(), STRESS_CYCLE[0].1);
+            assert_eq!(
+                cycle.parts().map(|(load, _)| load),
+                STRESS_CYCLE.map(|(load, _)| load)
+            );
+            let game_like = cycle.parts()[3].1;
+            assert_eq!(cycle.game_like_holds_ms().iter().sum::<u32>(), game_like);
+        }
+        assert_eq!(
+            StressCycle::Screening.at(24_999),
+            (StressLoad::Sustained, 24_999)
+        );
+        assert_eq!(StressCycle::Screening.at(25_000), (StressLoad::Steps, 0));
+        assert_eq!(
+            StressCycle::Screening.at(30_000),
+            (StressLoad::LightBoost, 0)
+        );
+        assert_eq!(StressCycle::Screening.at(35_000), (StressLoad::GameLike, 0));
+        assert_eq!(
+            StressCycle::Screening.at(45_000),
+            (StressLoad::Sustained, 0)
+        );
         for (load, _) in STRESS_CYCLE {
             assert_eq!(StressLoad::from_phase(load.phase()), Some(load));
         }

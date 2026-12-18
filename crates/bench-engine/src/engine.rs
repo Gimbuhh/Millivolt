@@ -1524,6 +1524,9 @@ impl BenchEngine {
                 Some(BenchEvent::Workload(WorkloadEvent::DeviceLost { .. })) => {
                     return Ok(Err(UnstableReason::DeviceLost));
                 }
+                Some(BenchEvent::Workload(WorkloadEvent::Stalled { .. })) => {
+                    return Ok(Err(UnstableReason::GpuStalled));
+                }
                 Some(BenchEvent::WorkloadExited) => {
                     return Err(Stop::Pause(
                         "The benchmark workload closed before it was ready.".into(),
@@ -1757,6 +1760,7 @@ fn advance(run: &mut Run) {
 fn workload_failure(ev: WorkloadEvent) -> Option<Measure> {
     match ev {
         WorkloadEvent::DeviceLost { .. } => Some(Measure::Unstable(UnstableReason::DeviceLost)),
+        WorkloadEvent::Stalled { .. } => Some(Measure::Unstable(UnstableReason::GpuStalled)),
         WorkloadEvent::Checksum { ok: false, .. } => {
             Some(Measure::Unstable(UnstableReason::CalculationErrors))
         }

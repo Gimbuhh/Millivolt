@@ -73,12 +73,12 @@ fn step(s: &mut Search, stage: Stage, mv: u32, memory: i32, evidence: Evidence) 
     assert_eq!(t.scene(), WorkloadScene::ColdCurrent);
     assert_eq!(t.measures_bandwidth(), stage == Stage::TuneMemory);
     assert_eq!(
-        t.stress_minutes(),
+        t.stress(),
         match stage {
             Stage::Compare | Stage::Confirm => None,
-            Stage::Verify => Some(5),
-            Stage::TuneMemory if memory == 0 => Some(0),
-            _ => Some(1),
+            Stage::Verify => Some((5, StressCycle::Full)),
+            Stage::TuneMemory if memory == 0 => Some((0, StressCycle::Screening)),
+            _ => Some((1, StressCycle::Screening)),
         }
     );
     validate_profile(&t.profile, Some(&curve())).unwrap();
@@ -111,6 +111,8 @@ fn results(s: &Search) -> Vec<(Vec<Goal>, (u32, u32), i32)> {
                 stage: Stage::Verify,
                 goal: None,
                 profile: r.profile.clone(),
+                cycle: StressCycle::Full,
+                settle_early: false,
             };
             (r.goals.clone(), pair(&trial), offset(&trial))
         })
@@ -430,7 +432,7 @@ fn simulate_goals(
         let (mv, mhz) = pair(&t);
         let evidence = match t.stage {
             Stage::TuneMemory => bandwidth(900. + f64::from(offset(&t)) / 10.),
-            Stage::FindVoltage if mv == 850 => Evidence::Unstable,
+            Stage::FindVoltage if mv <= 850 => Evidence::Unstable,
             Stage::ProbeClock => PASS,
             Stage::Verify => {
                 verified.push((t.goal.unwrap(), mv, mhz));
@@ -482,10 +484,10 @@ fn only_the_chosen_goals_are_verified() {
 #[test]
 fn the_estimate_follows_the_chosen_goals() {
     assert_eq!(estimated_minutes(&[]), 0);
-    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 18);
-    assert_eq!(estimated_minutes(&[Goal::Balanced]), 34);
-    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 42);
-    assert_eq!(estimated_minutes(&Goal::ALL), 50);
+    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 17);
+    assert_eq!(estimated_minutes(&[Goal::Balanced]), 29);
+    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 37);
+    assert_eq!(estimated_minutes(&Goal::ALL), 43);
 }
 
 #[test]
@@ -793,4 +795,134 @@ fn adaptive_improve_preserves_binding_and_never_retries_the_problem_point() {
     millivolt_shared::adaptive::generate(&r, &t.profile).unwrap();
     r.gpu_name = Some("changed".into());
     assert!(Search::improve_stability(&r, STOCK, STOCK, 2580, &old).is_err());
+}
+
+/// Runs the boost scenario of [`simulate_goals`] and lists each verification with whether it
+/// may settle early.
+fn verification_lengths(
+    search: Search,
+    verify: impl Fn(Stage, (u32, u32)) -> Option<Evidence>,
+) -> Vec<(Goal, u32, bool)> {
+    let mut s = search;
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        let Decision::Test(t) = s.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        assert_eq!(
+            t.cycle,
+            if t.stage == Stage::Verify || !s.fast {
+                StressCycle::Full
+            } else {
+                StressCycle::Screening
+            }
+        );
+        let evidence = match t.stage {
+            Stage::TuneMemory => bandwidth(900. + f64::from(offset(&t)) / 10.),
+            Stage::FindVoltage if mv <= 850 => Evidence::Unstable,
+            Stage::ProbeClock => PASS,
+            Stage::Verify => {
+                seen.push((t.goal.unwrap(), mv, t.settle_early));
+                verify(t.stage, (mv, mhz)).unwrap_or_else(|| boosted(mv, mhz))
+            }
+            stage => verify(stage, (mv, mhz)).unwrap_or_else(|| boosted(mv, mhz)),
+        };
+        s.advance(&t, evidence).unwrap();
+    }
+    seen
+}
+
+fn boost_search() -> Search {
+    Search::start(&doc_for_boost(), STOCK, STOCK, 2850, None).unwrap()
+}
+
+#[test]
+fn verification_settles_early_only_away_from_failures() {
+    // 850 mV failed at the Stock clock. Efficiency sits 25 mV above it, so it runs all five
+    // minutes; Balanced and Performance are well clear and may pass after three.
+    assert_eq!(
+        verification_lengths(boost_search(), |_, _| None),
+        [
+            (Goal::Balanced, 925, true),
+            (Goal::Efficiency, 875, false),
+            (Goal::Performance, 950, true),
+        ]
+    );
+    // Once 925 mV / 2970 MHz fails its verification, every candidate near it runs in full.
+    assert_eq!(
+        verification_lengths(boost_search(), |stage, pair| {
+            (stage == Stage::Verify && pair == (925, 2970)).then_some(Evidence::Unstable)
+        }),
+        [
+            (Goal::Balanced, 925, true),
+            (Goal::Balanced, 900, false),
+            (Goal::Efficiency, 875, false),
+            (Goal::Performance, 950, false),
+        ]
+    );
+    // A checkpoint from an earlier build replays with full minutes throughout.
+    assert!(
+        verification_lengths(boost_search().legacy(), |_, _| None)
+            .iter()
+            .all(|(_, _, early)| !early)
+    );
+}
+
+#[test]
+fn a_memory_failure_keeps_the_offset_s_verification_in_full() {
+    let mut s = boost_search();
+    s.failures.push((800, 2850, 3000));
+    assert!(!s.settles_early(Stage::Verify, 950, 3030, 2500));
+    assert!(s.settles_early(Stage::Verify, 950, 3030, 2000));
+    assert!(s.settles_early(Stage::Verify, 950, 3030, 0));
+    assert!(!s.settles_early(Stage::Compare, 950, 3030, 0));
+}
+
+#[test]
+fn the_clock_search_stops_past_stocks_power() {
+    // 925 mV / 2970 MHz draws 4 % more than Stock in screening: no higher point can serve
+    // Performance or Balanced, so the search moves on to verification.
+    let over = score(107., 260.);
+    let mut s = boost_search();
+    let mut stages = Vec::new();
+    for _ in 0..80 {
+        let Decision::Test(t) = s.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        stages.push((t.stage, mv, mhz));
+        let evidence = match (t.stage, mv, mhz) {
+            (Stage::FindVoltage, 850, _) => Evidence::Unstable,
+            (Stage::ProbeClock, ..) => PASS,
+            (_, 925, 2970) => over,
+            _ => boosted(mv, mhz),
+        };
+        s.advance(&t, evidence).unwrap();
+    }
+    let probes: Vec<_> = stages
+        .iter()
+        .filter(|(stage, ..)| *stage == Stage::ProbeClock)
+        .map(|&(_, mv, mhz)| (mv, mhz))
+        .collect();
+    assert_eq!(probes, [(875, 2940), (900, 3000)]);
+    assert!(!stages.contains(&(Stage::CheckBoost, 950, 3030)));
+    // The same readings without the stop: a legacy replay keeps climbing.
+    let mut legacy = boost_search().legacy();
+    let mut climbed = false;
+    for _ in 0..80 {
+        let Decision::Test(t) = legacy.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        climbed |= t.stage == Stage::CheckBoost && (mv, mhz) == (950, 3030);
+        let evidence = match (t.stage, mv, mhz) {
+            (Stage::FindVoltage, 850, _) => Evidence::Unstable,
+            (Stage::ProbeClock, ..) => PASS,
+            (_, 925, 2970) => over,
+            _ => boosted(mv, mhz),
+        };
+        legacy.advance(&t, evidence).unwrap();
+    }
+    assert!(climbed);
 }

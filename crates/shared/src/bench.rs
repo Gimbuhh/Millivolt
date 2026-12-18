@@ -183,6 +183,8 @@ pub enum UnstableReason {
     DeviceLost,
     /// Windows reported a display-driver reset during the run.
     DriverReset,
+    /// A frame took longer than the workload's frame timeout (the GPU hung).
+    GpuStalled,
     /// The workload's check calculation gave a wrong result.
     CalculationErrors,
     /// The curve was gone after the run twice in a row (silent revert, e.g. a driver reload).
@@ -200,6 +202,7 @@ impl UnstableReason {
         match self {
             Self::DeviceLost => "The graphics device was lost during the run",
             Self::DriverReset => "The graphics driver reset during the run",
+            Self::GpuStalled => "The GPU stopped responding during the run",
             Self::CalculationErrors => "The GPU calculated wrong results",
             Self::SettingsReverted => "The settings didn't stick (the card went back to stock)",
             Self::WorkloadFailed => "The benchmark stopped without a result twice",
@@ -641,13 +644,15 @@ pub enum WorkloadCommand {
     WarmUp,
     /// Measure Phase 1 then Phase 2, then report `Finished` and exit.
     Measure { phase1_ms: u32, phase2_ms: u32 },
-    /// Stress test: repeat `STRESS_CYCLE` for `duration_ms`, reading the calculation check every
+    /// Stress test: repeat `cycle` for `duration_ms`, reading the calculation check every
     /// `STRESS_CHECK_INTERVAL_MS`, then report `Finished` and exit. With `bandwidth_ms`, the
     /// memory bandwidth load follows for that long and reports `Bandwidth` before `Finished`.
     Stress {
         duration_ms: u32,
         #[serde(default, skip_serializing_if = "is_zero")]
         bandwidth_ms: u32,
+        #[serde(default, skip_serializing_if = "crate::StressCycle::is_full")]
+        cycle: crate::StressCycle,
     },
     /// Stop and exit.
     Stop,
@@ -778,6 +783,10 @@ pub enum WorkloadEvent {
     },
     Finished,
     DeviceLost {
+        reason: String,
+    },
+    /// A frame did not finish within the workload's frame timeout: the GPU hung.
+    Stalled {
         reason: String,
     },
     Error {

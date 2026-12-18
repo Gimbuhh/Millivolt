@@ -180,12 +180,20 @@ export function machine(c) {
         Math.imul(visit, 773) ^
         stageKey,
     );
-    const duration =
-      t.minutes === null ? 134 : 8 + t.minutes * 60 + (t.bandwidth ? 5 : 0);
+    // v1.1.0's adapter reports whole minutes, the current one seconds.
+    const stress = t.seconds !== undefined ? t.seconds : t.minutes === null ? null : t.minutes * 60;
+    const duration = stress === null ? 134 : 8 + stress + (t.bandwidth ? 5 : 0);
     const start = at;
     let cause = null;
     index++;
+    // A verification away from failures passes after three minutes when the last minute
+    // stayed within 1 °C, as the runner's last two sustained readings must.
+    const temps = [];
     for (let s = 1; s <= duration; s++) {
+      temps.push(temp);
+      // s - 9 stress seconds have completed.
+      if (t.settle_early && s - 9 >= 180 && s - 9 < stress && (s - 9) % 60 === 0 &&
+        Math.abs(temp - temps[s - 61]) <= 1) break;
       const reading = response(c, t.point, temp);
       if (temp > 73) fan = true;
       if (temp < 64) fan = false;
@@ -235,8 +243,10 @@ export function machine(c) {
         ? "Inconclusive"
         : "Unstable"
       : { Passed: passed };
+    // The requested length is replaced by the observed seconds.
+    const { minutes: _minutes, seconds: _seconds, ...request } = t;
     return {
-      ...t,
+      ...request,
       effective: [v, f, m],
       evidence,
       cause,

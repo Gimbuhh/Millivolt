@@ -259,7 +259,7 @@ mod tests {
         );
         if stage == Stage::Verify {
             assert_eq!(t.measures_bandwidth(), n > 0);
-            assert_eq!(t.stress_minutes(), Some(5));
+            assert_eq!(t.stress(), Some((5, StressCycle::Full)));
         }
         s.advance(&t, e).unwrap();
     }

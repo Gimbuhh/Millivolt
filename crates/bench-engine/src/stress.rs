@@ -9,8 +9,8 @@
 //! seconds of heavy load; the other signals stay as safety nets for cards that fail differently.
 
 use millivolt_shared::{
-    STRESS_CYCLE, StressDefinition, StressFailure, StressLoad, StressMinute, StressRecord,
-    StressStatus,
+    STRESS_CYCLE, StressCycle, StressDefinition, StressFailure, StressLoad, StressMinute,
+    StressRecord, StressStatus,
 };
 
 use super::*;
@@ -305,6 +305,7 @@ impl BenchEngine {
         if let Err(e) = self.workload.send(&WorkloadCommand::Stress {
             duration_ms: def.duration_ms(),
             bandwidth_ms: 0,
+            cycle: StressCycle::Full,
         }) {
             return self.stress_crash(record, format!("It stopped responding ({e})."));
         }
@@ -346,7 +347,9 @@ impl BenchEngine {
                 Some(BenchEvent::Workload(WorkloadEvent::DeviceLost { .. })) => {
                     return Ok(StressEnd::Failed(StressFailure::DeviceLost, None));
                 }
-                Some(BenchEvent::Workload(WorkloadEvent::Error { message })) => {
+                Some(BenchEvent::Workload(
+                    WorkloadEvent::Error { message } | WorkloadEvent::Stalled { reason: message },
+                )) => {
                     return self.stress_crash(record, message);
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Finished)) => break,

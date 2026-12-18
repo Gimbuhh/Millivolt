@@ -2,6 +2,7 @@ param(
     [ValidateSet('development','regression','release')][string]$Suite='development',
     [ValidateRange(0,7999)][int]$Seed=0,
     [switch]$ExpectParity,
+    [switch]$Adaptive,
     [string]$Trace
 )
 $ErrorActionPreference='Stop'
@@ -32,6 +33,7 @@ try {
     if ($LASTEXITCODE) { throw 'Missing working revision' }
     $options=@()
     if ($ExpectParity) { $options+='--parity' }
+    if ($Adaptive) { $options+='--adaptive' }
     if ($Trace) { $options+=@('--trace',$Trace) }
     node tools/simulation/run.mjs $Suite $Seed $ref $head @options
     if ($LASTEXITCODE) { throw 'Comparison failed' }

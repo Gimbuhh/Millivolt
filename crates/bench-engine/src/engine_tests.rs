@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
     AutoApplySettings, CpuStats, FrameStats, GameInfo, GpuStats, GraphicsApi, MemStats,
-    PresentMode, RegressionFlag, STRESS_CYCLE, SafeModeReason, SessionStatus, StorageHealth,
+    PresentMode, RegressionFlag, SafeModeReason, SessionStatus, StorageHealth, StressCycle,
     StressDefinition, StressFailure, StressLoad, StressStatus,
 };
 
@@ -60,8 +60,25 @@ struct World {
 #[derive(Clone, Copy, Debug)]
 enum WorkloadFault {
     DeviceLost,
+    /// A frame ran past the workload's frame timeout (no device loss, no driver reset).
+    Stalled,
     BadChecksum,
     Exit,
+}
+
+impl WorkloadFault {
+    /// The workload's last event for a fault that ends it.
+    fn event(self) -> Option<WorkloadEvent> {
+        match self {
+            Self::DeviceLost => Some(WorkloadEvent::DeviceLost {
+                reason: "Lost".into(),
+            }),
+            Self::Stalled => Some(WorkloadEvent::Stalled {
+                reason: "The GPU stopped responding for 5 s.".into(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl World {
@@ -168,7 +185,7 @@ impl World {
 impl World {
     /// The mock workload's answer to `Stress`: the one-minute cycle with frames, a passing
     /// check every 5 s (unless scripted otherwise) and `Finished`.
-    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64) {
+    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64, cycle: StressCycle) {
         let id = self.applied.id.to_string();
         let n = {
             let c = self.workload_measures.entry(id.clone()).or_insert(0);
@@ -187,7 +204,8 @@ impl World {
             if fault.is_some() && at >= fault_at {
                 break;
             }
-            let (load, into) = stress_at(t);
+            let (load, into) = cycle.at(t);
+            let into = u64::from(into);
             if into == 0 {
                 self.schedule(
                     at,
@@ -219,14 +237,9 @@ impl World {
             t += 500;
         }
         match fault {
-            Some(WorkloadFault::DeviceLost) => {
-                self.schedule(
-                    fault_at,
-                    Src::Workload,
-                    BenchEvent::Workload(WorkloadEvent::DeviceLost {
-                        reason: "Lost".into(),
-                    }),
-                );
+            Some(f @ (WorkloadFault::DeviceLost | WorkloadFault::Stalled)) => {
+                let event = f.event().expect("fault event");
+                self.schedule(fault_at, Src::Workload, BenchEvent::Workload(event));
                 self.schedule(fault_at + 10, Src::Workload, BenchEvent::WorkloadExited);
             }
             Some(WorkloadFault::BadChecksum) => self.schedule(
@@ -265,18 +278,6 @@ impl World {
             }
         }
     }
-}
-
-/// Same cycle as the workload (`check::stress_at`): which load runs `t` ms in, and how far in.
-fn stress_at(t: u64) -> (StressLoad, u64) {
-    let mut t = t % 60_000;
-    for (load, ms) in STRESS_CYCLE {
-        if t < u64::from(ms) {
-            return (load, t);
-        }
-        t -= u64::from(ms);
-    }
-    (StressLoad::Sustained, 0)
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -470,9 +471,10 @@ impl WorkloadHost for MockWorkload {
         if let WorkloadCommand::Stress {
             duration_ms,
             bandwidth_ms,
+            cycle,
         } = cmd
         {
-            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms));
+            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms), *cycle);
             return Ok(());
         }
         let WorkloadCommand::Measure {
@@ -500,14 +502,9 @@ impl WorkloadHost for MockWorkload {
             BenchEvent::Workload(WorkloadEvent::Phase { phase: 1 }),
         );
         match fault {
-            Some(WorkloadFault::DeviceLost) => {
-                w.schedule(
-                    t0 + p1 / 2,
-                    Src::Workload,
-                    BenchEvent::Workload(WorkloadEvent::DeviceLost {
-                        reason: "Lost".into(),
-                    }),
-                );
+            Some(f @ (WorkloadFault::DeviceLost | WorkloadFault::Stalled)) => {
+                let event = f.event().expect("fault event");
+                w.schedule(t0 + p1 / 2, Src::Workload, BenchEvent::Workload(event));
                 w.schedule(t0 + p1 / 2 + 10, Src::Workload, BenchEvent::WorkloadExited);
                 return Ok(());
             }
@@ -747,6 +744,25 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
     let samples = h.store.load_run_samples(&s.id, &run.run_id).unwrap();
     assert!(!samples.frames.is_empty());
     assert!(samples.telemetry.iter().any(|t| t.phase == Some(1)));
+}
+
+#[test]
+fn a_stalled_frame_marks_the_profile_unstable_at_once() {
+    let h = Harness::new("stalled");
+    let prior = daily_prior(&h);
+    h.w()
+        .workload_script
+        .insert(("uv-b".into(), 2), WorkloadFault::Stalled);
+    let out = h.engine().start_queue(
+        workload_def(3, vec![custom("uv-a", 925, 0), custom("uv-b", 850, 0)]),
+        prior,
+    );
+    let s = h.session(&out);
+    assert_eq!(s.status, SessionStatus::Completed);
+    assert_eq!(
+        h.result(&s, "uv-b").unstable,
+        Some(UnstableReason::GpuStalled)
+    );
 }
 
 #[test]
@@ -1613,6 +1629,11 @@ fn stress_test_fails_on_each_instability_signal() {
         ),
         (
             Some(WorkloadFault::Exit),
+            false,
+            StressFailure::WorkloadCrashed,
+        ),
+        (
+            Some(WorkloadFault::Stalled),
             false,
             StressFailure::WorkloadCrashed,
         ),

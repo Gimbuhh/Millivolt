@@ -883,9 +883,7 @@ impl MainView {
         self.tune_history_open = false;
         self.scroll_tab_to_top(NavTab::AutoTune);
         let result = match action {
-            Confirm::Start => self
-                .core
-                .start_auto_tune(self.tune_goal_list(), self.tune_adaptive),
+            Confirm::Start => self.core.start_auto_tune(self.tune_goal_list(), false),
             Confirm::Resume => self.core.resume_auto_tune(),
             Confirm::Discard | Confirm::ClearResults => self.core.discard_auto_tune(),
             Confirm::Reviewed(p, review) => self.core.improve_auto_tune(p, *review),
@@ -1228,28 +1226,7 @@ impl MainView {
                 .into_any_element()
             })
             .collect();
-        let guidance = "Experimental. Tests curves based on your GPU and uses compatible past runs for guidance.";
-        rows.push(
-            row(
-                "Adaptive search",
-                Some(guidance.into()),
-                switch(
-                    "tune-adaptive",
-                    self.tune_adaptive,
-                    self.busy.is_none(),
-                    cx.listener(|this, _, _, cx| {
-                        this.tune_adaptive = !this.tune_adaptive;
-                        cx.notify();
-                    }),
-                ),
-            )
-            .into_any_element(),
-        );
         let summary = match chosen.len() {
-            _ if self.tune_adaptive && !chosen.is_empty() => {
-                "Search time varies. Each result needs at least five minutes of verification."
-                    .into()
-            }
             0 => "Choose at least one result.".to_owned(),
             n => format!(
                 "{} for {}. Settings that fail add time.",
@@ -1601,11 +1578,7 @@ impl MainView {
             let length = matches!(action, Confirm::Start).then(|| {
                 format!(
                     "{} for {}.",
-                    if self.tune_adaptive {
-                        "Experimental adaptive search".to_string()
-                    } else {
-                        duration(auto_tune_minutes(&self.tune_goal_list()))
-                    },
+                    duration(auto_tune_minutes(&self.tune_goal_list())),
                     self.tune_goal_list()
                         .into_iter()
                         .map(Goal::name)
@@ -1746,7 +1719,7 @@ impl MainView {
             State::Finished {
                 result: Decision::Recommend { stock, results },
             } => {
-                let info = "Each result passed a 5-minute stress test and Cold Current comparison. Games can still expose instability. Save any result to Custom profiles or star it as a favorite.";
+                let info = "Each result passed a 3- to 5-minute stress test and a Cold Current comparison. Games can still expose instability. Save any result to Custom profiles or star it as a favorite.";
                 let table_view = s.settings.results_view == CollectionView::List;
                 page = page.child(
                     line_up()

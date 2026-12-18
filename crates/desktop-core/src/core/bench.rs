@@ -600,8 +600,9 @@ impl AppCore {
         let core = Arc::clone(self);
         // A failed Auto-tune trial resets the graphics driver on purpose. The driver recovered
         // lightly while another process kept the card busy, and otherwise escalated to a full
-        // card reset that could stall until a Windows restart (hardware-notes, M12). The
-        // keepalive does that without a window, so the displays may sleep; the PC may not.
+        // card reset that could stall until a Windows restart (hardware-notes, "Driver recovery
+        // after a failed trial"). The keepalive does that without a window, so the displays may
+        // sleep; the PC may not.
         let auto_tune = kind == SessionKind::AutoTune && !self.mock_mode;
         let spawned = thread::Builder::new()
             .name("millivolt-bench".into())
@@ -1362,11 +1363,12 @@ fn run_mock_workload(
             Ok(WorkloadCommand::Stress {
                 duration_ms,
                 bandwidth_ms,
+                cycle,
             }) => {
                 let mut elapsed = 0u64;
                 let mut current: Option<StressLoad> = None;
                 while elapsed < u64::from(duration_ms) {
-                    let (load, _) = mock_stress_at(elapsed);
+                    let (load, _) = cycle.at(elapsed);
                     if current != Some(load) {
                         send(WorkloadEvent::Phase {
                             phase: load.phase(),
@@ -1421,18 +1423,6 @@ fn run_mock_workload(
             Ok(WorkloadCommand::Stop) | Err(_) => return,
         }
     }
-}
-
-/// The stress cycle position of the mock workload (mirrors `millivolt-bench.exe`).
-fn mock_stress_at(t_ms: u64) -> (StressLoad, u64) {
-    let mut t = t_ms % 60_000;
-    for (load, ms) in millivolt_shared::STRESS_CYCLE {
-        if t < u64::from(ms) {
-            return (load, t);
-        }
-        t -= u64::from(ms);
-    }
-    (StressLoad::Sustained, 0)
 }
 
 #[cfg(test)]

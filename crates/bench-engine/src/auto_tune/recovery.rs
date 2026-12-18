@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 // Increment whenever the search policy or interpretation of evidence changes.
-const VERSION: u32 = 7;
+// Version 8: the 45 s screening mix, early verification passes and the stop at Stock's power.
+// Versions 6 and 7 replay with the earlier rules.
+const VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +94,7 @@ impl Checkpoint {
     // Reconstruct from observations. Never deserialize executable search state or
     // use an on-disk trial directly as the next profile to apply.
     fn replay(&self, device: &Device) -> Result<Search, Error> {
-        if !matches!(self.version, 6 | VERSION)
+        if !matches!(self.version, 6 | 7 | VERSION)
             || &self.device != device
             || device
                 .reference
@@ -139,6 +141,9 @@ impl Checkpoint {
             )?
             .for_goals(&base.goals)?,
         };
+        if self.version < 8 {
+            search = search.legacy();
+        }
         if self.version == 6 {
             search.sweep = None;
         } else {
@@ -308,7 +313,8 @@ impl Job {
         if saved.version == 5 || legacy {
             saved.adaptive = false;
             saved.hint = None;
-            saved.version = VERSION;
+            // Same transitions as version 7, which replays with the pre-v1.2.0 screening.
+            saved.version = 7;
         }
 
         let changed = legacy
@@ -548,7 +554,11 @@ impl Job {
             return Err(Error::Changed);
         }
         let outcome = match evidence {
-            _ if reset => Evidence::Unstable,
+            Evidence::Unstable => evidence,
+            _ if reset => {
+                tracing::info!("driver reset during the auto-tune trial: counted as a failure");
+                Evidence::Unstable
+            }
             Evidence::Passed(score) if trial.valid_score(score) => {
                 let check = match service.verify() {
                     Ok(check) => check,
@@ -563,7 +573,6 @@ impl Job {
                 }
                 evidence
             }
-            Evidence::Unstable => evidence,
             _ => return self.pause(service),
         };
         let last = self.release(service, trial)?;
