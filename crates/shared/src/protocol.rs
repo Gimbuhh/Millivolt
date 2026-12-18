@@ -21,7 +21,8 @@ use crate::types::{
 /// v5 (1.1.0): `InstallCpuSensors`, `ComponentOperation::InstallCpuSensors` and
 /// `ComponentsOverview::cpu_sensors_after_restart`.
 /// v6 (1.1.0): GetReferenceCurve reads the stored curve without recapturing it.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// v7 (1.2.0): typed AdaptiveV1 requests and active profiles.
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";

@@ -177,6 +177,8 @@ pub enum StressStatus {
 /// Readings of one minute of the test. Every sensor value is `Option`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StressMinute {
+    #[serde(default)]
+    pub coverage: Option<ClockCoverage>,
     /// 1-based.
     pub minute: u32,
     /// Frame rate during this minute's sustained-load part.
@@ -189,6 +191,50 @@ pub struct StressMinute {
     pub avg_fan_pct: Option<f64>,
 }
 
+/// Observed time below 60%, at 60 to 90%, and at or above 90% of
+/// this minute's peak clock. Rows follow STRESS_CYCLE. Gaps are uncredited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClockCoverage {
+    pub peak_mhz: u32,
+    pub band_ms: [[u64; 3]; 4],
+    pub transitions: u32,
+}
+impl ClockCoverage {
+    pub fn measure(samples: &[BenchTelemetrySample]) -> Option<Self> {
+        let peak = samples
+            .iter()
+            .filter_map(|s| s.gpu_clock_mhz)
+            .max()
+            .filter(|v| *v > 0)?;
+        let mut result = Self {
+            peak_mhz: peak,
+            ..Default::default()
+        };
+        let band = |mhz: u32| match u64::from(mhz) * 100 / u64::from(peak) {
+            0..60 => 0,
+            60..90 => 1,
+            _ => 2,
+        };
+        for pair in samples.windows(2) {
+            let [a, b] = pair else { continue };
+            let dt = b.t_ms.saturating_sub(a.t_ms);
+            if !(1..=750).contains(&dt) {
+                continue;
+            }
+            if let (Some(x), Some(y), Some(row)) = (
+                a.gpu_clock_mhz.filter(|x| *x > 0),
+                b.gpu_clock_mhz.filter(|x| *x > 0),
+                STRESS_CYCLE
+                    .iter()
+                    .position(|(l, _)| Some(l.phase()) == a.phase),
+            ) {
+                result.band_ms[row][band(x)] += dt;
+                result.transitions += u32::from(band(x) != band(y));
+            }
+        }
+        (result.band_ms.iter().flatten().sum::<u64>() > 0).then_some(result)
+    }
+}
 impl StressMinute {
     /// Summarises one minute of telemetry and its sustained-load frames.
     pub fn from_samples(
@@ -205,6 +251,7 @@ impl StressMinute {
             v.fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
         }
         Self {
+            coverage: ClockCoverage::measure(telemetry),
             minute,
             sustained_fps: (sustained_frames > 0 && sustained_ms > 0.0)
                 .then(|| sustained_frames as f64 * 1_000.0 / sustained_ms),
@@ -225,6 +272,14 @@ impl StressMinute {
 /// every minute, and when it ends, so an interrupted test is found at the next start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StressRecord {
+    #[serde(default)]
+    pub context: Option<crate::MeasurementContext>,
+    /// The Millivolt version that recorded it, for reading only (comparisons go by `context`).
+    /// Absent on records from before v1.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub workload_revision: Option<u32>,
     pub schema_version: u32,
     pub id: String,
     pub created_unix_s: u64,
@@ -313,6 +368,22 @@ mod tests {
     }
 
     #[test]
+    fn coverage_counts_observed_clock_changes_only() {
+        let samples =
+            [(0, 1000), (250, 2100), (500, 3000), (1500, 1000), (1750, 0)].map(|(t_ms, c)| {
+                BenchTelemetrySample {
+                    t_ms,
+                    phase: Some(StressLoad::Sustained.phase()),
+                    gpu_clock_mhz: Some(c),
+                    ..Default::default()
+                }
+            });
+        let coverage = ClockCoverage::measure(&samples).unwrap();
+        assert_eq!(coverage.band_ms[0], [250, 250, 0]);
+        assert_eq!(coverage.transitions, 2);
+        assert!(ClockCoverage::measure(&[]).is_none());
+    }
+    #[test]
     fn cycle_is_one_minute_with_distinct_phases() {
         assert_eq!(STRESS_CYCLE.iter().map(|(_, ms)| ms).sum::<u32>(), 60_000);
         for (load, _) in STRESS_CYCLE {
@@ -340,6 +411,9 @@ mod tests {
             ..Default::default()
         };
         let mut r = StressRecord {
+            app_version: None,
+            context: None,
+            workload_revision: None,
             scene: Default::default(),
             schema_version: 1,
             id: "s".into(),

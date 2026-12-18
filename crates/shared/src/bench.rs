@@ -46,12 +46,25 @@ pub enum WorkloadScene {
 }
 
 impl WorkloadScene {
+    pub fn revision(self) -> u32 {
+        if self == Self::Classic { 1 } else { 2 }
+    }
     /// Only fixed switches select the embedded route. Older hosts
     /// start the workload without arguments and get Classic.
     pub const COLD_CURRENT_ARG: &'static str = "--cold-current";
 
     pub const VISIBLE_ARG: &'static str = "--cold-current-visible";
+    /// Not a scene: the workload only keeps the card busy with a tiny offscreen picture
+    /// beside an Auto-tune trial, until stdin closes.
+    pub const KEEPALIVE_ARG: &'static str = "--keepalive";
 
+    pub fn version_label(self, revision: Option<u32>) -> &'static str {
+        match (self, revision) {
+            (Self::ColdCurrent, Some(2)) => "Cold Current II (background)",
+            (Self::ColdCurrentVisible, Some(2)) => "Cold Current II (window)",
+            _ => self.label(),
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Classic => "Classic",
@@ -199,6 +212,18 @@ impl UnstableReason {
 /// Measured values of one committed run. Every sensor value is `Option`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunMetrics {
+    /// Cold Current II section FPS in route order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_fps: Option<[f64; 5]>,
+    /// Sustained loss of utilization in the built-in scored phase.
+    #[serde(default)]
+    pub interference: bool,
+    #[serde(default)]
+    pub point_one_pct_low_fps: Option<f64>,
+    #[serde(default)]
+    pub spikes_per_minute: Option<f64>,
+    #[serde(default)]
+    pub joules_per_frame: Option<f64>,
     pub duration_s: f64,
     pub frames: u64,
     pub avg_fps: f64,
@@ -238,9 +263,24 @@ pub struct RunRecord {
     pub metrics: RunMetrics,
 }
 
+/// Paired FPS comparison with Stock. Legacy results lack paired evidence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    Improvement,
+    Regression,
+    Equivalent,
+    #[default]
+    Inconclusive,
+}
+
 /// Averages of a profile's committed runs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProfileSummary {
+    #[serde(default)]
+    pub comparison: Comparison,
+    #[serde(default)]
+    pub fps_interval_pct: Option<[f64; 2]>,
     pub runs: u32,
     pub mean: RunMetrics,
     /// Standard deviation of the per-run average FPS (`None` with one run).
@@ -357,9 +397,51 @@ pub struct SessionAnalysis {
     pub memory_check_evaluated: bool,
 }
 
+/// Scene, presentation and phase durations are stored in the queue definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasurementContext {
+    pub methodology: u32,
+    pub workload_revision: u32,
+    /// Scored target of this built-in revision. Game settings are unknown.
+    pub workload_size: [u32; 2],
+    pub gpu_hash: Option<String>,
+    pub driver: Option<String>,
+}
+
+/// This build's version, stored on benchmark, stress and Auto-tune records.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How a record's Millivolt version reads in history: `v1.2.0`, or `Before v1.2.0` for records
+/// written before versions were stored.
+pub fn app_version_label(version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("v{v}"),
+        None => "Before v1.2.0".into(),
+    }
+}
+
+impl MeasurementContext {
+    pub fn current(identity: Option<(String, String)>) -> Self {
+        let (gpu_hash, driver) = identity.unzip();
+        Self {
+            methodology: 2,
+            workload_revision: 2,
+            workload_size: [2560, 1440],
+            gpu_hash,
+            driver,
+        }
+    }
+}
+
 /// A benchmark session (`sessions\<id>\session.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BenchSession {
+    #[serde(default)]
+    pub context: Option<MeasurementContext>,
+    /// The Millivolt version that recorded it, for reading only (comparisons go by `context`).
+    /// Absent on records from before v1.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     pub schema_version: u32,
     pub id: String,
     #[serde(default)]
@@ -580,6 +662,10 @@ pub enum WorkloadCommand {
 /// job (a benchmark starts one per run).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadWindow {
+    #[serde(default)]
+    pub layout: HudLayout,
+    #[serde(default)]
+    pub hide_hud: bool,
     pub visible: bool,
     #[serde(default)]
     pub fullscreen: bool,
@@ -588,9 +674,29 @@ pub struct WorkloadWindow {
     pub rect: Option<[i32; 4]>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudLayout {
+    #[default]
+    Cinematic,
+    Compact,
+    Detailed,
+}
+
+impl HudLayout {
+    pub fn next_layout(self) -> Self {
+        match self {
+            Self::Cinematic => Self::Compact,
+            Self::Compact => Self::Detailed,
+            Self::Detailed => Self::Cinematic,
+        }
+    }
+}
 impl Default for WorkloadWindow {
     fn default() -> Self {
         Self {
+            layout: HudLayout::default(),
+            hide_hud: false,
             visible: true,
             fullscreen: false,
             rect: None,
@@ -640,6 +746,8 @@ fn is_zero(v: &u32) -> bool {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WorkloadEvent {
     Ready {
+        #[serde(default)]
+        revision: u32,
         #[serde(default)]
         scene: WorkloadScene,
         adapter: String,

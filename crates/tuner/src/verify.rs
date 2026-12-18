@@ -126,10 +126,108 @@ pub fn verify_readback_matches(
     Ok(())
 }
 
+/// The document handed to the upstream replay. Upstream refuses any entry for the curve's
+/// lowest anchor (it has no control entry) and keeps every anchor a document doesn't name at
+/// stock, so the untouched low anchors are left out. The applied curve is the same, and
+/// `verify_adaptive` still checks the full plan.
+pub fn replay_document(plan: &TuningDocument) -> TuningDocument {
+    let first = plan
+        .curve
+        .iter()
+        .position(|p| p.offset != 0)
+        .unwrap_or(plan.curve.len());
+    TuningDocument {
+        curve: plan.curve[first..].to_vec(),
+        ..plan.clone()
+    }
+}
+
+/// Status contains only the contiguous range between nonzero offsets.
+/// Missing outer anchors must be Stock. Live MHz varies with temperature.
+pub fn verify_adaptive(plan: &TuningDocument, live: &TuningDocument) -> Result<(), String> {
+    if plan.gpu_name.is_none()
+        || plan.gpu_pci_ids.is_none()
+        || plan.gpu_name != live.gpu_name
+        || plan.gpu_pci_ids != live.gpu_pci_ids
+        || plan.memory_offset != live.memory_offset
+    {
+        return Err("Adaptive GPU identity or memory offset changed.".into());
+    }
+    let start = live
+        .curve
+        .first()
+        .and_then(|first| plan.curve.iter().position(|p| p.mv == first.mv))
+        .ok_or("Missing or unknown first adaptive anchor.")?;
+    if start + live.curve.len() > plan.curve.len() {
+        return Err("Unexpected adaptive anchors.".into());
+    }
+    for (i, p) in plan.curve.iter().enumerate() {
+        let actual = i.checked_sub(start).and_then(|j| live.curve.get(j));
+        if actual.is_some_and(|a| a.mv != p.mv) || actual.map_or(0, |a| a.offset) != p.offset {
+            return Err(format!("Adaptive offset mismatch at {} mV.", p.mv));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use millivolt_shared::CurvePoint;
+
+    #[test]
+    fn adaptive_readback_checks_every_offset_including_untouched_edges() {
+        let mut plan: TuningDocument =
+            serde_json::from_str(r#"{"gpuName":"test","gpuPciIds":"id"}"#).unwrap();
+        plan.curve = [0, 0, 15, 30, 0, -15, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, offset)| CurvePoint {
+                mv: 700 + i as u32 * 5,
+                offset,
+                mhz: None,
+            })
+            .collect();
+        let mut sparse = plan.clone();
+        sparse.curve = plan.curve[2..6].to_vec();
+        assert!(verify_adaptive(&plan, &sparse).is_ok());
+        for i in 0..plan.curve.len() {
+            let mut altered = plan.clone();
+            altered.curve[i].offset += 1;
+            assert!(verify_adaptive(&plan, &altered).is_err());
+        }
+        sparse.curve.remove(2);
+        assert!(verify_adaptive(&plan, &sparse).is_err());
+        let mut altered = plan.clone();
+        altered.memory_offset = 1;
+        assert!(verify_adaptive(&plan, &altered).is_err());
+        altered = plan.clone();
+        altered.gpu_name = None;
+        assert!(verify_adaptive(&plan, &altered).is_err());
+    }
+
+    #[test]
+    fn adaptive_replay_never_names_the_untouched_lowest_anchors() {
+        let mut plan: TuningDocument =
+            serde_json::from_str(r#"{"gpuName":"test","gpuPciIds":"id","memoryOffset":500}"#)
+                .unwrap();
+        plan.curve = [0, 0, 15, 0, 30, 30]
+            .into_iter()
+            .enumerate()
+            .map(|(i, offset)| CurvePoint {
+                mv: 450 + i as u32 * 5,
+                offset,
+                mhz: None,
+            })
+            .collect();
+        let replay = replay_document(&plan);
+        assert_eq!(replay.curve, plan.curve[2..]);
+        assert_eq!(replay.memory_offset, 500);
+        assert_eq!(replay.gpu_name, plan.gpu_name);
+        assert_eq!(replay.gpu_pci_ids, plan.gpu_pci_ids);
+        // What upstream reads back after the replay still verifies against the full plan.
+        assert!(verify_adaptive(&plan, &replay).is_ok());
+    }
 
     #[test]
     fn sha256_verification_accepts_matching_and_rejects_tampered() {
