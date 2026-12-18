@@ -353,3 +353,22 @@ The same run as B6, 22:32 to 23:12 local, unattended with the maintainer's appro
   The same settings as both runs before M12.1.
 * **B6's incomplete trials are not explained.** 910 / 2857 passed here, and the Balanced comparison was at a different point. A 5-second frame wait without a driver reset the service sees would produce exactly that pause, but B6 logged no reason, so this is a hypothesis.
 * The card ended at Stock with the everyday profile `auto-tuned-5` unchanged (paused), Safe Mode Normal.
+
+## App-started Auto-tune with run D (2026-12-18 to 2026-12-19)
+
+All three goals, started by the maintainer from the installed v1.2.0 app (installer SHA-256 `0598e4560a5c2b6eec09b81fb01ad93cb7dc6299b7f12a71a71eb5a594a75d55`, commit `6a9da23`), with the Millivolt window open. Right before it, the maintainer ran **Improve stability** from the app: the copy at adaptive 895 mV / 2625 MHz with memory +3000 MHz passed the five-minute verification (64 to 65 °C) and measured 470.2 FPS (−1.6 %) at 231.5 W (−20.1 %) against Stock, in 13 min 23 s.
+
+* **Run D.** 20 s into the second test trial (23:52:43) the app was quit through the same shutdown path as the tray's **Quit** (`millivolt.exe --quit`). The job ended and the app shut down cleanly within 4 s; 15 s later the card read Stock and no workload process was left. Reopened at 23:53:03, the app kept the card at Stock and did not continue by itself. After **Resume** (23:55:23) the search went straight back to the interrupted trial on the same settings (73 curve points, offsets −465 to +139 MHz), without measuring Stock again.
+* **Length:** 40 min 12 s of searching (3:31 before the quit, 36:41 after **Resume**), 42 min 48 s from start to finish. **Past runs** shows no length for a resumed run by design.
+* **Failures:** three, at the same points as before (23:58:14, 23:58:49, 00:00:07), each one `nvlddmkm` 153 "Error occurred" and nothing else. No trial was incomplete.
+* **Verification:** Balanced and Performance passed after three settled minutes; Efficiency ran all five.
+* **Results** against Stock (472.5 FPS, 287.9 W, 75 °C, 2730 MHz; about 2 % lower FPS than the runner's runs, likely because the app window was drawing):
+
+  | Goal | Settings | FPS | W |
+  | :--- | :--- | ---: | ---: |
+  | Balanced | 910 mV / 2850 MHz, memory +3000 MHz | 503.7 (+6.6 %) | 254.5 (−11.6 %) |
+  | Efficiency | 835 mV / 2730 MHz | 490.3 (+3.8 %) | 212.9 (−26.1 %) |
+  | Performance | 985 mV / 3030 MHz, memory +3000 MHz | 518.7 (+9.8 %) | 292.5 (+1.6 %) |
+
+  The same settings as every default-search run, within one clock step. The result FPS matched the B6 rerun; only Stock read lower, so the percentages are larger.
+* The card ended at Stock with the everyday profile `auto-tuned-5` unchanged (paused).

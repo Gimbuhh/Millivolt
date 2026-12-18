@@ -11,7 +11,7 @@ Status on 2026-12-18. **Met** has evidence in the linked notes. **Open** needs t
 | 2. Result quality (Efficiency, Balanced, Performance thresholds) | Met for the default search | The two default runs of 18 December matched the fourth live run within one voltage step (Efficiency 835 mV, −26.5 % power; Balanced 910 mV, +4.2 % FPS at −11.7 %; Performance 985 mV, +7.0 %). Adaptive search (B2 to B5) stopped at 935 mV for Efficiency (−13.2 % power) and 965 mV for Balanced (+0.5 % FPS) and found no Performance result ([records](../../hardware-records.md#m12-adaptive-search-runs-2026-12-18)). The M12.1 search (B6 rerun) found the same settings: Efficiency 835 mV (−26.2 % power), Balanced 910 mV (+4.6 % FPS at −11.7 %), Performance 985 mV (+7.4 %). Pareto rule covered by tests. |
 | 3. Benchmark accuracy | Partly met | Stock repeatability met the provisional targets in M3 ([notes](../../hardware-records.md#m3-stock-calibration-2026-12-16)). Wider paired accuracy needs run A. |
 | 4.1 Verification rules | Met in tests | Mock and unit coverage ([M9](../../hardware-records.md#m9-recovery-and-profiles-2026-12-18)). Live confirmation in runs B and C. |
-| 4.3 Recovery and interruption | Met in tests | Eight simulated interruption stages. Manual interruption needs run D. Operating system shutdown is not tested. |
+| 4.3 Recovery and interruption | Met | Eight simulated interruption stages. Run D passed on hardware: quitting the app mid-trial left the card at Stock, and **Resume** retested the interrupted setting ([records](../../hardware-records.md#app-started-auto-tune-with-run-d-2026-12-18-to-2026-12-19)). Operating system shutdown is not tested. |
 | 5. Simulation | Partly met | 1,000-case suite and held-in comparisons ([M12.1 record](../../../tools/simulation/README.md#m121-regression-record)). Remaining modeled thermal failures stay open. |
 | 6. Historical learning | Not shipped | History-assisted Adaptive runs matched fresh quality, and live B3 matched B2's results from a 935 mV start, but Adaptive search is development-only in v1.2.0. A history starting voltage for the default search cost Balanced quality in the simulation (51 instead of 96 near-optimal results starting at the old Efficiency voltage, 80 starting 50 mV above it), so the default search starts fresh every time. |
 | 7. Cold Current II | Met on hardware | [M4 notes](../../hardware-records.md#m4-cold-current-ii-2026-12-17). Hands-on window checks repeat in run A. |
@@ -37,7 +37,7 @@ Reference RTX 5070 Ti. Close games and save work first. After each run, the card
 | B4 | **Auto-tune**, **Efficiency** only, **Adaptive search** on | Yes | ~15 min |
 | B5 | B4 again with an everyday profile active, to check that it is restored | Yes | ~15 min |
 | C | **Stress test**, 60 minutes, for each distinct selected result | Possible | 60 min each |
-| D | During B4 or B5: quit Millivolt from the tray mid-trial, reopen and choose **Resume** | Yes | included |
+| D | During B4 or B5: quit Millivolt from the tray mid-trial, reopen and choose **Resume** | Yes | included (done 2026-12-18 during an app-started three-goal run) |
 | B6 | **Auto-tune**, all three goals, after M12.1 | Yes | ~40 min (done: 40:05 on the rerun) |
 
 After the runs, the results go into hardware-notes, this table, the release notes and the README time estimate.
