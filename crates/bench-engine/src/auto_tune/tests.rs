@@ -227,14 +227,16 @@ fn memory_sweep_starts_at_stock_memory_and_stays_within_the_limit() {
         (None, vec![]),
         (Some(499), vec![]),
         (Some(1499), vec![0, 1000, 500]),
-        (Some(3000), vec![0, 1000, 500]),
-        (Some(6000), vec![0, 1000, 500]),
+        (Some(3000), vec![0, 3000, 1000, 500]),
+        // The service's bound caps a higher device limit.
+        (Some(6000), vec![0, 3500, 1000, 500]),
     ] {
         let fast = score(110., 200.);
         let mut s = at_margin(limit, fast);
         step(&mut s, Stage::CheckMargin, 850, 0, fast);
         for mhz in offsets {
-            // Flat bandwidth: coarse +1000 gains nothing, backtracks once to +500, then ends.
+            // Flat bandwidth: the limit gains nothing, coarse +1000 gains nothing, backtracks
+            // once to +500, then ends.
             step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(900.));
         }
         // No measured bandwidth gain, so every goal uses Stock memory.
@@ -252,8 +254,15 @@ fn memory_keeps_the_last_real_bandwidth_gain_and_stops_at_a_loss() {
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    // Coarse +1000 gains, +2000 drops bandwidth -> backtracks to +1500 which gains again.
-    for (mhz, gbs) in [(0, 900.), (1000, 955.), (2000, 800.), (1500, 990.)] {
+    // The limit loses bandwidth (error retries), coarse +1000 gains, +2000 drops bandwidth ->
+    // backtracks to +1500 which gains again.
+    for (mhz, gbs) in [
+        (0, 900.),
+        (3000, 800.),
+        (1000, 955.),
+        (2000, 800.),
+        (1500, 990.),
+    ] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
     verify(&mut s, Goal::Balanced, 850, 1500, fast);
@@ -485,17 +494,43 @@ fn only_the_chosen_goals_are_verified() {
 fn the_estimate_follows_the_chosen_goals() {
     assert_eq!(estimated_minutes(&[]), 0);
     assert_eq!(estimated_minutes(&[Goal::Efficiency]), 17);
-    assert_eq!(estimated_minutes(&[Goal::Balanced]), 29);
-    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 37);
-    assert_eq!(estimated_minutes(&Goal::ALL), 43);
+    assert_eq!(estimated_minutes(&[Goal::Balanced]), 27);
+    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 35);
+    assert_eq!(estimated_minutes(&Goal::ALL), 41);
 }
 
 #[test]
 fn the_second_live_run_keeps_the_full_memory_offset() {
-    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). Coarse
-    // +1000 MHz steps hit +3000 MHz in 3 stress trials after the 5-second Stock baseline.
+    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). The limit
+    // takes one stress trial after the 5-second Stock baseline; the earlier +1000 MHz steps
+    // took three.
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    for (mhz, gbs) in [(0, 781.5), (3000, 926.0)] {
+        step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
+    }
+    verify(&mut s, Goal::Balanced, 850, 3000, fast);
+}
+
+#[test]
+fn a_failed_memory_limit_steps_up_below_it() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    step(&mut s, Stage::TuneMemory, 850, 0, bandwidth(781.5));
+    step(&mut s, Stage::TuneMemory, 850, 3000, Evidence::Unstable);
+    // Steps never reach the failed limit: +2500 is the highest left.
+    for (mhz, gbs) in [(1000, 831.7), (2000, 882.2), (2500, 905.0)] {
+        step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
+    }
+    verify(&mut s, Goal::Balanced, 850, 2500, fast);
+}
+
+#[test]
+fn an_earlier_checkpoint_keeps_the_memory_steps() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast).memory_ladder();
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
     for (mhz, gbs) in [(0, 781.5), (1000, 831.7), (2000, 882.2), (3000, 926.0)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));

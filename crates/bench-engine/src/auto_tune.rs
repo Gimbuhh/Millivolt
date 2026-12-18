@@ -183,7 +183,7 @@ pub fn estimated_minutes(goals: &[Goal]) -> u32 {
     const STOCK: u32 = 4;
     const VOLTAGE: u32 = 5;
     const CLOCK: u32 = 10;
-    const MEMORY: u32 = 4;
+    const MEMORY: u32 = 2;
     const COMPARE: u32 = 3;
     if goals.is_empty() {
         return 0;
@@ -387,6 +387,14 @@ pub struct Search {
     memory: Option<(i32, Score)>,
     /// The offset Balanced and Performance use once the sweep has ended.
     memory_offset: i32,
+    /// Try the card's memory limit right after the baseline, and step up from +1000 MHz below
+    /// it only when the limit fails or doesn't gain. Checkpoints from earlier builds replay
+    /// without.
+    limit_first: bool,
+    /// The memory limit is being tried.
+    limit_probe: bool,
+    /// The highest offset the fallback steps may reach after the limit failed or didn't gain.
+    memory_ceiling: Option<i32>,
     queue: Vec<Goal>,
     attempts: u8,
     /// Searches started since v1.2.0 screen with the 45 s mix, may end verification early and
@@ -459,6 +467,9 @@ impl Search {
             memory_refine: false,
             memory: None,
             memory_offset: 0,
+            limit_first: true,
+            limit_probe: false,
+            memory_ceiling: None,
             queue: Goal::ALL.to_vec(),
             attempts: 0,
             fast: true,
@@ -491,10 +502,17 @@ impl Search {
     /// verification and no stop at Stock's power, so its saved trials match again.
     pub fn legacy(mut self) -> Self {
         self.fast = false;
+        self.limit_first = false;
         if let Decision::Test(trial) = &mut self.decision {
             trial.cycle = StressCycle::Full;
             trial.settle_early = false;
         }
+        self
+    }
+
+    /// Replay a checkpoint written before the memory search tried the card's limit first.
+    pub fn memory_ladder(mut self) -> Self {
+        self.limit_first = false;
         self
     }
 
@@ -816,8 +834,9 @@ impl Search {
     }
 
     /// Memory is tuned once, at the Performance point: the hottest, fastest settings.
-    /// The sweep starts with a bandwidth-only baseline at Stock memory, then steps by
-    /// +1000 MHz and backtracks +500 MHz only if a coarse step fails or stops gaining.
+    /// The sweep starts with a bandwidth-only baseline at Stock memory and then tries the
+    /// card's limit. If the limit fails or doesn't gain, it steps by +1000 MHz below the limit
+    /// and backtracks +500 MHz only if a coarse step fails or stops gaining.
     fn end_screening(&mut self) {
         self.explore = false;
         if self.memory_limit >= MEMORY_STEP_MHZ
@@ -836,6 +855,24 @@ impl Search {
             return;
         }
         self.next_goal();
+    }
+
+    /// The highest offset the memory steps may try.
+    fn memory_max(&self) -> i32 {
+        let limit = (self.memory_limit / MEMORY_STEP_MHZ) * MEMORY_STEP_MHZ;
+        self.memory_ceiling.map_or(limit, |c| c.min(limit))
+    }
+
+    /// The limit failed or didn't gain: step up from Stock memory, staying below it.
+    fn memory_fallback(&mut self, limit: i32) {
+        self.memory_ceiling = Some(limit - MEMORY_STEP_MHZ);
+        let next = MEMORY_COARSE_STEP_MHZ.min(self.memory_max());
+        let (mv, _) = self.memory_point.expect("memory point");
+        if next > 0 {
+            self.test(Stage::TuneMemory, None, mv, next);
+        } else {
+            self.end_memory();
+        }
     }
 
     fn refine_or_end_memory(&mut self, failed_offset: i32) {
@@ -1070,7 +1107,7 @@ impl Search {
             }
             Stage::TuneMemory if self.sweep.is_some() => self.advance_memory(offset, Some(score)),
             Stage::TuneMemory => {
-                let max_offset = (self.memory_limit / MEMORY_STEP_MHZ) * MEMORY_STEP_MHZ;
+                let max_offset = self.memory_max();
                 let (mv, _) = self.memory_point.expect("memory point");
                 if offset == 0 {
                     let base = self.memory_base.expect("memory base score");
@@ -1079,11 +1116,31 @@ impl Search {
                         ..base
                     };
                     self.memory = Some((0, merged));
+                    if self.limit_first && max_offset > MEMORY_COARSE_STEP_MHZ {
+                        self.limit_probe = true;
+                        self.test(Stage::TuneMemory, None, mv, max_offset);
+                        return Ok(());
+                    }
                     let next = MEMORY_COARSE_STEP_MHZ.min(max_offset);
                     if next > 0 {
                         self.test(Stage::TuneMemory, None, mv, next);
                     } else {
                         self.end_memory();
+                    }
+                    return Ok(());
+                }
+                if std::mem::take(&mut self.limit_probe) {
+                    // Keep the limit only for a real gain at no cost; otherwise step up below it.
+                    match self.memory {
+                        Some((_, base))
+                            if score.more_bandwidth(base)
+                                && !score.slower(base)
+                                && !score.less_bandwidth(base) =>
+                        {
+                            self.memory = Some((offset, score));
+                            self.end_memory();
+                        }
+                        _ => self.memory_fallback(offset),
                     }
                     return Ok(());
                 }
@@ -1216,7 +1273,9 @@ impl Search {
                 self.advance_memory(offset, None)
             }
             Stage::TuneMemory => {
-                if offset > 0 {
+                if std::mem::take(&mut self.limit_probe) {
+                    self.memory_fallback(offset);
+                } else if offset > 0 {
                     self.refine_or_end_memory(offset);
                 } else {
                     self.end_memory();

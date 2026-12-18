@@ -657,6 +657,29 @@ fn process_loss_at_each_search_stage_keeps_only_completed_results() {
 }
 
 #[test]
+fn a_checkpoint_from_before_the_memory_limit_first_resumes_with_the_faster_search() {
+    use millivolt_shared::StressCycle;
+    let (h, service, device, mut job) = fixture();
+    let first = job.begin(&service, BOOT).unwrap();
+    job.finish(&service, &first, PASS).unwrap();
+    let Decision::Test(next) = job.decision().clone() else {
+        panic!()
+    };
+    drop(job);
+    let path = h.dir.join("auto-tune.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["version"] = 8.into();
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let recovered = Job::recover(&h.store, &device, &service).unwrap().unwrap();
+    let Decision::Test(t) = recovered.decision() else {
+        panic!()
+    };
+    assert_eq!(t.cycle, StressCycle::Screening);
+    assert_eq!(t.profile, next.profile);
+}
+
+#[test]
 fn a_checkpoint_from_before_the_faster_search_resumes_with_its_own_rules() {
     use millivolt_shared::StressCycle;
     let (h, service, device, mut job) = fixture();

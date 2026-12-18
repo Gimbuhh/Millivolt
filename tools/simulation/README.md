@@ -92,3 +92,17 @@ Goal columns count near-optimal results, with eligible scenarios covered in brac
 The model's runs are about half as long as the reference card's, with comparisons a larger share, so the reduction there is larger: about 8 to 10 minutes of the 48.5-minute default runs, mostly from screening (21 trials, 15 s each) and two of three verifications.
 
 A history starting voltage for the default search was tried and dropped. Starting at the earlier Efficiency voltage cut the median to 973 seconds, but Balanced fell to 51 near-optimal results because the higher Stock-clock readings it falls back to were never measured. Starting 50 mV above it gave 1,334 seconds with Balanced at 80 and more modeled faults.
+
+## Memory limit first record
+
+On 2026-12-19 the same 1,000-case suite compared v1.1.0 with the default search after it started trying the card's memory limit first. Both had the same 800 conclusive scenarios; the development parity suite (100 seeds) still matched v1.1.0 trial for trial with the legacy rules.
+
+| Policy | Trials | Median seconds | p95 seconds | Worst | First result | Efficiency | Balanced | Performance | Faults |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| v1.1.0 | 11,519 | 1,572 | 3,026 | 4,216 | 1,139 | 65 (102) | 96 (297) | 61 (121) | 145 |
+| v1.2.0 after M12.1 | 11,541 | 1,445 | 2,636 | 3,616 | 1,070 | 68 (105) | 96 (293) | 62 (126) | 139 |
+| v1.2.0, memory limit first | 11,124 | 1,451.5 | 2,534 | 3,458 | 1,060 | 68 (105) | 98 (293) | 62 (127) | 139 |
+
+Memory ran in 272 scenarios and kept an offset in 197 (v1.1.0: 269 and 188). The change saved 417 trials, mostly in the long runs (p95 down 102 s, worst down 158 s); the median scenario has no memory sweep, so it moved by noise. No goal lost near-optimal results, Balanced gained two, and false acceptances fell (Balanced 61 instead of 66 in v1.1.0). The modeled silent memory regression above +2000 MHz falls back to the steps below the limit as intended. The paired reduction against v1.1.0 had quartiles of 4.2 %, 6.0 % and 12.9 %.
+
+On the reference card the limit (+3000 MHz) has always gained, so the sweep takes the baseline and one stress trial instead of three, about 2 minutes less.

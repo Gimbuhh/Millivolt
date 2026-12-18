@@ -15,7 +15,8 @@ use std::path::PathBuf;
 // Increment whenever the search policy or interpretation of evidence changes.
 // Version 8: the 45 s screening mix, early verification passes and the stop at Stock's power.
 // Versions 6 and 7 replay with the earlier rules.
-const VERSION: u32 = 8;
+// Version 9: the memory search tries the card's limit first. Version 8 replays with steps.
+const VERSION: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +95,7 @@ impl Checkpoint {
     // Reconstruct from observations. Never deserialize executable search state or
     // use an on-disk trial directly as the next profile to apply.
     fn replay(&self, device: &Device) -> Result<Search, Error> {
-        if !matches!(self.version, 6 | 7 | VERSION)
+        if !matches!(self.version, 6..=VERSION)
             || &self.device != device
             || device
                 .reference
@@ -143,6 +144,8 @@ impl Checkpoint {
         };
         if self.version < 8 {
             search = search.legacy();
+        } else if self.version == 8 {
+            search = search.memory_ladder();
         }
         if self.version == 6 {
             search.sweep = None;

@@ -20,6 +20,7 @@ Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, a faster Auto-t
 - **Auto-tune is faster** with the same safety margins and result goals:
   - Each setting is screened for 45 seconds instead of a minute, with the same heavy load that is scored.
   - The clock search ends once a setting draws more power than Stock.
+  - Memory is tried at the card's limit first and stepped up from lower only when the limit doesn't help.
   - A result's stress test ends after three minutes when the card's readings have settled and nothing near it failed. Otherwise, and always for **Efficiency** next to its failure point, it runs all five.
   - The start screen's time estimate reflects this. On an RTX 5070 Ti, all three goals took 40 minutes instead of 49.
 - You can save a verified result while the search is paused.
