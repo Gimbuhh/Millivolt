@@ -21,6 +21,7 @@ impl Frame {
     }
 }
 
+#[derive(Clone)]
 pub struct Draw {
     pub indices: Range<u32>,
     pub instances: Range<u32>,
@@ -54,7 +55,7 @@ impl<'a> Scene<'a> {
         if groups == 0 || groups > 65536 {
             return None;
         }
-        let mut draws = Vec::new();
+        let mut draws = Vec::with_capacity(groups as usize);
         let mut base = 0u32;
         for _ in 0..groups {
             let b = data.split_off(..16)?;

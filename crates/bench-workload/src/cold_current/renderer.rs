@@ -26,13 +26,15 @@ pub struct Renderer {
     targets: Vec<Targets>,
     shadow_view: w::TextureView,
     shadow: w::RenderPipeline,
+    motes: w::RenderPipeline,
+    mote_bind: w::BindGroup,
     sky: w::RenderPipeline,
     mesh: w::RenderPipeline,
     post: w::RenderPipeline,
     shadow_bind: w::BindGroup,
     sky_bind: w::BindGroup,
     mesh_bind: w::BindGroup,
-    draws: Vec<Draw>,
+    draws: [Vec<Draw>; 2],
     rooms: [u32; FRAMES],
 }
 impl Renderer {
@@ -144,13 +146,19 @@ impl Renderer {
             layout: &shadow.get_bind_group_layout(0),
             entries: &bindings[..1],
         });
-        let pipeline = |sky: bool| {
+        let pipeline = |sky: bool, motes: bool| {
             let p = device.create_render_pipeline(&w::RenderPipelineDescriptor {
                 label: None,
                 layout: None,
                 vertex: w::VertexState {
                     module: &module,
-                    entry_point: Some(if sky { "sky_vs" } else { "vs" }),
+                    entry_point: Some(if motes {
+                        "mote_vs"
+                    } else if sky {
+                        "sky_vs"
+                    } else {
+                        "vs"
+                    }),
                     compilation_options: Default::default(),
                     buffers: if sky { &[] } else { &layouts },
                 },
@@ -168,7 +176,13 @@ impl Renderer {
                 },
                 fragment: Some(w::FragmentState {
                     module: &module,
-                    entry_point: Some(if sky { "sky_fs" } else { "fs" }),
+                    entry_point: Some(if motes {
+                        "mote_fs"
+                    } else if sky {
+                        "sky_fs"
+                    } else {
+                        "fs"
+                    }),
                     compilation_options: Default::default(),
                     targets: &[Some(hdr.into())],
                 }),
@@ -182,8 +196,9 @@ impl Renderer {
             });
             (p, bind)
         };
-        let (sky, sky_bind) = pipeline(true);
-        let (mesh, mesh_bind) = pipeline(false);
+        let (sky, sky_bind) = pipeline(true, false);
+        let (motes, mote_bind) = pipeline(true, true);
+        let (mesh, mesh_bind) = pipeline(false, false);
         let post_module = device.create_shader_module(w::ShaderModuleDescriptor {
             label: Some("Lens"),
             source: w::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
@@ -268,7 +283,15 @@ impl Renderer {
 
         let rooms = scene.rooms;
         let poses = buffer(scene.poses, w::BufferUsages::COPY_SRC);
-        let draws = scene.draws;
+        // Preserve draw order and share GPU buffers across both rooms.
+        let draws = [1, 2].map(|room| {
+            scene
+                .draws
+                .iter()
+                .filter(|d| d.layer == 0 || d.layer == room)
+                .cloned()
+                .collect()
+        });
         Self {
             vertices,
             instances,
@@ -278,6 +301,8 @@ impl Renderer {
             targets,
             shadow_view,
             shadow,
+            motes,
+            mote_bind,
             sky,
             mesh,
             post,
@@ -292,10 +317,8 @@ impl Renderer {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), w::IndexFormat::Uint32);
-        for draw in &self.draws {
-            if draw.layer == 0 || draw.layer == room {
-                pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
-            }
+        for draw in &self.draws[room as usize - 1] {
+            pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
         }
     }
     /// Copy the pose in command order so multiple frames can share a submission. `size` indexes
@@ -306,6 +329,7 @@ impl Renderer {
         size: usize,
         output: &w::TextureView,
         frame: usize,
+        section: u8,
     ) -> Result<(), &'static str> {
         let targets = self.targets.get(size).ok_or("No such render size")?;
         let Frame { room, offset } =
@@ -356,6 +380,17 @@ impl Renderer {
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.motes);
+            pass.set_bind_group(0, &self.mote_bind, &[]);
+            pass.draw(
+                0..3,
+                0..match section {
+                    3 => 65536,
+                    4 => 32768,
+                    _ if size == 0 => 4096,
+                    _ => 512,
+                },
+            );
         }
         {
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
@@ -372,7 +407,8 @@ impl Renderer {
             });
             pass.set_pipeline(&self.post);
             pass.set_bind_group(0, &targets.inputs, &[]);
-            pass.draw(0..3, 0..1);
+            let quality = u32::from(matches!(section, 1 | 4));
+            pass.draw(0..3, quality..quality + 1);
         }
 
         Ok(())

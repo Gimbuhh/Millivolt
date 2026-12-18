@@ -17,7 +17,7 @@ fn sample_off(pixel: vec2i, offset: vec2f, scale: f32) -> vec4f {
     return textureSampleLevel(hdr,smp,uv,0.);
 }
 
-@fragment fn resolve(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+@fragment fn resolve(@builtin(position) pos: vec4f, @location(0) @interpolate(flat) quality: u32) -> @location(0) vec4f {
     let pixel = vec2i(pos.xy);
     let center = sample_at(pixel);
     let scale = f32(textureDimensions(hdr).x) / 2560.;
@@ -25,8 +25,9 @@ fn sample_off(pixel: vec2i, offset: vec2f, scale: f32) -> vec4f {
     var shadow = 0.;
     var dir = vec2f(1,0);
     // Compare opposing samples to avoid shadowing a continuous sloped surface.
-    for(var i=0; i<12; i++){
-        let step = round(dir*(1.5+f32(i)*.78));
+    let taps = select(12,24,quality==1u);
+    for(var i=0; i<taps; i++){
+        let step = round(dir*(1.5+f32(i)*9.36/f32(taps)));
         let a = sample_off(pixel,step,scale);
         let b = sample_off(pixel,-step,scale);
         let delta = (center.w-vec2f(a.w,b.w))/max(.1,center.w);
@@ -36,6 +37,8 @@ fn sample_off(pixel: vec2i, offset: vec2f, scale: f32) -> vec4f {
         bloom += max(a.rgb-1.,vec3f(0))+max(b.rgb-1.,vec3f(0));
         dir = vec2f(-.737*dir.x-.676*dir.y,.676*dir.x-.737*dir.y);
     }
+    shadow *= 12./f32(taps);
+    bloom *= 12./f32(taps);
     let uv = pos.xy/vec2f(textureDimensions(hdr))-.5;
     let c = (center.rgb*exp(-shadow*.115) + bloom*.005)*(1.-.7*dot(uv,uv));
     let mapped = (c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);

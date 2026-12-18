@@ -23,6 +23,7 @@ mod check;
 mod cold_current;
 mod display;
 mod gpu;
+mod keepalive;
 mod present;
 #[cfg(test)]
 mod route_check;
@@ -46,6 +47,7 @@ const MAX_BATCH: usize = 512;
 const BATCH_INTERVAL: Duration = Duration::from_millis(250);
 /// Frames in flight; completion-to-completion intervals then equal the GPU frame time.
 const IN_FLIGHT: usize = 2;
+const FRAME_IDLE: Duration = Duration::from_micros(16_667);
 /// Longest stress test the workload accepts (the UI offers up to 60 minutes).
 const MAX_STRESS_MS: u32 = 60 * 60_000;
 /// Longest memory bandwidth load the workload accepts (Auto-tune asks for 5 s).
@@ -121,6 +123,12 @@ fn fail(f: GpuFailure) -> i32 {
 }
 
 fn run() -> Result<(), i32> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == millivolt_shared::WorkloadScene::KEEPALIVE_ARG)
+    {
+        return keepalive::run();
+    }
     let (commands, display_commands) = spawn_stdin_reader();
     let expected = check::check_reference(
         check::check_seed(WORKLOAD_SEED),
@@ -145,6 +153,7 @@ fn run() -> Result<(), i32> {
         }
     };
     send(&WorkloadEvent::Ready {
+        revision: scene.revision(),
         scene,
         adapter: gpu.adapter_name.clone(),
         backend: gpu.backend.clone(),
@@ -325,7 +334,12 @@ impl<'a> Runner<'a> {
                 }
                 let heavy = phase == 2
                     || check::heavy_at(&schedule, phase_start.elapsed().as_millis() as u32);
-                let load = if heavy {
+                let load = if phase == 2 && self.gpu.has_route() {
+                    FrameLoad::Scored(
+                        (phase_start.elapsed().as_millis() * 5 / u128::from(duration_ms)).min(4)
+                            as u8,
+                    )
+                } else if heavy {
                     FrameLoad::Heavy
                 } else {
                     FrameLoad::Light
@@ -407,9 +421,31 @@ impl<'a> Runner<'a> {
                 current = Some(load);
                 self.last_done = None;
             }
+            // Two menu-like intervals. Submit one light frame at a time so
+            // the GPU idles between frames while the camera keeps moving.
+            if self.gpu.has_route()
+                && load == StressLoad::Steps
+                && (1200..2000).contains(&(into_ms % 5000))
+            {
+                self.paced_frame(FrameLoad::LightChecked, Instant::now() + FRAME_IDLE)?;
+                self.last_done = None;
+                burst_start = None;
+                continue;
+            }
             let frame_load = match load {
+                StressLoad::Sustained if self.gpu.has_route() => {
+                    FrameLoad::Scored(((into_ms / 5000) % 5) as u8)
+                }
                 StressLoad::Sustained => FrameLoad::Heavy,
+                StressLoad::Steps if self.gpu.has_route() && into_ms % 5000 >= 4000 => {
+                    if (into_ms / 100).is_multiple_of(2) {
+                        FrameLoad::Heavy
+                    } else {
+                        FrameLoad::LightChecked
+                    }
+                }
                 StressLoad::Steps if check::heavy_at(&steps, into_ms) => FrameLoad::Heavy,
+                StressLoad::Steps if self.gpu.has_route() => FrameLoad::LightChecked,
                 StressLoad::Steps => FrameLoad::Light,
                 StressLoad::LightBoost => FrameLoad::LightChecked,
                 StressLoad::GameLike => FrameLoad::Paced {
@@ -420,7 +456,7 @@ impl<'a> Runner<'a> {
             // clock (P0) at well below full power instead of light frames keeping it 99 % busy.
             // Game-like frames are paced one at a time instead.
             let paced = matches!(frame_load, FrameLoad::Paced { .. });
-            if frame_load == FrameLoad::Heavy || paced {
+            if matches!(frame_load, FrameLoad::Heavy | FrameLoad::Scored(_)) || paced {
                 burst_start = None;
             } else {
                 let started = *burst_start.get_or_insert_with(Instant::now);
