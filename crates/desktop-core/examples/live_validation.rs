@@ -14,7 +14,8 @@
 //! first, which must come back afterwards; `d-start` quits abruptly during a trial and
 //! `d-resume` recovers it in a new process; `a` benchmarks Stock against the newest three-goal
 //! Adaptive results (five rounds); `c` runs a 60-minute stress test per distinct result of that
-//! run; `final` leaves the card at Stock.
+//! run; `c-early` does the same for the newest three-goal run of either search, Balanced and
+//! Performance only; `final` leaves the card at Stock.
 //!
 //! `ab-stock` (20 s at Stock) and `ab-790` (790 mV / 2737 MHz, at most 150 s) compare driver
 //! recovery between workloads: the runner uses the `millivolt-bench.exe` beside it.
@@ -318,19 +319,30 @@ impl Run {
     /// Each result gets its own id (`m12-1`, ...): every Auto-tune result is named `auto-tune`,
     /// and a benchmark queue refuses a repeated id.
     fn newest_three_goal_results(&self) -> Vec<TuningProfile> {
+        self.newest_results(true, |_| true)
+    }
+
+    /// Results of the newest three-goal run of either search whose goals pass `keep`.
+    fn newest_results(
+        &self,
+        adaptive: bool,
+        keep: impl Fn(&[AutoTuneGoal]) -> bool,
+    ) -> Vec<TuningProfile> {
         self.core
             .auto_tune_history()
             .into_iter()
             .find(|r| {
                 r.results.iter().flat_map(|x| &x.goals).count() == 3
-                    && r.results
-                        .iter()
-                        .all(|x| matches!(x.profile.curve, CurveSpec::AdaptiveV1 { .. }))
+                    && (!adaptive
+                        || r.results
+                            .iter()
+                            .all(|x| matches!(x.profile.curve, CurveSpec::AdaptiveV1 { .. })))
             })
             .map(|r| {
                 r.results
                     .into_iter()
                     .enumerate()
+                    .filter(|(_, x)| keep(&x.goals))
                     .filter_map(|(i, x)| {
                         let mut profile = x.profile;
                         profile.id = ProfileId::new(format!("m12-{}", i + 1)).ok()?;
@@ -647,6 +659,15 @@ fn main() {
             }
             "c" => {
                 for profile in run.newest_three_goal_results() {
+                    run.stress(step, profile);
+                }
+            }
+            // Run C for the newest three-goal run of either search, limited to the results whose
+            // verification may end after three minutes (Balanced and Performance).
+            "c-early" => {
+                let early =
+                    |goals: &[AutoTuneGoal]| goals.iter().any(|g| *g != AutoTuneGoal::Efficiency);
+                for profile in run.newest_results(false, early) {
                     run.stress(step, profile);
                 }
             }

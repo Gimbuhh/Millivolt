@@ -9,7 +9,7 @@ Status on 2026-12-18. **Met** has evidence in the linked notes. **Open** needs t
 | 1. Auto-tune duration | **Met** | The default search took 48:40 and 48:32 on 18 December, against the 49:18 reference and the 44:22 minimum. Adaptive search took 24:30 and 24:11 for three goals but found much worse results (row 2), so it doesn't ship. M12.1 (45-second screening, a stop at Stock's power, settled three-minute verification away from failures) cut the simulated median by 8 % and p95 by 13 % with no quality loss. The B6 rerun took **40:05** for three goals with the same settings as the earlier runs ([records](../../hardware-records.md#m121-live-run-b6-rerun-2026-12-18)): under the 44:22 minimum and at the top of the 30 to 40-minute target. The first B6 (33:43) is not comparable: two trials came back incomplete for an unlogged reason and were skipped, so Performance and the memory sweep never ran ([records](../../hardware-records.md#m121-live-run-b6-2026-12-18)). Every incomplete measurement now logs its reason. |
 | 1. Safety rules (no shorter margins or skipped verification) | Met | Shared verification and margins ([architecture](../../architecture.md#default-search-and-shared-verification)), tests in `bench-engine` |
 | 2. Result quality (Efficiency, Balanced, Performance thresholds) | Met for the default search | The two default runs of 18 December matched the fourth live run within one voltage step (Efficiency 835 mV, −26.5 % power; Balanced 910 mV, +4.2 % FPS at −11.7 %; Performance 985 mV, +7.0 %). Adaptive search (B2 to B5) stopped at 935 mV for Efficiency (−13.2 % power) and 965 mV for Balanced (+0.5 % FPS) and found no Performance result ([records](../../hardware-records.md#m12-adaptive-search-runs-2026-12-18)). The M12.1 search (B6 rerun) found the same settings: Efficiency 835 mV (−26.2 % power), Balanced 910 mV (+4.6 % FPS at −11.7 %), Performance 985 mV (+7.4 %). Pareto rule covered by tests. |
-| 3. Benchmark accuracy | Partly met | Stock repeatability met the provisional targets in M3 ([notes](../../hardware-records.md#m3-stock-calibration-2026-12-16)). Wider paired accuracy needs run A. |
+| 3. Benchmark accuracy | Met | Stock repeatability met the provisional targets in M3 ([notes](../../hardware-records.md#m3-stock-calibration-2026-12-16)). Every live Auto-tune run measured Stock and paired its comparisons within the run; Stock read 475.6 to 486.9 FPS across five runs. Run A was skipped by the maintainer's decision (2026-12-19): no code depends on its cold-versus-warm figure. |
 | 4.1 Verification rules | Met in tests | Mock and unit coverage ([M9](../../hardware-records.md#m9-recovery-and-profiles-2026-12-18)). Live confirmation in runs B and C. |
 | 4.3 Recovery and interruption | Met | Eight simulated interruption stages. Run D passed on hardware: quitting the app mid-trial left the card at Stock, and **Resume** retested the interrupted setting ([records](../../hardware-records.md#app-started-auto-tune-with-run-d-2026-12-18-to-2026-12-19)). Operating system shutdown is not tested. |
 | 5. Simulation | Partly met | 1,000-case suite and held-in comparisons ([M12.1 record](../../../tools/simulation/README.md#m121-regression-record)). Remaining modeled thermal failures stay open. |
@@ -30,13 +30,13 @@ Reference RTX 5070 Ti. Close games and save work first. After each run, the card
 
 | Run | What to start | Instability expected | Time |
 |---|---|---|---:|
-| A | **Benchmark** > Cold Current, Stock only, five rounds: once after 30 minutes idle (cold) and once right after (warm) | No | 40 min |
+| A | **Benchmark** > Cold Current, Stock only, five rounds: once after 30 minutes idle (cold) and once right after (warm). Skipped (row 3) | No | 40 min |
 | B1 | **Auto-tune**, all three goals, **Adaptive search** off | Yes | ~50 min |
 | B2 | **Auto-tune**, all three goals, **Adaptive search** on (first adaptive run, no history) | Yes | ~50 min |
 | B3 | Repeat B2 (history-assisted) | Yes | ~45 min |
 | B4 | **Auto-tune**, **Efficiency** only, **Adaptive search** on | Yes | ~15 min |
 | B5 | B4 again with an everyday profile active, to check that it is restored | Yes | ~15 min |
-| C | **Stress test**, 60 minutes, for each distinct selected result | Possible | 60 min each |
+| C | **Stress test**, 60 minutes, for each distinct selected result. Narrowed on 2026-12-19 to Balanced and Performance, whose verification may end after three minutes; Efficiency always runs five | Possible | 60 min each |
 | D | During B4 or B5: quit Millivolt from the tray mid-trial, reopen and choose **Resume** | Yes | included (done 2026-12-18 during an app-started three-goal run) |
 | B6 | **Auto-tune**, all three goals, after M12.1 | Yes | ~40 min (done: 40:05 on the rerun) |
 
