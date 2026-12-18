@@ -375,11 +375,16 @@ where
     Clk: Clock,
 {
     fn poll_snapshot(&mut self) -> TelemetrySnapshot {
+        use crate::stall::{HUB_STAGE, Stage};
         let timestamp_ms = self.clock.now_unix_ms();
+        HUB_STAGE.enter(Stage::GpuSensors);
         let gpu = self.gpu.read_gpu();
+        HUB_STAGE.enter(Stage::CpuSensors);
         let cpu = self.cpu.read_cpu_stats();
+        HUB_STAGE.enter(Stage::Memory);
         let mem = self.cpu.read_mem_stats();
 
+        HUB_STAGE.enter(Stage::GameWatch);
         let watched = if self.tuning_only {
             None
         } else {
@@ -393,12 +398,14 @@ where
             self.last_pid = target_pid;
         }
 
+        HUB_STAGE.enter(Stage::PresentMon);
         let pm_out = self.presentmon.poll(target_pid);
         if let Some(batch) = pm_out.batch {
             self.ring_buffer.push_slice(&batch.samples);
             self.pending_batches.push(batch);
         }
 
+        HUB_STAGE.enter(Stage::GraphicsApi);
         let game = watched.map(|w| {
             let graphics_api = self.resolve_graphics_api(w.pid, pm_out.graphics_api);
             GameInfo {

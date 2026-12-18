@@ -64,6 +64,7 @@ type FnNvmlShutdown = unsafe extern "C" fn() -> c_uint;
 type FnDeviceGetCountV2 = unsafe extern "C" fn(*mut c_uint) -> c_uint;
 type FnDeviceGetHandleByIndexV2 = unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> c_uint;
 type FnDeviceGetName = unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> c_uint;
+type FnDriverVersion = unsafe extern "C" fn(*mut c_char, c_uint) -> c_uint;
 type FnDeviceGetTemperature = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_uint;
 type FnDeviceGetUtilizationRates = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> c_uint;
 type FnDeviceGetClockInfo = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_uint;
@@ -78,6 +79,8 @@ struct NvmlSymbols {
     device_get_count_v2: FnDeviceGetCountV2,
     device_get_handle_by_index_v2: FnDeviceGetHandleByIndexV2,
     device_get_name: Option<FnDeviceGetName>,
+    device_uuid: Option<FnDeviceGetName>,
+    driver_version: Option<FnDriverVersion>,
     device_get_temperature: Option<FnDeviceGetTemperature>,
     device_get_utilization_rates: Option<FnDeviceGetUtilizationRates>,
     device_get_clock_info: Option<FnDeviceGetClockInfo>,
@@ -186,6 +189,28 @@ impl NvmlSession {
             });
         }
         Ok(handle)
+    }
+
+    /// Local comparison identity. The desktop hashes the UUID before persistence.
+    pub fn benchmark_identity(&self, gpu_index: u32) -> Option<(String, String)> {
+        let device = self.device_handle(gpu_index).ok()?;
+        let (uuid, driver) = (self.syms.device_uuid?, self.syms.driver_version?);
+        let mut id = [0u8; 80];
+        let mut version = [0u8; 80];
+        // SAFETY: the live session owns the handle and both NVML entry points.
+        // Each writable buffer has the header-defined size including the terminator.
+        unsafe {
+            if uuid(device, id.as_mut_ptr().cast(), id.len() as c_uint) != NVML_SUCCESS
+                || driver(version.as_mut_ptr().cast(), version.len() as c_uint) != NVML_SUCCESS
+            {
+                return None;
+            }
+        }
+        let text = |buf: &[u8]| {
+            let s = CStr::from_bytes_until_nul(buf).ok()?.to_str().ok()?.trim();
+            (!s.is_empty()).then(|| s.to_owned())
+        };
+        Some((text(&id)?, text(&version)?))
     }
 
     /// Explicitly probe `nvmlDeviceGetFanSpeedRPM` for hardware verification.
@@ -360,6 +385,8 @@ fn resolve_all(module: HMODULE) -> Result<NvmlSymbols, Win32Error> {
         device_get_count_v2: resolve_required(module, c"nvmlDeviceGetCount_v2")?,
         device_get_handle_by_index_v2: resolve_required(module, c"nvmlDeviceGetHandleByIndex_v2")?,
         device_get_name: resolve_optional(module, c"nvmlDeviceGetName"),
+        device_uuid: resolve_optional(module, c"nvmlDeviceGetUUID"),
+        driver_version: resolve_optional(module, c"nvmlSystemGetDriverVersion"),
         device_get_temperature: resolve_optional(module, c"nvmlDeviceGetTemperature"),
         device_get_utilization_rates: resolve_optional(module, c"nvmlDeviceGetUtilizationRates"),
         device_get_clock_info: resolve_optional(module, c"nvmlDeviceGetClockInfo"),

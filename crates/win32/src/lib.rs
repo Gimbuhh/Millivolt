@@ -21,6 +21,7 @@ pub mod nvml;
 pub mod pawnio;
 pub mod pdh;
 pub mod pipe;
+pub mod power;
 pub mod process;
 pub mod registry;
 pub mod service;
