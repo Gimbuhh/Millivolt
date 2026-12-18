@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 // Increment whenever the search policy or interpretation of evidence changes.
-const VERSION: u32 = 4;
+const VERSION: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Device {
+    #[serde(default)]
+    pub context: Option<millivolt_shared::MeasurementContext>,
     pub reference: ReferenceCurveDocument,
     pub memory_limit: Option<i32>,
 }
@@ -31,6 +33,8 @@ pub struct Baseline {
     pub screen: Score,
     pub sustained_mhz: u32,
     pub improve: Option<TuningProfile>,
+    #[serde(default)]
+    pub review: Option<super::stability::Review>,
     /// The results the user chose. Empty for Improve stability.
     pub goals: Vec<Goal>,
 }
@@ -46,6 +50,12 @@ enum Event {
 #[serde(deny_unknown_fields)]
 struct Checkpoint {
     version: u32,
+    #[serde(default)]
+    adaptive: bool,
+    #[serde(default)]
+    hint: Option<u32>,
+    #[serde(default)]
+    memory_hint: Option<i32>,
     device: Device,
     baseline: Baseline,
     history: Vec<Event>,
@@ -54,6 +64,8 @@ struct Checkpoint {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Three trials were interrupted. Keep the completed results and start a new search.")]
+    Budget,
     #[error(transparent)]
     Storage(#[from] StoreError),
     #[error(transparent)]
@@ -62,6 +74,10 @@ pub enum Error {
     Search(#[from] SearchError),
     #[error("The saved search cannot be verified for this card and reference curve")]
     Invalid,
+    #[error(
+        "Millivolt couldn't read the graphics card's identity, which can happen right after a driver reset. Try again in a moment."
+    )]
+    Unread,
     #[error("A saved search already exists")]
     Exists,
     #[error("Auto-tune needs confirmed Stock settings, healthy storage and normal service state")]
@@ -76,7 +92,7 @@ impl Checkpoint {
     // Reconstruct from observations. Never deserialize executable search state or
     // use an on-disk trial directly as the next profile to apply.
     fn replay(&self, device: &Device) -> Result<Search, Error> {
-        if self.version != VERSION
+        if !matches!(self.version, 6 | VERSION)
             || &self.device != device
             || device
                 .reference
@@ -93,12 +109,26 @@ impl Checkpoint {
         }
         let base = &self.baseline;
         let mut search = match &base.improve {
+            Some(profile) if base.review.is_some() => base
+                .review
+                .as_ref()
+                .unwrap()
+                .search(device, base, profile)?,
             Some(profile) => Search::improve_stability(
                 &device.reference,
                 base.screen,
                 base.stock,
                 base.sustained_mhz,
                 profile,
+            )?,
+            None if self.adaptive => Search::adaptive(
+                &device.reference,
+                base.screen,
+                base.stock,
+                base.sustained_mhz,
+                device.memory_limit,
+                &base.goals,
+                self.hint,
             )?,
             None => Search::start(
                 &device.reference,
@@ -109,6 +139,11 @@ impl Checkpoint {
             )?
             .for_goals(&base.goals)?,
         };
+        if self.version == 6 {
+            search.sweep = None;
+        } else {
+            search = search.with_memory_hint(self.memory_hint);
+        }
         for event in &self.history {
             match event {
                 Event::Completed(trial, outcome) => {
@@ -170,6 +205,42 @@ pub struct Job {
     started_unix_s: u64,
 }
 
+fn history_hints(store: &BenchStore, device: &Device) -> Option<(Option<u32>, Option<i32>)> {
+    let context = device.context.as_ref()?;
+    context.gpu_hash.as_ref().filter(|s| !s.is_empty())?;
+    context.driver.as_ref().filter(|s| !s.is_empty())?;
+    let mut voltage = None;
+    let mut memory = None;
+    for r in store
+        .list_auto_tune_records()
+        .into_iter()
+        .filter(|r| r.context.as_ref() == Some(context))
+        .flat_map(|r| r.results)
+    {
+        if millivolt_shared::adaptive::generate(&device.reference, &r.profile).is_err() {
+            continue;
+        }
+        if voltage.is_none() && r.goals.contains(&Goal::Efficiency) {
+            voltage = super::adaptive::target(&r.profile).map(|(mv, _)| mv);
+        }
+        if memory.is_none()
+            && r.goals.contains(&Goal::Performance)
+            && let millivolt_shared::MemorySpec::OffsetMhz(n) = r.profile.memory
+            && device.memory_limit.is_some_and(|limit| n > 0 && n <= limit)
+            && r.measured
+                .stock_memory_gbs
+                .zip(r.measured.bandwidth_gbs)
+                .is_some_and(|(b, v)| b > 0. && v.is_finite() && v > b * 1.01)
+        {
+            memory = Some(n);
+        }
+        if voltage.is_some() && memory.is_some() {
+            break;
+        }
+    }
+    Some((voltage, memory))
+}
+
 impl Job {
     pub fn exists(store: &BenchStore) -> Result<bool, Error> {
         let path = store.root().join("auto-tune.json");
@@ -179,11 +250,26 @@ impl Job {
     }
 
     pub fn create(store: &BenchStore, device: Device, baseline: Baseline) -> Result<Self, Error> {
+        Self::create_policy(store, device, baseline, false)
+    }
+    pub(crate) fn create_policy(
+        store: &BenchStore,
+        device: Device,
+        baseline: Baseline,
+        adaptive: bool,
+    ) -> Result<Self, Error> {
         let path = store.root().join("auto-tune.json");
         if Self::exists(store)? {
             return Err(Error::Exists);
         }
+        let (hint, memory_hint) = adaptive
+            .then(|| history_hints(store, &device))
+            .flatten()
+            .unwrap_or_default();
         let saved = Checkpoint {
+            adaptive,
+            hint,
+            memory_hint,
             version: VERSION,
             device,
             baseline,
@@ -212,17 +298,34 @@ impl Job {
         if !Self::exists(store)? {
             return Ok(None);
         }
-        let saved: Checkpoint = read_json(&path)?;
+        let mut saved: Checkpoint = read_json(&path)?;
         // A missing or changed capability must block replay, but must not
         // strand our interrupted trial. Only validate the old record for
         // cleanup, and only on the same GPU and reference curve.
-        let changed = saved.device.memory_limit != device.memory_limit;
-        let search =
-            if changed && saved.pending.is_some() && saved.device.reference == device.reference {
-                saved.replay(&saved.device)?
-            } else {
-                saved.replay(device)?
-            };
+        // Version 4 used the same trial transitions without low-FPS evidence.
+        // It is safe to reconstruct for cleanup, never to mix with new scores.
+        let legacy = saved.version == 4 && saved.device.context.is_none();
+        if saved.version == 5 || legacy {
+            saved.adaptive = false;
+            saved.hint = None;
+            saved.version = VERSION;
+        }
+
+        let changed = legacy
+            || saved.device.memory_limit != device.memory_limit
+            || saved.device.context != device.context;
+        // NVML can fail briefly while the driver recovers. Say so instead of reporting a
+        // different card, and keep the checkpoint for a retry.
+        let identity = |d: &Device| d.context.as_ref().map(|c| c.gpu_hash.is_some());
+        let unread = identity(device) == Some(false) && identity(&saved.device) == Some(true);
+        let search = if changed
+            && (saved.pending.is_some() || unread)
+            && saved.device.reference == device.reference
+        {
+            saved.replay(&saved.device)?
+        } else {
+            saved.replay(device)?
+        };
         let mut job = Self {
             path,
             saved,
@@ -233,7 +336,11 @@ impl Job {
         };
         job.pause(service)?;
         if changed {
-            return Err(Error::Invalid);
+            return Err(if unread {
+                Error::Unread
+            } else {
+                Error::Invalid
+            });
         }
         Ok(Some(job))
     }
@@ -259,7 +366,17 @@ impl Job {
     }
 
     pub(crate) fn memory_limit(&self) -> Option<i32> {
+        if self.saved.adaptive && !self.saved.baseline.goals.contains(&Goal::Performance) {
+            return None;
+        }
         (self.search.memory_limit >= super::MEMORY_STEP_MHZ).then_some(self.search.memory_limit)
+    }
+
+    pub fn stock(&self) -> Score {
+        self.saved.baseline.stock
+    }
+    pub fn verified(&self) -> &[super::Recommendation] {
+        &self.search.results
     }
 
     pub fn paused(&self) -> bool {
@@ -270,7 +387,18 @@ impl Job {
         self.search.decision()
     }
 
+    pub fn budget_exhausted(&self) -> bool {
+        self.saved
+            .history
+            .iter()
+            .filter(|e| matches!(e, Event::Skipped(_)))
+            .count()
+            >= 3
+    }
     pub fn resume(&mut self, device: &Device, service: &dyn BenchService) -> Result<(), Error> {
+        if self.budget_exhausted() {
+            return Err(Error::Budget);
+        }
         if !self.paused || self.saved.pending.is_some() {
             return Err(Error::NotReady);
         }
@@ -336,6 +464,27 @@ impl Job {
             self.release(service, &trial)?;
             self.commit_event(Event::Skipped(trial))?;
         }
+        Ok(())
+    }
+
+    /// The user chose Stop. Unless the driver reset during the trial, the setting was not at
+    /// fault: it stays in the queue and doesn't count towards the interruption budget.
+    pub fn stop(&mut self, service: &dyn BenchService) -> Result<(), Error> {
+        let Some(trial) = self.saved.pending.clone() else {
+            self.paused = true;
+            return Ok(());
+        };
+        let state = self.release(service, &trial)?;
+        if self.reset_during_trial(&state) {
+            return self.pause(service);
+        }
+        self.paused = true;
+        let mut next = self.saved.clone();
+        next.pending = None;
+        let search = next.replay(&self.saved.device)?;
+        write_checkpoint(&self.path, &next)?;
+        self.saved = next;
+        self.search = search;
         Ok(())
     }
 

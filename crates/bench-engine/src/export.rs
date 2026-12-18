@@ -23,7 +23,7 @@ pub fn session_to_json(session: &BenchSession, runs: &[RunSamples]) -> String {
     .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
 
-const COLUMNS: [&str; 24] = [
+const COLUMNS: [&str; 33] = [
     "row",
     "profile_id",
     "profile_name",
@@ -44,6 +44,15 @@ const COLUMNS: [&str; 24] = [
     "avg_fan_pct",
     "avg_fan_rpm",
     "avg_cpu_w",
+    "point_one_pct_low_fps",
+    "spikes_per_minute",
+    "joules_per_frame",
+    "interference",
+    "general_fps",
+    "shader_fps",
+    "memory_fps",
+    "geometry_fps",
+    "mixed_fps",
     "start_gpu_temp_c",
     "thermally_settled",
     "game",
@@ -59,7 +68,10 @@ pub fn session_to_csv(session: &BenchSession) -> String {
         session.id,
         match session.definition.mode {
             millivolt_shared::BenchMode::GameCapture => "game capture",
-            millivolt_shared::BenchMode::Workload => session.definition.scene.label(),
+            millivolt_shared::BenchMode::Workload => session
+                .definition
+                .scene
+                .version_label(session.context.as_ref().map(|c| c.workload_revision)),
         },
         format_unix_utc(session.created_unix_s)
     ));
@@ -102,7 +114,7 @@ pub fn session_to_csv(session: &BenchSession) -> String {
                     "0".into(),
                     status,
                 ],
-                &std::array::from_fn::<String, 15, _>(|_| String::new()),
+                &std::array::from_fn::<String, 24, _>(|_| String::new()),
                 &[String::new(), String::new(), String::new(), notes],
             );
         }
@@ -129,8 +141,8 @@ pub fn session_to_csv(session: &BenchSession) -> String {
     out
 }
 
-/// The 15 metric columns from `avg_fps` to `avg_cpu_w`.
-fn metric_cells(m: &RunMetrics) -> [String; 15] {
+/// The metric columns in header order.
+fn metric_cells(m: &RunMetrics) -> [String; 24] {
     [
         format!("{:.2}", m.avg_fps),
         opt(m.one_pct_low_fps),
@@ -147,10 +159,19 @@ fn metric_cells(m: &RunMetrics) -> [String; 15] {
         opt(m.avg_fan_pct),
         opt(m.avg_fan_rpm),
         opt(m.avg_cpu_w),
+        opt(m.point_one_pct_low_fps),
+        opt(m.spikes_per_minute),
+        opt(m.joules_per_frame),
+        m.interference.to_string(),
+        opt(m.section_fps.map(|v| v[0])),
+        opt(m.section_fps.map(|v| v[1])),
+        opt(m.section_fps.map(|v| v[2])),
+        opt(m.section_fps.map(|v| v[3])),
+        opt(m.section_fps.map(|v| v[4])),
     ]
 }
 
-fn push_row(out: &mut String, head: &[String; 5], metrics: &[String; 15], tail: &[String; 4]) {
+fn push_row(out: &mut String, head: &[String; 5], metrics: &[String; 24], tail: &[String; 4]) {
     let cells: Vec<String> = head
         .iter()
         .chain(metrics.iter())
@@ -192,6 +213,6 @@ mod tests {
         assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_escape("=SUM(A1)"), "'=SUM(A1)");
         assert_eq!(csv_escape("-3.50"), "-3.50");
-        assert_eq!(COLUMNS.len(), 5 + 15 + 4);
+        assert_eq!(COLUMNS.len(), 5 + 24 + 4);
     }
 }

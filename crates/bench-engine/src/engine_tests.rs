@@ -456,6 +456,7 @@ impl WorkloadHost for MockWorkload {
             now + 500,
             Src::Workload,
             BenchEvent::Workload(WorkloadEvent::Ready {
+                revision: scene.revision(),
                 scene,
                 adapter: "Mock RTX".into(),
                 backend: "Dx12".into(),
@@ -719,7 +720,7 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
     );
 
     let w = h.w();
-    // Round-robin: stock, a, b, stock, a, b — all as Session; then the Daily profile is back.
+    // Reverse the second round, then restore the everyday profile.
     let applies: Vec<&String> = w.calls.iter().filter(|c| c.starts_with("apply:")).collect();
     assert_eq!(
         applies,
@@ -727,9 +728,9 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
             "apply:stock:Session",
             "apply:uv-a:Session",
             "apply:uv-b:Session",
-            "apply:stock:Session",
-            "apply:uv-a:Session",
             "apply:uv-b:Session",
+            "apply:uv-a:Session",
+            "apply:stock:Session",
             "apply:daily-900:Daily",
         ]
     );
@@ -978,7 +979,7 @@ fn abort_restores_the_previous_daily_profile_and_keeps_completed_results() {
     assert!(matches!(out, BenchOutcome::Aborted { .. }), "{out:?}");
     let s = h.session(&out);
     assert_eq!(s.status, SessionStatus::Aborted);
-    assert_eq!(h.result(&s, "stock").runs.len(), 2);
+    assert_eq!(h.result(&s, "stock").runs.len(), 1);
     assert_eq!(
         h.result(&s, "uv-a").runs.len(),
         1,
@@ -1526,6 +1527,22 @@ fn stock_stress_test_uses_factory_settings_then_restores_daily() {
     let record = stress_record(&h, &outcome);
     assert!(record.profile.is_stock());
     assert_eq!(record.status, StressStatus::Passed);
+    assert_eq!(
+        record.app_version.as_deref(),
+        Some(millivolt_shared::APP_VERSION)
+    );
+    // Records from before versions were stored still load and read as older.
+    let mut json = serde_json::to_value(&record).unwrap();
+    json.as_object_mut().unwrap().remove("app_version");
+    let old: millivolt_shared::StressRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        millivolt_shared::app_version_label(old.app_version.as_deref()),
+        "Before v1.2.0"
+    );
+    assert_eq!(
+        millivolt_shared::app_version_label(record.app_version.as_deref()),
+        format!("v{}", millivolt_shared::APP_VERSION)
+    );
     let w = h.w();
     assert!(w.calls.contains(&"apply:stock:Session".to_string()));
     assert!(w.calls.contains(&"verify".to_string()));
@@ -1697,6 +1714,9 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     let daily = h.w().state.daily_profile.clone().unwrap();
     let started = h.w().now_ms / 1_000;
     let rec = millivolt_shared::StressRecord {
+        app_version: None,
+        context: None,
+        workload_revision: None,
         scene: Default::default(),
         schema_version: BENCH_SCHEMA_VERSION,
         id: "stress-y".into(),
@@ -1830,6 +1850,9 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
         let p = custom("uv-875", 875, 0);
         let started = h.w().now_ms / 1_000;
         let mut rec = millivolt_shared::StressRecord {
+            app_version: None,
+            context: None,
+            workload_revision: None,
             scene: Default::default(),
             schema_version: BENCH_SCHEMA_VERSION,
             id: "stress-x".into(),

@@ -5,13 +5,14 @@ use crate::auto_tune::{
     Decision, Evidence, Goal, Score, SearchError,
     recovery::{self, Baseline, Device, Job},
 };
-use millivolt_shared::{STRESS_CYCLE, StressLoad, WorkloadScene};
+use millivolt_shared::{STRESS_CYCLE, StressLoad};
 use tracing::info;
 
 pub enum TuneRequest {
     /// `goals` are the results to verify. Improve stability ignores them.
     Start {
-        improve: Option<TuningProfile>,
+        adaptive: bool,
+        improve: Option<Box<(TuningProfile, crate::auto_tune::stability::Review)>>,
         goals: Vec<Goal>,
     },
     Resume,
@@ -130,6 +131,15 @@ impl BenchEngine {
             ));
         }
         self.drain_pending()?;
+        if let TuneRequest::Start {
+            improve: Some(pair),
+            ..
+        } = &request
+        {
+            pair.1
+                .validate(device, &pair.0)
+                .map_err(recovery::Error::from)?;
+        }
         let mut saved = match request {
             TuneRequest::Start { .. } => {
                 if Job::exists(&self.store)? {
@@ -155,6 +165,8 @@ impl BenchEngine {
         if !recovery::normal(&state) {
             return Err(recovery::Error::Blocked.into());
         }
+        // Resume, like Start, sets a verified everyday or until-reboot profile aside: the
+        // service applies the everyday profile again at sign-in after a restart mid-search.
         let prior = match &state.active_tuning {
             ActiveTuningState::Stock => None,
             ActiveTuningState::DailyActive { profile_id } => state
@@ -175,9 +187,12 @@ impl BenchEngine {
             }
             self.service.apply(&stock_profile(), ApplyMode::Session)?;
         }
-        let improving_prior = matches!((&request,&prior),
-            (TuneRequest::Start { improve: Some(old), .. }, Some((profile,_)))
-            if tuning_fingerprint(old)==tuning_fingerprint(profile));
+        // Never put back the settings Improve stability was asked to fix. A saved job
+        // rules them out below; this covers a stop before the job exists.
+        let improving_prior = matches!((&request, &prior),
+            (TuneRequest::Start { improve: Some(pair), .. }, Some((profile, _)))
+            if millivolt_shared::tuning_fingerprint(&pair.0)
+                == millivolt_shared::tuning_fingerprint(profile));
         let result = self.run_search(device, gpu, request, &mut saved);
         // Keep Stock after ambiguous failures. Restore only a known, unchanged
         // prior profile on an orderly stop or completion.
@@ -188,7 +203,9 @@ impl BenchEngine {
             && !saved.as_ref().is_some_and(|job| job.ruled_out(&profile))
         {
             let current = recovery::confirmed_stock(&*self.service)?;
-            if mode == ApplyMode::Session || current.daily_profile.as_ref() == Some(&profile) {
+            if mode == ApplyMode::Session
+                || (!current.daily_paused && current.daily_profile.as_ref() == Some(&profile))
+            {
                 self.progress.step = BenchStep::Restoring;
                 self.publish();
                 if let Err(e) = self.service.apply(&profile, mode) {
@@ -208,17 +225,24 @@ impl BenchEngine {
         saved: &mut Option<Job>,
     ) -> Result<Decision, TuneError> {
         let job = match request {
-            TuneRequest::Start { improve, goals } => {
+            TuneRequest::Start {
+                improve,
+                goals,
+                adaptive,
+            } => {
+                let (improve, review) = improve.map(|pair| *pair).unzip();
                 let goals = if improve.is_some() { Vec::new() } else { goals };
                 if improve.is_none() && goals.is_empty() {
                     return Err(recovery::Error::from(SearchError::NoGoals).into());
                 }
                 let before = recovery::confirmed_stock(&*self.service)?;
                 let limit = device.memory_limit.filter(|&mhz| {
-                    goals.iter().any(|g| g.needs_boost())
+                    goals
+                        .iter()
+                        .any(|g| g.needs_boost() && (!adaptive || *g == Goal::Performance))
                         && mhz >= crate::auto_tune::MEMORY_STEP_MHZ
                 });
-                self.env.tuning_trial(None, limit);
+                self.env.tuning_trial(None, limit, &[]);
                 self.progress.profile_name = Some("Stock".into());
                 let measurement = self.tune_benchmark(gpu, false);
                 self.end_measurement()?;
@@ -250,7 +274,7 @@ impl BenchEngine {
                 let Evidence::Passed(screen) = screening? else {
                     return Err(incomplete());
                 };
-                saved.insert(Job::create(
+                saved.insert(Job::create_policy(
                     &self.store,
                     device.clone(),
                     Baseline {
@@ -258,8 +282,10 @@ impl BenchEngine {
                         screen,
                         sustained_mhz,
                         improve,
+                        review,
                         goals,
                     },
+                    adaptive,
                 )?)
             }
             TuneRequest::Resume => {
@@ -270,8 +296,10 @@ impl BenchEngine {
         };
         while matches!(job.decision(), Decision::Test(_)) {
             self.drain_pending()?;
-            let trial = job.begin(&*self.service, self.now_s())?;
-            self.env.tuning_trial(Some(&trial), job.memory_limit());
+            let began_s = self.now_s();
+            let trial = job.begin(&*self.service, began_s)?;
+            self.env
+                .tuning_trial(Some(&trial), job.memory_limit(), job.verified());
             self.progress.profile_name = Some(trial.profile.name.clone());
             self.progress.fps = None;
             self.progress.run_number += 1;
@@ -284,11 +312,19 @@ impl BenchEngine {
             };
             let evidence = match self.end_measurement().and(measurement) {
                 Ok(e) => e,
+                Err(Stop::Abort) => {
+                    job.stop(&*self.service)?;
+                    return Err(TuneError::Stopped);
+                }
                 Err(stop) => {
                     job.pause(&*self.service)?;
                     return Err(stop.into());
                 }
             };
+            // A failed setting usually resets the driver, which the service may report only
+            // after the workload ended.
+            let failed = matches!(evidence, Evidence::Unstable)
+                || self.driver_reset_since(began_s).unwrap_or(true);
             if let Err(error) = job.finish(&*self.service, &trial, evidence) {
                 // A failed state query can leave the pending trial applied.
                 // Retry cleanup and preserve the checkpoint if still unreachable.
@@ -301,6 +337,14 @@ impl BenchEngine {
                 ));
             }
             self.progress.completed_runs += 1;
+            // Let the driver recover before the next start.
+            if failed
+                && matches!(job.decision(), Decision::Test(_))
+                && let Err(stop) = self.wait_until_idle()
+            {
+                job.pause(&*self.service)?;
+                return Err(stop.into());
+            }
         }
         Ok(job.decision().clone())
     }
@@ -324,7 +368,7 @@ impl BenchEngine {
             self.config.warmup_max_ms
         };
         let measurement = self.measure_workload(
-            WorkloadScene::ColdCurrent,
+            crate::auto_tune::SCENE,
             preset,
             &mut None,
             Some(gpu),
@@ -332,14 +376,7 @@ impl BenchEngine {
         )?;
         Ok(match measurement {
             Measure::Done(m) => {
-                let mut score = Sustained::default();
-                score.frames(&m.frames);
-                for sample in &m.avg_telemetry {
-                    score.power(sample.gpu_w);
-                    if let Some(t) = sample.gpu_temp_c.filter(|t| t.is_finite()) {
-                        score.temp_c = Some(score.temp_c.map_or(t, |m| m.max(t)));
-                    }
-                }
+                let metrics = compute_run_metrics(&m.frames, &m.avg_telemetry, &m.all_telemetry);
                 let mut clocks: Vec<_> = m
                     .avg_telemetry
                     .iter()
@@ -349,7 +386,22 @@ impl BenchEngine {
                 let clock = (clocks.len() >= m.avg_telemetry.len().div_ceil(2))
                     .then(|| clocks.get(clocks.len() / 2).copied())
                     .flatten();
-                (score.evidence(preset.phase_durations_ms().1, clock), clock)
+                let sections = crate::metrics::section_fps(&m.frames, preset);
+                let evidence = match (metrics.avg_gpu_w, metrics.one_pct_low_fps, clock) {
+                    (Some(w), Some(low), Some(_))
+                        if m.settled && !metrics.interference && sections.is_some() =>
+                    {
+                        Evidence::Passed(Score {
+                            section_fps: sections,
+                            one_pct_low_fps: Some(low),
+                            clock_mhz: clock,
+                            temp_c: metrics.max_gpu_temp_c.map(|v| v as f32),
+                            ..Score::new(metrics.avg_fps, w)
+                        })
+                    }
+                    _ => Evidence::Inconclusive,
+                };
+                (evidence, clock)
             }
             Measure::Unstable(_) => (Evidence::Unstable, None),
             Measure::Failed(_) | Measure::Discard(_) => (Evidence::Inconclusive, None),
@@ -376,13 +428,13 @@ impl BenchEngine {
         let mut checks = 0;
         self.progress.step = BenchStep::Stressing {
             elapsed_s: 0,
-            total_s: (duration_ms + if minutes == 0 { extra } else { 0 }) / 1000,
+            total_s: (duration_ms + extra) / 1000,
             load,
             checks_passed: checks,
         };
         self.publish();
         if self
-            .launch_workload(WorkloadScene::ColdCurrent, Some(gpu))?
+            .launch_workload(crate::auto_tune::SCENE, Some(gpu))?
             .is_err()
         {
             return Ok(Evidence::Unstable);
@@ -404,6 +456,8 @@ impl BenchEngine {
             .cycle()
             .take(minutes as usize * STRESS_CYCLE.len());
         let mut score = Sustained::default();
+        let mut segment_start = start;
+        let mut samples = Vec::new();
         // Per minute, for how long the card keeps warming up during verification.
         let mut minute = Sustained::default();
         let mut minute_no = 0;
@@ -419,6 +473,18 @@ impl BenchEngine {
                     if next.phase() != phase || (started && !frames_seen) {
                         return Ok(Evidence::Inconclusive);
                     }
+                    if started && load == StressLoad::Sustained {
+                        // Each heavy segment has equal duration. Never integrate over a light load.
+                        let Some(w) =
+                            crate::metrics::weighted_power(&samples, f64::from(STRESS_CYCLE[0].1))
+                        else {
+                            return Ok(Evidence::Inconclusive);
+                        };
+                        score.watts += w;
+                        score.readings += 1;
+                        samples.clear();
+                    }
+                    segment_start = self.env.now_ms();
                     started = true;
                     frames_seen = false;
                     load = next;
@@ -480,7 +546,11 @@ impl BenchEngine {
                 },
                 Some(BenchEvent::Telemetry(snap)) => {
                     if started && load == StressLoad::Sustained {
-                        score.power(snap.gpu.power_w);
+                        samples.push(millivolt_shared::BenchTelemetrySample {
+                            t_ms: self.env.now_ms().saturating_sub(segment_start),
+                            gpu_w: snap.gpu.power_w,
+                            ..Default::default()
+                        });
                         score.sensors(&snap.gpu);
                     }
                     let elapsed = self.env.now_ms().saturating_sub(start);
@@ -491,12 +561,20 @@ impl BenchEngine {
                         minute = Sustained::default();
                     }
                     if started {
+                        minute
+                            .coverage
+                            .push(millivolt_shared::BenchTelemetrySample {
+                                t_ms: elapsed,
+                                phase: Some(load.phase()),
+                                gpu_clock_mhz: snap.gpu.clock_mhz,
+                                ..Default::default()
+                            });
                         minute.power(snap.gpu.power_w);
                         minute.sensors(&snap.gpu);
                     }
                     self.progress.step = BenchStep::Stressing {
                         elapsed_s: (self.env.now_ms().saturating_sub(start) / 1000) as u32,
-                        total_s: duration_ms / 1000,
+                        total_s: (duration_ms + extra) / 1000,
                         load,
                         checks_passed: checks,
                     };
@@ -512,6 +590,8 @@ impl BenchEngine {
 
 #[derive(Default)]
 struct Sustained {
+    frame_ms: Vec<f32>,
+    coverage: Vec<millivolt_shared::BenchTelemetrySample>,
     count: u64,
     ms: f64,
     watts: f64,
@@ -527,6 +607,7 @@ impl Sustained {
             if frame.frametime_ms <= 0.0 {
                 self.ms = f64::NAN;
             }
+            self.frame_ms.push(frame.frametime_ms);
             self.ms += f64::from(frame.frametime_ms);
         }
     }
@@ -559,6 +640,7 @@ impl Sustained {
     fn log_minute(&self, minute: u32) {
         info!(
             minute,
+            coverage=?millivolt_shared::ClockCoverage::measure(&self.coverage),
             temp_c = ?self.temp_c,
             clock_mhz = ?self.median_clock(),
             watts = self.watts / f64::from(self.readings.max(1)),
@@ -570,12 +652,19 @@ impl Sustained {
     fn evidence(&self, expected_ms: u32, clock: Option<u32>) -> Evidence {
         // Allow phase transitions and batching, but reject sparse telemetry
         // or a truncated stream even if the child reported Finished.
-        if self.readings < expected_ms / 2000
+        if self.readings == 0
+            || self.readings != expected_ms / STRESS_CYCLE[0].1
             || !(0.9..=1.1).contains(&(self.ms / f64::from(expected_ms)))
         {
             return Evidence::Inconclusive;
         }
         Evidence::Passed(Score {
+            one_pct_low_fps: (self.frame_ms.len() >= crate::metrics::MIN_FRAMES_FOR_ONE_PCT_LOW)
+                .then(|| {
+                    let mut times = self.frame_ms.clone();
+                    let index = (times.len() * 99).div_ceil(100) - 1;
+                    1000.0 / f64::from(*times.select_nth_unstable_by(index, f32::total_cmp).1)
+                }),
             clock_mhz: clock.or_else(|| self.median_clock()),
             temp_c: self.temp_c,
             ..Score::new(

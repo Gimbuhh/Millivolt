@@ -31,11 +31,27 @@ pub fn compute_run_metrics(
         1_000.0 / frametimes[idx]
     });
 
-    let avg_gpu_w = mean(telemetry.iter().map(|s| s.gpu_w.map(f64::from)));
+    let point_one_pct_low_fps =
+        (n >= 1000).then(|| 1000.0 / frametimes[(999 * n).div_ceil(1000) - 1]);
+    let spikes_per_minute = (n >= 100).then(|| {
+        let threshold = (3.0 * frametimes[n / 2]).max(16.67);
+        frametimes.iter().filter(|&&ms| ms > threshold).count() as f64 * 60_000.0 / total_ms
+    });
+    let avg_gpu_w = weighted_power(telemetry, total_ms);
     let fps_per_w = avg_gpu_w
         .filter(|w| *w > 0.0 && avg_fps > 0.0)
         .map(|w| avg_fps / w);
+    let usage = telemetry
+        .iter()
+        .filter(|s| s.phase == Some(2))
+        .filter_map(|s| s.gpu_usage_pct.filter(|u| u.is_finite()));
+    let count = usage.clone().count();
     RunMetrics {
+        section_fps: None,
+        interference: count >= 8 && usage.filter(|u| *u < 85.0).count() * 5 > count,
+        point_one_pct_low_fps,
+        spikes_per_minute,
+        joules_per_frame: fps_per_w.map(f64::recip),
         duration_s: total_ms / 1_000.0,
         frames: n as u64,
         avg_fps,
@@ -55,6 +71,108 @@ pub fn compute_run_metrics(
         avg_fan_rpm: mean(telemetry.iter().map(|s| s.fan_rpm.map(f64::from))),
         avg_cpu_w: mean(telemetry.iter().map(|s| s.cpu_w.map(f64::from))),
         avg_cpu_temp_c: mean(telemetry.iter().map(|s| s.cpu_temp_c.map(f64::from))),
+    }
+}
+
+/// Bin completed frame intervals, including a boundary frame in the section
+/// where it began. Phase 1 and warm-up are excluded by the caller.
+pub(crate) fn section_fps(
+    frames: &[FrameSample],
+    preset: millivolt_shared::WorkloadPreset,
+) -> Option<[f64; 5]> {
+    let span = f64::from(preset.phase_durations_ms().1) / 5.;
+    let mut time = 0.;
+    let mut bins = [(0u32, 0.); 5];
+    for frame in frames {
+        let i = ((time / span) as usize).min(4);
+        let ms = f64::from(frame.frametime_ms);
+        bins[i].0 += 1;
+        bins[i].1 += ms;
+        time += ms;
+    }
+    bins.iter()
+        .all(|&(n, t)| n > 0 && (t / span - 1.).abs() < 0.1)
+        .then(|| bins.map(|(n, t)| 1000. * f64::from(n) / t))
+}
+
+/// Samples are relative to the scored interval. Hold the nearest reading at
+/// each edge for at most two ticks, and reject interior gaps over three ticks.
+pub(crate) fn weighted_power(samples: &[BenchTelemetrySample], duration_ms: f64) -> Option<f64> {
+    if !duration_ms.is_finite() || duration_ms <= 0.0 {
+        return None;
+    }
+    let mut readings = samples.iter().filter_map(|s| {
+        s.gpu_w
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map(|w| (s.t_ms as f64, f64::from(w)))
+    });
+    let (mut t, mut w) = readings.next()?;
+    if t > 500.0 || t >= duration_ms {
+        return None;
+    }
+    let mut area = t * w;
+    let mut pairs = 0;
+    for (next, power) in readings {
+        let dt = next - t;
+        if dt <= 0.0 || dt > 750.0 {
+            return None;
+        }
+        let span = dt.min(duration_ms - t);
+        area += span * (w + (power - w) * 0.5 * span / dt);
+        pairs += 1;
+        t = next;
+        w = power;
+        if t >= duration_ms {
+            break;
+        }
+    }
+    if pairs == 0 || duration_ms - t > 500.0 {
+        return None;
+    }
+    Some((area + (duration_ms - t).max(0.0) * w) / duration_ms)
+}
+
+#[derive(Default)]
+pub(crate) struct ThermalWindow(std::collections::VecDeque<(u64, f32, u32)>);
+impl ThermalWindow {
+    pub fn push(&mut self, now: u64, temp: Option<f32>, clock: Option<u32>) {
+        if let (Some(t), Some(c)) = (temp.filter(|v| v.is_finite()), clock.filter(|v| *v > 0)) {
+            self.0.push_back((now, t, c));
+        }
+        while self
+            .0
+            .front()
+            .is_some_and(|s| now.saturating_sub(s.0) > 30_000)
+        {
+            self.0.pop_front();
+        }
+    }
+    pub fn settled(&self, now: u64) -> bool {
+        let mut bins = [(0u32, 0f64, 0f64); 3];
+        let mut previous = now;
+        for &(at, temp, clock) in self.0.iter().rev() {
+            let age = now.saturating_sub(at);
+            if age >= 30_000 {
+                break;
+            }
+            if at > previous || previous - at > 1000 {
+                return false;
+            }
+            previous = at;
+            let b = &mut bins[(age / 10_000) as usize];
+            b.0 += 1;
+            b.1 += f64::from(temp);
+            b.2 += f64::from(clock);
+        }
+        if bins.iter().any(|b| b.0 < 30) || now.saturating_sub(previous) < 29_000 {
+            return false;
+        }
+        let means = bins.map(|(n, t, c)| (t / f64::from(n), c / f64::from(n)));
+        means.iter().all(|a| {
+            means
+                .iter()
+                .all(|b| (a.0 - b.0).abs() <= 1.0 && (a.1 / b.1 - 1.0).abs() <= 0.01)
+        })
     }
 }
 
@@ -91,6 +209,75 @@ pub fn stddev(values: &[f64]) -> Option<f64> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn energy_uses_elapsed_time_and_rejects_gaps() {
+        let reading = |t_ms, w| BenchTelemetrySample {
+            t_ms,
+            gpu_w: Some(w),
+            ..Default::default()
+        };
+        let samples = [
+            reading(0, 100.),
+            reading(100, 200.),
+            reading(200, 100.),
+            reading(900, 100.),
+        ];
+        assert_eq!(weighted_power(&samples, 1000.), Some(110.));
+        assert_eq!(weighted_power(&samples, 1500.), None);
+        assert_eq!(
+            weighted_power(&[samples[0].clone(), samples[3].clone()], 900.),
+            None
+        );
+        assert_eq!(
+            weighted_power(&[reading(200, 200.), reading(150, 100.)], 500.),
+            None
+        );
+        let m = compute_run_metrics(&frames(&[1.; 1000]), &samples, &[]);
+        assert_eq!(m.point_one_pct_low_fps, Some(1000.));
+        assert!((m.joules_per_frame.unwrap() - 0.11).abs() < 1e-10);
+    }
+
+    #[test]
+    fn settling_needs_dense_flat_temperature_and_clock_windows() {
+        for (rise, drift, gap, expected) in [
+            (0., 0, false, true),
+            (3., 0, false, false),
+            (0., 100, false, false),
+            (0., 0, true, false),
+        ] {
+            let mut window = ThermalWindow::default();
+            for t in (0..=30000).step_by(250) {
+                if gap && (15000..17000).contains(&t) {
+                    continue;
+                }
+                let late = t > 20000;
+                window.push(
+                    t,
+                    Some(if late { 70. + rise } else { 70. }),
+                    Some(if late { 2700 + drift } else { 2700 }),
+                );
+            }
+            assert_eq!(window.settled(30000), expected);
+        }
+    }
+
+    #[test]
+    fn sustained_underutilization_flags_only_the_builtin_route() {
+        let mut samples = vec![
+            BenchTelemetrySample {
+                gpu_usage_pct: Some(50.),
+                phase: Some(2),
+                ..Default::default()
+            };
+            12
+        ];
+        assert!(compute_run_metrics(&[], &samples, &[]).interference);
+        for s in &mut samples {
+            s.phase = None
+        }
+        assert!(!compute_run_metrics(&[], &samples, &[]).interference);
+    }
+
     fn frames(ft: &[f32]) -> Vec<FrameSample> {
         let mut t = 0.0;
         ft.iter()
@@ -117,6 +304,7 @@ mod tests {
             },
             BenchTelemetrySample {
                 gpu_w: Some(220.0),
+                t_ms: 515,
                 gpu_clock_mhz: None,
                 ..Default::default()
             },
@@ -134,6 +322,24 @@ mod tests {
         // Nothing reported -> None, never 0 (no fake sensor data).
         assert_eq!(m.avg_cpu_w, None);
         assert_eq!(m.avg_effective_clock_mhz, None);
+    }
+
+    #[test]
+    fn section_rates_preserve_a_local_regression() {
+        let mut times = vec![5.; 1200];
+        times.extend([10.; 600]);
+        times.extend([5.; 3600]);
+        assert_eq!(
+            section_fps(&frames(&times), millivolt_shared::WorkloadPreset::Quick),
+            Some([200., 100., 200., 200., 200.])
+        );
+        assert_eq!(
+            section_fps(
+                &frames(&times[..1200]),
+                millivolt_shared::WorkloadPreset::Quick
+            ),
+            None
+        );
     }
 
     #[test]

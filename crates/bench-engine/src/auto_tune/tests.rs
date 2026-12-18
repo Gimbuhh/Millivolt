@@ -529,6 +529,7 @@ fn run_three_efficiency_picks_lowest_safe_voltage_despite_watt_spike() {
         .collect();
         assert_eq!(s.winner(Goal::Efficiency).unwrap().mv, 815);
         assert_eq!(s.winner(Goal::Balanced).unwrap().mv, 890);
+        // 965 mV drew 0.1 W more than Stock, within the measurement noise.
         assert_eq!(s.winner(Goal::Performance).unwrap().mv, 965);
     }
 }
@@ -552,6 +553,23 @@ fn borderline_comparison_runs_confirm_while_clear_pass_skips_it() {
         panic!()
     };
     assert_eq!(results[0].measured, Score::new(100., 242.));
+}
+
+#[test]
+fn performance_allows_power_within_the_noise_of_stock() {
+    // The two supervised M12 runs (2026-12-18) read Performance at +1.1 % and +1.2 % of
+    // Stock's power: the same power as far as the readings can tell (2026-12-18 decision).
+    let stock = Score::new(485.7, 289.8);
+    let p = Goal::Performance;
+    assert!(p.accepts(Score::new(519.6, 292.9), stock));
+    assert!(!p.accepts(Score::new(519.6, 296.0), stock));
+    // Above Stock's power, even within the noise, a second comparison has to agree.
+    assert!(!p.clearly_accepts(Score::new(519.6, 292.9), stock));
+    assert!(p.clearly_accepts(Score::new(519.6, 289.8), stock));
+    // Results say so instead of showing +1.1 %.
+    assert!(same_power_as_stock((292.9 / 289.8 - 1.0) * 100.0));
+    assert!(same_power_as_stock(-2.0) && !same_power_as_stock(-2.5));
+    assert!(!same_power_as_stock(2.1));
 }
 
 #[test]
@@ -694,4 +712,85 @@ fn repeated_probe_failures_end_exploration() {
     }
     assert_eq!(failures, 2);
     assert!(matches!(s.decision(), Decision::Recommend { .. }));
+}
+
+#[test]
+fn section_regressions_cannot_hide_behind_the_route_average() {
+    let mut search = new(None);
+    search.bench.section_fps = Some([100.; 5]);
+    let mut candidate = Score::new(search.bench.fps * 1.1, search.bench.watts * 0.9);
+    assert!(!search.acceptable(None, candidate));
+    candidate.section_fps = Some([110., 110., 96., 110., 110.]);
+    assert!(!search.acceptable(None, candidate));
+    candidate.section_fps = Some([110., 110., 98., 110., 110.]);
+    assert!(search.acceptable(None, candidate));
+    assert!(!search.clearly_acceptable(None, candidate));
+}
+#[test]
+fn faster_throughput_cannot_hide_a_low_fps_regression() {
+    let mut search = new(None);
+    search.bench.one_pct_low_fps = Some(100.);
+    let mut candidate = Score::new(search.bench.fps * 1.1, search.bench.watts * 0.9);
+    assert!(!search.acceptable(None, candidate));
+    candidate.one_pct_low_fps = Some(96.);
+    assert!(!search.acceptable(None, candidate));
+    candidate.one_pct_low_fps = Some(98.);
+    assert!(search.acceptable(None, candidate));
+    assert!(!search.clearly_acceptable(None, candidate));
+}
+
+#[test]
+fn adaptive_ranking_requires_frame_quality_and_rechecks_thermal_drift() {
+    let mut search = new(None);
+    search.adaptive = Some(adaptive::Policy::new(&curve()));
+    search.stock.one_pct_low_fps = Some(80.);
+    search.stock.temp_c = Some(70.);
+    search.bench = search.stock;
+    let point = |mv, fps, watts, low| Point {
+        mv,
+        mhz: 2850,
+        score: Score {
+            one_pct_low_fps: Some(low),
+            temp_c: Some(70.),
+            ..Score::new(fps, watts)
+        },
+    };
+    search.points = vec![
+        point(800, 120., 180., 75.),
+        point(825, 102., 210., 80.),
+        point(850, 102.5, 205., 83.),
+        point(875, 110., 251., 87.),
+    ];
+    for goal in Goal::ALL {
+        assert_eq!(search.winner(goal).unwrap().mv, 850);
+    }
+    let mut score = search.points[2].score;
+    assert!(search.clearly_acceptable(Some(Goal::Efficiency), score));
+    score.temp_c = Some(76.);
+    assert!(!search.clearly_acceptable(Some(Goal::Efficiency), score));
+    score.one_pct_low_fps = None;
+    assert!(!search.acceptable(Some(Goal::Efficiency), score));
+}
+
+#[test]
+fn adaptive_improve_preserves_binding_and_never_retries_the_problem_point() {
+    let mut r = curve();
+    r.gpu_name = Some("test".into());
+    r.gpu_pci_ids = Some("id".into());
+    r.curve = (0..=100)
+        .map(|i| StockCurvePoint {
+            mv: 500 + i * 6,
+            mhz: 180 + i * 30,
+        })
+        .collect();
+    let mut old = stock_profile();
+    old.curve = millivolt_shared::adaptive::request(&r, 920, 2580).unwrap();
+    let search = Search::improve_stability(&r, STOCK, STOCK, 2580, &old).unwrap();
+    let Decision::Test(t) = search.decision() else {
+        panic!()
+    };
+    assert!(adaptive::target(&t.profile).unwrap().0 >= 940);
+    millivolt_shared::adaptive::generate(&r, &t.profile).unwrap();
+    r.gpu_name = Some("changed".into());
+    assert!(Search::improve_stability(&r, STOCK, STOCK, 2580, &old).is_err());
 }

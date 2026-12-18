@@ -20,6 +20,7 @@ fn fixture() -> (Harness, MockService, Device, Job) {
         .map(|mv| StockCurvePoint { mv, mhz: 1850 + mv })
         .collect();
     let device = Device {
+        context: Some(millivolt_shared::MeasurementContext::current(None)),
         reference,
         memory_limit: None,
     };
@@ -30,6 +31,7 @@ fn fixture() -> (Harness, MockService, Device, Job) {
             stock: STOCK,
             screen: STOCK,
             sustained_mhz: 2850,
+            review: None,
             improve: None,
             goals: Goal::ALL.to_vec(),
         },
@@ -167,6 +169,36 @@ fn changed_memory_limit_cleans_up_but_never_resumes_a_pending_trial() {
 }
 
 #[test]
+fn an_unreadable_gpu_identity_asks_for_a_retry_and_keeps_the_search() {
+    let (h, service, mut device, job) = fixture();
+    job.discard(&service).unwrap();
+    let known = Some(("gpu-hash".to_string(), "621.47".to_string()));
+    device.context = Some(millivolt_shared::MeasurementContext::current(known));
+    let job = Job::create(
+        &h.store,
+        device.clone(),
+        Baseline {
+            stock: STOCK,
+            screen: STOCK,
+            sustained_mhz: 2850,
+            review: None,
+            improve: None,
+            goals: Goal::ALL.to_vec(),
+        },
+    )
+    .unwrap();
+    drop(job);
+    let mut unread = device.clone();
+    unread.context = Some(millivolt_shared::MeasurementContext::current(None));
+    assert!(matches!(
+        Job::recover(&h.store, &unread, &service),
+        Err(Error::Unread)
+    ));
+    // Once NVML answers again the same search carries on.
+    assert!(Job::recover(&h.store, &device, &service).unwrap().is_some());
+}
+
+#[test]
 fn corrupt_or_foreign_checkpoints_never_apply_anything() {
     let (h, service, mut device, job) = fixture();
     drop(job);
@@ -241,3 +273,371 @@ fn replay_after_every_completed_trial_preserves_the_final_recommendation() {
 
 #[path = "runner_tests.rs"]
 mod runner;
+
+#[test]
+fn interruption_matrix_never_promotes_a_pending_result() {
+    // Simulate process loss with the real journal and a disposable service.
+    for boundary in [
+        "created",
+        "pending",
+        "applied",
+        "restored",
+        "write-failed",
+        "committed",
+    ] {
+        let (h, service, device, mut job) = fixture();
+        let Decision::Test(first) = job.decision().clone() else {
+            panic!()
+        };
+        let path = h.dir.join("auto-tune.json");
+        if boundary == "pending" {
+            // Write-ahead is durable but the apply hasn't reached the service.
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            doc["pending"] = serde_json::to_value(&first).unwrap();
+            std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        } else if boundary != "created" {
+            job.begin(&service, BOOT).unwrap();
+            match boundary {
+                "applied" => (),
+                "restored" => service.reset_to_stock().unwrap(),
+                "write-failed" => {
+                    let tmp = h
+                        .dir
+                        .join(format!("auto-tune.json.tmp.{}", std::process::id()));
+                    std::fs::create_dir(&tmp).unwrap();
+                    assert!(matches!(
+                        job.finish(&service, &first, PASS),
+                        Err(Error::Storage(_))
+                    ));
+                    std::fs::remove_dir(tmp).unwrap();
+                }
+                "committed" => job.finish(&service, &first, PASS).unwrap(),
+                _ => unreachable!(),
+            }
+        }
+        drop(job);
+        for _ in 0..2 {
+            let mut saved = Job::recover(&h.store, &device, &service).unwrap().unwrap();
+            assert!(saved.paused() && h.w().applied.is_stock(), "{boundary}");
+            assert!(matches!(
+                saved.begin(&service, BOOT + 1),
+                Err(Error::NotReady)
+            ));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(doc["pending"].is_null());
+            let events = doc["history"].as_array().unwrap();
+            assert_eq!(events.len(), usize::from(boundary != "created"));
+            if let Some(event) = events.first() {
+                let expected = if boundary == "committed" {
+                    serde_json::json!({"Completed":[first,PASS]})
+                } else {
+                    serde_json::json!({"Skipped":first})
+                };
+                assert_eq!(*event, expected, "{boundary}");
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_checkpoint_is_cleaned_up_without_mixing_methods() {
+    let (h, service, device, mut job) = fixture();
+    let first = job.begin(&service, BOOT).unwrap();
+    job.finish(&service, &first, PASS).unwrap();
+    job.begin(&service, BOOT + 70).unwrap();
+    drop(job);
+    let path = h.dir.join("auto-tune.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["version"] = 4.into();
+    doc["device"].as_object_mut().unwrap().remove("context");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(matches!(
+        Job::recover(&h.store, &device, &service),
+        Err(Error::Invalid)
+    ));
+    assert!(h.w().applied.is_stock());
+}
+
+#[test]
+fn adaptive_history_only_orders_trials_and_verified_results_survive_restart() {
+    use millivolt_shared::{CurveSpec, MeasurementContext, adaptive};
+    let (h, service, mut device, old) = fixture();
+    old.discard(&service).unwrap();
+    device.reference.curve = (0..=100)
+        .map(|i| StockCurvePoint {
+            mv: 500 + i * 6,
+            mhz: 180 + i * 30,
+        })
+        .collect();
+    device.context = Some(MeasurementContext::current(Some((
+        "gpu".into(),
+        "driver".into(),
+    ))));
+    let mut profile = crate::stock_profile();
+    profile.curve = adaptive::request(&device.reference, 920, 2580).unwrap();
+    let mut record = crate::AutoTuneRecord {
+        app_version: None,
+        context: Some(MeasurementContext::current(Some((
+            "gpu".into(),
+            "old".into(),
+        )))),
+        schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+        id: "tune-123".into(),
+        created_unix_s: 123,
+        gpu_name: "Mock RTX".into(),
+        duration_s: None,
+        stock: STOCK,
+        results: vec![crate::auto_tune::Recommendation {
+            goals: vec![Goal::Efficiency],
+            profile,
+            measured: Score::new(999., 1.),
+        }],
+    };
+    let create = || {
+        Job::create_policy(
+            &h.store,
+            device.clone(),
+            Baseline {
+                stock: STOCK,
+                screen: STOCK,
+                sustained_mhz: 2579,
+                review: None,
+                improve: None,
+                goals: Goal::ALL.to_vec(),
+            },
+            true,
+        )
+        .unwrap()
+    };
+    h.store.save_auto_tune_record(&record).unwrap();
+    let stale = create();
+    let Decision::Test(t) = stale.decision() else {
+        panic!()
+    };
+    assert!(!matches!(
+        t.profile.curve,
+        CurveSpec::AdaptiveV1 { max_mv: 920, .. }
+    ));
+    stale.discard(&service).unwrap();
+    record.context = device.context.clone();
+    h.store.save_auto_tune_record(&record).unwrap();
+    let mut job = create();
+    let Decision::Test(first) = job.decision() else {
+        panic!()
+    };
+    assert!(matches!(
+        first.profile.curve,
+        CurveSpec::AdaptiveV1 { max_mv: 920, .. }
+    ));
+    assert!(job.verified().is_empty());
+    h.store.delete_auto_tune_record(&record.id).unwrap();
+    let mut verified = false;
+    for i in 0..60 {
+        let trial = job.begin(&service, BOOT + 100 + i).unwrap();
+        adaptive::generate(&device.reference, &trial.profile).unwrap();
+        let CurveSpec::AdaptiveV1 {
+            max_mv, mhz_at_max, ..
+        } = trial.profile.curve
+        else {
+            panic!()
+        };
+        if trial.stage == Stage::Verify {
+            assert_eq!(trial.stress_minutes(), Some(5));
+            verified = true;
+        }
+        let outcome = if max_mv < 890 {
+            Evidence::Unstable
+        } else {
+            Evidence::Passed(Score::new(
+                120. + f64::from(mhz_at_max - 2580) / 10.,
+                180. + f64::from(max_mv - 890) * 0.6,
+            ))
+        };
+        job.finish(&service, &trial, outcome).unwrap();
+        if !job.verified().is_empty() {
+            break;
+        }
+    }
+    assert!(verified);
+    assert_eq!(job.verified().len(), 1);
+    let completed = job.verified().to_vec();
+    let next = job.decision().clone();
+    assert!(matches!(next, Decision::Test(_)));
+    drop(job);
+    let recovered = Job::recover(&h.store, &device, &service).unwrap().unwrap();
+    assert!(recovered.paused());
+    assert_eq!(recovered.verified(), completed);
+    assert_eq!(recovered.decision(), &next);
+    assert!(h.w().applied.is_stock());
+}
+
+#[test]
+fn reviewed_stability_is_exact_and_failure_never_queues_another_copy() {
+    use crate::auto_tune::stability::{Review, Symptom};
+    let (h, service, mut d, job) = fixture();
+    job.discard(&service).unwrap();
+    d.reference.curve = (0..=100)
+        .map(|i| StockCurvePoint {
+            mv: 500 + i * 6,
+            mhz: 180 + i * 30,
+        })
+        .collect();
+    d.memory_limit = Some(1500);
+    let mut old = custom("previous", 920, 1000);
+    old.curve = millivolt_shared::adaptive::request(&d.reference, 920, 2580).unwrap();
+    assert!(Review::new(&d, &old, Symptom::AtStock).is_err());
+    for symptom in [
+        Symptom::Heavy,
+        Symptom::Menus,
+        Symptom::Launch,
+        Symptom::Artifacts,
+        Symptom::Mixed,
+    ] {
+        let review = Review::new(&d, &old, symptom).unwrap();
+        let expected = review.candidate.clone();
+        assert_eq!(
+            expected.memory == MemorySpec::Stock,
+            matches!(symptom, Symptom::Mixed | Symptom::Artifacts)
+        );
+        assert_eq!(expected.curve == old.curve, symptom == Symptom::Artifacts);
+        let mut changed = review.clone();
+        changed.candidate = old.clone();
+        assert!(changed.validate(&d, &old).is_err());
+        let mut job = Job::create(
+            &h.store,
+            d.clone(),
+            Baseline {
+                stock: STOCK,
+                screen: STOCK,
+                sustained_mhz: 2580,
+                improve: Some(old.clone()),
+                review: Some(review),
+                goals: vec![],
+            },
+        )
+        .unwrap();
+        let trial = job.begin(&service, BOOT + 1).unwrap();
+        assert_eq!(trial.profile, expected);
+        job.finish(&service, &trial, PASS).unwrap();
+        let trial = job.begin(&service, BOOT + 75).unwrap();
+        assert_eq!(trial.profile, expected);
+        assert_eq!(trial.stage, Stage::Verify);
+        drop(job);
+        let job = Job::recover(&h.store, &d, &service).unwrap().unwrap();
+        assert!(job.paused() && job.verified().is_empty());
+        assert!(matches!(job.decision(), Decision::KeepStock));
+        assert!(h.w().applied.is_stock());
+        job.discard(&service).unwrap();
+    }
+}
+
+#[test]
+fn repeated_interruption_budget_survives_restart() {
+    let (h, service, device, mut job) = fixture();
+    for i in 0..3 {
+        let trial = job.begin(&service, BOOT + i * 70).unwrap();
+        job.finish(&service, &trial, PASS).unwrap();
+    }
+    for i in 0..3 {
+        job.begin(&service, BOOT + 210 + i * 60).unwrap();
+        drop(job);
+        job = Job::recover(&h.store, &device, &service).unwrap().unwrap();
+        if i < 2 {
+            job.resume(&device, &service).unwrap();
+        }
+    }
+    assert!(matches!(job.resume(&device, &service), Err(Error::Budget)));
+    assert!(job.paused() && h.w().applied.is_stock());
+}
+
+#[test]
+fn process_loss_at_each_search_stage_keeps_only_completed_results() {
+    let (h, service, mut device, old) = fixture();
+    old.discard(&service).unwrap();
+    device.memory_limit = Some(1500);
+    let mut job = Job::create(
+        &h.store,
+        device.clone(),
+        Baseline {
+            stock: STOCK,
+            screen: STOCK,
+            sustained_mhz: 2850,
+            improve: None,
+            review: None,
+            goals: Goal::ALL.to_vec(),
+        },
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    for i in 0..64 {
+        if !matches!(job.decision(), Decision::Test(_)) {
+            break;
+        }
+        let trial = job.begin(&service, BOOT + 400 * i).unwrap();
+        let crash = Harness::new("stage-crash");
+        let other = MockService(crash.world.clone());
+        other.apply(&trial.profile, ApplyMode::Session).unwrap();
+        std::fs::create_dir_all(&crash.dir).unwrap();
+        std::fs::copy(
+            h.dir.join("auto-tune.json"),
+            crash.dir.join("auto-tune.json"),
+        )
+        .unwrap();
+        let paused = Job::recover(&crash.store, &device, &other)
+            .unwrap()
+            .unwrap();
+        assert!(paused.paused() && crash.w().applied.is_stock());
+        assert_eq!(paused.verified(), job.verified());
+        assert_ne!(paused.decision(), job.decision());
+        seen.push(trial.stage);
+        let CurveSpec::Custom {
+            max_mv,
+            mhz_at_max: Some(clock),
+        } = trial.profile.curve
+        else {
+            panic!()
+        };
+        let offset = match trial.profile.memory {
+            MemorySpec::OffsetMhz(n) => n,
+            _ => 0,
+        };
+        let mut score = Score::new(
+            120. + f64::from(clock - 2850) / 10.,
+            200. + f64::from(max_mv - 800) / 5.,
+        );
+        if trial.stage == Stage::TuneMemory {
+            score.bandwidth_gbs = Some(700. + f64::from(offset) / 10.);
+        }
+        if matches!(trial.stage, Stage::Compare | Stage::Confirm)
+            && trial.goal != Some(Goal::Performance)
+        {
+            score.fps = 119.;
+        }
+        job.finish(
+            &service,
+            &trial,
+            if max_mv < 850 {
+                Evidence::Unstable
+            } else {
+                Evidence::Passed(score)
+            },
+        )
+        .unwrap();
+    }
+    for stage in [
+        Stage::FindVoltage,
+        Stage::CheckMargin,
+        Stage::ProbeClock,
+        Stage::CheckBoost,
+        Stage::TuneMemory,
+        Stage::Verify,
+        Stage::Compare,
+        Stage::Confirm,
+    ] {
+        assert!(seen.contains(&stage), "{stage:?} absent from {seen:?}");
+    }
+    assert!(!job.verified().is_empty());
+}
