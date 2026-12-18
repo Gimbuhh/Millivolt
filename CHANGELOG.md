@@ -2,7 +2,7 @@
 
 ## v1.2.0 - Unreleased
 
-Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, an experimental Adaptive search for Auto-tune, a more careful Cold Current II benchmark, guided Improve stability, settings backup and an emergency reset shortcut. In the tray, Millivolt now uses less memory and CPU.
+Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, a faster Auto-tune, a more careful Cold Current II benchmark, guided Improve stability, settings backup and an emergency reset shortcut. In the tray, Millivolt now uses less memory and CPU.
 
 ### Tuning and profiles
 
@@ -17,12 +17,17 @@ Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, an experimental
 
 ### Auto-tune
 
-- **Adaptive search** is a new experimental switch, off by default. It tests supported voltage and clock pairs, uses compatible past runs on the same card and driver to choose a starting voltage, and verifies every result as before. Search time varies.
-  - With **Adaptive search** on, only **Performance** tests memory offsets. It checks bandwidth, frame rate, frame consistency and power, and keeps a memory offset only when the gain is verified.
+- **Auto-tune is faster** with the same safety margins and result goals:
+  - Each setting is screened for 45 seconds instead of a minute, with the same heavy load that is scored.
+  - The clock search ends once a setting draws more power than Stock.
+  - A result's stress test ends after three minutes when the card's readings have settled and nothing near it failed. Otherwise, and always for **Efficiency** next to its failure point, it runs all five.
+  - The start screen's time estimate reflects this. On an RTX 5070 Ti, all three goals took 40 minutes instead of 49.
+- You can save a verified result while the search is paused.
 - Results show as equal **Cards** or a **Table**. None is marked as recommended.
 - A result whose power is within the measurement noise of Stock's (2 %) says **Same power as Stock** instead of a small percentage, on its card, in the table, in its saved profile's description and on **Tuning**.
 - **Stop** no longer skips the setting being tested. **Resume** tests it again.
 - After a test setting resets the graphics driver, the next trial waits until the card is idle again, so the search no longer stops right after an expected reset.
+- A test setting that freezes the graphics card counts as failed even when Windows reports no driver reset, so the search carries on instead of pausing.
 - A failed Auto-tune trial no longer leaves the card stuck until Windows restarts. Millivolt keeps the card lightly busy beside each test, which keeps the graphics driver's recovery short, and keeps the PC awake until the search ends. Your displays can still turn off.
 - The start screen also says that fans get loud and the card may whine or buzz under load.
 - **Improve stability** asks what went wrong and shows a temporary copy of the profile to review before testing. If the problem also happens at Stock, it suggests checking the driver and running a Stock stress test first. It opens from a custom profile, a failed stress test or Auto-tune.

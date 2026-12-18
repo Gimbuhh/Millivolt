@@ -4,7 +4,8 @@
 //! On the reference card a failed trial's driver recovery stayed light (one logged error) while
 //! another process was submitting GPU work, also with the monitors asleep, and escalated to a full
 //! card reset, which sometimes stalled until a Windows restart, when nothing else was drawing
-//! (docs/hardware-notes.md, M12 live validation). The picture is never shown or read back.
+//! (docs/hardware-notes.md, "Driver recovery after a failed trial"). The picture is never shown or
+//! read back.
 
 use std::io::Read;
 use std::sync::Arc;

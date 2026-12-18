@@ -8,7 +8,7 @@ Establish how we measure success before changing how Millivolt tunes a GPU.
 
 ### M1. Baseline and instrumentation
 
-Completed 2026-12-16. The [live search](../../hardware-notes.md#m1-live-reference-2026-12-16) replayed identically. The [Stock and resource measurements](../../hardware-notes.md#m1-stock-repeatability-and-resources-2026-12-16) establish the v1.1.0 timeout behavior and the tray memory gap. Carry thermal calibration into M3 and memory optimization into M11.
+Completed 2026-12-16. The [live search](../../hardware-records.md#m1-live-reference-2026-12-16) replayed identically. The [Stock and resource measurements](../../hardware-records.md#m1-stock-repeatability-and-resources-2026-12-16) establish the v1.1.0 timeout behavior and the tray memory gap. Carry thermal calibration into M3 and memory optimization into M11.
 
 Capture the behavior of v1.1.0 so we have a reliable reference throughout development.
 
@@ -60,7 +60,7 @@ Use independent simulation models and held-out scenarios so the optimizer cannot
 
 ### M3. Benchmark measurement engine
 
-Implemented with [initial calibration](../../hardware-notes.md#m3-stock-calibration-2026-12-16). Keep full scored routes and fixed confirmation for borderline passes. The wider paired accuracy and winner-selection gates remain open before shortening scored routes.
+Implemented with [initial calibration](../../hardware-records.md#m3-stock-calibration-2026-12-16). Keep full scored routes and fixed confirmation for borderline passes. The wider paired accuracy and winner-selection gates remain open before shortening scored routes.
 
 Before making Auto-tune faster, improve the quality of the information it receives.
 
@@ -87,7 +87,7 @@ This is where most of the technical improvements happen.
 
 ### M4. Cold Current II
 
-Implemented 2026-12-17. [Stock telemetry and balanced HUD comparisons](../../hardware-notes.md#m4-cold-current-ii-2026-12-17) met the provisional mean overhead targets on the reference card. Keep per-card calibration, hands-on presentation checks and the Sandbox setup block visible for release validation.
+Implemented 2026-12-17. [Stock telemetry and balanced HUD comparisons](../../hardware-records.md#m4-cold-current-ii-2026-12-17) met the provisional mean overhead targets on the reference card. Keep per-card calibration, hands-on presentation checks and the Sandbox setup block visible for release validation.
 
 Develop the improved workload and renderer before using them to make optimization decisions.
 
@@ -119,7 +119,7 @@ Cold Current II results will have their own workload version so older results re
 
 ### M5. Adaptive curve generation
 
-Implemented 2026-12-17 with a shared generator, protected replay, full offset verification and [offline evidence](../../hardware-notes.md#m5-adaptive-replay-2026-12-17). Adaptive V1 is explicit. Retain the old defaults until live validation. Integration with automatic target selection and preset generation belongs to the later milestones.
+Implemented 2026-12-17 with a shared generator, protected replay, full offset verification and [offline evidence](../../hardware-records.md#m5-adaptive-replay-2026-12-17). Adaptive V1 is explicit. Retain the old defaults until live validation. Integration with automatic target selection and preset generation belongs to the later milestones.
 
 Replace assumptions about individual cards with GPU-specific curve generation.
 
@@ -190,7 +190,7 @@ The algorithm must recognize that the highest available memory offset isn't nece
 
 ### M8. Presets and manual undervolting
 
-Implemented 2026-12-18. **Focus curve editor** offers an explicit adaptive draft alongside unchanged classic presets. See [offline and mock checks](../../hardware-notes.md#m8-focus-curve-editor-2026-12-18). Interactive and live validation remain open.
+Implemented 2026-12-18. **Focus curve editor** offers an explicit adaptive draft alongside unchanged classic presets. See [offline and mock checks](../../hardware-records.md#m8-focus-curve-editor-2026-12-18). Interactive and live validation remain open.
 
 - GPU-adaptive presets.
 - Existing three goals and four strength levels.
@@ -210,7 +210,7 @@ An important restriction here is that upgrading Millivolt must never silently ch
 
 ### M9. Intelligent recovery and profile management
 
-Implemented 2026-12-18. See [M9 recovery checks](../../hardware-notes.md#m9-recovery-and-profiles-2026-12-18). The supporting systems and review steps are in place. M10 covers the remaining presentation work. Cleanup of abandoned trials remains desktop-owned pending an architecture decision.
+Implemented 2026-12-18. See [M9 recovery checks](../../hardware-records.md#m9-recovery-and-profiles-2026-12-18). The supporting systems and review steps are in place. M10 covers the remaining presentation work. Cleanup of abandoned trials remains desktop-owned pending an architecture decision.
 
 ##### Improve stability
 
@@ -282,7 +282,7 @@ Implement individual screens alongside their corresponding backend milestones wh
 
 ### M11. Performance and resource optimization
 
-Completed 2026-12-18. See [M11 resources](../../hardware-notes.md#m11-resources-2026-12-18). The renderer's start-up, shutdown, memory and GPU memory match v1.1.1. The installer grew 2.5 %. Logs keep 14 daily files, profile history and imported runs are bounded, and new benchmark run files are a third smaller. The tray now runs GPUI headless, which brought tray CPU from 0.0154 % (v1.1.0) to 0.0109 % over 30 minutes and desktop plus service memory to about 43 MB, under the 50 MB budget. Opening the window takes about 120 ms instead of 60 ms. No new timers or polling, and the game interaction review found no new imports. The maintainer checked theme-switch cycles by hand.
+Completed 2026-12-18. See [M11 resources](../../hardware-records.md#m11-resources-2026-12-18). The renderer's start-up, shutdown, memory and GPU memory match v1.1.1. The installer grew 2.5 %. Logs keep 14 daily files, profile history and imported runs are bounded, and new benchmark run files are a third smaller. The tray now runs GPUI headless, which brought tray CPU from 0.0154 % (v1.1.0) to 0.0109 % over 30 minutes and desktop plus service memory to about 43 MB, under the 50 MB budget. Opening the window takes about 120 ms instead of 60 ms. No new timers or polling, and the game interaction review found no new imports. The maintainer checked theme-switch cycles by hand.
 
 Performance should be monitored throughout development, with a dedicated final pass once everything is integrated.
 
@@ -323,6 +323,21 @@ Every live run that could deliberately trigger instability still requires explic
 
 **Completion criterion:** All release acceptance criteria pass, with unresolved limitations documented honestly.
 
+### M12.1. Faster default search
+
+Added on 2026-12-18 after B2 to B5, when the default search became the only one that ships and still took about 49 minutes against the 30-minute goal. Result quality and safety margins stay as they are.
+
+- Remove the **Adaptive search** switch; the desktop always starts the default search.
+- Screen with a 45-second mix (the same 25-second sustained part, shorter steps, light boost and game-like holds) instead of the full minute, for Stock and every trial.
+- End the clock search at the first boosted point above Stock's power plus the 2 % noise allowance.
+- Let a verification away from every observed failure pass after three full minutes when the last two sustained readings agree within 1 °C and 15 MHz; Efficiency, next to its failure, keeps all five.
+- Checkpoint v8; earlier checkpoints replay with their own rules.
+- Compare with v1.1.0 on the 1,000-case simulation, then validate on hardware with the maintainer's approval.
+
+Considered and not adopted: a coarse-to-fine clock search (a failed probe costs a driver recovery, and Balanced loses its intermediate rung), a history-assisted starting voltage for the default search (the simulation showed Balanced quality loss), and shorter comparisons (waits for run A).
+
+**Completion criterion:** The simulation shows a shorter search with no loss of quality or safety, and a live run on the reference card confirms the duration and results.
+
 ---
 
 ## Development dependencies
@@ -355,6 +370,8 @@ M10  Desktop integration
 M11  Resource optimization
                  │
 M12  Validation and release
+                 │
+M12.1 Faster default search
 ```
 
 M5 can progress independently while the new renderer and measurement engine are being developed.

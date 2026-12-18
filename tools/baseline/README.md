@@ -33,10 +33,10 @@ The nested `diagnostic_including_unsettled` report measures the complete series 
 
 ## M1 outcome
 
-The [approved live reference](../../docs/hardware-notes.md#m1-live-reference-2026-12-16) replayed successfully. See [Stock repeatability and resources](../../docs/hardware-notes.md#m1-stock-repeatability-and-resources-2026-12-16) for the two Stock series and resource observations. Keep the historical 49:18 run separate. No thresholds are frozen.
+The [approved live reference](../../docs/hardware-records.md#m1-live-reference-2026-12-16) replayed successfully. See [Stock repeatability and resources](../../docs/hardware-records.md#m1-stock-repeatability-and-resources-2026-12-16) for the two Stock series and resource observations. Keep the historical 49:18 run separate. No thresholds are frozen.
 
 The private evidence is under `_local/m1`. The reference directory contains the original trace and replay. The Stock directory contains the controller source, the patch against the instrumented extraction, the Stock measurement module, raw samples and reports. The extended subdirectory changes the run count and warm-up ceiling. These files stay local. The offline checks never launch the controller.
 
 ## M3 paired Stock calibration
 
-Run `python tools/baseline/paired_stock.py _local/m3` from the repository root. This offline analysis reads the two private runner logs, metric files and scored telemetry for runs 1 to 3 in that directory and 4 to 12 in its `continued` subdirectory. It preserves the preselected groups of three even if a member fails validation. A null verdict means the comparison lacks usable evidence. See [the results](../../docs/hardware-notes.md#m3-stock-calibration-2026-12-16).
+Run `python tools/baseline/paired_stock.py _local/m3` from the repository root. This offline analysis reads the two private runner logs, metric files and scored telemetry for runs 1 to 3 in that directory and 4 to 12 in its `continued` subdirectory. It preserves the preselected groups of three even if a member fails validation. A null verdict means the comparison lacks usable evidence. See [the results](../../docs/hardware-records.md#m3-stock-calibration-2026-12-16).

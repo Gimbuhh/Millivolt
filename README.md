@@ -72,9 +72,7 @@ Open **Focus curve editor** to inspect the proposed curve. Move over the chart t
 
 The optional `--adaptive` flag on `millivolt-cli apply` uses the stored Stock curve. It requires both `--mv` and `--mhz` at supported values. Memory adjustments use `--mem-offset` in MHz. This command applies settings immediately. The default lasts until reboot. Use only settings you intend to test. A matching read-back does not guarantee stability.
 
-Adaptive profiles keep low clocks at Stock and gradually increase the offset toward the target. A changed reference requires a new selection. Existing presets and custom profiles keep their original behavior. On the Auto-tune page, **Adaptive search** is experimental and off by default. It tests supported voltage and clock pairs, uses compatible past runs to choose a starting voltage and verifies each result again. You can save a verified result while the search is paused. Only **Make it my everyday profile** adopts it. Live stability testing is still pending.
-
-With **Adaptive search** on, only **Performance** tests memory offsets. It checks bandwidth, frame rate, frame consistency and power with the same core settings. If the combined settings fail, it rechecks the core with Stock memory. A verified memory gain appears in the result and in **Past runs**. Without a verified memory limit, memory stays at Stock.
+Adaptive profiles keep low clocks at Stock and gradually increase the offset toward the target. A changed reference requires a new selection. Existing presets and custom profiles keep their original behavior.
 
 ## Auto-tune
 
@@ -95,7 +93,7 @@ Auto-tune searches your card for a stable undervolt automatically and verifies e
    | **Balanced** | Higher FPS while keeping solid power savings |
    | **Performance** | The highest FPS within Stock’s power budget |
 
-2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three took **49 minutes** (your card may take longer).
+2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three took **40 minutes** (your card may take longer).
 3. Review the results before anything is applied:
    - **Save profile** saves a result under **Tuning** → **Custom profiles**.
    - **Favorite** also adds it to your sidebar and Stream Deck shortcuts.
@@ -107,7 +105,7 @@ Completed searches are archived automatically under **Past runs**, which shows t
 <details>
 <summary>How Auto-tune tests your card</summary>
 
-Cold Current measures **Stock** in the background first. Auto-tune then tests voltage and clock speed together, leaving a safety margin above settings that fail. For **Balanced** and **Performance**, it also tests memory bandwidth when it can verify your card’s memory limit. Every result passes a five-minute stress test and a benchmark comparison, with a second confirmation run for borderline results. Imported results stay separate from local **Past runs** and cannot count as local verification.
+Cold Current measures **Stock** in the background first. Auto-tune then tests voltage and clock speed together, leaving a safety margin above settings that fail. For **Balanced** and **Performance**, it also tests memory bandwidth when it can verify your card’s memory limit. Every result passes a stress test and a benchmark comparison, with a second confirmation run for borderline results. The stress test lasts five minutes, or three when the card's readings have settled and nothing near the result failed. You can save a verified result while the search is paused. Imported results stay separate from local **Past runs** and cannot count as local verification.
 
 </details>
 
