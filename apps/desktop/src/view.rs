@@ -69,6 +69,9 @@ pub struct MainView {
     pub toast_error: Option<String>,
     /// Updates page: the component whose **Remove** is waiting for confirmation.
     pub confirm_remove: Option<ComponentId>,
+    /// Updates page: the PawnIO driver **Update**, **Repair** or **Roll back** waiting for
+    /// confirmation (it replaces PawnIO for every app that uses it).
+    pub confirm_pawnio: Option<crate::components::PawnIoChange>,
     /// Short confirmation shown at the bottom of the window for a few seconds.
     pub notice: Option<SharedString>,
     notice_generation: u64,
@@ -227,6 +230,7 @@ impl MainView {
             busy: None,
             toast_error: None,
             confirm_remove: None,
+            confirm_pawnio: None,
             notice: None,
             notice_generation: 0,
             focus: cx.focus_handle(),
@@ -421,6 +425,7 @@ impl MainView {
         self.display_menu_open = false;
         self.strength_open = false;
         self.confirm_remove = None;
+        self.confirm_pawnio = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }

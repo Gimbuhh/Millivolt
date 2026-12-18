@@ -127,6 +127,9 @@ impl MainView {
                     "Tuning only is on",
                     if bench_running {
                         "Finish the current test before turning off Tuning only."
+                    } else if self.pawnio_driver_installed() {
+                        "Game detection, frame monitoring, in-game capture and the overlay are \
+                         paused. The PawnIO driver stays installed."
                     } else {
                         "Game detection, frame monitoring, in-game capture and the overlay are paused."
                     },

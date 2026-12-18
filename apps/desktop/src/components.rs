@@ -151,7 +151,62 @@ fn version_line(status: &ComponentStatus) -> String {
     line
 }
 
+/// A PawnIO driver change that replaces the installed driver for every app that uses it. PawnIO
+/// setup refuses to install over any installed version, so the service uninstalls it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PawnIoChange {
+    Update,
+    Repair,
+    RollBack,
+}
+
+impl PawnIoChange {
+    fn verb(self) -> &'static str {
+        match self {
+            PawnIoChange::Update => "Update",
+            PawnIoChange::Repair => "Repair",
+            PawnIoChange::RollBack => "Roll back",
+        }
+    }
+}
+
+/// The confirmation's title and body for replacing PawnIO `installed` with `target`.
+fn pawnio_change_text(change: PawnIoChange, installed: &str, target: &str) -> (String, String) {
+    let installed = display_version(installed);
+    let what = if change == PawnIoChange::Repair {
+        format!("Millivolt uninstalls PawnIO {installed} and installs it again.")
+    } else {
+        format!("Millivolt uninstalls PawnIO {installed}, then installs PawnIO {target}.")
+    };
+    (
+        format!("{} PawnIO?", change.verb()),
+        format!(
+            "{what} Other apps that use PawnIO, such as fan control apps, use the new installation \
+             too. Windows may need a restart to finish."
+        ),
+    )
+}
+
+/// Title of a failed component operation, as the Updates page shows it.
+fn failure_title(operation: ComponentOperation, component: Option<ComponentId>) -> String {
+    match (operation, component) {
+        (ComponentOperation::Remove, Some(id)) => format!("{} wasn’t removed", id.display_name()),
+        (ComponentOperation::InstallCpuSensors, _) => "CPU sensors weren’t installed".into(),
+        _ => "The last update didn’t finish".into(),
+    }
+}
+
 impl MainView {
+    /// Whether the PawnIO driver is installed, as the service last reported it. Tuning only
+    /// leaves the driver in place, so the pages that offer Tuning only say so when it is.
+    pub fn pawnio_driver_installed(&self) -> bool {
+        self.snapshot
+            .components
+            .as_ref()
+            .and_then(|ov| ov.status(ComponentId::PawnIoDriver))
+            .is_some_and(|st| st.installed_version.is_some())
+    }
+
     /// Fetch the overview when the page opens (off the UI thread; no busy state), and check for
     /// a newer signed list if the last check is over an hour old. The result arrives as a
     /// `ComponentsChanged` event.
@@ -271,6 +326,7 @@ impl MainView {
                     .collect(),
             ))
             .children(self.render_remove_confirmation(&ov, cx))
+            .children(self.render_pawnio_confirmation(&ov, cx))
             .child(section_label("Stream Deck"))
             .child(grouped(self.stream_deck_rows(false, cx)))
             .child(
@@ -433,20 +489,16 @@ impl MainView {
         }
         // A failed check for updates is shown on the list row instead (`render_manifest`):
         // nothing was installed or changed, so it isn't an update that "didn't finish".
-        if let Some(out_msg) = ov
-            .last_outcome
-            .as_ref()
-            .filter(|o| !o.success && o.operation != ComponentOperation::RefreshManifest)
-        {
-            let title = match (out_msg.operation, out_msg.component) {
-                (ComponentOperation::Remove, Some(id)) => {
-                    format!("{} wasn’t removed", id.display_name())
-                }
-                (ComponentOperation::InstallCpuSensors, _) => {
-                    "CPU sensors weren’t installed".into()
-                }
-                _ => "The last update didn’t finish".into(),
-            };
+        // A failure of a listed component shows under its row instead (`row_failure`), where
+        // the user just clicked.
+        if let Some(out_msg) = ov.last_outcome.as_ref().filter(|o| {
+            !o.success
+                && o.operation != ComponentOperation::RefreshManifest
+                && !o
+                    .component
+                    .is_some_and(|id| SERVICE_COMPONENTS.contains(&id))
+        }) {
+            let title = failure_title(out_msg.operation, out_msg.component);
             out.push(
                 banner(CORAL)
                     .mt(px(16.))
@@ -493,6 +545,54 @@ impl MainView {
                     Btn::Danger,
                     can,
                     cx.listener(move |this, _, _, cx| this.remove_component(id, cx)),
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// Asks before the PawnIO driver is replaced, right under the component list: every app
+    /// that uses PawnIO gets the new installation.
+    fn render_pawnio_confirmation(
+        &mut self,
+        ov: &ComponentsOverview,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let change = self.confirm_pawnio?;
+        let st = ov.status(ComponentId::PawnIoDriver)?;
+        let installed = st.installed_version.as_deref()?;
+        let target = match change {
+            PawnIoChange::RollBack => st.rollback_version.as_deref()?,
+            _ => st.vetted_version.as_deref()?,
+        };
+        let (title, body) = pawnio_change_text(change, installed, target);
+        let can = self.busy.is_none() && ov.activity.is_none();
+        Some(
+            banner(AMBER)
+                .mt(px(10.))
+                .child(banner_text(title, body, AMBER_TEXT))
+                .child(button_sm(
+                    "pawnio-change-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.confirm_pawnio = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "pawnio-change-confirm",
+                    change.verb(),
+                    Btn::Primary,
+                    can,
+                    cx.listener(move |this, _, _, cx| {
+                        this.confirm_pawnio = None;
+                        this.component_action(
+                            ComponentId::PawnIoDriver,
+                            change == PawnIoChange::RollBack,
+                            cx,
+                        );
+                    }),
                 ))
                 .into_any_element(),
         )
@@ -679,6 +779,7 @@ impl MainView {
                     idle && self.confirm_remove != Some(id),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm_remove = Some(id);
+                        this.confirm_pawnio = None;
                         cx.notify();
                     }),
                 ));
@@ -689,7 +790,13 @@ impl MainView {
                     format!("Roll back to {prev}"),
                     Btn::Secondary,
                     idle,
-                    cx.listener(move |this, _, _, cx| this.component_action(id, true, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if id == ComponentId::PawnIoDriver {
+                            this.ask_pawnio(PawnIoChange::RollBack, cx);
+                        } else {
+                            this.component_action(id, true, cx);
+                        }
+                    }),
                 ));
             }
             let install_label = match &st.state {
@@ -698,6 +805,12 @@ impl MainView {
                 ComponentState::Unhealthy { .. } if st.vetted_version.is_some() => Some("Repair"),
                 _ => None,
             };
+            // Replacing an installed PawnIO affects every app that uses it: ask first.
+            let pawnio_change = (id == ComponentId::PawnIoDriver && st.installed_version.is_some())
+                .then_some(match st.state {
+                    ComponentState::UpdateAvailable => PawnIoChange::Update,
+                    _ => PawnIoChange::Repair,
+                });
             if let Some(label) = install_label {
                 // Without a vetted driver to install alongside, say what is missing.
                 let blocked_by_driver = id == ComponentId::PawnIoModules
@@ -713,8 +826,11 @@ impl MainView {
                     ("component-install", id as usize),
                     label,
                     Btn::Primary,
-                    idle && !blocked_by_driver,
-                    cx.listener(move |this, _, _, cx| this.component_action(id, false, cx)),
+                    idle && !blocked_by_driver && self.confirm_pawnio.is_none(),
+                    cx.listener(move |this, _, _, cx| match pawnio_change {
+                        Some(change) => this.ask_pawnio(change, cx),
+                        None => this.component_action(id, false, cx),
+                    }),
                 ));
             }
         }
@@ -727,8 +843,45 @@ impl MainView {
         } else {
             format!("{} {}", purpose(id), version_line(st))
         };
-        row(id.display_name(), Some(subtitle.into()), controls).into_any_element()
+        let row = row(id.display_name(), Some(subtitle.into()), controls);
+        match row_failure(ov, id) {
+            Some((title, message)) => div()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(
+                    div()
+                        .px(px(14.))
+                        .pb(px(12.))
+                        .text_size(px(12.))
+                        .text_color(c(CORAL_SOFT))
+                        .child(format!("{title}. {message}")),
+                )
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
     }
+
+    fn ask_pawnio(&mut self, change: PawnIoChange, cx: &mut Context<Self>) {
+        self.confirm_pawnio = Some(change);
+        self.confirm_remove = None;
+        cx.notify();
+    }
+}
+
+/// The last operation's failure, when it belongs on component `id`'s row: the title and the
+/// service's message.
+fn row_failure(ov: &ComponentsOverview, id: ComponentId) -> Option<(String, String)> {
+    let out = ov.last_outcome.as_ref()?;
+    (!out.success
+        && out.component == Some(id)
+        && out.operation != ComponentOperation::RefreshManifest)
+        .then(|| {
+            (
+                failure_title(out.operation, out.component),
+                out.message.clone(),
+            )
+        })
 }
 
 /// What stops working when a component is removed (the confirmation's body).
@@ -773,6 +926,44 @@ fn failed_refresh(ov: &ComponentsOverview) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pawnio_change_text_names_both_versions_and_other_apps() {
+        let (title, body) = pawnio_change_text(PawnIoChange::Update, "2.0.1.0", "2.2.0");
+        assert_eq!(title, "Update PawnIO?");
+        assert!(
+            body.starts_with("Millivolt uninstalls PawnIO 2.0.1, then installs PawnIO 2.2.0."),
+            "{body}"
+        );
+        assert!(body.contains("fan control apps"), "{body}");
+        assert!(body.contains("restart"), "{body}");
+        let (title, body) = pawnio_change_text(PawnIoChange::Repair, "2.2.0.0", "2.2.0");
+        assert_eq!(title, "Repair PawnIO?");
+        assert!(body.contains("installs it again"), "{body}");
+        assert_eq!(
+            pawnio_change_text(PawnIoChange::RollBack, "2.3.0.0", "2.2.0").0,
+            "Roll back PawnIO?"
+        );
+    }
+
+    #[test]
+    fn a_failed_pawnio_update_shows_on_its_row_not_at_the_top() {
+        let mut ov = pawnio_overview(Some("2.0.1.0"), false);
+        ov.last_outcome = Some(millivolt_shared::ComponentOutcome {
+            operation: ComponentOperation::Install,
+            component: Some(ComponentId::PawnIoDriver),
+            success: false,
+            message: "PawnIO setup 2.2.0 declined".into(),
+            finished_at_unix_s: 0,
+        });
+        let (title, message) = row_failure(&ov, ComponentId::PawnIoDriver).unwrap();
+        assert_eq!(title, "The last update didn’t finish");
+        assert_eq!(message, "PawnIO setup 2.2.0 declined");
+        assert!(row_failure(&ov, ComponentId::PawnIoModules).is_none());
+        // Success leaves the row alone.
+        ov.last_outcome.as_mut().unwrap().success = true;
+        assert!(row_failure(&ov, ComponentId::PawnIoDriver).is_none());
+    }
 
     fn status(
         state: ComponentState,

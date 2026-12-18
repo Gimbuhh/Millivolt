@@ -137,6 +137,15 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
 - **Before merging 1.1.0 into `main`:** double-check that everything went right from 1.0.0 to 1.0.1 to 1.1.0. Nothing from either release may be lost on `release/1.1.0`; installed 1.0.0 and 1.0.1 copies must update to 1.1.0; the notes must describe the change from 1.0.1.
 - **When releasing 1.1.0:** the release gets the `v` prefix (see Releases above), as every later release does.
 
+### 1.1.2: PawnIO updates and Tuning only
+
+Branch `release/1.1.2`, started from `main` (v1.1.1) on 2026-12-18. A maintainer's friend with Fan Control's PawnIO 2.0.1 couldn't update it from **Updates**.
+
+- **Done and confirmed by the maintainer on hardware** (2026-12-18, details in hardware-notes): **Update** replaces an older PawnIO (2.0.1 → 2.2.0) after **Update PawnIO?**, with a restart. Repair and rollback use the same uninstall-then-install path (mock tests only).
+- Failures show under the component's row on **Updates**. The service logs every vetted installer's exit code.
+- **Tuning only** says the PawnIO driver stays installed (**Settings** > **Games**, Overlay banner) and links to **Updates**.
+- Not tested: Fan Control running during the update, and Fan Control on 2.2.0 afterwards.
+
 ### 1.2.0: Adaptive Tuning
 
 [Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Planning only. Finish and publish v1.1.0 before starting implementation. Calibrate provisional targets in M1 and M3. Every live Auto-tune run still requires explicit approval.
@@ -153,6 +162,8 @@ Status (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12; deta
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
 
+- **Tuning only leaves PawnIO installed** (2026-12-18). Windows keeps a kernel driver loaded and other apps may share it, so Tuning only says so next to the setting and links to **Remove** on **Updates** instead of stopping the driver.
+- **Updating PawnIO replaces it for every app** (2026-12-18). PawnIO setup refuses to install over any installed version (exit 183), so **Update**, **Repair** and **Roll back** uninstall first after a confirmation that names the effect on other apps. A newer PawnIO than the vetted one is never replaced.
 - **Game compatibility** (2026-12-13). Off stops the overlay process. Tuning only also stops game identification and frame monitoring while keeping tuning and hardware readings. Keep PawnIO optional and explain driver restrictions. Retire capture exclusion, including on saved layouts.
 - **Trace Glacial** (2026-12-13). Use the three goals in Tuning with the second strength (Standard) selected initially. All four strengths stay available under **Strength**. Restyle the existing overlay layouts and previews together and keep saved settings. Minimal is opt-in.
 - **Desktop and overlay themes and sidebar layout** (2026-12-13). Keep the ice-blue `mV` logo in Glacial and the original cyan-to-mint logo in Graphite, Obsidian, Classic and external branding. Put the active profile in the title bar and the GPU name beside the live readings in the footer, removing the repeated GPU name from the sidebar graph card. Sidebar quick controls use switches with short operating-mode subtitles (no status dots), and navigation uses 184 px width / 40 px rows with adaptive compacting. **Settings** > **Appearance** offers **App theme** (**Glacial** default, **Graphite**, **Obsidian**, and **Classic** for the pre-Glacial 1.0 look without the Tuning wire wave) and **Overlay theme** (**Match app** by default, or Glacial, Graphite or Obsidian independently. Classic uses Obsidian when matched).

@@ -1207,10 +1207,33 @@ fn pawnio_same_version_not_running_still_runs_setup_as_repair() {
         .lock()
         .unwrap()
         .push(PAWNIO_SERVICE_NAME.into());
+    pawnio_versions_after_runs(&h, &[None, Some("2.3.0.0")]);
     m.start_install(ComponentId::PawnIoDriver).unwrap();
-    // The mocked driver service stays down, so the repair fails its check; setup did run.
-    assert_outcome(&m, false);
-    assert_eq!(h.installer.calls.lock().unwrap().len(), 1);
+    // The mocked driver service stays down, so the repair fails its check; setup did run, as an
+    // uninstall and an install, because setup refuses `-install` over an installed version.
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("failed its check"), "{msg}");
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, ["-uninstall", "-silent"]);
+    assert_eq!(calls[1].1, ["-install", "-silent"]);
+}
+
+/// Each installer run leaves the next listed PawnIO version installed (`None`: uninstalled).
+fn pawnio_versions_after_runs(h: &H, versions: &[Option<&str>]) {
+    let probe = h.probe.clone();
+    let queue = Mutex::new(
+        versions
+            .iter()
+            .map(|v| v.map(str::to_string))
+            .collect::<Vec<_>>(),
+    );
+    *h.installer.on_run.lock().unwrap() = Some(Box::new(move || {
+        let mut queue = queue.lock().unwrap();
+        if !queue.is_empty() {
+            *probe.pawnio.lock().unwrap() = queue.remove(0);
+        }
+    }));
 }
 
 #[test]
@@ -1218,13 +1241,155 @@ fn pawnio_setup_exit_183_is_explained() {
     let h = H::new();
     let p = payloads();
     let m = h.refreshed(1, &p);
-    *h.probe.pawnio.lock().unwrap() = Some("2.4.0.0".into());
+    // No uninstall entry, yet setup finds PawnIO installed.
     h.installer.exit_codes.lock().unwrap().push(183);
     m.start_install(ComponentId::PawnIoDriver).unwrap();
     let msg = assert_outcome(&m, false);
-    assert!(msg.contains("2.4.0.0 is already installed"), "{msg}");
+    assert!(msg.contains("unknown is already installed"), "{msg}");
     assert!(msg.contains("Apps & features"), "{msg}");
     assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn pawnio_update_from_another_apps_older_version_uninstalls_first() {
+    // Seen live 2026-12-18: Fan Control's PawnIO 2.0.1 made the 2.2.0 setup exit 183.
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.0.1.0".into());
+    pawnio_versions_after_runs(&h, &[None, Some("2.3.0.0")]);
+    h.installer.exit_codes.lock().unwrap().extend([0, 3010]);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert_eq!(
+        msg,
+        "Updated PawnIO 2.0.1 to 2.3.0; restart Windows to finish"
+    );
+    assert!(m.pending_reboot());
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    for (call, action) in calls.iter().zip(["-uninstall", "-install"]) {
+        assert!(
+            call.0
+                .ends_with("downloads/pawnio-driver/2.3.0/PawnIO_setup.exe")
+        );
+        assert_eq!(call.1, [action, "-silent"]);
+    }
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), 1);
+    assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn pawnio_update_without_a_restart_runs_the_driver_check() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    pawnio_versions_after_runs(&h, &[None, Some("2.3.0.0")]);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert_eq!(msg, "Updated PawnIO 2.2.0 to 2.3.0");
+    assert!(!m.pending_reboot());
+}
+
+#[test]
+fn pawnio_newer_than_vetted_is_never_downgraded() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.4.0.0".into());
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("PawnIO 2.4.0 is installed"), "{msg}");
+    assert!(h.installer.calls.lock().unwrap().is_empty());
+    assert_eq!(h.dependants.suspended.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pawnio_update_stops_when_the_old_version_stays_installed() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.0.1.0".into());
+
+    // Exit 0, but still listed: never run `-install` into a certain exit 183.
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(msg.contains("PawnIO 2.0.1 is still installed"), "{msg}");
+    assert_eq!(h.installer.calls.lock().unwrap().len(), 1);
+
+    // A restart finishes the removal: ask for it, then the install.
+    h.installer.exit_codes.lock().unwrap().push(3010);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(
+        msg.contains("Restart Windows, then install PawnIO 2.3.0"),
+        "{msg}"
+    );
+    assert!(m.pending_reboot());
+    assert_eq!(h.installer.calls.lock().unwrap().len(), 2);
+    assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn pawnio_update_reports_a_failed_install_after_the_removal() {
+    let h = H::new();
+    let p = payloads();
+    let m = h.refreshed(1, &p);
+    *h.probe.pawnio.lock().unwrap() = Some("2.0.1.0".into());
+    pawnio_versions_after_runs(&h, &[None, None]);
+    h.installer.exit_codes.lock().unwrap().extend([0, 1603]);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, false);
+    assert!(
+        msg.contains("PawnIO 2.0.1 was removed, but PawnIO 2.3.0 didn't install"),
+        "{msg}"
+    );
+    assert!(msg.contains("exited with code 1603"), "{msg}");
+    assert_eq!(h.dependants.resumed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn pawnio_rollback_uninstalls_with_the_installed_versions_setup_first() {
+    let h = H::new();
+    let p = payloads();
+    // Previous vetted install (2.2.0) recorded with its kept setup.
+    let prev_dir = h.root.join("downloads/pawnio-driver/2.2.0");
+    std::fs::create_dir_all(&prev_dir).unwrap();
+    std::fs::write(prev_dir.join("PawnIO_setup.exe"), b"old-setup").unwrap();
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    let mut rec = records::InstallersRecord::default();
+    rec.pawnio_driver.current = Some(InstallerRef {
+        version: "2.2.0".into(),
+        file: "PawnIO_setup.exe".into(),
+        sha256: sha(b"old-setup"),
+        authenticode_publisher: Some("namazso.eu".into()),
+    });
+    records::save_installers_record(&h.root, &rec).unwrap();
+    *h.probe.pawnio.lock().unwrap() = Some("2.2.0.0".into());
+    pawnio_versions_after_runs(&h, &[None, Some("2.3.0.0"), None, Some("2.2.0.0")]);
+
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoDriver).unwrap();
+    assert_outcome(&m, true);
+    m.start_rollback(ComponentId::PawnIoDriver).unwrap();
+    let msg = assert_outcome(&m, true);
+    assert!(msg.contains("Rolled back PawnIO to 2.2.0"), "{msg}");
+    let calls = h.installer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    // The installed 2.3.0's own setup removes it, then the kept 2.2.0 setup installs.
+    assert!(
+        calls[2]
+            .0
+            .ends_with("downloads/pawnio-driver/2.3.0/PawnIO_setup.exe")
+    );
+    assert_eq!(calls[2].1, ["-uninstall", "-silent"]);
+    assert!(
+        calls[3]
+            .0
+            .ends_with("downloads/pawnio-driver/2.2.0/PawnIO_setup.exe")
+    );
+    assert_eq!(calls[3].1, ["-install", "-silent"]);
 }
 
 #[test]
