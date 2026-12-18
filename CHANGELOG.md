@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.2 - Unreleased
+## v1.1.2 - 2026-12-18
 
 Millivolt v1.1.2 updates a PawnIO driver that another app installed, and says what **Tuning only** leaves in place.
 
