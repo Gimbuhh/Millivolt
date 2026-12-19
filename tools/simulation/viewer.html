@@ -218,8 +218,11 @@
     );
     const time = (s) =>
       Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+    // Every value from the payload goes through esc before it reaches innerHTML.
+    const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => entities[c]);
     const settings = (p) =>
-      p[0] + " mV / " + p[1] + " MHz / +" + p[2] + " MHz memory";
+      esc(p[0] + " mV / " + p[1] + " MHz / +" + p[2] + " MHz memory");
     const fmt = (x) => x.toFixed(1);
     let timer, d;
     function chart(run, n, power) {
@@ -351,7 +354,7 @@
             s = t?.evidence.Passed,
             done = n === r.trials.length;
           const outcome = t
-            ? (t.cause || "Passed") + (t.repeat ? " · repeated settings" : "")
+            ? esc(t.cause || "Passed") + (t.repeat ? " · repeated settings" : "")
             : "Stock baseline";
           const scores = d.scores[i];
           const measurements = s
@@ -366,13 +369,13 @@
                   .map(
                     ([g, v]) =>
                       "<li><b>" +
-                      g +
+                      esc(g) +
                       "</b> " +
                       (v.point ? settings(v.point) : "No selection") +
                       "<br><small>" +
                       (v.hotOnly
                         ? "Failed hot challenge"
-                        : (v.reason ??
+                        : esc(v.reason ??
                           (v.gap !== null
                             ? fmt(v.gap) + "% from optimum"
                             : v.missed
@@ -391,17 +394,17 @@
             "</h2><b>" +
             time(done ? r.elapsed : (t?.at ?? 255)) +
             "</b></div><small>" +
-            d.policies[i].revision.slice(0, 10) +
+            esc(d.policies[i].revision.slice(0, 10)) +
             " · " +
-            (done ? r.status : "in progress") +
+            esc(done ? r.status : "in progress") +
             '</small><div class="summary"><strong>' +
-            (t ? t.stage + " · " + settings(t.point) : r.cause || "Stock") +
+            (t ? esc(t.stage) + " · " + settings(t.point) : esc(r.cause || "Stock")) +
             "</strong><p>" +
             (r.cause ? "Inconclusive" : outcome) +
             (measurements ? " · " + measurements : "") +
             "</p><small>" +
             (t
-              ? "Effective " + settings(t.effective) + " · " + t.seconds + " s"
+              ? "Effective " + settings(t.effective) + " · " + esc(t.seconds) + " s"
               : "") +
             "</small></div>" +
             chart(r, n, false) +
@@ -422,11 +425,11 @@
                   '">' +
                   (j + 1) +
                   " · " +
-                  a.stage +
+                  esc(a.stage) +
                   " · " +
                   settings(a.point) +
                   " · " +
-                  (a.cause || "Passed") +
+                  esc(a.cause || "Passed") +
                   "</button></li>",
               )
               .join("") +
