@@ -45,6 +45,74 @@ pub const STRESS_CYCLE: [(StressLoad, u32); 4] = [
     (StressLoad::GameLike, 15_000),
 ];
 
+/// Which load mix a stress run repeats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StressCycle {
+    /// [`STRESS_CYCLE`], one minute: stress tests, Stock screening and Auto-tune verification.
+    #[default]
+    Full,
+    /// [`SCREENING_CYCLE`], 45 s: Auto-tune's screening trials.
+    Screening,
+}
+
+/// Auto-tune's screening mix. The scored sustained part is the full minute's, so screening
+/// scores compare with Stock's one-minute screening. The other three loads keep every pattern
+/// at a shorter length: one 5 s load-step pattern, a shorter light burst and three shorter
+/// game-like holds. Failed screening trials on the reference card ended within about 14 to 26 s
+/// of load (2026-12-18), and each verification still runs full minutes.
+pub const SCREENING_CYCLE: [(StressLoad, u32); 4] = [
+    (StressLoad::Sustained, 25_000),
+    (StressLoad::Steps, 5_000),
+    (StressLoad::LightBoost, 5_000),
+    (StressLoad::GameLike, 10_000),
+];
+
+impl StressCycle {
+    pub const fn is_full(&self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    pub const fn parts(self) -> [(StressLoad, u32); 4] {
+        match self {
+            Self::Full => STRESS_CYCLE,
+            Self::Screening => SCREENING_CYCLE,
+        }
+    }
+
+    /// Length of one repetition.
+    pub const fn ms(self) -> u32 {
+        let p = self.parts();
+        p[0].1 + p[1].1 + p[2].1 + p[3].1
+    }
+
+    /// Length of the scored sustained part.
+    pub const fn sustained_ms(self) -> u32 {
+        self.parts()[0].1
+    }
+
+    /// The game-like part's holds, in order: the first walks the clock down from the top, the
+    /// others step it back up.
+    pub const fn game_like_holds_ms(self) -> [u32; 3] {
+        match self {
+            Self::Full => [8_000, 3_500, 3_500],
+            Self::Screening => [5_000, 2_500, 2_500],
+        }
+    }
+
+    /// Which part of the repeating mix runs `t_ms` into the run, and how far into it.
+    pub fn at(self, t_ms: u64) -> (StressLoad, u32) {
+        let mut t = t_ms % u64::from(self.ms());
+        for (load, ms) in self.parts() {
+            if t < u64::from(ms) {
+                return (load, t as u32);
+            }
+            t -= u64::from(ms);
+        }
+        (StressLoad::Sustained, 0)
+    }
+}
+
 impl StressLoad {
     /// Phase number on the workload pipe (`WorkloadEvent::Phase`, `Frames`, `Checksum`).
     pub fn phase(self) -> u8 {
@@ -177,6 +245,8 @@ pub enum StressStatus {
 /// Readings of one minute of the test. Every sensor value is `Option`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StressMinute {
+    #[serde(default)]
+    pub coverage: Option<ClockCoverage>,
     /// 1-based.
     pub minute: u32,
     /// Frame rate during this minute's sustained-load part.
@@ -189,6 +259,50 @@ pub struct StressMinute {
     pub avg_fan_pct: Option<f64>,
 }
 
+/// Observed time below 60%, at 60 to 90%, and at or above 90% of
+/// this minute's peak clock. Rows follow STRESS_CYCLE. Gaps are uncredited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClockCoverage {
+    pub peak_mhz: u32,
+    pub band_ms: [[u64; 3]; 4],
+    pub transitions: u32,
+}
+impl ClockCoverage {
+    pub fn measure(samples: &[BenchTelemetrySample]) -> Option<Self> {
+        let peak = samples
+            .iter()
+            .filter_map(|s| s.gpu_clock_mhz)
+            .max()
+            .filter(|v| *v > 0)?;
+        let mut result = Self {
+            peak_mhz: peak,
+            ..Default::default()
+        };
+        let band = |mhz: u32| match u64::from(mhz) * 100 / u64::from(peak) {
+            0..60 => 0,
+            60..90 => 1,
+            _ => 2,
+        };
+        for pair in samples.windows(2) {
+            let [a, b] = pair else { continue };
+            let dt = b.t_ms.saturating_sub(a.t_ms);
+            if !(1..=750).contains(&dt) {
+                continue;
+            }
+            if let (Some(x), Some(y), Some(row)) = (
+                a.gpu_clock_mhz.filter(|x| *x > 0),
+                b.gpu_clock_mhz.filter(|x| *x > 0),
+                STRESS_CYCLE
+                    .iter()
+                    .position(|(l, _)| Some(l.phase()) == a.phase),
+            ) {
+                result.band_ms[row][band(x)] += dt;
+                result.transitions += u32::from(band(x) != band(y));
+            }
+        }
+        (result.band_ms.iter().flatten().sum::<u64>() > 0).then_some(result)
+    }
+}
 impl StressMinute {
     /// Summarises one minute of telemetry and its sustained-load frames.
     pub fn from_samples(
@@ -205,6 +319,7 @@ impl StressMinute {
             v.fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
         }
         Self {
+            coverage: ClockCoverage::measure(telemetry),
             minute,
             sustained_fps: (sustained_frames > 0 && sustained_ms > 0.0)
                 .then(|| sustained_frames as f64 * 1_000.0 / sustained_ms),
@@ -225,6 +340,14 @@ impl StressMinute {
 /// every minute, and when it ends, so an interrupted test is found at the next start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StressRecord {
+    #[serde(default)]
+    pub context: Option<crate::MeasurementContext>,
+    /// The Millivolt version that recorded it, for reading only (comparisons go by `context`).
+    /// Absent on records from before v1.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub workload_revision: Option<u32>,
     pub schema_version: u32,
     pub id: String,
     pub created_unix_s: u64,
@@ -313,8 +436,50 @@ mod tests {
     }
 
     #[test]
+    fn coverage_counts_observed_clock_changes_only() {
+        let samples =
+            [(0, 1000), (250, 2100), (500, 3000), (1500, 1000), (1750, 0)].map(|(t_ms, c)| {
+                BenchTelemetrySample {
+                    t_ms,
+                    phase: Some(StressLoad::Sustained.phase()),
+                    gpu_clock_mhz: Some(c),
+                    ..Default::default()
+                }
+            });
+        let coverage = ClockCoverage::measure(&samples).unwrap();
+        assert_eq!(coverage.band_ms[0], [250, 250, 0]);
+        assert_eq!(coverage.transitions, 2);
+        assert!(ClockCoverage::measure(&[]).is_none());
+    }
+    #[test]
     fn cycle_is_one_minute_with_distinct_phases() {
         assert_eq!(STRESS_CYCLE.iter().map(|(_, ms)| ms).sum::<u32>(), 60_000);
+        assert_eq!(StressCycle::Full.ms(), 60_000);
+        assert_eq!(StressCycle::Screening.ms(), 45_000);
+        for cycle in [StressCycle::Full, StressCycle::Screening] {
+            // Same load order and the same scored sustained part in both mixes.
+            assert_eq!(cycle.sustained_ms(), STRESS_CYCLE[0].1);
+            assert_eq!(
+                cycle.parts().map(|(load, _)| load),
+                STRESS_CYCLE.map(|(load, _)| load)
+            );
+            let game_like = cycle.parts()[3].1;
+            assert_eq!(cycle.game_like_holds_ms().iter().sum::<u32>(), game_like);
+        }
+        assert_eq!(
+            StressCycle::Screening.at(24_999),
+            (StressLoad::Sustained, 24_999)
+        );
+        assert_eq!(StressCycle::Screening.at(25_000), (StressLoad::Steps, 0));
+        assert_eq!(
+            StressCycle::Screening.at(30_000),
+            (StressLoad::LightBoost, 0)
+        );
+        assert_eq!(StressCycle::Screening.at(35_000), (StressLoad::GameLike, 0));
+        assert_eq!(
+            StressCycle::Screening.at(45_000),
+            (StressLoad::Sustained, 0)
+        );
         for (load, _) in STRESS_CYCLE {
             assert_eq!(StressLoad::from_phase(load.phase()), Some(load));
         }
@@ -340,6 +505,9 @@ mod tests {
             ..Default::default()
         };
         let mut r = StressRecord {
+            app_version: None,
+            context: None,
+            workload_revision: None,
             scene: Default::default(),
             schema_version: 1,
             id: "s".into(),

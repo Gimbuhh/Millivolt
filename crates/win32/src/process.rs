@@ -3,11 +3,11 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -180,6 +180,17 @@ fn query_service_status(service_name: &str) -> Result<SERVICE_STATUS_PROCESS, Wi
     }
 }
 
+/// How long a terminated process gets to exit before the caller stops waiting for it.
+pub const KILL_GRACE: Duration = Duration::from_secs(10);
+const KILL_GRACE_MS: u32 = 10_000;
+
+/// Waits up to `timeout` for `child` to exit, without polling. `false` if it is still running.
+pub fn wait_for_exit(child: &Child, timeout: Duration) -> bool {
+    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the handle belongs to `child`, which outlives this call.
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), ms) == WAIT_OBJECT_0 }
+}
+
 /// Execute `exe` directly in the current session (Session 0 when invoked from `hw-service`),
 /// with `CREATE_NO_WINDOW`, piped stdout/stderr, and a hard timeout.
 pub fn run_direct_with_timeout(
@@ -214,24 +225,20 @@ pub fn run_direct_with_timeout(
         buf
     });
 
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break status,
-            None => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
-                    return Err(Win32Error::ProcessTimeout {
-                        timeout_secs: timeout.as_secs(),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
+    if !wait_for_exit(&child, timeout) {
+        let _ = child.kill();
+        // A process stuck inside a driver may never exit, and a process it started can keep
+        // the output pipes open. Wait for neither without a limit, or the caller hangs too.
+        // The output readers end on their own once the pipes close.
+        if wait_for_exit(&child, KILL_GRACE) {
+            let _ = child.wait();
         }
-    };
+        drop((stdout_thread, stderr_thread));
+        return Err(Win32Error::ProcessTimeout {
+            timeout_secs: timeout.as_secs(),
+        });
+    }
+    let status = child.wait()?;
 
     let stdout_bytes = stdout_thread.join().unwrap_or_default();
     let stderr_bytes = stderr_thread.join().unwrap_or_default();
@@ -389,10 +396,12 @@ pub fn run_in_console_session_as_system(
         let wait = WaitForSingleObject(pi.hProcess, timeout_ms);
         if wait == WAIT_TIMEOUT {
             let _ = TerminateProcess(pi.hProcess, 1);
-            let _ = WaitForSingleObject(pi.hProcess, 2_000);
+            let _ = WaitForSingleObject(pi.hProcess, KILL_GRACE_MS);
             let _ = CloseHandle(pi.hThread);
             let _ = CloseHandle(pi.hProcess);
-            let _ = reader_thread.join();
+            // Never wait for the output reader: a process stuck in a driver keeps its pipe
+            // open. The reader ends on its own once the pipe closes.
+            drop(reader_thread);
             return Err(Win32Error::ProcessTimeout {
                 timeout_secs: timeout.as_secs(),
             });
@@ -434,6 +443,24 @@ mod tests {
         assert!(service_is_running("Tcpip"));
         assert!(query_service_pid("Tcpip").is_err());
         assert!(!service_is_running("MillivoltNoSuchService"));
+    }
+
+    #[test]
+    fn a_process_past_its_timeout_is_ended_and_a_finished_one_returns_its_output() {
+        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\cmd.exe");
+        let args = |a: &str| a.split(' ').map(String::from).collect::<Vec<_>>();
+        let out =
+            run_direct_with_timeout(&cmd, &args("/c echo ok"), Duration::from_secs(30)).unwrap();
+        assert_eq!((out.exit_code, out.stdout.trim()), (0, "ok"));
+        let started = std::time::Instant::now();
+        let slow = run_direct_with_timeout(
+            &cmd,
+            &args("/c ping -n 30 127.0.0.1"),
+            Duration::from_millis(500),
+        );
+        assert!(matches!(slow, Err(Win32Error::ProcessTimeout { .. })));
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]

@@ -11,6 +11,7 @@ use millivolt_shared::{
 };
 
 use crate::metrics::{mean, stddev};
+use millivolt_shared::{BenchMode, Comparison, SessionStatus, tuning_fingerprint};
 
 /// Floor of the noise threshold, in percent.
 pub const MIN_NOISE_PCT: f64 = 1.5;
@@ -18,6 +19,81 @@ pub const MIN_NOISE_PCT: f64 = 1.5;
 pub const SINGLE_RUN_NOISE_PCT: f64 = 3.0;
 /// "Same reported clock" tolerance for the clock-stretching heuristic, in percent.
 pub const CLOCK_HOLD_TOLERANCE_PCT: f64 = 1.0;
+
+// Two-sided 95% Student interval for a fixed plan of 2 to 5 paired rounds.
+// Decide against a practical margin, not just against zero.
+fn paired(deltas: &[f64]) -> (Comparison, Option<[f64; 2]>) {
+    let critical = match deltas.len() {
+        2 => 12.707,
+        3 => 4.303,
+        4 => 3.183,
+        5 => 2.777,
+        _ => return (Comparison::Inconclusive, None),
+    };
+    let n = deltas.len() as f64;
+    let center = deltas.iter().sum::<f64>() / n;
+    let radius = critical * stddev(deltas).unwrap() / n.sqrt();
+    let (lo, hi) = (center - radius, center + radius);
+    let verdict = if lo > 1.0 {
+        Comparison::Improvement
+    } else if hi < -1.0 {
+        Comparison::Regression
+    } else if lo >= -1.0 && hi <= 1.0 {
+        Comparison::Equivalent
+    } else {
+        Comparison::Inconclusive
+    };
+    (verdict, Some([lo, hi]))
+}
+
+fn clean(result: &ProfileResult, count: u32) -> bool {
+    result.unstable.is_none()
+        && result.runs.len() == count as usize
+        && result.runs.iter().enumerate().all(|(i, r)| {
+            r.run_number as usize == i + 1
+                && r.thermally_settled
+                && !r.metrics.interference
+                && r.metrics.avg_gpu_w.is_some()
+                && r.metrics.avg_fps > 0.0
+                && r.metrics.one_pct_low_fps.is_some()
+        })
+}
+
+/// Compare the same settings across completed built-in sessions. The game route
+/// and graphics settings cannot be verified for manual captures.
+pub fn historical_fps_delta_pct(
+    old: &BenchSession,
+    new: &BenchSession,
+    profile: &TuningProfile,
+) -> Option<f64> {
+    let ctx = old.context.as_ref()?;
+    if ctx.gpu_hash.as_ref()?.is_empty()
+        || ctx.driver.as_ref()?.is_empty()
+        || old.context != new.context
+        || old.workload_adapter.as_ref()?.is_empty()
+        || old.workload_adapter != new.workload_adapter
+        || old.definition.scene != new.definition.scene
+        || old.definition.workload != new.definition.workload
+    {
+        return None;
+    }
+    let fps = |session: &BenchSession| {
+        if session.status != SessionStatus::Completed
+            || session.definition.mode != BenchMode::Workload
+        {
+            return None;
+        }
+        let result = session
+            .results
+            .iter()
+            .find(|r| tuning_fingerprint(&r.profile) == tuning_fingerprint(profile))?;
+        if !clean(result, session.definition.runs_per_profile) {
+            return None;
+        }
+        mean(result.runs.iter().map(|r| Some(r.metrics.avg_fps)))
+    };
+    Some(100.0 * (fps(new)? / fps(old)? - 1.0))
+}
 
 /// Recomputes every summary, the noise threshold and all regression flags.
 pub fn analyze_session(session: &mut BenchSession) {
@@ -43,6 +119,17 @@ pub fn analyze_session(session: &mut BenchSession) {
         ((2.0 * pooled * 100.0).max(MIN_NOISE_PCT), false)
     };
 
+    let count = session.definition.runs_per_profile;
+    let baseline = session
+        .results
+        .iter()
+        .find(|r| r.profile.is_stock() && clean(r, count))
+        .filter(|_| {
+            session.status == SessionStatus::Completed
+                && session.definition.mode == BenchMode::Workload
+                && session.context.is_some()
+        })
+        .map(|r| r.runs.iter().map(|r| r.metrics.avg_fps).collect::<Vec<_>>());
     let stock = session
         .results
         .iter()
@@ -52,9 +139,22 @@ pub fn analyze_session(session: &mut BenchSession) {
 
     for result in &mut session.results {
         let is_stock = result.profile.is_stock();
+        let eligible = clean(result, count);
         let Some(summary) = result.summary.as_mut() else {
             continue;
         };
+        if !is_stock
+            && eligible
+            && let Some(base) = &baseline
+        {
+            let deltas = result
+                .runs
+                .iter()
+                .zip(base)
+                .map(|(r, b)| 100.0 * (r.metrics.avg_fps / b - 1.0))
+                .collect::<Vec<_>>();
+            (summary.comparison, summary.fps_interval_pct) = paired(&deltas);
+        }
         if let Some(stock) = stock.as_ref() {
             if stock.avg_fps > 0.0 {
                 let perf = (summary.mean.avg_fps / stock.avg_fps - 1.0) * 100.0;
@@ -137,6 +237,15 @@ fn summarize(result: &ProfileResult) -> Option<ProfileSummary> {
     let fps: Vec<f64> = runs.iter().map(|m| m.avg_fps).collect();
     let avg = |f: fn(&RunMetrics) -> Option<f64>| mean(runs.iter().map(|m| f(m)));
     let mean_metrics = RunMetrics {
+        section_fps: runs.iter().all(|m| m.section_fps.is_some()).then(|| {
+            std::array::from_fn(|i| {
+                runs.iter().map(|m| m.section_fps.unwrap()[i]).sum::<f64>() / runs.len() as f64
+            })
+        }),
+        interference: runs.iter().any(|m| m.interference),
+        point_one_pct_low_fps: avg(|m| m.point_one_pct_low_fps),
+        spikes_per_minute: avg(|m| m.spikes_per_minute),
+        joules_per_frame: avg(|m| m.joules_per_frame),
         duration_s: runs.iter().map(|m| m.duration_s).sum::<f64>() / runs.len() as f64,
         frames: runs.iter().map(|m| m.frames).sum::<u64>() / runs.len() as u64,
         avg_fps: fps.iter().sum::<f64>() / fps.len() as f64,
@@ -156,6 +265,8 @@ fn summarize(result: &ProfileResult) -> Option<ProfileSummary> {
         avg_cpu_temp_c: avg(|m| m.avg_cpu_temp_c),
     };
     Some(ProfileSummary {
+        comparison: Comparison::Inconclusive,
+        fps_interval_pct: None,
         runs: runs.len() as u32,
         mean: mean_metrics,
         fps_stddev: stddev(&fps),
@@ -173,6 +284,7 @@ fn curve_key(profile: &TuningProfile) -> String {
             let def = preset_id.definition();
             format!("v{}-p{:?}-k{:?}", def.max_mv, def.mhz_pct, def.peak_mv)
         }
+        CurveSpec::AdaptiveV1 { .. } => format!("{:?}", profile.curve),
         CurveSpec::Custom { max_mv, mhz_at_max } => format!("c{max_mv}-{mhz_at_max:?}"),
     }
 }
@@ -259,6 +371,8 @@ mod tests {
 
     fn session(results: Vec<ProfileResult>) -> BenchSession {
         BenchSession {
+            app_version: None,
+            context: None,
             schema_version: BENCH_SCHEMA_VERSION,
             id: "t".into(),
             kind: SessionKind::Queue,
@@ -291,6 +405,43 @@ mod tests {
         let mut r = ProfileResult::new(p);
         r.runs = runs;
         r
+    }
+
+    #[test]
+    fn paired_results_distinguish_small_differences_from_missing_precision() {
+        assert_eq!(paired(&[2., 2.1, 2.]).0, Comparison::Improvement);
+        assert_eq!(paired(&[-2., -2.1, -2.]).0, Comparison::Regression);
+        assert_eq!(paired(&[0., 0.1, 0.]).0, Comparison::Equivalent);
+        assert_eq!(paired(&[-3., 3., 0.]).0, Comparison::Inconclusive);
+        assert_eq!(paired(&[0.]).0, Comparison::Inconclusive);
+    }
+
+    #[test]
+    fn historical_results_require_matching_settings_and_clean_evidence() {
+        let p = profile("stock", CurveSpec::Stock, MemorySpec::Stock);
+        let mut one = run(100., 200., 2700.);
+        one.metrics.one_pct_low_fps = Some(70.);
+        let mut two = one.clone();
+        two.run_number = 2;
+        let mut a = session(vec![with_runs(p.clone(), vec![one, two])]);
+        a.context = Some(millivolt_shared::MeasurementContext::current(Some((
+            "gpu".into(),
+            "driver".into(),
+        ))));
+        a.workload_adapter = Some("adapter".into());
+        let delta = |b: &BenchSession| historical_fps_delta_pct(&a, b, &p);
+        assert_eq!(delta(&a), Some(0.));
+        let mut b = a.clone();
+        b.context.as_mut().unwrap().driver = None;
+        assert_eq!(delta(&b), None);
+        b.context = None;
+        assert_eq!(delta(&b), None);
+        b = a.clone();
+        b.definition.workload = WorkloadPreset::Quick;
+        assert_eq!(delta(&b), None);
+        b = a.clone();
+        b.results[0].runs[1].metrics.interference = true;
+        assert_eq!(delta(&b), None);
     }
 
     #[test]

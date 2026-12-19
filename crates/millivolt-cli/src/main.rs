@@ -180,6 +180,9 @@ struct TelemetryArgs {
 
 #[derive(Args, Debug)]
 struct ApplyArgs {
+    /// Generate a tapered curve from the stored reference. Requires exact voltage and clock anchors.
+    #[arg(long, requires_all=["mv","mhz"], conflicts_with_all=["preset","mem_pct"])]
+    adaptive: bool,
     /// Apply a vetted preset ID (see `millivolt-cli presets`).
     #[arg(long, conflicts_with_all = ["mv", "mhz"])]
     preset: Option<String>,
@@ -288,8 +291,17 @@ impl ServiceClient for PipeServiceClient {
     }
 }
 
-fn build_apply_request(args: &ApplyArgs) -> Result<ServiceRequest> {
-    let curve = if let Some(ref preset_raw) = args.preset {
+fn build_apply_request(
+    args: &ApplyArgs,
+    reference: Option<&millivolt_shared::ReferenceCurveDocument>,
+) -> Result<ServiceRequest> {
+    let curve = if args.adaptive {
+        millivolt_shared::adaptive::request(
+            reference.ok_or_else(|| anyhow::anyhow!("No stored reference curve."))?,
+            args.mv.ok_or_else(|| anyhow::anyhow!("Missing voltage"))?,
+            args.mhz.ok_or_else(|| anyhow::anyhow!("Missing clock"))?,
+        )?
+    } else if let Some(ref preset_raw) = args.preset {
         let preset_id = PresetId::new(preset_raw.clone())
             .map_err(|e| anyhow::anyhow!("{e} (run `millivolt-cli presets` to list valid IDs)"))?;
         CurveSpec::Preset { preset_id }
@@ -316,7 +328,12 @@ fn build_apply_request(args: &ApplyArgs) -> Result<ServiceRequest> {
 
     let default_id = match &curve {
         CurveSpec::Preset { preset_id } => preset_id.as_str().to_string(),
-        CurveSpec::Custom { max_mv, .. } => format!("custom-{max_mv}mv"),
+        CurveSpec::AdaptiveV1 {
+            max_mv, mhz_at_max, ..
+        } => format!("adaptive-{max_mv}-{mhz_at_max}"),
+        CurveSpec::Custom { max_mv, .. } => {
+            format!("custom-{max_mv}mv")
+        }
         CurveSpec::Stock => "memory-only".to_string(),
     };
     let id = ProfileId::new(args.id.clone().unwrap_or(default_id))?;
@@ -355,7 +372,21 @@ fn execute_with_client<C: ServiceClient>(
         | Command::SafeMode {
             action: SafeModeAction::Status,
         } => ServiceRequest::GetState,
-        Command::Apply(apply_args) => build_apply_request(apply_args)?,
+        Command::Apply(args) => {
+            let reference = if args.adaptive {
+                let ServiceResponse::ReferenceCurve { curve } =
+                    client.send(ServiceRequest::GetReferenceCurve {
+                        gpu: GpuSelector::Index(args.gpu),
+                    })?
+                else {
+                    bail!("Cannot read the stored reference curve.")
+                };
+                Some(curve)
+            } else {
+                None
+            };
+            build_apply_request(args, reference.as_deref())?
+        }
         Command::Reset { gpu } => ServiceRequest::ResetToStock {
             gpu: GpuSelector::Index(*gpu),
         },
@@ -957,7 +988,7 @@ mod tests {
         let Command::Apply(args) = &custom.command else {
             panic!("expected apply");
         };
-        let ServiceRequest::ApplyProfile { profile, .. } = build_apply_request(args).unwrap()
+        let ServiceRequest::ApplyProfile { profile, .. } = build_apply_request(args, None).unwrap()
         else {
             panic!("expected ApplyProfile");
         };

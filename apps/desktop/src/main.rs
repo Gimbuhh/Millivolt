@@ -191,7 +191,13 @@ fn reset_to_stock() -> i32 {
 
 fn init_logging(paths: &DesktopPaths) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     let _ = paths.ensure_dirs();
-    let file_appender = tracing_appender::rolling::daily(paths.logs_dir(), "millivolt-desktop.log");
+    let file_appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("millivolt-desktop.log")
+        // Two weeks of daily files; older ones are deleted at start and at each rollover.
+        .max_log_files(14)
+        .build(paths.logs_dir())
+        .ok()?;
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,tokio_tungstenite=warn,tungstenite=warn"));

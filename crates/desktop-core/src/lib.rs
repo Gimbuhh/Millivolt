@@ -8,6 +8,7 @@
 //! state and forwards user actions, and `millivolt-cli` can drive the same pieces headless.
 //! Runs strictly as the standard (non-elevated) user.
 
+pub use millivolt_bench_engine::analysis::historical_fps_delta_pct;
 pub mod core;
 pub mod overlay_supervisor;
 pub mod preset_families;

@@ -1167,6 +1167,10 @@ pub struct HotkeyConfig {
     pub apply_favorite_2: Option<String>,
     #[serde(default)]
     pub apply_favorite_3: Option<String>,
+    /// Emergency reset: put the GPU at Stock and pause the everyday profile (unbound by
+    /// default).
+    #[serde(default)]
+    pub reset_to_stock: Option<String>,
 }
 
 #[cfg(test)]

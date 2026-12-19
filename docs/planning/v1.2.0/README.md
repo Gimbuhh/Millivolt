@@ -1,6 +1,8 @@
 # Millivolt v1.2.0 · Adaptive Tuning
 
-**Agreed plan · Implementation pending.** Finish and publish v1.1.0 before starting M1 on a new release branch from updated main. The working title is Adaptive Tuning. This directory describes future behavior. See [architecture](../../architecture.md) and [hardware notes](../../hardware-notes.md) for what exists and what has been verified.
+> Archived at the v1.2.0 release (2026-12-19). Not maintained; [docs/architecture.md](../../architecture.md) is binding.
+
+**M0 to M12 complete.** v1.2.0 ships the default search (Adaptive search stays development-only) and the M12.1 speedups. The [final release validation](release-validation.md) and the [records](../../hardware-records.md#v120-release-validation-2026-12-19) hold the evidence. See [architecture](../../architecture.md) and [hardware notes](../../hardware-notes.md) for what exists and what has been verified.
 
 ## Start here
 
@@ -22,7 +24,7 @@ The main research target is 30–40 minutes for all three goals on the reference
 | M5–M8 | [Curves, search, memory and presets](adaptive-tuning.md) |
 | M9 | [Profiles and recovery](profiles-and-recovery.md) |
 | M10 | [Interface and prototypes](user-interface.md) |
-| M12 | [Validation and release gates](acceptance-criteria.md) |
+| M12 | [Validation and release gates](acceptance-criteria.md), [current status and live run sheet](release-validation.md) |
 
 ## Working rules
 

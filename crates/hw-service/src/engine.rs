@@ -195,6 +195,7 @@ where
                 IncidentKind::UncleanStop,
                 now,
                 affected_profile,
+                daily.profile.as_ref(),
             );
             storage.save_journal(&journal)?;
 
@@ -451,7 +452,9 @@ where
         };
         if !status.is_stock {
             let verdict = match &self.applied_tuning {
-                Some(applied) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+                Some(applied) => {
+                    self.verify_recorded(self.session_profile.as_ref(), applied, &status.tuning)
+                }
                 None => Err("no applied tuning was recorded".to_string()),
             };
             match verdict {
@@ -480,7 +483,10 @@ where
                 warn!(error = %e, "driver reload: failed to close the Daily run");
             }
             self.set_active_tuning(ActiveTuningState::Stock, None);
-            if self.daily.auto_apply.enabled && self.journal.safe_mode.is_none() {
+            if self.daily.auto_apply.enabled
+                && !self.daily.paused
+                && self.journal.safe_mode.is_none()
+            {
                 info!("driver reload reset the GPU to stock; applying the everyday profile again");
                 self.execute_scheduled_daily_apply(PendingApplyReason::DriverReload);
             } else {
@@ -611,12 +617,18 @@ where
                         continue;
                     }
                     self.last_tdr_counted_unix_s = Some(event_ts);
+                    self.pending_auto_apply = None;
+                    if let Err(e) = self.update_daily(|next| next.paused = true) {
+                        self.daily.paused = true;
+                        error!(error = %e, "could not persist reset suspension");
+                    }
                     warn!(kind = ?ev.kind, profile = %active_profile_id, "counted display-driver reset while Daily profile active");
                     if Self::record_incident_in_journal(
                         &mut self.journal,
                         IncidentKind::DriverReset,
                         event_ts,
                         Some(active_profile_id.clone()),
+                        self.daily.profile.as_ref(),
                     ) {
                         tripped = true;
                         break;
@@ -722,7 +734,9 @@ where
                 }
             }
             (ActiveTuningState::ApplyMismatch { detail, .. }, _) => Err(detail.clone()),
-            (_, Some(applied)) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+            (_, Some(applied)) => {
+                self.verify_recorded(self.session_profile.as_ref(), applied, &status.tuning)
+            }
             (_, None) => Err("no applied tuning was recorded".into()),
         };
         let (matched, detail) = match verdict {
@@ -901,6 +915,11 @@ where
                 })
             }
             ServiceRequest::ClearSafeMode => {
+                if self.journal.safe_mode.is_some() {
+                    self.pending_auto_apply = None;
+                    self.update_daily(|next| next.paused = true)?;
+                    self.reset_to_confirmed_stock(millivolt_shared::GpuSelector::Index(0))?;
+                }
                 self.journal.safe_mode = None;
                 self.journal.incidents.clear();
                 self.journal.clean_streak_daily_s = 0;
@@ -975,6 +994,15 @@ where
 
         let ref_curve = self.storage.load_reference_curve(profile.gpu)?;
         validate_profile(&profile, ref_curve.as_ref()).map_err(validation_err)?;
+        if matches!(
+            profile.curve,
+            millivolt_shared::CurveSpec::AdaptiveV1 { .. }
+        ) && ref_curve.is_none()
+        {
+            return Err(ServiceError::Validation {
+                message: "Capture a reference curve before adaptive tuning.".into(),
+            });
+        }
 
         // Any explicit apply cancels a pending delayed auto-apply.
         self.pending_auto_apply = None;
@@ -1013,7 +1041,7 @@ where
                 self.close_daily_run_cleanly()?;
                 // A failed tuner call may have written the curve before losing
                 // its read-back. The previous state is no longer trustworthy.
-                let res = self.tuner.apply(&profile).inspect_err(|error| {
+                let res = self.apply_validated(&profile).inspect_err(|error| {
                     self.set_active_tuning(
                         ActiveTuningState::ApplyMismatch {
                             profile_id: profile.id.clone(),
@@ -1068,7 +1096,9 @@ where
     }
 
     fn execute_scheduled_daily_apply(&mut self, reason: PendingApplyReason) {
-        if self.daily.paused {
+        if self.daily.paused
+            || matches!(self.active_tuning, ActiveTuningState::ApplyMismatch { .. })
+        {
             return;
         }
         let Some(profile) = self.daily.profile.clone() else {
@@ -1087,6 +1117,43 @@ where
         }
     }
 
+    fn verify_recorded(
+        &self,
+        session: Option<&TuningProfile>,
+        applied: &millivolt_shared::TuningDocument,
+        live: &millivolt_shared::TuningDocument,
+    ) -> Result<(), String> {
+        if matches!(
+            session.or(self.daily.profile.as_ref()).map(|p| &p.curve),
+            Some(millivolt_shared::CurveSpec::AdaptiveV1 { .. })
+        ) {
+            millivolt_tuner::verify_adaptive(applied, live)
+        } else {
+            millivolt_tuner::verify_readback_matches(applied, live)
+        }
+    }
+
+    fn apply_validated(
+        &self,
+        profile: &TuningProfile,
+    ) -> Result<millivolt_shared::TunerApplyResult, ServiceError> {
+        if matches!(
+            profile.curve,
+            millivolt_shared::CurveSpec::AdaptiveV1 { .. }
+        ) {
+            let reference = self
+                .storage
+                .load_reference_curve(profile.gpu)?
+                .ok_or_else(|| ServiceError::Validation {
+                    message: "Capture a reference curve before adaptive tuning.".into(),
+                })?;
+            validate_profile(profile, Some(&reference)).map_err(validation_err)?;
+            self.tuner.apply_adaptive(profile, &reference)
+        } else {
+            self.tuner.apply(profile)
+        }
+    }
+
     fn apply_daily_internal(
         &mut self,
         profile: &TuningProfile,
@@ -1101,7 +1168,7 @@ where
             started_at_unix_s: now,
         })?;
 
-        let apply_res = match self.tuner.apply(profile) {
+        let apply_res = match self.apply_validated(profile) {
             Ok(res) => res,
             Err(e) => {
                 let _ = self.storage.remove_applying_lock();
@@ -1296,7 +1363,9 @@ where
         }
         let confirmed = match (&record.active_tuning, &record.applied_tuning) {
             (ActiveTuningState::ApplyMismatch { .. }, _) => Ok(()),
-            (_, Some(applied)) => millivolt_tuner::verify_readback_matches(applied, &status.tuning),
+            (_, Some(applied)) => {
+                self.verify_recorded(record.session_profile.as_ref(), applied, &status.tuning)
+            }
             (_, None) => Err("no applied tuning was recorded".to_string()),
         };
         let restored = match confirmed {
@@ -1416,7 +1485,7 @@ where
     }
 
     /// Starts (or keeps) the track record of `profile`. An entry with different settings under
-    /// the same id starts over; `touch` moves the entry to the front (newest Daily profile).
+    /// the same id keeps its own history; `touch` moves the entry to the front (newest Daily profile).
     fn ensure_track_entry(
         journal: &mut RunJournal,
         profile: &TuningProfile,
@@ -1427,9 +1496,9 @@ where
         let pos = journal
             .track
             .iter()
-            .position(|e| e.totals.profile_id == profile.id);
+            .position(|e| e.totals.profile_id == profile.id && e.fingerprint == fingerprint);
         let entry = match pos.map(|i| journal.track.remove(i)) {
-            Some(e) if e.fingerprint == fingerprint => e,
+            Some(e) => e,
             _ => TrackEntry {
                 fingerprint,
                 totals: DailyIncidentTotals {
@@ -1462,19 +1531,35 @@ where
         kind: IncidentKind,
         recorded_at_unix_s: u64,
         profile: Option<ProfileId>,
+        daily: Option<&TuningProfile>,
     ) -> bool {
         Self::prune_expired_incidents(journal);
+        // The track keeps one entry per version of a profile. Charge the version the
+        // everyday profile holds when it is the affected one, else the latest version.
+        let fingerprint = daily
+            .filter(|p| profile.as_ref() == Some(&p.id))
+            .map(tuning_fingerprint);
         journal.incidents.push(IncidentRecord {
             kind,
             recorded_at_unix_s,
             daily_uptime_s_at_event: journal.total_daily_uptime_s,
         });
         if let Some(id) = profile.as_ref()
-            && let Some(entry) = journal
-                .track
-                .iter_mut()
-                .find(|e| e.totals.profile_id == *id)
+            && let Some(index) = fingerprint
+                .and_then(|f| {
+                    journal
+                        .track
+                        .iter()
+                        .position(|e| e.totals.profile_id == *id && e.fingerprint == f)
+                })
+                .or_else(|| {
+                    journal
+                        .track
+                        .iter()
+                        .position(|e| e.totals.profile_id == *id)
+                })
         {
+            let entry = &mut journal.track[index];
             match kind {
                 IncidentKind::UncleanStop => entry.totals.unclean_stops += 1,
                 IncidentKind::DriverReset => entry.totals.driver_resets += 1,
@@ -1666,6 +1751,41 @@ mod tests {
             },
             memory: MemorySpec::Stock,
         }
+    }
+
+    #[test]
+    fn adaptive_apply_requires_the_protected_reference_for_session_and_daily() {
+        let mut h = TestHarness::new();
+        let mut r: millivolt_shared::ReferenceCurveDocument =
+            serde_json::from_str(r#"{"gpuName":"test","gpuPciIds":"ids"}"#).unwrap();
+        r.curve = (0..=100)
+            .map(|i| millivolt_shared::StockCurvePoint {
+                mv: 500 + i * 6,
+                mhz: 180 + i * 30,
+            })
+            .collect();
+        let mut p = daily_uv_profile();
+        p.curve = millivolt_shared::adaptive::request(&r, 950, 2700).unwrap();
+        let apply = |mode| ServiceRequest::ApplyProfile {
+            profile: p.clone(),
+            mode,
+        };
+        h.engine.handle_request(apply(ApplyMode::Session), true);
+        assert_eq!(h.applied(), 0);
+        h.engine.storage.save_reference_curve(p.gpu, &r).unwrap();
+        for mode in [ApplyMode::Session, ApplyMode::Daily] {
+            let ServiceResponse::ApplyResult { result, .. } =
+                h.engine.handle_request(apply(mode), true)
+            else {
+                panic!("adaptive profile refused")
+            };
+            assert!(result.readback_matched);
+            assert_eq!(result.applied_tuning.curve.len(), 101);
+        }
+        r.curve[20].mhz += 1;
+        h.engine.storage.save_reference_curve(p.gpu, &r).unwrap();
+        h.engine.handle_request(apply(ApplyMode::Daily), true);
+        assert_eq!(h.applied(), 2);
     }
 
     #[test]
@@ -2089,8 +2209,25 @@ mod tests {
         assert_eq!(cleared.safety, SafetyState::Normal);
         assert_eq!(cleared.unclean_stops_24h, 0);
         assert_eq!(cleared.driver_resets_24h, 0);
+        assert!(cleared.daily_paused);
+        assert_eq!(cleared.active_tuning, ActiveTuningState::Stock);
     }
 
+    #[test]
+    fn counted_reset_pauses_daily_even_when_adapter_arrives() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tuner.clear_calls();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: h.clock.now_unix_s(),
+            kind: TdrEventKind::Display4101,
+        });
+        h.driver_reload(true);
+        assert!(h.engine.state().daily_paused);
+        assert_eq!(h.applied(), 0);
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert_eq!(h.engine.state().daily_profile, Some(daily_uv_profile()));
+    }
     #[test]
     fn tdr_watch_debounces_burst_and_trips_on_second_separate_reset() {
         let mut h = TestHarness::new();
@@ -2120,6 +2257,7 @@ mod tests {
         h.clock.advance_secs(5);
         h.engine.tick();
         assert_eq!(h.engine.state().driver_resets_24h, 1);
+        assert!(h.engine.state().daily_paused);
         assert_eq!(h.engine.state().safety, SafetyState::Normal);
 
         // Second separate TDR 60 s later -> trips Safe Mode and resets GPU to stock.
@@ -2231,6 +2369,39 @@ mod tests {
         );
         let restarted = h.engine.state().daily_incidents.unwrap();
         assert_eq!(restarted.driver_resets, 0);
+    }
+
+    #[test]
+    fn incidents_are_charged_to_the_version_the_everyday_profile_holds() {
+        type TestEngine = ServiceEngine<MockTuner, MockClock, MockAclVerifier, MockTdrEvents>;
+        let older = daily_uv_profile();
+        let mut newer = older.clone();
+        newer.curve = CurveSpec::Custom {
+            max_mv: 905,
+            mhz_at_max: None,
+        };
+        let mut journal = RunJournal::default();
+        // The newer version was applied last, so its entry comes first.
+        TestEngine::ensure_track_entry(&mut journal, &older, 1, true);
+        TestEngine::ensure_track_entry(&mut journal, &newer, 2, true);
+        TestEngine::record_incident_in_journal(
+            &mut journal,
+            IncidentKind::UncleanStop,
+            3,
+            Some(older.id.clone()),
+            Some(&older),
+        );
+        let stops = |p: &TuningProfile| {
+            let f = tuning_fingerprint(p);
+            journal
+                .track
+                .iter()
+                .find(|e| e.fingerprint == f)
+                .unwrap()
+                .totals
+                .unclean_stops
+        };
+        assert_eq!((stops(&older), stops(&newer)), (1, 0));
     }
 
     #[test]

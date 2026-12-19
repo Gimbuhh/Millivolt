@@ -45,6 +45,15 @@ impl Clock for SystemClock {
 pub trait GpuTuner: Send + Sync {
     fn status(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError>;
     fn apply(&self, profile: &TuningProfile) -> Result<TunerApplyResult, ServiceError>;
+    fn apply_adaptive(
+        &self,
+        _profile: &TuningProfile,
+        _reference: &ReferenceCurveDocument,
+    ) -> Result<TunerApplyResult, ServiceError> {
+        Err(ServiceError::Validation {
+            message: "Adaptive curves are unavailable.".into(),
+        })
+    }
     fn reset_to_stock(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError>;
     fn capture_reference_curve(
         &self,

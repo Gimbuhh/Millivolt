@@ -126,6 +126,24 @@ pub struct SavedWindowBounds {
     pub display_uuid: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StabilitySymptom {
+    Heavy,
+    Menus,
+    Launch,
+    Artifacts,
+    Mixed,
+    AtStock,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StabilityReport {
+    pub observed_unix_s: u64,
+    pub profile: TuningProfile,
+    pub symptom: StabilitySymptom,
+    pub proposal: Option<TuningProfile>,
+}
+
 /// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +178,14 @@ pub struct AppSettings {
     pub overlay_visible_on_start: bool,
     #[serde(default)]
     pub custom_profiles: Vec<TuningProfile>,
+    #[serde(default)]
+    pub profile_revisions: Vec<TuningProfile>,
+    #[serde(default)]
+    pub imported_settings: Vec<String>,
+    #[serde(default)]
+    pub stability_reports: Vec<StabilityReport>,
+    #[serde(default)]
+    pub portable_runs: Vec<serde_json::Value>,
     /// Executables the user marked "Not a game" (lowercase basenames, e.g. `recomplauncher.exe`).
     /// Automatic game detection skips them; a manual PID still works.
     #[serde(default)]
@@ -171,6 +197,25 @@ pub struct AppSettings {
     /// Remembered desktop window size, position, and maximized state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedWindowBounds>,
+    /// How **Custom profiles** on the Tuning page is shown.
+    #[serde(default)]
+    pub profiles_view: CollectionView,
+    /// How finished Auto-tune results are shown (List is the table).
+    #[serde(default)]
+    pub results_view: CollectionView,
+    /// The NVIDIA driver version the user last saw. A different version at start-up shows the
+    /// driver-change notice until the user dismisses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_driver: Option<String>,
+}
+
+/// Cards (the default) or a compact list or table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionView {
+    #[default]
+    Cards,
+    List,
 }
 
 /// Number of favorite-profile slots (sidebar quick-select, tray menu, hotkeys).
@@ -212,6 +257,7 @@ fn default_hotkeys() -> HotkeyConfig {
         apply_favorite_1: None,
         apply_favorite_2: None,
         apply_favorite_3: None,
+        reset_to_stock: None,
     }
 }
 
@@ -243,9 +289,16 @@ impl Default for AppSettings {
             tuning_only: false,
             overlay_visible_on_start: true,
             custom_profiles: Vec::new(),
+            profile_revisions: vec![],
+            imported_settings: vec![],
+            stability_reports: vec![],
+            portable_runs: vec![],
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
             window_bounds: None,
+            profiles_view: CollectionView::Cards,
+            results_view: CollectionView::Cards,
+            known_driver: None,
         }
     }
 }
@@ -456,16 +509,18 @@ pub enum HotkeyAction {
     ApplyFavorite1,
     ApplyFavorite2,
     ApplyFavorite3,
+    ResetToStock,
 }
 
 impl HotkeyAction {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ToggleOverlay,
         Self::CycleOverlayPreset,
         Self::ToggleBenchmarkCapture,
         Self::ApplyFavorite1,
         Self::ApplyFavorite2,
         Self::ApplyFavorite3,
+        Self::ResetToStock,
     ];
 
     /// The favorite slot (0-based) this action applies, if it is a favorite hotkey.
@@ -486,6 +541,7 @@ impl HotkeyAction {
             Self::ApplyFavorite1 => 4,
             Self::ApplyFavorite2 => 5,
             Self::ApplyFavorite3 => 6,
+            Self::ResetToStock => 7,
         }
     }
 
@@ -502,6 +558,7 @@ impl HotkeyAction {
             Self::ApplyFavorite1 => "hotkeys.apply_favorite_1",
             Self::ApplyFavorite2 => "hotkeys.apply_favorite_2",
             Self::ApplyFavorite3 => "hotkeys.apply_favorite_3",
+            Self::ResetToStock => "hotkeys.reset_to_stock",
         }
     }
 }
@@ -516,6 +573,7 @@ impl HotkeyConfig {
             HotkeyAction::ApplyFavorite1 => self.apply_favorite_1.as_ref(),
             HotkeyAction::ApplyFavorite2 => self.apply_favorite_2.as_ref(),
             HotkeyAction::ApplyFavorite3 => self.apply_favorite_3.as_ref(),
+            HotkeyAction::ResetToStock => self.reset_to_stock.as_ref(),
         }
     }
 
@@ -528,6 +586,7 @@ impl HotkeyConfig {
             HotkeyAction::ApplyFavorite1 => &mut self.apply_favorite_1,
             HotkeyAction::ApplyFavorite2 => &mut self.apply_favorite_2,
             HotkeyAction::ApplyFavorite3 => &mut self.apply_favorite_3,
+            HotkeyAction::ResetToStock => &mut self.reset_to_stock,
         }
     }
 }

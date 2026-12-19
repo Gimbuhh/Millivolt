@@ -35,6 +35,8 @@ fn profile(id: &str, name: &str, mv: u32, mhz: u32) -> TuningProfile {
 
 fn file(profiles: Vec<TuningProfile>, favorites: Vec<Option<&str>>) -> ProfileFile {
     ProfileFile {
+        runs: vec![],
+        revisions: vec![],
         format: FORMAT.into(),
         version: VERSION,
         gpu: None,
@@ -43,6 +45,7 @@ fn file(profiles: Vec<TuningProfile>, favorites: Vec<Option<&str>>) -> ProfileFi
             .into_iter()
             .map(|f| f.map(|id| ProfileId::new(id).unwrap()))
             .collect(),
+        preferences: None,
     }
 }
 
@@ -118,6 +121,7 @@ fn an_import_never_replaces_a_saved_profile() {
         report,
         ImportReport {
             added: 1,
+            renamed: 1,
             already_saved: 1,
             starred: 2,
             ..ImportReport::default()
@@ -208,7 +212,7 @@ fn only_a_millivolt_profile_file_is_read() {
     }
     let newer = write(
         "newer.json",
-        r#"{"format":"millivolt-profiles","version":2,"profiles":[]}"#,
+        r#"{"format":"millivolt-profiles","version":3,"profiles":[]}"#,
     );
     assert!(
         core.import_profiles(&newer)
@@ -298,6 +302,54 @@ fn an_auto_tune_result_can_be_saved_as_a_normal_custom_profile() {
     assert_eq!(custom(&core).len(), 1);
 }
 
+fn run_record(n: u64) -> AutoTuneRecord {
+    AutoTuneRecord {
+        app_version: None,
+        context: None,
+        schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+        id: format!("tune-{n}"),
+        created_unix_s: n,
+        gpu_name: "NVIDIA GeForce RTX 5070 Ti".into(),
+        duration_s: Some(2400),
+        stock: Score::new(564.0, 298.0),
+        results: vec![AutoTuneRecommendation {
+            goals: vec![AutoTuneGoal::Balanced],
+            profile: profile("auto-tune", "Auto-tune trial", 890, 2820),
+            measured: Score::new(589.0, 258.0),
+        }],
+    }
+}
+
+#[test]
+fn descriptions_call_power_within_the_noise_the_same_as_stock() {
+    let p = profile("auto-tune", "Auto-tune trial", 985, 3037);
+    assert_eq!(
+        auto_tune_description(&p, Score::new(519.6, 292.9), Score::new(485.7, 289.8)),
+        "985 mV cap @ 3037 MHz \u{b7} +1000 MHz VRAM \u{b7} +7.0% FPS, same power as Stock"
+    );
+}
+
+#[test]
+fn backups_keep_each_auto_tune_run_once_and_the_newest_that_fit() {
+    // A same-PC restore used to import copies of local runs, doubling the next backup.
+    let local: Vec<_> = (1..=300).map(run_record).collect();
+    let runs = export_runs(local.clone(), local.clone().into_iter());
+    assert_eq!(runs.len(), 300);
+    let many = export_runs((1..=700).map(run_record).collect(), std::iter::empty());
+    assert_eq!(many.len(), MAX_PROFILES);
+    assert_eq!(many[0].created_unix_s, 700);
+
+    let (core, dir) = temp_core("backup-runs-once");
+    for run in local.iter().take(3) {
+        core.bench.store.save_auto_tune_record(run).unwrap();
+    }
+    let path = dir.join("backup.json");
+    core.export_settings_backup(&path).unwrap();
+    core.import_profiles(&path).unwrap();
+    assert!(core.portable_history().is_empty());
+    core.export_settings_backup(&path).unwrap();
+}
+
 #[test]
 fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
     let (core, dir) = temp_core("auto-tune-archive-ops");
@@ -312,6 +364,8 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
         measured: Score::new(566.0, 215.0),
     };
     let record = AutoTuneRecord {
+        app_version: None,
+        context: None,
         schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
         id: "tune-1765000000".into(),
         created_unix_s: 1_765_000_000,
@@ -354,6 +408,8 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
         "Imported 2 profiles. They were made on NVIDIA GeForce RTX 5070 Ti. \
          Run a stress test before you use one every day."
     );
+    assert_eq!(other.portable_history(), vec![record.clone()]);
+    assert!(other.auto_tune_history().is_empty());
     assert_eq!(custom(&other).len(), 2);
     assert!(same_settings(&custom(&other)[0], &balanced.profile));
     assert!(same_settings(&custom(&other)[1], &efficiency.profile));
@@ -377,4 +433,367 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
         "Saved run to Past runs"
     );
     assert_eq!(core.auto_tune_history().len(), 1);
+}
+
+#[test]
+fn focus_copy_preserves_favorites_and_daily_until_explicit_adoption() {
+    use millivolt_shared::{ApplyMode, PresetId, adaptive};
+    let (core, dir) = temp_core("focus");
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    let (reference, limit) = core.focus_device().unwrap();
+    assert_eq!(limit, 1500);
+    let preset = PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
+    let original = core
+        .resolve_profile(&ProfileId::new(preset.as_str()).unwrap())
+        .unwrap();
+    core.toggle_favorite(&original.id).unwrap();
+    core.apply_profile(original.clone(), ApplyMode::Daily)
+        .unwrap();
+    let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
+    let mut p = profile("focus", "Focus", mv, mhz);
+    p.curve = adaptive::request(&reference, mv, mhz).unwrap();
+    core.save_custom_profile(p.clone()).unwrap();
+    core.toggle_favorite(&p.id).unwrap();
+    assert_eq!(core.resolve_profile(&original.id), Some(original.clone()));
+    assert_eq!(
+        core.snapshot().service_state.unwrap().daily_profile,
+        Some(original.clone())
+    );
+    let state = core.apply_profile(p.clone(), ApplyMode::Session).unwrap();
+    assert_eq!(state.daily_profile, Some(original));
+    assert_eq!(state.session_profile, Some(p.clone()));
+    assert_eq!(
+        core.snapshot().tuner_status.unwrap().tuning.curve,
+        adaptive::generate(&reference, &p).unwrap().curve
+    );
+    let before = favorites(&core);
+    let path = dir.join("focus.json");
+    core.export_profiles(&path).unwrap();
+    let (other, _) = temp_core("focus-import");
+    other.import_profiles(&path).unwrap();
+    assert_eq!(favorites(&other), before);
+    assert_eq!(custom(&other), vec![p.clone()]);
+    assert_eq!(
+        core.apply_profile(p.clone(), ApplyMode::Daily)
+            .unwrap()
+            .daily_profile,
+        Some(p)
+    );
+}
+#[test]
+fn import_preview_lists_the_profiles_it_would_add() {
+    let (from, dir) = temp_core("incoming-from");
+    from.save_custom_profile(profile("same", "Same", 900, 2800))
+        .unwrap();
+    from.save_custom_profile(profile("named", "Daily", 925, 2850))
+        .unwrap();
+    from.save_custom_profile(profile("quiet", "Quiet", 875, 2700))
+        .unwrap();
+    from.toggle_favorite(&ProfileId::new("quiet").unwrap())
+        .unwrap();
+    let path = dir.join("incoming.json");
+    from.export_profiles(&path).unwrap();
+    let (to, _) = temp_core("incoming-to");
+    to.save_custom_profile(profile("same", "Same", 900, 2800))
+        .unwrap();
+    to.save_custom_profile(profile("mine", "Daily", 950, 2900))
+        .unwrap();
+    let preview = to.preview_import(&path).unwrap();
+    let incoming: Vec<_> = preview
+        .incoming
+        .iter()
+        .map(|p| (p.profile.name.as_str(), p.renamed, p.favorite))
+        .collect();
+    assert_eq!(
+        incoming,
+        vec![("Daily (imported)", true, false), ("Quiet", false, true)]
+    );
+    // No service in tests, so the card checks wait.
+    assert_eq!(
+        preview.notes,
+        "1 profile is already saved, so it is skipped. Card checks wait until the service is \
+         connected."
+    );
+    assert_eq!(custom(&to).len(), 2, "a preview saves nothing");
+}
+#[test]
+fn reimporting_an_own_export_has_nothing_to_confirm() {
+    let (core, dir) = temp_core("reimport-own");
+    core.save_custom_profile(profile("own-a", "A", 900, 2800))
+        .unwrap();
+    core.save_custom_profile(profile("own-b", "B", 925, 2850))
+        .unwrap();
+    let path = dir.join("own.json");
+    core.export_profiles(&path).unwrap();
+    let preview = core.preview_import(&path).unwrap();
+    assert!(!preview.changes, "{}", preview.summary);
+    assert_eq!(
+        preview.summary,
+        "Nothing new to import: 2 profiles in this file are already saved."
+    );
+}
+#[test]
+fn import_preview_is_immutable_and_revisions_are_remapped_without_authority() {
+    let (from, dir) = temp_core("m9-from");
+    let first = profile("family", "First", 900, 2800);
+    let next = profile("family", "Next", 925, 2800);
+    from.save_custom_profile(first.clone()).unwrap();
+    from.save_custom_profile(next.clone()).unwrap();
+    let diff = from.compare_revisions(&next.id, 0, 1).unwrap();
+    assert!(diff.core_changed && !diff.memory_changed);
+    let path = dir.join("m9.json");
+    from.export_profiles(&path).unwrap();
+    let (to, _) = temp_core("m9-to");
+    to.save_custom_profile(profile("family", "Existing", 875, 2700))
+        .unwrap();
+    let preview = to.preview_import(&path).unwrap();
+    assert!(preview.changes);
+    assert!(preview.summary.starts_with("Adds 1 profile."));
+    assert!(
+        preview
+            .summary
+            .contains("Your saved profiles stay as they are.")
+    );
+    assert_eq!(custom(&to).len(), 1);
+    fs::write(&path, "changed").unwrap();
+    to.confirm_import(preview).unwrap();
+    let local = custom(&to)[1].clone();
+    assert_ne!(local.id, next.id);
+    let history = to.profile_history(&local.id);
+    assert_eq!(history.len(), 2);
+    assert!(same_settings(&history[0], &first));
+    assert!(same_settings(&history[1], &next));
+    assert!(
+        to.apply_profile(local, millivolt_shared::ApplyMode::Daily)
+            .is_err()
+    );
+    assert!(to.check_imported(&first, true).is_err());
+    assert_eq!(to.paths.load_settings().profile_revisions.len(), 1);
+}
+
+#[test]
+fn duplicate_ids_and_invalid_history_never_enter_a_backup() {
+    let p = profile("id", "Name", 900, 2800);
+    let mut f = file(vec![p.clone(), p.clone()], vec![]);
+    assert!(parse(&serde_json::to_vec(&f).unwrap()).is_err());
+    f.profiles.pop();
+    f.revisions.push(profile("other", "Orphan", 900, 2800));
+    assert!(parse(&serde_json::to_vec(&f).unwrap()).is_err());
+}
+#[test]
+fn only_a_complete_local_pass_on_the_current_driver_unlocks_imported_settings() {
+    let (core, dir) = temp_core("m9-pass");
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    let p = profile("imported", "Imported", 900, 2800);
+    let path = dir.join("imported.json");
+    write_profile_file(file(vec![p.clone()], vec![]), &path).unwrap();
+    core.import_profiles(&path).unwrap();
+    assert!(core.check_imported(&p, true).is_err());
+    let mut record = millivolt_shared::StressRecord {
+        app_version: None,
+        context: core.tune_device().unwrap().context,
+        workload_revision: Some(2),
+        schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+        id: "stress-123".into(),
+        created_unix_s: 1,
+        finished_unix_s: Some(601),
+        profile: p.clone(),
+        minutes: 10,
+        scene: millivolt_shared::WorkloadScene::ColdCurrent,
+        status: millivolt_shared::StressStatus::Passed,
+        elapsed_s: 600,
+        checks_passed: 1,
+        gpu_name: None,
+        workload_adapter: None,
+        minutes_log: vec![],
+        prior: millivolt_shared::PriorTuning::Stock,
+        boot_time_unix_s: 0,
+        started_unix_s: 1,
+    };
+    core.bench.store.save_stress(&record).unwrap();
+    core.check_imported(&p, true).unwrap();
+    record.context.as_mut().unwrap().driver = Some("previous".into());
+    core.bench.store.save_stress(&record).unwrap();
+    assert!(core.check_imported(&p, true).is_err());
+}
+
+#[test]
+fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state() {
+    use millivolt_shared::{AppTheme, ApplyMode, CollectionView, OverlayShortcut};
+    let (from, dir) = temp_core("backup-from");
+    from.save_custom_profile(profile("uv-900", "UV 900", 900, 2800))
+        .unwrap();
+    {
+        let mut g = from.state.write().unwrap();
+        g.settings.theme = AppTheme::Graphite;
+        g.settings.overlay_theme = Some(AppTheme::Obsidian);
+        g.settings.overlay_shortcut = OverlayShortcut::default();
+        g.settings.profiles_view = CollectionView::List;
+        g.settings.ignored_game_exes = vec!["launcher.exe".into()];
+        g.settings.ws_apply_mode = ApplyMode::Daily;
+        g.settings.tuning_only = true;
+        g.settings.imported_settings = vec!["secret-verification".into()];
+        g.settings.known_driver = Some("621.47".into());
+        *g.settings.hotkeys.binding_mut(HotkeyAction::ResetToStock) =
+            Some("Ctrl+Shift+Alt+S".into());
+    }
+    let mut custom_layout = from.snapshot().active_layout;
+    custom_layout.preset_id = "mine".into();
+    custom_layout.name = "Mine".into();
+    from.update_overlay_layout(custom_layout.clone()).unwrap();
+    let path = dir.join("millivolt-backup.json");
+    let written = from.export_settings_backup(&path).unwrap();
+    assert!(written.ends_with("and your preferences"), "{written}");
+    let text = fs::read_to_string(&path).unwrap();
+    for absent in [
+        "ws_apply_mode",
+        "tuning_only",
+        "secret-verification",
+        "known_driver",
+        "auto_apply",
+    ] {
+        assert!(!text.contains(absent), "{absent} must stay out of a backup");
+    }
+
+    let (to, _) = temp_core("backup-to");
+    let preview = to.preview_import(&path).unwrap();
+    assert!(
+        preview
+            .summary
+            .contains("Restores the app and overlay themes"),
+        "{}",
+        preview.summary
+    );
+    assert!(
+        preview.summary.contains("1 overlay layout"),
+        "{}",
+        preview.summary
+    );
+    assert!(
+        preview.summary.contains("no GPU settings are applied"),
+        "{}",
+        preview.summary
+    );
+    let before = to.snapshot().service_state;
+    to.confirm_import(preview).unwrap();
+    let s = to.snapshot();
+    assert_eq!(s.settings.theme, AppTheme::Graphite);
+    assert_eq!(s.settings.overlay_theme, Some(AppTheme::Obsidian));
+    assert_eq!(s.settings.profiles_view, CollectionView::List);
+    assert_eq!(
+        s.settings.ignored_game_exes,
+        vec!["launcher.exe".to_string()]
+    );
+    assert_eq!(
+        s.settings
+            .hotkeys
+            .binding(HotkeyAction::ResetToStock)
+            .map(String::as_str),
+        Some("Ctrl+Shift+Alt+S")
+    );
+    assert!(s.layouts.iter().any(|l| l.preset_id == "mine"));
+    assert_eq!(custom(&to).len(), 1);
+    // Protective and machine state is untouched.
+    assert_eq!(s.settings.ws_apply_mode, ApplyMode::Session);
+    assert!(!s.settings.tuning_only);
+    assert_eq!(s.settings.known_driver, None);
+    assert_eq!(
+        s.service_state, before,
+        "restoring applies nothing to the GPU"
+    );
+    let imported = &s.settings.imported_settings;
+    assert!(!imported.contains(&"secret-verification".to_string()));
+    assert_eq!(
+        imported.len(),
+        1,
+        "the restored profile still needs a local check"
+    );
+}
+
+#[test]
+fn a_backup_never_replaces_a_customized_overlay_layout() {
+    let (core, _) = temp_core("backup-layouts");
+    let mut local = core.snapshot().active_layout;
+    local.name = "Mine".into();
+    local.margin_x += 7;
+    let mut incoming = local.clone();
+    incoming.margin_x += 5;
+    let fresh = local.preset_id.clone();
+    let mut new_one = local.clone();
+    new_one.preset_id = "brand-new".into();
+    let prefs = Preferences {
+        theme: millivolt_shared::AppTheme::default(),
+        overlay_theme: None,
+        hotkeys: HotkeyConfig::default(),
+        overlay_shortcut: OverlayShortcut::default(),
+        ignored_game_exes: vec!["C:\\bad\\path.exe".into(), "ok.exe".into()],
+        layouts: vec![incoming, new_one],
+        profiles_view: CollectionView::Cards,
+        results_view: CollectionView::Cards,
+    };
+    let mut settings = AppSettings::default();
+    let report = restore_preferences(&mut settings, &[local], &prefs);
+    assert!(report.layouts.iter().all(|l| l.preset_id != fresh));
+    assert_eq!(report.layouts.len(), 1);
+    assert_eq!(report.games_added, 1, "an invalid name is skipped");
+}
+
+#[test]
+fn profile_history_and_imported_runs_stay_bounded() {
+    let (core, _) = temp_core("bounded-history");
+    for step in 0..(MAX_REVISIONS_PER_PROFILE as u32 + 5) {
+        core.save_custom_profile(profile("edited", "Edited", 800 + step, 2700))
+            .unwrap();
+    }
+    let history = core.profile_history(&ProfileId::new("edited").unwrap());
+    // The newest earlier versions are kept, plus the current one.
+    assert_eq!(history.len(), MAX_REVISIONS_PER_PROFILE + 1);
+    assert!(same_settings(&history[0], &profile("e", "E", 804, 2700)));
+    assert!(same_settings(
+        history.last().unwrap(),
+        &profile("e", "E", 824, 2700)
+    ));
+
+    let mut settings = AppSettings {
+        profile_revisions: (0..MAX_PROFILES + 40)
+            .map(|i| profile(&format!("p{}", i % 60), "P", 800 + i as u32 % 200, 2700))
+            .collect(),
+        portable_runs: (0..MAX_PROFILES + 7).map(serde_json::Value::from).collect(),
+        ..Default::default()
+    };
+    bound_history(&mut settings);
+    assert!(settings.profile_revisions.len() <= MAX_PROFILES);
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for rev in &settings.profile_revisions {
+        *counts.entry(rev.id.as_str()).or_default() += 1;
+    }
+    assert!(counts.values().all(|&n| n <= MAX_REVISIONS_PER_PROFILE));
+    assert_eq!(settings.portable_runs.len(), MAX_PROFILES);
+    assert_eq!(settings.portable_runs[0], serde_json::Value::from(7));
+}
+
+#[test]
+fn import_preview_says_in_plain_words_what_is_added_and_skipped() {
+    let report = |added, renamed, already_saved, out_of_bounds| ImportReport {
+        added,
+        renamed,
+        already_saved,
+        out_of_bounds,
+        ..ImportReport::default()
+    };
+    assert_eq!(
+        report(0, 0, 3, 0).preview(false),
+        "Nothing new to import: 3 profiles in this file are already saved."
+    );
+    assert_eq!(
+        report(0, 0, 1, 0).preview(false),
+        "Nothing new to import: 1 profile in this file is already saved."
+    );
+    assert_eq!(
+        report(2, 1, 1, 1).preview(false),
+        "Adds 2 profiles. 1 profile is already saved, so it is skipped. 1 profile gets \
+         \"(imported)\" after the name, because you already use that name. 1 profile is \
+         skipped because its settings don't fit this card. Your saved profiles stay as \
+         they are."
+    );
 }

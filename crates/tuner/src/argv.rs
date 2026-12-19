@@ -33,10 +33,11 @@ fn push_memory_args(args: &mut Vec<String>, memory: MemorySpec) {
 
 /// Build argv for applying a non-stock [`TuningProfile`].
 /// Always suppresses upstream persistence (`--no-persist`) and UAC auto-elevation (`--no-elevate`).
-pub fn build_apply_args(profile: &TuningProfile, out_tuning_file: &Path) -> Vec<String> {
+pub fn build_apply_args(profile: &TuningProfile, out_tuning_file: &Path) -> Option<Vec<String>> {
     let mut args = Vec::with_capacity(14);
 
     let effective_mem = match &profile.curve {
+        CurveSpec::AdaptiveV1 { .. } => return None,
         CurveSpec::Stock => profile.memory,
         CurveSpec::Preset { preset_id } => {
             let def = preset_id.definition();
@@ -74,7 +75,18 @@ pub fn build_apply_args(profile: &TuningProfile, out_tuning_file: &Path) -> Vec<
     args.push("--no-elevate".into());
     args.push("--out-tuning-file".into());
     args.push(out_tuning_file.to_string_lossy().into_owned());
-    args
+    Some(args)
+}
+
+pub(crate) fn adaptive_args(gpu: GpuSelector, path: &Path) -> Vec<String> {
+    vec![
+        "--gpu".into(),
+        gpu_index(gpu),
+        "--no-persist".into(),
+        "--no-elevate".into(),
+        "--in-tuning-file".into(),
+        path.to_string_lossy().into_owned(),
+    ]
 }
 
 /// Build argv for read-only status + machine-readable `--out-tuning-file` JSON export.
@@ -131,7 +143,8 @@ mod tests {
         let args = build_apply_args(
             &profile,
             Path::new(r"C:\ProgramData\Millivolt\state\out.json"),
-        );
+        )
+        .unwrap();
         assert!(args.contains(&"--no-persist".to_string()));
         assert!(args.contains(&"--no-elevate".to_string()));
         assert!(args.windows(2).any(|w| w == ["--mv", "925"]));
@@ -154,7 +167,7 @@ mod tests {
             },
             memory: MemorySpec::Stock,
         };
-        let args = build_apply_args(&profile, Path::new(r"C:\out.json"));
+        let args = build_apply_args(&profile, Path::new(r"C:\out.json")).unwrap();
         assert!(args.windows(2).any(|w| w == ["--mv", "1040"]));
         assert!(args.windows(2).any(|w| w == ["--mhz-pct", "3"]));
         assert!(args.windows(2).any(|w| w == ["--peak-mv", "1040"]));

@@ -20,10 +20,13 @@ pub enum AutoTuneState {
     Idle,
     Preparing,
     Running {
+        verified: Vec<AutoTuneRecommendation>,
         trial: Option<AutoTuneTrial>,
         memory_limit: Option<i32>,
     },
     Paused {
+        stock: Score,
+        verified: Vec<AutoTuneRecommendation>,
         next: AutoTuneTrial,
         reason: Option<String>,
     },
@@ -66,20 +69,83 @@ impl AppCore {
     }
 
     /// Search for the chosen results (at least one).
-    pub fn start_auto_tune(self: &Arc<Self>, goals: Vec<AutoTuneGoal>) -> Result<(), String> {
+    pub fn start_auto_tune(
+        self: &Arc<Self>,
+        goals: Vec<AutoTuneGoal>,
+        adaptive: bool,
+    ) -> Result<(), String> {
         if goals.is_empty() {
             return Err("Choose at least one result.".into());
         }
         self.spawn_tune(Action::Run(TuneRequest::Start {
+            adaptive,
+
             improve: None,
             goals,
         }))
     }
 
     /// Improve stability for an Auto-tuned everyday profile.
-    pub fn improve_auto_tune(self: &Arc<Self>, profile: TuningProfile) -> Result<(), String> {
+    pub fn review_stability(
+        &self,
+        profile: &TuningProfile,
+        symptom: crate::core::Symptom,
+    ) -> Result<crate::core::Review, String> {
+        let device = self.tune_device()?;
+        let mut review = crate::core::Review::new(&device, profile, symptom).map_err(|_| {
+            "No compatible adjustment for this symptom. Check Stock and the reference curve."
+                .to_owned()
+        })?;
+        review.goal = self
+            .auto_tune_history()
+            .iter()
+            .filter(|r| r.context == device.context)
+            .flat_map(|r| &r.results)
+            .find(|result| crate::core::same_settings(&result.profile, profile))
+            .and_then(|result| result.goals.first().copied());
+        Ok(review)
+    }
+    pub fn record_stability_report(
+        &self,
+        profile: TuningProfile,
+        symptom: crate::core::Symptom,
+        proposal: Option<TuningProfile>,
+    ) -> Result<(), String> {
+        let mut g = self.state.write().map_err(|_| "Settings unavailable")?;
+        let mut settings = g.settings.clone();
+        let reports = &mut settings.stability_reports;
+        reports.insert(
+            0,
+            millivolt_shared::StabilityReport {
+                observed_unix_s: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+                profile,
+                symptom,
+                proposal,
+            },
+        );
+        reports.truncate(100);
+        self.paths
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        g.settings = settings;
+        Ok(())
+    }
+    pub fn improve_auto_tune(
+        self: &Arc<Self>,
+        profile: TuningProfile,
+        review: crate::core::Review,
+    ) -> Result<(), String> {
+        self.record_stability_report(
+            profile.clone(),
+            review.symptom,
+            Some(review.candidate.clone()),
+        )?;
         self.spawn_tune(Action::Run(TuneRequest::Start {
-            improve: Some(profile),
+            adaptive: false,
+            improve: Some(Box::new((profile, review))),
             goals: Vec::new(),
         }))
     }
@@ -143,7 +209,7 @@ impl AppCore {
             })
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "NVIDIA GPU".into());
-        self.save_auto_tune_archive(gpu_name, stock, &results, None)?;
+        self.save_auto_tune_archive(gpu_name, stock, &results, None, None)?;
         Ok("Saved run to Past runs".into())
     }
 
@@ -238,9 +304,29 @@ impl AppCore {
             saved.discard(&service).map_err(|e| e.to_string())?;
             return Ok(AutoTuneState::Idle);
         }
+        if saved.budget_exhausted() && matches!(saved.decision(), AutoTuneDecision::Test(_)) {
+            reason = Some(millivolt_bench_engine::auto_tune::recovery::Error::Budget.to_string());
+            if !saved.verified().is_empty()
+                && !self.auto_tune_history().iter().any(|r| {
+                    r.context == device.context
+                        && r.stock == saved.stock()
+                        && r.results == saved.verified()
+                })
+            {
+                self.save_auto_tune_archive(
+                    device.reference.gpu_name.clone().unwrap_or_default(),
+                    saved.stock(),
+                    saved.verified(),
+                    None,
+                    device.context.clone(),
+                )?;
+            }
+        }
         match saved.decision() {
             AutoTuneDecision::Test(next) => Ok(AutoTuneState::Paused {
                 next: next.clone(),
+                stock: saved.stock(),
+                verified: saved.verified().to_vec(),
                 reason,
             }),
             AutoTuneDecision::Interrupted => Err("The saved search cannot resume.".into()),
@@ -277,7 +363,13 @@ impl AppCore {
             .clone()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "NVIDIA GPU".into());
-        if let Err(err) = self.save_auto_tune_archive(gpu_name, stock, results, duration_s) {
+        if let Err(err) = self.save_auto_tune_archive(
+            gpu_name,
+            stock,
+            results,
+            duration_s,
+            device.context.clone(),
+        ) {
             warn!(error = %err, "failed to archive finished Auto-tune run");
         }
     }
@@ -288,6 +380,7 @@ impl AppCore {
         stock: Score,
         results: &[AutoTuneRecommendation],
         duration_s: Option<u32>,
+        context: Option<millivolt_shared::MeasurementContext>,
     ) -> Result<(), String> {
         let now_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -303,6 +396,8 @@ impl AppCore {
                 .unwrap_or_else(|| format!("{base}-x"))
         };
         let record = AutoTuneRecord {
+            context,
+            app_version: Some(millivolt_shared::APP_VERSION.into()),
             schema_version: BENCH_SCHEMA_VERSION,
             id,
             created_unix_s: now_s,
@@ -360,7 +455,18 @@ impl AppCore {
 
     /// Both documents come from the service. Neither cached UI state nor the
     /// checkpoint is authoritative for the current card.
-    pub(super) fn tune_device(&self) -> Result<Device, String> {
+    /// Focus and Auto-tune use the same live identity and driver limit checks.
+    pub fn focus_device(&self) -> Result<(millivolt_shared::ReferenceCurveDocument, i32), String> {
+        let d = self.tune_device()?;
+        Ok((
+            d.reference,
+            d.memory_limit
+                .unwrap_or(0)
+                .clamp(0, millivolt_shared::MAX_MEM_OFFSET_MHZ),
+        ))
+    }
+
+    pub(crate) fn tune_device(&self) -> Result<Device, String> {
         let gpu = GpuSelector::Index(0);
         let reference = match self
             .service
@@ -402,6 +508,7 @@ impl AppCore {
             )
         };
         Ok(Device {
+            context: Some(measurement_context(self.mock_mode)),
             reference,
             memory_limit,
         })

@@ -79,6 +79,15 @@ pub fn validate_profile(
     validate_gpu_selector(profile.gpu)?;
 
     let effective_mv = match &profile.curve {
+        CurveSpec::AdaptiveV1 {
+            max_mv, mhz_at_max, ..
+        } => {
+            crate::adaptive::validate_target(*max_mv, *mhz_at_max, profile.memory)?;
+            if let Some(reference) = reference_curve {
+                crate::adaptive::generate(reference, profile)?;
+            }
+            Some(*max_mv)
+        }
         CurveSpec::Stock => None,
         CurveSpec::Preset { preset_id } => {
             let def = preset_id.definition();
@@ -122,7 +131,7 @@ pub fn validate_profile(
     Ok(())
 }
 
-fn validate_memory(memory: MemorySpec) -> Result<(), ValidationError> {
+pub(crate) fn validate_memory(memory: MemorySpec) -> Result<(), ValidationError> {
     match memory {
         MemorySpec::Stock => Ok(()),
         MemorySpec::OffsetMhz(mhz) => {

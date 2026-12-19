@@ -38,7 +38,7 @@ const BENCH_EXE: &str = "millivolt-bench.exe";
 /// How long "Reset GPU to Stock" or quitting waits for a running benchmark to restore.
 const ABORT_WAIT: Duration = Duration::from_secs(45);
 /// Mode B warm-up cap in mock mode (the animated mock temperature never settles).
-const MOCK_WARMUP_MAX_MS: u64 = 20_000;
+const MOCK_WARMUP_MAX_MS: u64 = 35_000;
 
 /// Export file format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl BenchController {
             job: Mutex::new(None),
             idle: Condvar::new(),
             active: AtomicBool::new(false),
-            workload: Arc::new(WorkloadLink::default()),
+            workload: Arc::new(WorkloadLink::load(root)),
             progress: RwLock::new(BenchProgress {
                 paused,
                 ..Default::default()
@@ -598,9 +598,26 @@ impl AppCore {
             ..Default::default()
         });
         let core = Arc::clone(self);
+        // A failed Auto-tune trial resets the graphics driver on purpose. The driver recovered
+        // lightly while another process kept the card busy, and otherwise escalated to a full
+        // card reset that could stall until a Windows restart (hardware-notes, "Driver recovery
+        // after a failed trial"). The keepalive does that without a window, so the displays may
+        // sleep; the PC may not.
+        let auto_tune = kind == SessionKind::AutoTune && !self.mock_mode;
         let spawned = thread::Builder::new()
             .name("millivolt-bench".into())
             .spawn(move || {
+                let _awake = auto_tune
+                    .then(|| {
+                        millivolt_win32::power::PowerRequest::new(
+                            "Millivolt Auto-tune is testing the graphics card",
+                            false,
+                        )
+                        .inspect_err(|e| warn!(error = %e, "couldn't keep the PC awake"))
+                        .ok()
+                    })
+                    .flatten();
+                let _keepalive = auto_tune.then(Keepalive::start).flatten();
                 let outcome = job(&mut engine);
                 info!(?outcome, "benchmark job ended");
                 drop(engine);
@@ -878,7 +895,23 @@ struct ChannelEnv {
     core: Arc<AppCore>,
 }
 
+fn measurement_context(mock: bool) -> millivolt_shared::MeasurementContext {
+    use sha2::{Digest, Sha256};
+    let identity = if mock {
+        None
+    } else {
+        millivolt_win32::nvml::NvmlSession::open()
+            .ok()
+            .and_then(|session| session.benchmark_identity(0))
+            .map(|(uuid, driver)| (format!("{:x}", Sha256::digest(uuid.as_bytes())), driver))
+    };
+    millivolt_shared::MeasurementContext::current(identity)
+}
+
 impl BenchEnv for ChannelEnv {
+    fn measurement_context(&self) -> millivolt_shared::MeasurementContext {
+        measurement_context(self.core.mock_mode)
+    }
     fn now_ms(&self) -> u64 {
         unix_ms()
     }
@@ -899,9 +932,15 @@ impl BenchEnv for ChannelEnv {
         }
     }
 
-    fn tuning_trial(&mut self, trial: Option<&AutoTuneTrial>, memory_limit: Option<i32>) {
+    fn tuning_trial(
+        &mut self,
+        trial: Option<&AutoTuneTrial>,
+        memory_limit: Option<i32>,
+        verified: &[AutoTuneRecommendation],
+    ) {
         self.core.set_tune_state(AutoTuneState::Running {
             trial: trial.cloned(),
+            verified: verified.to_vec(),
             memory_limit,
         });
     }
@@ -941,11 +980,25 @@ fn find_bench_exe() -> Option<PathBuf> {
 pub(super) struct WorkloadLink {
     stdin: Mutex<Option<BufWriter<ChildStdin>>>,
     window: Mutex<WorkloadWindow>,
+    preferences: std::path::PathBuf,
     /// A visible-scene workload is running.
     shown: AtomicBool,
 }
 
 impl WorkloadLink {
+    fn load(root: &Path) -> Self {
+        let preferences = root.join("benchmark-window.json");
+        let mut window: WorkloadWindow = std::fs::read(&preferences)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        window.visible = true;
+        Self {
+            preferences,
+            window: Mutex::new(window),
+            ..Default::default()
+        }
+    }
     fn send(&self, cmd: &WorkloadCommand) -> bool {
         let Ok(mut stdin) = self.stdin.lock() else {
             return false;
@@ -964,6 +1017,11 @@ impl WorkloadLink {
 
     fn set_window(&self, window: WorkloadWindow) {
         if let Ok(mut w) = self.window.lock() {
+            if *w != window
+                && let Ok(json) = serde_json::to_vec(&window)
+            {
+                let _ = crate::storage::atomic_write(&self.preferences, &json);
+            }
             *w = window;
         }
     }
@@ -971,6 +1029,53 @@ impl WorkloadLink {
     fn reset_visibility(&self) {
         if let Ok(mut w) = self.window.lock() {
             w.visible = true;
+        }
+    }
+}
+
+/// `millivolt-bench.exe --keepalive` beside an Auto-tune job: a tiny offscreen picture drawn
+/// about 60 times a second, so another process is busy on the card when a trial fails. Closing
+/// its stdin ends it.
+struct Keepalive {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    _job: Option<KillOnCloseJob>,
+}
+
+impl Keepalive {
+    fn start() -> Option<Self> {
+        let exe = find_bench_exe()?;
+        let job = KillOnCloseJob::new().ok();
+        let mut child = Command::new(&exe)
+            .arg(millivolt_shared::WorkloadScene::KEEPALIVE_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .inspect_err(|e| warn!(error = %e, "couldn't start the Auto-tune keepalive"))
+            .ok()?;
+        if let Some(ref j) = job {
+            let _ = j.assign_child(&child);
+        }
+        info!(pid = child.id(), "Auto-tune keepalive started");
+        Some(Self {
+            stdin: child.stdin.take(),
+            child,
+            _job: job,
+        })
+    }
+}
+
+impl Drop for Keepalive {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if !millivolt_win32::process::wait_for_exit(
+            &self.child,
+            millivolt_win32::process::KILL_GRACE,
+        ) {
+            warn!("the Auto-tune keepalive did not exit; ending it");
+            let _ = self.child.kill();
         }
     }
 }
@@ -1107,9 +1212,21 @@ impl WorkloadHost for ProcessWorkload {
             }
             let _ = self.core_events.send(CoreEvent::BenchChanged);
             let _ = running.child.kill();
-            let _ = running.child.wait();
-            if let Some(reader) = running.reader.take() {
-                let _ = reader.join();
+            // A workload stuck inside the graphics driver can't be ended. Stop waiting for it
+            // after a grace period so the job can go on (and report the problem).
+            if millivolt_win32::process::wait_for_exit(
+                &running.child,
+                millivolt_win32::process::KILL_GRACE,
+            ) {
+                let _ = running.child.wait();
+                if let Some(reader) = running.reader.take() {
+                    let _ = reader.join();
+                }
+            } else {
+                warn!(
+                    pid = running.child.id(),
+                    "the benchmark workload did not exit; the graphics driver may have stopped responding"
+                );
             }
         }
     }
@@ -1192,6 +1309,7 @@ fn run_mock_workload(
     let sustained = if tuned { 3.0 } else { 3.2 };
     let send = |ev: WorkloadEvent| tx.send(BenchEvent::Workload(ev)).is_ok();
     if !send(WorkloadEvent::Ready {
+        revision: scene.revision(),
         scene,
         adapter: "NVIDIA GeForce RTX 5070 Ti (Mock)".into(),
         backend: "Mock".into(),
@@ -1245,11 +1363,12 @@ fn run_mock_workload(
             Ok(WorkloadCommand::Stress {
                 duration_ms,
                 bandwidth_ms,
+                cycle,
             }) => {
                 let mut elapsed = 0u64;
                 let mut current: Option<StressLoad> = None;
                 while elapsed < u64::from(duration_ms) {
-                    let (load, _) = mock_stress_at(elapsed);
+                    let (load, _) = cycle.at(elapsed);
                     if current != Some(load) {
                         send(WorkloadEvent::Phase {
                             phase: load.phase(),
@@ -1304,18 +1423,6 @@ fn run_mock_workload(
             Ok(WorkloadCommand::Stop) | Err(_) => return,
         }
     }
-}
-
-/// The stress cycle position of the mock workload (mirrors `millivolt-bench.exe`).
-fn mock_stress_at(t_ms: u64) -> (StressLoad, u64) {
-    let mut t = t_ms % 60_000;
-    for (load, ms) in millivolt_shared::STRESS_CYCLE {
-        if t < u64::from(ms) {
-            return (load, t);
-        }
-        t -= u64::from(ms);
-    }
-    (StressLoad::Sustained, 0)
 }
 
 #[cfg(test)]

@@ -9,8 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
-    ActiveTuningState, AppSettings, MAX_FAVORITE_PROFILES, ProfileId, ServiceState, TuningProfile,
-    list_presets, validate_profile,
+    ActiveTuningState, AppSettings, AppTheme, CollectionView, HotkeyAction, HotkeyConfig,
+    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, OverlayLayout, OverlayShortcut, ProfileId,
+    ServiceState, TuningProfile, built_in_overlay_presets, list_presets, normalize_game_exe,
+    validate_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +20,7 @@ use super::bench::{AutoTuneDecision, AutoTuneRecommendation, AutoTuneRecord, Aut
 use super::{AppCore, MutableState};
 
 const FORMAT: &str = "millivolt-profiles";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Far above any real file (a profile is a few hundred bytes).
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_PROFILES: usize = 500;
@@ -27,6 +29,10 @@ const NOT_A_PROFILE_FILE: &str = "This isn't a Millivolt profile file, or it is 
 /// `millivolt-profiles.json`: the saved custom profiles and the favorite slots.
 #[derive(Debug, Serialize, Deserialize)]
 struct ProfileFile {
+    #[serde(default)]
+    revisions: Vec<TuningProfile>,
+    #[serde(default)]
+    runs: Vec<AutoTuneRecord>,
     format: String,
     version: u32,
     /// The card the profiles were made on, so an import on another card can say so.
@@ -36,12 +42,143 @@ struct ProfileFile {
     /// Favorite slots in order (Favorite 1, 2, 3). They may name a vetted preset or Stock.
     #[serde(default)]
     favorites: Vec<Option<ProfileId>>,
+    /// App preferences, in a settings backup only (a plain profile export leaves them out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferences: Option<Preferences>,
+}
+
+const MAX_BACKUP_LAYOUTS: usize = 64;
+
+/// The app preferences a settings backup carries. It never carries automatic tuning, Safe
+/// Mode, imported-settings verification, the Stream Deck apply mode, Tuning only, the window
+/// position or anything machine-specific, so restoring one can't apply GPU settings or turn
+/// a protection off.
+#[derive(Debug, Serialize, Deserialize)]
+struct Preferences {
+    theme: AppTheme,
+    #[serde(default)]
+    overlay_theme: Option<AppTheme>,
+    hotkeys: HotkeyConfig,
+    #[serde(default)]
+    overlay_shortcut: OverlayShortcut,
+    #[serde(default)]
+    ignored_game_exes: Vec<String>,
+    /// Saved overlay layouts that differ from the built-in ones.
+    #[serde(default)]
+    layouts: Vec<OverlayLayout>,
+    #[serde(default)]
+    profiles_view: CollectionView,
+    #[serde(default)]
+    results_view: CollectionView,
+}
+
+impl Preferences {
+    fn from_settings(settings: &AppSettings, layouts: &[OverlayLayout]) -> Self {
+        let built_in = built_in_overlay_presets();
+        Self {
+            theme: settings.theme,
+            overlay_theme: settings.overlay_theme,
+            hotkeys: settings.hotkeys.clone(),
+            overlay_shortcut: settings.overlay_shortcut,
+            ignored_game_exes: settings.ignored_game_exes.clone(),
+            layouts: layouts
+                .iter()
+                .filter(|l| !built_in.contains(l))
+                .take(MAX_BACKUP_LAYOUTS)
+                .cloned()
+                .collect(),
+            profiles_view: settings.profiles_view,
+            results_view: settings.results_view,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.layouts.len() <= MAX_BACKUP_LAYOUTS
+            && self.layouts.iter().all(|l| l.validate().is_ok())
+            && self.ignored_game_exes.len() <= MAX_IGNORED_GAME_EXES
+    }
+}
+
+/// What restoring preferences changes.
+#[derive(Debug, Default, PartialEq)]
+struct PreferencesReport {
+    shortcuts_skipped: usize,
+    layouts: Vec<OverlayLayout>,
+    games_added: usize,
+}
+
+/// Restore `prefs` into `settings`. A layout is added only where no layout with its ID exists
+/// or the local one is the unchanged built-in, so a customized layout is never replaced.
+fn restore_preferences(
+    settings: &mut AppSettings,
+    local_layouts: &[OverlayLayout],
+    prefs: &Preferences,
+) -> PreferencesReport {
+    let mut report = PreferencesReport::default();
+    settings.theme = prefs.theme;
+    settings.overlay_theme = prefs.overlay_theme;
+    settings.overlay_shortcut = prefs.overlay_shortcut;
+    settings.profiles_view = prefs.profiles_view;
+    settings.results_view = prefs.results_view;
+    for action in HotkeyAction::ALL {
+        match super::canonicalize_hotkey(&prefs.hotkeys.binding(action).cloned()) {
+            Ok(binding) => *settings.hotkeys.binding_mut(action) = binding,
+            Err(_) => report.shortcuts_skipped += 1,
+        }
+    }
+    for exe in &prefs.ignored_game_exes {
+        if settings.ignored_game_exes.len() >= MAX_IGNORED_GAME_EXES {
+            break;
+        }
+        if let Ok(exe) = normalize_game_exe(exe)
+            && !settings.ignored_game_exes.contains(&exe)
+        {
+            settings.ignored_game_exes.push(exe);
+            report.games_added += 1;
+        }
+    }
+    let built_in = built_in_overlay_presets();
+    for layout in &prefs.layouts {
+        let replaceable = match local_layouts
+            .iter()
+            .find(|l| l.preset_id == layout.preset_id)
+        {
+            None => true,
+            Some(local) => built_in.contains(local) && local != layout,
+        };
+        if replaceable && layout.validate().is_ok() {
+            report.layouts.push(layout.clone());
+        }
+    }
+    report
+}
+
+impl PreferencesReport {
+    fn summary(&self) -> String {
+        let mut text = format!(
+            "Restores the app and overlay themes, keyboard shortcuts and view choices, and adds {} and {}.",
+            count(self.layouts.len(), "overlay layout", "overlay layouts"),
+            count(self.games_added, "ignored game", "ignored games"),
+        );
+        if self.shortcuts_skipped > 0 {
+            text.push_str(&format!(
+                " {} can't be used here and stay as they are.",
+                count(self.shortcuts_skipped, "shortcut", "shortcuts")
+            ));
+        }
+        text.push_str(
+            " Automatic tuning, Safe Mode and profile verification stay as they are, and no GPU settings are applied.",
+        );
+        text
+    }
 }
 
 /// What an import changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ImportReport {
     added: usize,
+    /// Added with "(imported)" after the name, because a saved profile already uses it.
+    renamed: usize,
     already_saved: usize,
     out_of_bounds: usize,
     starred: usize,
@@ -49,6 +186,109 @@ struct ImportReport {
 }
 
 impl ImportReport {
+    /// What confirming will do, shown before the import (nothing is saved yet).
+    fn preview(&self, compatibility_pending: bool) -> String {
+        let parts: Vec<String> = self
+            .sentences(compatibility_pending)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        parts.join(" ")
+    }
+
+    /// The preview's sentences apart from the ones the faded new profiles already show (how
+    /// many are added, renamed, and that saved profiles stay).
+    fn notes(&self, compatibility_pending: bool) -> String {
+        let parts: Vec<String> = self
+            .sentences(compatibility_pending)
+            .into_iter()
+            .filter(|(shown, _)| !shown)
+            .map(|(_, s)| s)
+            .collect();
+        parts.join(" ")
+    }
+
+    /// Each preview sentence, `true` when the faded new profiles show the same thing.
+    fn sentences(&self, compatibility_pending: bool) -> Vec<(bool, String)> {
+        let mut parts = Vec::new();
+        // With new profiles the faded cards show what is added; without, this says why not.
+        parts.push((
+            self.added > 0,
+            match (self.added, self.starred) {
+                (0, 0) if self.already_saved > 0 => format!(
+                    "Nothing new to import: {} in this file {} already saved.",
+                    count(self.already_saved, "profile", "profiles"),
+                    if self.already_saved == 1 { "is" } else { "are" }
+                ),
+                (0, 0) => "This file has nothing to import.".to_string(),
+                (added, 0) => format!("Adds {}.", count(added, "profile", "profiles")),
+                (0, starred) => format!("Adds {}.", count(starred, "favorite", "favorites")),
+                (added, starred) => format!(
+                    "Adds {} and {}.",
+                    count(added, "profile", "profiles"),
+                    count(starred, "favorite", "favorites")
+                ),
+            },
+        ));
+        if self.already_saved > 0 && (self.added > 0 || self.starred > 0) {
+            parts.push((
+                false,
+                format!(
+                    "{} already saved, so {} skipped.",
+                    count(self.already_saved, "profile is", "profiles are"),
+                    if self.already_saved == 1 {
+                        "it is"
+                    } else {
+                        "they are"
+                    }
+                ),
+            ));
+        }
+        if self.renamed > 0 {
+            parts.push((
+                true,
+                format!(
+                    "{} \"(imported)\" after the name, because you already use that name.",
+                    count(self.renamed, "profile gets", "profiles get")
+                ),
+            ));
+        }
+        if self.out_of_bounds > 0 {
+            parts.push((
+                false,
+                format!(
+                    "{} skipped because {} this card.",
+                    count(self.out_of_bounds, "profile is", "profiles are"),
+                    if self.out_of_bounds == 1 {
+                        "its settings don't fit"
+                    } else {
+                        "their settings don't fit"
+                    }
+                ),
+            ));
+        }
+        if self.favorites_full > 0 {
+            parts.push((
+                false,
+                format!(
+                    "{} not added because your {MAX_FAVORITE_PROFILES} favorites are taken.",
+                    count(self.favorites_full, "favorite is", "favorites are")
+                ),
+            ));
+        }
+        if self.added > 0 {
+            parts.push((true, "Your saved profiles stay as they are.".to_string()));
+        }
+        // Only profiles being added are checked against the card.
+        if compatibility_pending && self.added > 0 {
+            parts.push((
+                false,
+                "Card checks wait until the service is connected.".to_string(),
+            ));
+        }
+        parts
+    }
+
     fn message(&self, other_gpu: Option<&str>) -> String {
         let mut parts = Vec::new();
         parts.push(match (self.added, self.starred) {
@@ -127,6 +367,12 @@ pub fn taken_profile_ids(
                 .map(|id| id.as_str().to_string()),
         )
         .collect();
+    taken.extend(
+        settings
+            .profile_revisions
+            .iter()
+            .map(|p| p.id.as_str().to_owned()),
+    );
     taken.insert("stock".into());
     if let Some(svc) = service {
         if let Some(daily) = &svc.daily_profile {
@@ -196,6 +442,12 @@ fn auto_tune_description(
     stock: millivolt_bench_engine::auto_tune::Score,
 ) -> String {
     let mut parts = Vec::new();
+    if let millivolt_shared::CurveSpec::AdaptiveV1 {
+        max_mv, mhz_at_max, ..
+    } = profile.curve
+    {
+        parts.push(format!("Adaptive {max_mv} mV @ {mhz_at_max} MHz"));
+    }
     if let millivolt_shared::CurveSpec::Custom { max_mv, mhz_at_max } = profile.curve {
         let mut core = format!("{max_mv} mV cap");
         if let Some(mhz) = mhz_at_max {
@@ -211,11 +463,12 @@ fn auto_tune_description(
     if stock.fps > 0.0 && stock.watts > 0.0 && measured.fps > 0.0 && measured.watts > 0.0 {
         let dfps = (measured.fps - stock.fps) / stock.fps * 100.0;
         let dw = (measured.watts - stock.watts) / stock.watts * 100.0;
-        parts.push(format!(
-            "{} FPS, {} power",
-            signed_pct(dfps),
-            signed_pct(dw)
-        ));
+        let power = if millivolt_bench_engine::auto_tune::same_power_as_stock(dw) {
+            "same power as Stock".to_string()
+        } else {
+            format!("{} power", signed_pct(dw))
+        };
+        parts.push(format!("{} FPS, {power}", signed_pct(dfps)));
     }
     parts.join(" \u{b7} ")
 }
@@ -300,12 +553,38 @@ fn merge(
             let name = format!("{} (imported)", profile.name);
             if name.len() <= 128 {
                 profile.name = name;
+                report.renamed += 1;
             }
         }
         taken.insert(profile.id.as_str().to_string());
         ids.insert(file_id, profile.id.clone());
+        let key = millivolt_shared::tuning_fingerprint(&profile);
+        if !settings.imported_settings.contains(&key) {
+            settings.imported_settings.push(key);
+        }
         settings.custom_profiles.push(profile);
         report.added += 1;
+    }
+    for mut rev in file.revisions {
+        if let Some(id) = ids.get(rev.id.as_str()) {
+            rev.id = id.clone();
+            if !settings.profile_revisions.contains(&rev) {
+                let key = millivolt_shared::tuning_fingerprint(&rev);
+                if !settings.imported_settings.contains(&key)
+                    && saved_with_settings(&settings.custom_profiles, &rev).is_none()
+                {
+                    settings.imported_settings.push(key);
+                }
+                settings.profile_revisions.push(rev);
+            }
+        }
+    }
+    for run in file.runs {
+        if let Ok(value) = serde_json::to_value(run)
+            && !settings.portable_runs.contains(&value)
+        {
+            settings.portable_runs.push(value);
+        }
     }
     let presets: HashSet<&str> = list_presets().iter().map(|p| p.id).collect();
     for (slot, id) in file
@@ -335,10 +614,180 @@ fn merge(
             report.favorites_full += 1;
         }
     }
+    bound_history(settings);
     report
 }
 
+/// Earlier versions a profile keeps for **History**.
+pub(super) const MAX_REVISIONS_PER_PROFILE: usize = 20;
+
+/// Keeps the newest [`MAX_REVISIONS_PER_PROFILE`] versions of each profile (and at most
+/// [`MAX_PROFILES`] in all) and the newest [`MAX_PROFILES`] imported Auto-tune runs, so
+/// settings.json stays small however often profiles are edited or imported. Imported-settings
+/// fingerprints are kept: they hold back an imported profile until it is tested here, and
+/// they only grow by one short hash per imported profile.
+pub(super) fn bound_history(settings: &mut AppSettings) {
+    let mut per_profile: HashMap<&str, usize> = HashMap::new();
+    let mut keep = vec![false; settings.profile_revisions.len()];
+    let mut total = 0;
+    for (i, rev) in settings.profile_revisions.iter().enumerate().rev() {
+        let n = per_profile.entry(rev.id.as_str()).or_default();
+        if *n < MAX_REVISIONS_PER_PROFILE && total < MAX_PROFILES {
+            *n += 1;
+            total += 1;
+            keep[i] = true;
+        }
+    }
+    let mut keep = keep.into_iter();
+    settings
+        .profile_revisions
+        .retain(|_| keep.next().unwrap_or(false));
+    let excess = settings.portable_runs.len().saturating_sub(MAX_PROFILES);
+    settings.portable_runs.drain(..excess);
+}
+
+fn portable(mut run: AutoTuneRecord) -> AutoTuneRecord {
+    if let Some(ctx) = &mut run.context {
+        ctx.gpu_hash = None;
+    }
+    run
+}
+
+pub struct ImportPreview {
+    bytes: Vec<u8>,
+    pub summary: String,
+    /// Confirming would change something. When it's false the file holds only what is
+    /// already saved, so there is nothing to confirm.
+    pub changes: bool,
+    /// The profiles confirming adds, with the IDs and names they get here, shown faded beside
+    /// the saved ones until the user decides.
+    pub incoming: Vec<IncomingProfile>,
+    /// What the faded profiles don't show: skipped profiles, full favorites, card checks and
+    /// restored preferences. Empty when there is nothing more to say.
+    pub notes: String,
+}
+
+impl Merged {
+    /// After confirming, only the message is used.
+    fn message(summary: String) -> Self {
+        Self {
+            summary,
+            changes: true,
+            incoming: Vec::new(),
+            notes: String::new(),
+        }
+    }
+}
+
+/// A profile an import would add.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomingProfile {
+    pub profile: TuningProfile,
+    /// "(imported)" was added to the name, because a saved profile already uses it.
+    pub renamed: bool,
+    /// It also takes a free favorite slot.
+    pub favorite: bool,
+}
+
+/// The result of merging a profile file: the preview, or after confirming, the message.
+struct Merged {
+    summary: String,
+    changes: bool,
+    incoming: Vec<IncomingProfile>,
+    notes: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RevisionComparison {
+    pub before: TuningProfile,
+    pub after: TuningProfile,
+    pub core_changed: bool,
+    pub memory_changed: bool,
+}
 impl AppCore {
+    pub fn compare_revisions(
+        &self,
+        id: &ProfileId,
+        from: usize,
+        to: usize,
+    ) -> Option<RevisionComparison> {
+        let history = self.profile_history(id);
+        let before = history.get(from)?.clone();
+        let after = history.get(to)?.clone();
+        Some(RevisionComparison {
+            core_changed: before.curve != after.curve,
+            memory_changed: before.memory != after.memory,
+            before,
+            after,
+        })
+    }
+    pub fn profile_history(&self, id: &ProfileId) -> Vec<TuningProfile> {
+        let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+        g.settings
+            .profile_revisions
+            .iter()
+            .chain(&g.settings.custom_profiles)
+            .filter(|p| &p.id == id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn portable_history(&self) -> Vec<AutoTuneRecord> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .portable_runs
+            .iter()
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect()
+    }
+
+    pub(super) fn check_imported(&self, p: &TuningProfile, daily: bool) -> Result<(), String> {
+        if p.is_stock() {
+            return Ok(());
+        }
+        let key = millivolt_shared::tuning_fingerprint(p);
+        if !self
+            .state
+            .read()
+            .map_err(|_| "Settings unavailable")?
+            .settings
+            .imported_settings
+            .contains(&key)
+        {
+            return Ok(());
+        }
+        let device = self.tune_device()?;
+        validate_profile(p, Some(&device.reference)).map_err(|e| e.to_string())?;
+        if matches!(p.memory,millivolt_shared::MemorySpec::OffsetMhz(n) if n>device.memory_limit.unwrap_or(0))
+            || matches!(p.memory, millivolt_shared::MemorySpec::OffsetPct(_))
+        {
+            return Err("Check the memory offset on this card first.".into());
+        }
+        if !daily {
+            return Ok(());
+        }
+        let ctx = device.context.ok_or("Check the GPU and driver first.")?;
+        if !self.mock_mode && (ctx.gpu_hash.is_none() || ctx.driver.is_none()) {
+            return Err("Check the GPU and driver first.".into());
+        }
+        let passed = self
+            .stress_results()
+            .into_iter()
+            .find(|r| same_settings(&r.profile, p) && r.context.as_ref() == Some(&ctx))
+            .is_some_and(|r| {
+                r.status == millivolt_shared::StressStatus::Passed
+                    && matches!(r.minutes, 10 | 30 | 60)
+                    && r.elapsed_s == r.minutes * 60
+                    && r.checks_passed > 0
+            });
+        if !passed {
+            return Err("Pass a full local stress test on this card and driver before using imported settings every day.".into());
+        }
+        Ok(())
+    }
+
     /// Save a verified Auto-tune result to Custom profiles without starring or applying it.
     pub fn save_auto_tune_profile(&self, shown: &TuningProfile) -> Result<String, String> {
         self.save_auto_tune_result(shown, false)
@@ -391,9 +840,14 @@ impl AppCore {
         shown: &TuningProfile,
         star_it: bool,
     ) -> Result<String, String> {
-        let AutoTuneState::Finished {
+        let (AutoTuneState::Finished {
             result: AutoTuneDecision::Recommend { stock, results },
-        } = self.auto_tune_state()
+        }
+        | AutoTuneState::Paused {
+            stock,
+            verified: results,
+            ..
+        }) = self.auto_tune_state()
         else {
             return Err("There is no verified result to save.".into());
         };
@@ -477,38 +931,136 @@ impl AppCore {
         let file = ProfileFile {
             format: FORMAT.into(),
             version: VERSION,
+            runs: vec![portable(record.clone())],
+            revisions: vec![],
             gpu: (!record.gpu_name.trim().is_empty()).then_some(record.gpu_name),
             profiles,
             favorites: Vec::new(),
+            preferences: None,
         };
-        write_profile_file(&file, path)
+        write_profile_file(file, path)
     }
 
     /// Write every custom profile and the favorite slots to `path`.
     pub fn export_profiles(&self, path: &Path) -> Result<String, String> {
+        self.write_backup(path, false)
+    }
+
+    /// Cards or List for **Custom profiles** (remembered).
+    pub fn set_profiles_view(&self, view: CollectionView) -> Result<(), String> {
+        self.update_view(|s| s.profiles_view = view)
+    }
+
+    /// Cards or Table for Auto-tune results (remembered).
+    pub fn set_results_view(&self, view: CollectionView) -> Result<(), String> {
+        self.update_view(|s| s.results_view = view)
+    }
+
+    fn update_view(&self, change: impl FnOnce(&mut AppSettings)) -> Result<(), String> {
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let mut settings = g.settings.clone();
+        change(&mut settings);
+        if settings == g.settings {
+            return Ok(());
+        }
+        self.persist_settings(&settings)?;
+        g.settings = settings;
+        drop(g);
+        self.emit_state_changed();
+        Ok(())
+    }
+
+    /// `Documents\millivolt-backup.json` (the settings backup dialog's default).
+    pub fn default_backup_path(&self) -> PathBuf {
+        self.default_export_dir().join("millivolt-backup.json")
+    }
+
+    /// A settings backup: everything [`Self::export_profiles`] writes plus the app
+    /// preferences. Restore it with [`Self::preview_import`].
+    pub fn export_settings_backup(&self, path: &Path) -> Result<String, String> {
+        self.write_backup(path, true)
+    }
+
+    fn write_backup(&self, path: &Path, with_preferences: bool) -> Result<String, String> {
         let file = {
             let g = self.state.read().unwrap_or_else(|e| e.into_inner());
             ProfileFile {
                 format: FORMAT.into(),
                 version: VERSION,
                 gpu: gpu_name(&g),
+                revisions: g.settings.profile_revisions.clone(),
+                runs: export_runs(
+                    self.auto_tune_history(),
+                    g.settings
+                        .portable_runs
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok()),
+                ),
                 profiles: g.settings.custom_profiles.clone(),
                 favorites: g.settings.favorite_profiles.to_vec(),
+                preferences: with_preferences
+                    .then(|| Preferences::from_settings(&g.settings, &g.layouts)),
             }
         };
-        write_profile_file(&file, path)
+        let message = write_profile_file(file, path)?;
+        Ok(if with_preferences {
+            format!("{message} and your preferences")
+        } else {
+            message
+        })
     }
 
     /// Add the profiles and favorites from a file made by [`Self::export_profiles`].
     pub fn import_profiles(&self, path: &Path) -> Result<String, String> {
+        self.confirm_import(self.preview_import(path)?)
+    }
+    pub fn preview_import(&self, path: &Path) -> Result<ImportPreview, String> {
+        use std::io::Read;
         let size = fs::metadata(path)
             .map_err(|e| format!("Couldn't read the file. {e}"))?
             .len();
         if size > MAX_FILE_BYTES {
             return Err(NOT_A_PROFILE_FILE.into());
         }
-        let bytes = fs::read(path).map_err(|e| format!("Couldn't read the file. {e}"))?;
-        let file = parse(&bytes)?;
+        let mut bytes = vec![];
+        fs::File::open(path)
+            .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        let merged = self.merge_file(&bytes, None)?;
+        Ok(ImportPreview {
+            bytes,
+            summary: merged.summary,
+            changes: merged.changes,
+            incoming: merged.incoming,
+            notes: merged.notes,
+        })
+    }
+    pub fn confirm_import(&self, preview: ImportPreview) -> Result<String, String> {
+        self.merge_file(&preview.bytes, Some(&preview.summary))
+            .map(|merged| merged.summary)
+    }
+    /// Merges the file into a copy of the settings. Without `reviewed` it returns the preview
+    /// and whether confirming would change anything; with it, it saves and returns the result.
+    fn merge_file(&self, bytes: &[u8], reviewed: Option<&str>) -> Result<Merged, String> {
+        let mut file = parse(bytes)?;
+        // Runs archived on this PC are already in Past runs.
+        let local: HashSet<String> = self.auto_tune_history().into_iter().map(|r| r.id).collect();
+        file.runs.retain(|r| !local.contains(&r.id));
+        let device = self.tune_device().ok();
+        let compatible = |p: &TuningProfile| {
+            device.as_ref().is_none_or(|d| {
+                let limit = d.memory_limit.unwrap_or(0);
+                validate_profile(p, Some(&d.reference)).is_ok()
+                    && !matches!(p.memory,millivolt_shared::MemorySpec::OffsetMhz(n) if n>limit)
+            })
+        };
+        let before = file.profiles.len();
+        file.profiles.retain(&compatible);
+        file.revisions.retain(compatible);
+        let skipped = before - file.profiles.len();
         let mut g = self
             .state
             .write()
@@ -519,19 +1071,118 @@ impl AppCore {
             .clone()
             .filter(|made_on| here.as_ref().is_some_and(|here| here != made_on));
         let taken = taken_ids(&g);
-        let report = merge(&mut g.settings, file, taken);
-        let settings = g.settings.clone();
-        drop(g);
-        if report.added + report.starred > 0 {
-            self.emit_state_changed();
-            self.persist_settings(&settings)?;
+        let mut settings = g.settings.clone();
+        let restored = file
+            .preferences
+            .take()
+            .map(|prefs| restore_preferences(&mut settings, &g.layouts, &prefs));
+        let mut report = merge(&mut settings, file, taken);
+        report.out_of_bounds += skipped;
+        let mut summary = report.preview(device.is_none());
+        let mut notes = report.notes(device.is_none());
+        if let Some(restored) = &restored {
+            summary = format!("{} {}", summary.trim_end(), restored.summary());
+            notes = format!("{notes} {}", restored.summary()).trim().to_string();
         }
-        Ok(report.message(other_gpu.as_deref()))
+        let Some(reviewed) = reviewed else {
+            let saved = &g.settings.custom_profiles;
+            let incoming = settings
+                .custom_profiles
+                .iter()
+                .filter(|p| !saved.iter().any(|s| s.id == p.id))
+                .map(|p| IncomingProfile {
+                    renamed: p
+                        .name
+                        .strip_suffix(" (imported)")
+                        .is_some_and(|name| saved.iter().any(|s| s.name == name)),
+                    favorite: settings
+                        .favorite_profiles
+                        .iter()
+                        .flatten()
+                        .any(|f| f == &p.id),
+                    profile: p.clone(),
+                })
+                .collect();
+            return Ok(Merged {
+                changes: restored.is_some() || settings != g.settings,
+                summary,
+                incoming,
+                notes,
+            });
+        };
+        if summary != reviewed {
+            return Err("Profiles changed. Review the import again.".into());
+        }
+        self.paths
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        g.settings = settings;
+        let Some(restored) = restored else {
+            drop(g);
+            self.emit_state_changed();
+            return Ok(Merged::message(report.message(other_gpu.as_deref())));
+        };
+        for layout in &restored.layouts {
+            if let Err(e) = self.paths.save_layout(layout) {
+                tracing::warn!(error = %e, "couldn't save a restored overlay layout");
+                continue;
+            }
+            match g
+                .layouts
+                .iter_mut()
+                .find(|l| l.preset_id == layout.preset_id)
+            {
+                Some(local) => *local = layout.clone(),
+                None => g.layouts.push(layout.clone()),
+            }
+        }
+        let mut live = g
+            .layouts
+            .iter()
+            .find(|l| l.preset_id == g.active_layout.preset_id)
+            .cloned()
+            .unwrap_or_else(|| g.active_layout.clone());
+        g.active_layout = live.clone();
+        live.theme = g.settings.effective_overlay_theme();
+        drop(g);
+        self.reapply_hotkeys();
+        self.send_hub_control(super::HubControl::UpdateLayout(Box::new(live)));
+        self.emit_state_changed();
+        Ok(Merged::message(format!(
+            "{} Your preferences are restored.",
+            report.message(other_gpu.as_deref())
+        )))
     }
 }
 
-fn write_profile_file(file: &ProfileFile, path: &Path) -> Result<String, String> {
-    let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
+/// Local runs and imported copies, once each by ID, newest first and at most
+/// [`MAX_PROFILES`]. Restoring a backup on the same PC imports copies of local runs.
+fn export_runs(
+    local: Vec<AutoTuneRecord>,
+    imported: impl Iterator<Item = AutoTuneRecord>,
+) -> Vec<AutoTuneRecord> {
+    let mut runs: Vec<_> = local.into_iter().map(portable).chain(imported).collect();
+    runs.sort_by_key(|r| std::cmp::Reverse(r.created_unix_s));
+    let mut seen = HashSet::new();
+    runs.retain(|r| seen.insert(r.id.clone()));
+    runs.truncate(MAX_PROFILES);
+    runs
+}
+
+fn write_profile_file(mut file: ProfileFile, path: &Path) -> Result<String, String> {
+    let mut json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    // Leave out the oldest Auto-tune runs rather than refuse the backup.
+    while json.len() as u64 > MAX_FILE_BYTES && !file.runs.is_empty() {
+        let excess = json.len() - MAX_FILE_BYTES as usize;
+        let per_run = json.len() / (file.runs.len() + 1);
+        let keep = file
+            .runs
+            .len()
+            .saturating_sub(excess.div_ceil(per_run.max(1)).max(1));
+        file.runs.truncate(keep);
+        json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    }
+    parse(json.as_bytes())?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir).map_err(|e| format!("Couldn't create the folder. {e}"))?;
     }
@@ -544,7 +1195,10 @@ fn write_profile_file(file: &ProfileFile, path: &Path) -> Result<String, String>
 }
 
 fn parse(bytes: &[u8]) -> Result<ProfileFile, String> {
-    let file: ProfileFile =
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(NOT_A_PROFILE_FILE.into());
+    }
+    let mut file: ProfileFile =
         serde_json::from_slice(bytes).map_err(|_| NOT_A_PROFILE_FILE.to_string())?;
     if file.format != FORMAT {
         return Err(NOT_A_PROFILE_FILE.into());
@@ -555,9 +1209,33 @@ fn parse(bytes: &[u8]) -> Result<ProfileFile, String> {
                 .into(),
         );
     }
-    if file.profiles.len() > MAX_PROFILES || file.favorites.len() > MAX_FAVORITE_PROFILES {
+    let mut ids = HashSet::new();
+    if file.version == 0
+        || file.profiles.iter().any(|p| {
+            !ids.insert(p.id.clone())
+                || p.name.chars().any(char::is_control)
+                || p.description.len() > 4096
+        })
+        || file.revisions.len() > MAX_PROFILES
+        || file
+            .revisions
+            .iter()
+            .any(|p| !ids.contains(&p.id) || validate_profile(p, None).is_err())
+        || file.runs.len() > MAX_PROFILES
+        || file.runs.iter().any(|r| {
+            !r.stock.valid()
+                || r.results.len() > 3
+                || r.results
+                    .iter()
+                    .any(|v| !v.measured.valid() || validate_profile(&v.profile, None).is_err())
+        })
+        || file.profiles.len() > MAX_PROFILES
+        || file.favorites.len() > MAX_FAVORITE_PROFILES
+        || file.preferences.as_ref().is_some_and(|p| !p.valid())
+    {
         return Err(NOT_A_PROFILE_FILE.into());
     }
+    file.runs = file.runs.into_iter().map(portable).collect();
     Ok(file)
 }
 

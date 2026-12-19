@@ -91,9 +91,14 @@ pub struct MainView {
     pub selected_family: Option<String>,
     pub family_menu_open: bool,
     pub custom_form: Option<CustomForm>,
+    pub focus_curve: Option<crate::tuning::FocusCurve>,
     pub tuning_advanced: bool,
 
+    /// The window is too narrow for two card columns (set on every render).
+    pub narrow: bool,
+
     // Settings page
+    pub settings_tab: crate::settings::SettingsTab,
     pub recording: Option<HotkeyAction>,
     pub recorder_hint: Option<&'static str>,
     pub pending_conflict: Option<PendingConflict>,
@@ -111,6 +116,7 @@ pub struct MainView {
     // Benchmark page
     pub bench: crate::benchmark::BenchForm,
     // Auto-tune page
+    pub profile_import: Option<millivolt_desktop_core::core::ImportPreview>,
     pub tune_confirm: Option<crate::auto_tune::Confirm>,
     /// The results to search for, in `AutoTuneGoal::ALL` order (Balanced, Efficiency,
     /// Performance).
@@ -143,6 +149,12 @@ impl MainView {
     ) -> Self {
         let snapshot = core.snapshot();
         crate::theme::set_active_theme(snapshot.settings.theme);
+        {
+            // Opening the window checks the driver again (an update may have happened while
+            // only the tray was running).
+            let core = Arc::clone(&core);
+            std::thread::spawn(move || core.check_driver());
+        }
         let trend = core.gpu_trend();
         let slider_bounds = [
             SliderKey::OverlaySize,
@@ -244,6 +256,7 @@ impl MainView {
             selected_family: preset.map(|p| p.family.clone()),
             family_menu_open: false,
             custom_form: None,
+            focus_curve: None,
             tuning_advanced: false,
             recording: None,
             recorder_hint: None,
@@ -256,6 +269,7 @@ impl MainView {
             display_menu_open: false,
             hud_preview: HudPreview::default(),
             bench,
+            profile_import: None,
             tune_confirm: None,
             tune_goals: [true; 3],
             tune_history,
@@ -263,6 +277,8 @@ impl MainView {
             expanded_tune_run: None,
             tune_curve_goal: 0,
             stress: crate::stress::StressForm::new(stress_records),
+            settings_tab: crate::settings::SettingsTab::default(),
+            narrow: false,
             snapshot,
             last_window_bounds,
             bounds_save_task: None,
@@ -352,9 +368,26 @@ impl MainView {
     }
 
     /// Shortcut recorder: while recording, the root holds focus and gets every key press.
-    fn on_root_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.recording.is_some() {
             self.handle_recorder_key(&event.keystroke, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Keyboard navigation: Tab and Shift+Tab move between controls; Enter or Space
+        // clicks the focused one (GPUI's keyboard click).
+        let ks = &event.keystroke;
+        if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt {
+            if ks.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -423,12 +456,14 @@ impl MainView {
         self.cancel_recording();
         self.family_menu_open = false;
         self.display_menu_open = false;
+        self.bench.history_menu_open = false;
         self.strength_open = false;
         self.confirm_remove = None;
         self.confirm_pawnio = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
+        self.profile_import = None;
         self.tune_confirm = None;
         self.tune_history_open = false;
         self.tab = tab;
@@ -554,6 +589,8 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme::set_active_theme(self.snapshot.settings.theme);
+        // Sidebar, page padding and two 280 px cards need about 860 px.
+        self.narrow = f32::from(window.viewport_size().width) < 860.;
         if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
             let frames = self.core.preview_frames();
             self.hud_preview.prepare(

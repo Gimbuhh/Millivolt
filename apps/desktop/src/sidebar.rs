@@ -291,6 +291,8 @@ impl MainView {
             .border_1()
             .border_color(white(0.))
             .text_size(px(text_sz))
+            .tab_index(0)
+            .focus_visible(crate::widgets::focus_ring)
             .cursor_pointer()
             .when(active, |d| {
                 d.bg(crate::theme::glass())
@@ -490,7 +492,9 @@ impl MainView {
                         )
                         .when(active, |d| d.bg(white(0.04)))
                         .when(clickable, |d| {
-                            d.cursor_pointer()
+                            d.tab_index(0)
+                                .focus_visible(crate::widgets::focus_ring)
+                                .cursor_pointer()
                                 .hover(|st| st.bg(white(0.045)).text_color(c(text())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_favorite(id.clone(), cx);

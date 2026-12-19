@@ -65,6 +65,12 @@ pub struct QueueFile {
 /// One completed Auto-tune run archived under `benchmarks\auto-tune-history\<id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AutoTuneRecord {
+    #[serde(default)]
+    pub context: Option<millivolt_shared::MeasurementContext>,
+    /// The Millivolt version that recorded it, for reading only (comparisons go by `context`).
+    /// Absent on records from before v1.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     pub schema_version: u32,
     pub id: String,
     pub created_unix_s: u64,
@@ -145,7 +151,9 @@ impl BenchStore {
             .session_dir(session_id)?
             .join("runs")
             .join(format!("{}.json", run.run_id));
-        write_json_atomic(&path, run)
+        // Per-frame samples are written compactly: a third smaller than indented JSON, and
+        // read back the same way.
+        write_atomic(&path, run, Layout::Compact)
     }
 
     pub fn load_run_samples(
@@ -337,21 +345,36 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, 
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// Indented, for small files people may open.
+    Pretty,
+    /// Indented and flushed to disk before the rename, for the Auto-tune checkpoint.
+    PrettySynced,
+    /// One line, for large sample files.
+    Compact,
+}
+
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    write_atomic(path, value, false)
+    write_atomic(path, value, Layout::Pretty)
 }
 
 pub(crate) fn write_checkpoint<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    write_atomic(path, value, true)
+    write_atomic(path, value, Layout::PrettySynced)
 }
 
-fn write_atomic<T: Serialize>(path: &Path, value: &T, sync: bool) -> Result<(), StoreError> {
+fn write_atomic<T: Serialize>(path: &Path, value: &T, layout: Layout) -> Result<(), StoreError> {
     let dir = path.parent().ok_or_else(|| StoreError::Invalid {
         path: path.display().to_string(),
         message: "no parent directory".into(),
     })?;
     std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
-    let data = serde_json::to_vec_pretty(value).map_err(|e| StoreError::Invalid {
+    let data = if layout == Layout::Compact {
+        serde_json::to_vec(value)
+    } else {
+        serde_json::to_vec_pretty(value)
+    }
+    .map_err(|e| StoreError::Invalid {
         path: path.display().to_string(),
         message: e.to_string(),
     })?;
@@ -361,7 +384,7 @@ fn write_atomic<T: Serialize>(path: &Path, value: &T, sync: bool) -> Result<(), 
         use std::io::Write;
         let mut file = std::fs::File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
         file.write_all(&data).map_err(|e| io_err(&tmp, e))?;
-        if sync {
+        if layout == Layout::PrettySynced {
             file.sync_all().map_err(|e| io_err(&tmp, e))?;
         }
     }
@@ -416,6 +439,8 @@ mod tests {
         assert!(store.list_auto_tune_records().is_empty());
 
         let rec = |id: &str, created_unix_s: u64, fps: f64| AutoTuneRecord {
+            app_version: None,
+            context: None,
             schema_version: BENCH_SCHEMA_VERSION,
             id: id.into(),
             created_unix_s,
@@ -443,6 +468,40 @@ mod tests {
         store.delete_auto_tune_record("tune-200").unwrap();
         assert_eq!(store.list_auto_tune_records(), vec![older]);
         store.delete_auto_tune_record("tune-200").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_samples_are_written_compactly_and_older_indented_files_still_load() {
+        let dir = std::env::temp_dir().join(format!("mv-run-samples-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = BenchStore::new(&dir);
+        let run = RunSamples {
+            schema_version: BENCH_SCHEMA_VERSION,
+            run_id: "p0-r1-1".into(),
+            frames: (0..50)
+                .map(|i| millivolt_shared::FrameSample {
+                    t_ms: f64::from(i) * 16.5,
+                    frametime_ms: 16.5,
+                })
+                .collect(),
+            telemetry: vec![millivolt_shared::BenchTelemetrySample {
+                gpu_w: Some(250.0),
+                ..Default::default()
+            }],
+        };
+        store.save_run_samples("bench-1", &run).unwrap();
+        let path = dir
+            .join("sessions")
+            .join("bench-1")
+            .join("runs")
+            .join("p0-r1-1.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains('\n') && !written.contains(": "));
+        assert_eq!(store.load_run_samples("bench-1", "p0-r1-1").unwrap(), run);
+
+        std::fs::write(&path, serde_json::to_vec_pretty(&run).unwrap()).unwrap();
+        assert_eq!(store.load_run_samples("bench-1", "p0-r1-1").unwrap(), run);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

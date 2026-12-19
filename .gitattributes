@@ -8,3 +8,4 @@ apps/streamdeck-plugin/vendor/sdpi-components.js -text whitespace=cr-at-eol
 
 # Compressed Cold Current meshes and animation.
 *.ccz binary
+tools/baseline/timing.patch text eol=lf

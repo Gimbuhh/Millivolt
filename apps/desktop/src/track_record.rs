@@ -61,12 +61,20 @@ pub fn stress_cell(view: &TrackRecordView, records: &[StressRecord]) -> (String,
     match latest {
         Some(r) if r.status == StressStatus::Passed => (
             "Passed".into(),
-            format!("{} min · {}", r.minutes, r.scene.label()),
+            format!(
+                "{} min · {}",
+                r.minutes,
+                r.scene.version_label(r.workload_revision)
+            ),
             mint(),
         ),
         Some(r) => (
             "Failed".into(),
-            format!("{} min · {}", r.minutes, r.scene.label()),
+            format!(
+                "{} min · {}",
+                r.minutes,
+                r.scene.version_label(r.workload_revision)
+            ),
             CORAL,
         ),
         None => ("Not tested".into(), "stress test".into(), SLATE),
@@ -223,6 +231,9 @@ mod tests {
 
     fn record(mv: u32, status: StressStatus) -> StressRecord {
         StressRecord {
+            app_version: None,
+            context: None,
+            workload_revision: None,
             scene: Default::default(),
             schema_version: BENCH_SCHEMA_VERSION,
             id: "s".into(),

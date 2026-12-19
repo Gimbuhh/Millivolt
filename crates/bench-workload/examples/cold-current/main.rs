@@ -67,7 +67,7 @@ fn main() -> Result<()> {
     for group in frames.chunks(batch) {
         let mut encoder = device.create_command_encoder(&Default::default());
         for (index, &f) in group.iter().enumerate() {
-            renderer.encode(&mut encoder, 0, &output, f)?;
+            renderer.encode(&mut encoder, 0, &output, f, 0)?;
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 w::TexelCopyBufferInfo {

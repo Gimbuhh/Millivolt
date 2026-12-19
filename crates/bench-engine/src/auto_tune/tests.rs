@@ -73,12 +73,12 @@ fn step(s: &mut Search, stage: Stage, mv: u32, memory: i32, evidence: Evidence) 
     assert_eq!(t.scene(), WorkloadScene::ColdCurrent);
     assert_eq!(t.measures_bandwidth(), stage == Stage::TuneMemory);
     assert_eq!(
-        t.stress_minutes(),
+        t.stress(),
         match stage {
             Stage::Compare | Stage::Confirm => None,
-            Stage::Verify => Some(5),
-            Stage::TuneMemory if memory == 0 => Some(0),
-            _ => Some(1),
+            Stage::Verify => Some((5, StressCycle::Full)),
+            Stage::TuneMemory if memory == 0 => Some((0, StressCycle::Screening)),
+            _ => Some((1, StressCycle::Screening)),
         }
     );
     validate_profile(&t.profile, Some(&curve())).unwrap();
@@ -111,6 +111,8 @@ fn results(s: &Search) -> Vec<(Vec<Goal>, (u32, u32), i32)> {
                 stage: Stage::Verify,
                 goal: None,
                 profile: r.profile.clone(),
+                cycle: StressCycle::Full,
+                settle_early: false,
             };
             (r.goals.clone(), pair(&trial), offset(&trial))
         })
@@ -225,14 +227,16 @@ fn memory_sweep_starts_at_stock_memory_and_stays_within_the_limit() {
         (None, vec![]),
         (Some(499), vec![]),
         (Some(1499), vec![0, 1000, 500]),
-        (Some(3000), vec![0, 1000, 500]),
-        (Some(6000), vec![0, 1000, 500]),
+        (Some(3000), vec![0, 3000, 1000, 500]),
+        // The service's bound caps a higher device limit.
+        (Some(6000), vec![0, 3500, 1000, 500]),
     ] {
         let fast = score(110., 200.);
         let mut s = at_margin(limit, fast);
         step(&mut s, Stage::CheckMargin, 850, 0, fast);
         for mhz in offsets {
-            // Flat bandwidth: coarse +1000 gains nothing, backtracks once to +500, then ends.
+            // Flat bandwidth: the limit gains nothing, coarse +1000 gains nothing, backtracks
+            // once to +500, then ends.
             step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(900.));
         }
         // No measured bandwidth gain, so every goal uses Stock memory.
@@ -250,8 +254,15 @@ fn memory_keeps_the_last_real_bandwidth_gain_and_stops_at_a_loss() {
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    // Coarse +1000 gains, +2000 drops bandwidth -> backtracks to +1500 which gains again.
-    for (mhz, gbs) in [(0, 900.), (1000, 955.), (2000, 800.), (1500, 990.)] {
+    // The limit loses bandwidth (error retries), coarse +1000 gains, +2000 drops bandwidth ->
+    // backtracks to +1500 which gains again.
+    for (mhz, gbs) in [
+        (0, 900.),
+        (3000, 800.),
+        (1000, 955.),
+        (2000, 800.),
+        (1500, 990.),
+    ] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
     verify(&mut s, Goal::Balanced, 850, 1500, fast);
@@ -430,7 +441,7 @@ fn simulate_goals(
         let (mv, mhz) = pair(&t);
         let evidence = match t.stage {
             Stage::TuneMemory => bandwidth(900. + f64::from(offset(&t)) / 10.),
-            Stage::FindVoltage if mv == 850 => Evidence::Unstable,
+            Stage::FindVoltage if mv <= 850 => Evidence::Unstable,
             Stage::ProbeClock => PASS,
             Stage::Verify => {
                 verified.push((t.goal.unwrap(), mv, mhz));
@@ -482,18 +493,44 @@ fn only_the_chosen_goals_are_verified() {
 #[test]
 fn the_estimate_follows_the_chosen_goals() {
     assert_eq!(estimated_minutes(&[]), 0);
-    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 18);
-    assert_eq!(estimated_minutes(&[Goal::Balanced]), 34);
-    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 42);
-    assert_eq!(estimated_minutes(&Goal::ALL), 50);
+    assert_eq!(estimated_minutes(&[Goal::Efficiency]), 17);
+    assert_eq!(estimated_minutes(&[Goal::Balanced]), 27);
+    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 35);
+    assert_eq!(estimated_minutes(&Goal::ALL), 41);
 }
 
 #[test]
 fn the_second_live_run_keeps_the_full_memory_offset() {
-    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). Coarse
-    // +1000 MHz steps hit +3000 MHz in 3 stress trials after the 5-second Stock baseline.
+    // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). The limit
+    // takes one stress trial after the 5-second Stock baseline; the earlier +1000 MHz steps
+    // took three.
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    for (mhz, gbs) in [(0, 781.5), (3000, 926.0)] {
+        step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
+    }
+    verify(&mut s, Goal::Balanced, 850, 3000, fast);
+}
+
+#[test]
+fn a_failed_memory_limit_steps_up_below_it() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    step(&mut s, Stage::TuneMemory, 850, 0, bandwidth(781.5));
+    step(&mut s, Stage::TuneMemory, 850, 3000, Evidence::Unstable);
+    // Steps never reach the failed limit: +2500 is the highest left.
+    for (mhz, gbs) in [(1000, 831.7), (2000, 882.2), (2500, 905.0)] {
+        step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
+    }
+    verify(&mut s, Goal::Balanced, 850, 2500, fast);
+}
+
+#[test]
+fn an_earlier_checkpoint_keeps_the_memory_steps() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast).memory_ladder();
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
     for (mhz, gbs) in [(0, 781.5), (1000, 831.7), (2000, 882.2), (3000, 926.0)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
@@ -529,6 +566,7 @@ fn run_three_efficiency_picks_lowest_safe_voltage_despite_watt_spike() {
         .collect();
         assert_eq!(s.winner(Goal::Efficiency).unwrap().mv, 815);
         assert_eq!(s.winner(Goal::Balanced).unwrap().mv, 890);
+        // 965 mV drew 0.1 W more than Stock, within the measurement noise.
         assert_eq!(s.winner(Goal::Performance).unwrap().mv, 965);
     }
 }
@@ -552,6 +590,23 @@ fn borderline_comparison_runs_confirm_while_clear_pass_skips_it() {
         panic!()
     };
     assert_eq!(results[0].measured, Score::new(100., 242.));
+}
+
+#[test]
+fn performance_allows_power_within_the_noise_of_stock() {
+    // The two supervised M12 runs (2026-12-18) read Performance at +1.1 % and +1.2 % of
+    // Stock's power: the same power as far as the readings can tell (2026-12-18 decision).
+    let stock = Score::new(485.7, 289.8);
+    let p = Goal::Performance;
+    assert!(p.accepts(Score::new(519.6, 292.9), stock));
+    assert!(!p.accepts(Score::new(519.6, 296.0), stock));
+    // Above Stock's power, even within the noise, a second comparison has to agree.
+    assert!(!p.clearly_accepts(Score::new(519.6, 292.9), stock));
+    assert!(p.clearly_accepts(Score::new(519.6, 289.8), stock));
+    // Results say so instead of showing +1.1 %.
+    assert!(same_power_as_stock((292.9 / 289.8 - 1.0) * 100.0));
+    assert!(same_power_as_stock(-2.0) && !same_power_as_stock(-2.5));
+    assert!(!same_power_as_stock(2.1));
 }
 
 #[test]
@@ -694,4 +749,215 @@ fn repeated_probe_failures_end_exploration() {
     }
     assert_eq!(failures, 2);
     assert!(matches!(s.decision(), Decision::Recommend { .. }));
+}
+
+#[test]
+fn section_regressions_cannot_hide_behind_the_route_average() {
+    let mut search = new(None);
+    search.bench.section_fps = Some([100.; 5]);
+    let mut candidate = Score::new(search.bench.fps * 1.1, search.bench.watts * 0.9);
+    assert!(!search.acceptable(None, candidate));
+    candidate.section_fps = Some([110., 110., 96., 110., 110.]);
+    assert!(!search.acceptable(None, candidate));
+    candidate.section_fps = Some([110., 110., 98., 110., 110.]);
+    assert!(search.acceptable(None, candidate));
+    assert!(!search.clearly_acceptable(None, candidate));
+}
+#[test]
+fn faster_throughput_cannot_hide_a_low_fps_regression() {
+    let mut search = new(None);
+    search.bench.one_pct_low_fps = Some(100.);
+    let mut candidate = Score::new(search.bench.fps * 1.1, search.bench.watts * 0.9);
+    assert!(!search.acceptable(None, candidate));
+    candidate.one_pct_low_fps = Some(96.);
+    assert!(!search.acceptable(None, candidate));
+    candidate.one_pct_low_fps = Some(98.);
+    assert!(search.acceptable(None, candidate));
+    assert!(!search.clearly_acceptable(None, candidate));
+}
+
+#[test]
+fn adaptive_ranking_requires_frame_quality_and_rechecks_thermal_drift() {
+    let mut search = new(None);
+    search.adaptive = Some(adaptive::Policy::new(&curve()));
+    search.stock.one_pct_low_fps = Some(80.);
+    search.stock.temp_c = Some(70.);
+    search.bench = search.stock;
+    let point = |mv, fps, watts, low| Point {
+        mv,
+        mhz: 2850,
+        score: Score {
+            one_pct_low_fps: Some(low),
+            temp_c: Some(70.),
+            ..Score::new(fps, watts)
+        },
+    };
+    search.points = vec![
+        point(800, 120., 180., 75.),
+        point(825, 102., 210., 80.),
+        point(850, 102.5, 205., 83.),
+        point(875, 110., 251., 87.),
+    ];
+    for goal in Goal::ALL {
+        assert_eq!(search.winner(goal).unwrap().mv, 850);
+    }
+    let mut score = search.points[2].score;
+    assert!(search.clearly_acceptable(Some(Goal::Efficiency), score));
+    score.temp_c = Some(76.);
+    assert!(!search.clearly_acceptable(Some(Goal::Efficiency), score));
+    score.one_pct_low_fps = None;
+    assert!(!search.acceptable(Some(Goal::Efficiency), score));
+}
+
+#[test]
+fn adaptive_improve_preserves_binding_and_never_retries_the_problem_point() {
+    let mut r = curve();
+    r.gpu_name = Some("test".into());
+    r.gpu_pci_ids = Some("id".into());
+    r.curve = (0..=100)
+        .map(|i| StockCurvePoint {
+            mv: 500 + i * 6,
+            mhz: 180 + i * 30,
+        })
+        .collect();
+    let mut old = stock_profile();
+    old.curve = millivolt_shared::adaptive::request(&r, 920, 2580).unwrap();
+    let search = Search::improve_stability(&r, STOCK, STOCK, 2580, &old).unwrap();
+    let Decision::Test(t) = search.decision() else {
+        panic!()
+    };
+    assert!(adaptive::target(&t.profile).unwrap().0 >= 940);
+    millivolt_shared::adaptive::generate(&r, &t.profile).unwrap();
+    r.gpu_name = Some("changed".into());
+    assert!(Search::improve_stability(&r, STOCK, STOCK, 2580, &old).is_err());
+}
+
+/// Runs the boost scenario of [`simulate_goals`] and lists each verification with whether it
+/// may settle early.
+fn verification_lengths(
+    search: Search,
+    verify: impl Fn(Stage, (u32, u32)) -> Option<Evidence>,
+) -> Vec<(Goal, u32, bool)> {
+    let mut s = search;
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        let Decision::Test(t) = s.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        assert_eq!(
+            t.cycle,
+            if t.stage == Stage::Verify || !s.fast {
+                StressCycle::Full
+            } else {
+                StressCycle::Screening
+            }
+        );
+        let evidence = match t.stage {
+            Stage::TuneMemory => bandwidth(900. + f64::from(offset(&t)) / 10.),
+            Stage::FindVoltage if mv <= 850 => Evidence::Unstable,
+            Stage::ProbeClock => PASS,
+            Stage::Verify => {
+                seen.push((t.goal.unwrap(), mv, t.settle_early));
+                verify(t.stage, (mv, mhz)).unwrap_or_else(|| boosted(mv, mhz))
+            }
+            stage => verify(stage, (mv, mhz)).unwrap_or_else(|| boosted(mv, mhz)),
+        };
+        s.advance(&t, evidence).unwrap();
+    }
+    seen
+}
+
+fn boost_search() -> Search {
+    Search::start(&doc_for_boost(), STOCK, STOCK, 2850, None).unwrap()
+}
+
+#[test]
+fn verification_settles_early_only_away_from_failures() {
+    // 850 mV failed at the Stock clock. Efficiency sits 25 mV above it, so it runs all five
+    // minutes; Balanced and Performance are well clear and may pass after three.
+    assert_eq!(
+        verification_lengths(boost_search(), |_, _| None),
+        [
+            (Goal::Balanced, 925, true),
+            (Goal::Efficiency, 875, false),
+            (Goal::Performance, 950, true),
+        ]
+    );
+    // Once 925 mV / 2970 MHz fails its verification, every candidate near it runs in full.
+    assert_eq!(
+        verification_lengths(boost_search(), |stage, pair| {
+            (stage == Stage::Verify && pair == (925, 2970)).then_some(Evidence::Unstable)
+        }),
+        [
+            (Goal::Balanced, 925, true),
+            (Goal::Balanced, 900, false),
+            (Goal::Efficiency, 875, false),
+            (Goal::Performance, 950, false),
+        ]
+    );
+    // A checkpoint from an earlier build replays with full minutes throughout.
+    assert!(
+        verification_lengths(boost_search().legacy(), |_, _| None)
+            .iter()
+            .all(|(_, _, early)| !early)
+    );
+}
+
+#[test]
+fn a_memory_failure_keeps_the_offset_s_verification_in_full() {
+    let mut s = boost_search();
+    s.failures.push((800, 2850, 3000));
+    assert!(!s.settles_early(Stage::Verify, 950, 3030, 2500));
+    assert!(s.settles_early(Stage::Verify, 950, 3030, 2000));
+    assert!(s.settles_early(Stage::Verify, 950, 3030, 0));
+    assert!(!s.settles_early(Stage::Compare, 950, 3030, 0));
+}
+
+#[test]
+fn the_clock_search_stops_past_stocks_power() {
+    // 925 mV / 2970 MHz draws 4 % more than Stock in screening: no higher point can serve
+    // Performance or Balanced, so the search moves on to verification.
+    let over = score(107., 260.);
+    let mut s = boost_search();
+    let mut stages = Vec::new();
+    for _ in 0..80 {
+        let Decision::Test(t) = s.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        stages.push((t.stage, mv, mhz));
+        let evidence = match (t.stage, mv, mhz) {
+            (Stage::FindVoltage, 850, _) => Evidence::Unstable,
+            (Stage::ProbeClock, ..) => PASS,
+            (_, 925, 2970) => over,
+            _ => boosted(mv, mhz),
+        };
+        s.advance(&t, evidence).unwrap();
+    }
+    let probes: Vec<_> = stages
+        .iter()
+        .filter(|(stage, ..)| *stage == Stage::ProbeClock)
+        .map(|&(_, mv, mhz)| (mv, mhz))
+        .collect();
+    assert_eq!(probes, [(875, 2940), (900, 3000)]);
+    assert!(!stages.contains(&(Stage::CheckBoost, 950, 3030)));
+    // The same readings without the stop: a legacy replay keeps climbing.
+    let mut legacy = boost_search().legacy();
+    let mut climbed = false;
+    for _ in 0..80 {
+        let Decision::Test(t) = legacy.decision().clone() else {
+            break;
+        };
+        let (mv, mhz) = pair(&t);
+        climbed |= t.stage == Stage::CheckBoost && (mv, mhz) == (950, 3030);
+        let evidence = match (t.stage, mv, mhz) {
+            (Stage::FindVoltage, 850, _) => Evidence::Unstable,
+            (Stage::ProbeClock, ..) => PASS,
+            (_, 925, 2970) => over,
+            _ => boosted(mv, mhz),
+        };
+        legacy.advance(&t, evidence).unwrap();
+    }
+    assert!(climbed);
 }

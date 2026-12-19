@@ -5,28 +5,30 @@
 //! desktop backend and keeps going while the window is closed.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use millivolt_desktop_core::core::BenchExportFormat;
 use millivolt_shared::{
     ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession, BenchStep,
     CAPTURE_LENGTHS_S, DEFAULT_CAPTURE_S, DEFAULT_RUNS_PER_PROFILE, FrameSample,
-    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetRiskTier, ProfileId,
-    ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile, WorkloadPreset,
-    WorkloadScene,
+    MAX_BENCH_PROFILES, MAX_RUNS_PER_PROFILE, MIN_RUNS_PER_PROFILE, PresetGoal, PresetRiskTier,
+    ProfileId, ProfileResult, ReferenceWait, SessionKind, SessionStatus, TuningProfile,
+    WorkloadPreset, WorkloadScene,
 };
 
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cyan, faint, inset, line, mint, muted, section,
-    text, text_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cyan, faint, inset, line, line_strong, mint,
+    muted, section, text, text_strong, white,
 };
 use crate::tuning::{
     GOALS, STRENGTHS, find_preset, goal_copy, goal_icon, preset_for_id, risk_copy,
 };
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, badge, banner, banner_text, button, button_sm, chip, group, grouped, ico, icon_button,
-    icons, keycaps, page_header, row, section_label, section_label_with, segmented,
+    Btn, ICO_HOST, badge, banner, banner_text, button, button_sm, centered_text, chip, chip_tagged,
+    dropdown, group, grouped, ico, ico_hover, icon_button, icons, keycaps, menu_item, menu_panel,
+    page_header, row, section_label, section_label_with, segmented, select_trigger,
 };
 
 /// Show window or Hide window while a test shows Cold Current in its own window. Hiding keeps
@@ -114,6 +116,10 @@ pub struct BenchForm {
     last_completed: usize,
     /// Notice the user closed (shown again only when a different one arrives).
     dismissed_notice: Option<String>,
+    /// **Presets** opened or closed by the user (`None` = automatic).
+    presets_open: Option<bool>,
+    /// Whether the Results menu of earlier benchmarks is open.
+    pub history_menu_open: bool,
 }
 
 impl BenchForm {
@@ -141,6 +147,8 @@ impl Default for BenchForm {
             chart_cache: None,
             last_completed: usize::MAX,
             dismissed_notice: None,
+            presets_open: None,
+            history_menu_open: false,
         }
     }
 }
@@ -233,7 +241,9 @@ fn session_title(s: &BenchSession) -> String {
         (_, BenchMode::GameCapture) => format!("In-game · {} profiles", s.results.len()),
         (_, BenchMode::Workload) => format!(
             "{} · {} profiles",
-            s.definition.scene.label(),
+            s.definition
+                .scene
+                .version_label(s.context.as_ref().map(|c| c.workload_revision)),
             s.results.len()
         ),
     };
@@ -336,6 +346,44 @@ pub(crate) fn goal_header(
                         .child(body.into()),
                 ),
         )
+}
+
+/// Strength chip in the presets grid: its risk colour as a dot, or a check mark once picked.
+fn preset_chip(
+    id: SharedString,
+    label: &'static str,
+    risk: u32,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .w(px(92.))
+        .h(px(26.))
+        .rounded_full()
+        .border_1()
+        .text_size(px(12.))
+        .tab_index(0)
+        .focus_visible(crate::widgets::focus_ring)
+        .cursor_pointer()
+        .when(on, |d| {
+            d.bg(ca(cyan(), 0.12))
+                .border_color(ca(cyan(), 0.45))
+                .text_color(c(text_strong()))
+                .child(ico(icons::CHECK, 11.).text_color(c(cyan())))
+        })
+        .when(!on, |d| {
+            d.border_color(line_strong())
+                .text_color(c(section()))
+                .hover(|s| s.border_color(white(0.2)))
+                .child(div().size(px(6.)).rounded_full().bg(c(risk)))
+        })
+        .child(centered_text(label, 12., 24.))
+        .on_click(on_click)
 }
 
 impl MainView {
@@ -821,6 +869,11 @@ impl MainView {
             "bench",
             &|id| selected.contains(id),
             MainView::toggle_bench_profile,
+            f.presets_open,
+            |this, open, cx| {
+                this.bench.presets_open = Some(open);
+                cx.notify();
+            },
             cx,
         );
         rows.push(
@@ -837,7 +890,7 @@ impl MainView {
                 .into_any_element(),
         );
 
-        // ---- How to test
+        // ---- Test settings
         let mode_options = [
             (BenchMode::GameCapture, SharedString::from("In your game")),
             (BenchMode::Workload, SharedString::from("Built-in test")),
@@ -1013,7 +1066,7 @@ impl MainView {
                 div()
                     .text_size(px(12.))
                     .text_color(c(muted()))
-                    .child("Click a stop above to add a profile"),
+                    .child("Pick a profile above to compare"),
             );
         }
         let can_start = self.snapshot.service_connected && picked > 0;
@@ -1026,7 +1079,7 @@ impl MainView {
                 format!("{picked} of {} picked", MAX_BENCH_PROFILES - 1),
             ))
             .child(grouped(rows))
-            .child(section_label("How to test"))
+            .child(section_label("Test settings"))
             .child(grouped(options))
             .child(
                 group()
@@ -1061,13 +1114,17 @@ impl MainView {
             )
     }
 
-    /// "Your profiles" chips and one strength track per goal (the Tuning page's track), shared
-    /// by the benchmark builder (several picks) and the stress test (one pick).
+    /// "Your profiles" chips and the built-in presets as one row of strength chips per goal,
+    /// shared by the benchmark builder (several picks) and the stress test (one pick). The
+    /// presets fold away behind **Presets** while the user has their own profiles and none of
+    /// the presets is picked; `presets_open` overrides that once the user opens or closes them.
     pub(crate) fn profile_picker_rows(
         &self,
         prefix: &'static str,
         is_on: &dyn Fn(&ProfileId) -> bool,
         on_pick: fn(&mut MainView, ProfileId, &mut Context<MainView>),
+        presets_open: Option<bool>,
+        on_toggle_presets: fn(&mut MainView, bool, &mut Context<MainView>),
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let family = self.active_family();
@@ -1077,14 +1134,10 @@ impl MainView {
             let mut chips = div().flex().flex_wrap().gap(px(6.)).mt(px(10.));
             for (i, (p, daily)) in own.iter().enumerate() {
                 let id = p.id.clone();
-                let label = if *daily {
-                    format!("{} (everyday)", p.name)
-                } else {
-                    p.name.clone()
-                };
-                chips = chips.child(chip(
+                chips = chips.child(chip_tagged(
                     SharedString::from(format!("{prefix}-own-{i}")),
-                    label,
+                    p.name.clone(),
+                    daily.then_some("Everyday"),
                     is_on(&p.id),
                     cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
                 ));
@@ -1096,103 +1149,113 @@ impl MainView {
                     .child(goal_header(
                         icons::STAR,
                         "Your profiles",
-                        "Your everyday and custom profiles",
+                        "Saved and Auto-tune profiles",
                     ))
                     .child(chips)
                     .into_any_element(),
             );
         }
-        let pos = |i: usize| relative(i as f32 / 3.0);
-        for goal in GOALS {
-            let stops: Vec<(usize, PresetRiskTier, ProfileId)> = STRENGTHS
-                .iter()
-                .enumerate()
-                .filter_map(|(i, risk)| {
-                    let p = find_preset(&self.snapshot.vetted_presets, &family, goal, *risk)?;
-                    Some((i, *risk, ProfileId::new(&p.id).ok()?))
+
+        // Presets for the detected card family: goal by strength.
+        let goals: Vec<(PresetGoal, Vec<(PresetRiskTier, ProfileId)>)> = GOALS
+            .iter()
+            .filter_map(|goal| {
+                let stops: Vec<(PresetRiskTier, ProfileId)> = STRENGTHS
+                    .iter()
+                    .filter_map(|risk| {
+                        let p = find_preset(&self.snapshot.vetted_presets, &family, *goal, *risk)?;
+                        Some((*risk, ProfileId::new(&p.id).ok()?))
+                    })
+                    .collect();
+                (!stops.is_empty()).then_some((*goal, stops))
+            })
+            .collect();
+        if goals.is_empty() {
+            return rows;
+        }
+        let picked = goals
+            .iter()
+            .flat_map(|(_, stops)| stops)
+            .filter(|(_, id)| is_on(id))
+            .count();
+        let open = presets_open.unwrap_or(own.is_empty() || picked > 0);
+        let summary = match picked {
+            0 => String::new(),
+            1 => "1 picked".to_owned(),
+            n => format!("{n} picked"),
+        };
+        let mut presets = div().px(px(14.)).py(px(12.)).child(
+            div()
+                .id(SharedString::from(format!("{prefix}-presets")))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .cursor_pointer()
+                .group(ICO_HOST)
+                .on_click(cx.listener(move |this, _, _, cx| on_toggle_presets(this, !open, cx)))
+                .child(div().flex_1().min_w_0().child(goal_header(
+                    icons::BOLT,
+                    "Presets",
+                    "Ready-made settings for your card, from Gentle to Max",
+                )))
+                .when(!open && picked > 0, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(muted()))
+                            .child(summary),
+                    )
                 })
-                .collect();
-            if stops.is_empty() {
-                continue;
-            }
-            let (title, body) = goal_copy(goal);
-            let mut track = div().relative().h(px(28.)).mx(px(40.)).child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(12.))
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(white(0.11)),
-            );
-            let mut labels = div().relative().h(px(18.)).mt(px(3.)).mx(px(40.));
-            for (i, risk, id) in stops {
-                let on = is_on(&id);
-                let key = id.as_str().to_string();
-                let id_label = id.clone();
-                track = track.child(
+                .child(ico_hover(
+                    if open {
+                        icons::CHEVRON_DOWN
+                    } else {
+                        icons::CHEVRON_RIGHT
+                    },
+                    13.,
+                    muted(),
+                    c(text()),
+                )),
+        );
+        if open {
+            let mut grid = div().flex().flex_col().gap(px(8.)).mt(px(12.)).pl(px(40.));
+            for (goal, stops) in goals {
+                let (title, _) = goal_copy(goal);
+                let mut line = div().flex().items_center().gap(px(6.)).child(
                     div()
-                        .id(SharedString::from(format!("{prefix}-stop-{key}")))
-                        .absolute()
-                        .left(pos(i))
-                        .top(px(2.))
-                        .ml(px(-12.))
-                        .size(px(24.))
-                        .rounded_full()
+                        .flex_none()
+                        .w(px(104.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(on, |d| {
-                            d.bg(c(cyan())).child(
-                                ico(icons::CHECK, 12.)
-                                    .text_color(c(crate::theme::palette().primary_text)),
-                            )
-                        })
-                        .when(!on, |d| {
-                            d.border_2()
-                                .border_color(crate::theme::line_strong())
-                                .bg(c(inset()))
-                                .hover(|s| s.border_color(ca(cyan(), 0.5)))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx))),
+                        .gap(px(7.))
+                        .text_size(px(12.5))
+                        .text_color(c(text()))
+                        .child(ico(goal_icon(goal), 13.).text_color(c(crate::theme::text_soft())))
+                        .child(title),
                 );
-                labels = labels.child(
-                    div()
-                        .id(SharedString::from(format!("{prefix}-stop-label-{key}")))
-                        .absolute()
-                        .left(pos(i))
-                        .ml(px(-44.))
-                        .w(px(88.))
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .gap(px(5.))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .when(on, |d| {
-                            d.font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(text_strong()))
-                        })
-                        .when(!on, |d| d.text_color(c(muted())))
-                        .child(div().size(px(6.)).rounded_full().bg(c(risk_copy(risk).0)))
-                        .child(crate::tuning::strength_name(risk))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| on_pick(this, id_label.clone(), cx)),
-                        ),
-                );
+                for (risk, id) in stops {
+                    let key = id.as_str().to_string();
+                    let on = is_on(&id);
+                    line = line.child(preset_chip(
+                        SharedString::from(format!("{prefix}-stop-{key}")),
+                        crate::tuning::strength_name(risk),
+                        risk_copy(risk).0,
+                        on,
+                        cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
+                    ));
+                }
+                grid = grid.child(line);
             }
-            rows.push(
+            presets = presets.child(grid).child(
                 div()
-                    .px(px(14.))
-                    .pt(px(12.))
-                    .pb(px(10.))
-                    .child(goal_header(goal_icon(goal), title, body))
-                    .child(div().mt(px(8.)).child(track).child(labels))
-                    .into_any_element(),
+                    .mt(px(10.))
+                    .pl(px(40.))
+                    .text_size(px(11.5))
+                    .text_color(c(muted()))
+                    .child("Stronger presets save more, but fewer cards can run them."),
             );
         }
+        rows.push(presets.into_any_element());
         rows
     }
 
@@ -1230,34 +1293,76 @@ impl MainView {
             && self.snapshot.bench.session_id.as_deref() == Some(&session.id);
         let paused_this = matches!(session.status, SessionStatus::Paused { .. });
 
-        // History
-        let mut history = div().flex().flex_wrap().gap(px(6.)).p(px(12.));
+        // History: earlier benchmarks in a menu beside the heading.
+        let open = self.bench.history_menu_open;
+        let mut menu = menu_panel()
+            .w(px(420.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.bench.history_menu_open = false;
+                cx.notify();
+            }));
         for (i, s) in sessions.iter().take(12).enumerate() {
             let id = s.id.clone();
-            history = history.child(chip(
-                ("bench-history", i),
-                session_title(s),
-                s.id == viewing_id,
-                cx.listener(move |this, _, _, cx| {
-                    this.bench.viewing = Some(id.clone());
-                    this.bench.chart_profile = 0;
-                    cx.notify();
-                }),
-            ));
+            menu = menu.child(
+                menu_item(("bench-history", i), session_title(s), s.id == viewing_id)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.bench.viewing = Some(id.clone());
+                            this.bench.chart_profile = 0;
+                            this.bench.history_menu_open = false;
+                            cx.notify();
+                        }),
+                    ),
+            );
         }
-        out = out
-            .child(section_label("Results"))
-            .child(group().child(history));
+        let picker = dropdown(
+            select_trigger("bench-history-picker", session_title(&session), open)
+                .max_w(px(420.))
+                // Mouse-down (not click) so it pairs with the menu's click-outside close.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.bench.history_menu_open = !open;
+                        cx.notify();
+                    }),
+                ),
+            open,
+            menu,
+        );
+        out = out.child(section_label("Results").items_center().child(picker));
 
         // Summary line
-        let mut facts = vec![session_title(&session)];
+        let mut facts: Vec<String> = Vec::new();
         if let Some(gpu) = &session.gpu_name {
             facts.push(gpu.clone());
         }
         if let Some(adapter) = &session.workload_adapter {
             facts.push(format!("workload on {adapter}"));
         }
-        if session.kind == SessionKind::Queue {
+        facts.push(millivolt_shared::app_version_label(
+            session.app_version.as_deref(),
+        ));
+        if let Some(ctx) = &session.context {
+            if let Some(driver) = &ctx.driver {
+                facts.push(format!("driver {driver}"));
+            }
+            facts.push(format!("method {}", ctx.methodology));
+            if let Some(stock) = session.results.iter().find(|r| r.profile.is_stock())
+                && let Some(delta) = sessions
+                    .iter()
+                    .filter(|s| s.created_unix_s < session.created_unix_s)
+                    .find_map(|s| {
+                        millivolt_desktop_core::historical_fps_delta_pct(
+                            s,
+                            &session,
+                            &stock.profile,
+                        )
+                    })
+            {
+                facts.push(format!("Stock {delta:+.1}% FPS vs previous matching test"));
+            }
+        } else if session.kind == SessionKind::Queue {
             facts.push(format!(
                 "differences under {:.1}% count as noise{}",
                 session.analysis.noise_threshold_pct,
@@ -1439,9 +1544,28 @@ impl MainView {
             badges = badges.child(badge(format!("Unstable · {}", reason.describe()), CORAL));
             any_badge = true;
         }
+        if let Some(summary) = &r.summary {
+            use millivolt_shared::Comparison;
+            if summary.mean.interference || r.runs.iter().any(|run| !run.thermally_settled) {
+                badges = badges.child(badge("Unsettled or interrupted", AMBER));
+                any_badge = true;
+            } else if !r.profile.is_stock() && r.unstable.is_none() {
+                let label = match summary.comparison {
+                    Comparison::Improvement => "Faster",
+                    Comparison::Regression => "Slower",
+                    Comparison::Equivalent => "Within 1%",
+                    Comparison::Inconclusive => "Inconclusive",
+                };
+                badges = badges.child(badge(label, muted()));
+                any_badge = true;
+            }
+        }
         if !r.flags.is_empty() {
             badges = badges.child(badge("Regression?", AMBER));
             any_badge = true;
+        }
+        if let Some([general, shader, memory, geometry, mixed]) = m.and_then(|m| m.section_fps) {
+            name=name.child(div().text_size(px(11.)).text_color(c(muted())).child(format!("FPS by load: general {general:.1}, shader {shader:.1}, memory {memory:.1}, geometry {geometry:.1}, mixed {mixed:.1}")));
         }
         if any_badge {
             name = name.child(badges);

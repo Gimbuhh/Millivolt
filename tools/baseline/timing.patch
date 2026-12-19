@@ -1,0 +1,80 @@
+diff --git a/crates/bench-engine/src/auto_tune/runner.rs b/crates/bench-engine/src/auto_tune/runner.rs
+index 433baaa..ec1da4e 100644
+--- a/crates/bench-engine/src/auto_tune/runner.rs
++++ b/crates/bench-engine/src/auto_tune/runner.rs
+@@ -207,6 +207,10 @@ impl BenchEngine {
+         request: TuneRequest,
+         saved: &mut Option<Job>,
+     ) -> Result<Decision, TuneError> {
++        let start = self.env.now_ms();
++        let mut timings = Vec::new();
++        let mut warmups = Vec::new();
++        self.reference_warmup = None;
+         let job = match request {
+             TuneRequest::Start { improve, goals } => {
+                 let goals = if improve.is_some() { Vec::new() } else { goals };
+@@ -222,6 +226,9 @@ impl BenchEngine {
+                 self.progress.profile_name = Some("Stock".into());
+                 let measurement = self.tune_benchmark(gpu, false);
+                 self.end_measurement()?;
++                let split = self.env.now_ms();
++                timings.push(split - start);
++                warmups.push(self.reference_warmup.take());
+                 let incomplete = || {
+                     TuneError::Paused(
+                         "Stock did not pass with complete clock and power readings.".into(),
+@@ -241,6 +248,8 @@ impl BenchEngine {
+                 self.progress.run_number += 1;
+                 let screening = self.tune_screen(gpu, 1, false, &at_stock);
+                 self.end_measurement()?;
++                timings.push(self.env.now_ms() - split);
++                warmups.push(None);
+                 let after = recovery::confirmed_stock(&*self.service)?;
+                 if after.last_driver_reset_unix_s != reset {
+                     return Err(TuneError::Paused(
+@@ -269,6 +278,7 @@ impl BenchEngine {
+             }
+         };
+         while matches!(job.decision(), Decision::Test(_)) {
++            let trial_start = self.env.now_ms();
+             self.drain_pending()?;
+             let trial = job.begin(&*self.service, self.now_s())?;
+             self.env.tuning_trial(Some(&trial), job.memory_limit());
+@@ -300,7 +310,10 @@ impl BenchEngine {
+                     "Cold Current did not return a complete measurement.".into(),
+                 ));
+             }
++            timings.push(self.env.now_ms() - trial_start);
++            warmups.push(self.reference_warmup.take());
+             self.progress.completed_runs += 1;
+         }
++        recovery::diagnostic::capture(job, timings, warmups);
+         Ok(job.decision().clone())
+     }
+diff --git a/crates/bench-engine/src/engine.rs b/crates/bench-engine/src/engine.rs
+index 26069a4..67fc242 100644
+--- a/crates/bench-engine/src/engine.rs
++++ b/crates/bench-engine/src/engine.rs
+@@ -234,6 +234,7 @@ pub struct BenchEngine {
+     workload: Box<dyn WorkloadHost>,
+     store: BenchStore,
+     config: EngineConfig,
++    reference_warmup: Option<(u64, bool)>,
+     progress: BenchProgress,
+     last: Option<TelemetrySnapshot>,
+     temps: VecDeque<(u64, f32)>,
+@@ -253,6 +254,7 @@ impl BenchEngine {
+             workload,
+             store,
+             config,
++            reference_warmup: None,
+             progress: BenchProgress::default(),
+             last: None,
+             temps: VecDeque::new(),
+@@ -1297,5 +1299,6 @@ impl BenchEngine {
+                 _ => {}
+             }
+         }
++        self.reference_warmup = Some((self.env.now_ms() - t0, settled));
+         let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
+         self.progress.fps = None;

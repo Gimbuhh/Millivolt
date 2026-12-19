@@ -270,7 +270,10 @@ impl GpuTuner for SidecarTuner {
         }
 
         let tmp = ScopedTempFile::new(&self.config.scratch_dir, "apply")?;
-        let args = build_apply_args(profile, tmp.path());
+        let args =
+            build_apply_args(profile, tmp.path()).ok_or_else(|| ServiceError::Validation {
+                message: "Adaptive tuning requires a protected reference.".into(),
+            })?;
         info!(profile_id = %profile.id, "executing pinned simple-nvidia-undervolt apply");
         let out = self.execute_tuner(&args)?;
         if out.exit_code != 0 {
@@ -294,6 +297,42 @@ impl GpuTuner for SidecarTuner {
                 mismatch_detail: Some(detail),
             }),
         }
+    }
+
+    fn apply_adaptive(
+        &self,
+        profile: &TuningProfile,
+        reference: &ReferenceCurveDocument,
+    ) -> Result<TunerApplyResult, ServiceError> {
+        let applied_tuning =
+            millivolt_shared::adaptive::generate(reference, profile).map_err(|e| {
+                ServiceError::Validation {
+                    message: e.to_string(),
+                }
+            })?;
+        let input = ScopedTempFile::new(&self.config.scratch_dir, "adaptive")?;
+        let replay = crate::verify::replay_document(&applied_tuning);
+        let bytes = serde_json::to_vec(&replay).map_err(|e| ServiceError::Persistence {
+            message: e.to_string(),
+        })?;
+        millivolt_shared::atomic_write_bytes(input.path(), &bytes, false).map_err(|e| {
+            ServiceError::Persistence {
+                message: e.to_string(),
+            }
+        })?;
+        let output = self.execute_tuner(&crate::argv::adaptive_args(profile.gpu, input.path()))?;
+        if output.exit_code != 0 {
+            return Err(summarize_failure("adaptive replay", &output));
+        }
+        let verified_status = self.status(profile.gpu)?;
+        let mismatch_detail =
+            crate::verify_adaptive(&applied_tuning, &verified_status.tuning).err();
+        Ok(TunerApplyResult {
+            applied_tuning,
+            verified_status,
+            readback_matched: mismatch_detail.is_none(),
+            mismatch_detail,
+        })
     }
 
     fn reset_to_stock(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError> {
