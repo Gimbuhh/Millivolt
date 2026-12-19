@@ -103,10 +103,9 @@ impl Run {
     /// No job runs and the service accepts a new one (no component update in progress).
     fn idle(&mut self) {
         self.wait(|core| {
-            let service_ready = core
-                .snapshot()
-                .service_state
-                .is_some_and(|s| s.component_activity.is_none());
+            let service_ready = core.snapshot().service_state.is_some_and(|s| {
+                !millivolt_shared::components::blocks_gpu_tests(s.component_activity.as_ref())
+            });
             (!core.bench_running() && service_ready).then_some(())
         });
     }

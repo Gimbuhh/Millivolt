@@ -180,7 +180,7 @@ impl Checkpoint {
 pub fn normal(state: &ServiceState) -> bool {
     state.safety == SafetyState::Normal
         && state.storage == StorageHealth::Healthy
-        && state.component_activity.is_none()
+        && !millivolt_shared::components::blocks_gpu_tests(state.component_activity.as_ref())
         && !state.pending_reboot
         && state.reference_curve_stored
 }

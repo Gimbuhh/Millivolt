@@ -700,6 +700,20 @@ pub struct ComponentActivity {
     pub started_at_unix_s: u64,
 }
 
+impl ComponentActivity {
+    /// Whether benchmarks, stress tests and Auto-tune wait for this operation. Checking for a
+    /// newer component list changes nothing on the card, so it never holds them up. Installs,
+    /// removals and rollbacks do; an automatic install after a check claims its own activity.
+    pub fn blocks_gpu_tests(&self) -> bool {
+        self.operation != ComponentOperation::RefreshManifest
+    }
+}
+
+/// Whether `activity` holds up benchmarks, stress tests and Auto-tune.
+pub fn blocks_gpu_tests(activity: Option<&ComponentActivity>) -> bool {
+    activity.is_some_and(ComponentActivity::blocks_gpu_tests)
+}
+
 /// Result of the last finished operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentOutcome {

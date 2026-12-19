@@ -537,7 +537,9 @@ impl MainView {
                 v.safety == SafetyState::Normal
                     && !v.pending_reboot
                     && v.storage == StorageHealth::Healthy
-                    && v.component_activity.is_none()
+                    && !millivolt_shared::components::blocks_gpu_tests(
+                        v.component_activity.as_ref(),
+                    )
             });
         let status = match (s.active_cap_mv, s.active_cap_mhz) {
             (Some(mv), Some(mhz)) if s.service_connected => {

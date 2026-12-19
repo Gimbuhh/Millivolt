@@ -866,7 +866,7 @@ impl MainView {
         if s.pending_reboot {
             return Some("Restart Windows before tuning.");
         }
-        if s.component_activity.is_some() {
+        if millivolt_shared::components::blocks_gpu_tests(s.component_activity.as_ref()) {
             return Some("Wait for the component update to finish.");
         }
         if self.snapshot.bench.paused.is_some() {

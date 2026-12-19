@@ -41,6 +41,32 @@ fn fixture() -> (Harness, MockService, Device, Job) {
 }
 
 #[test]
+fn a_component_list_check_never_pauses_a_trial() {
+    use millivolt_shared::{ComponentActivity, ComponentOperation, InstallPhase};
+    let activity = |operation| ComponentActivity {
+        operation,
+        component: None,
+        phase: InstallPhase::FetchingManifest,
+        bytes_done: 0,
+        bytes_total: None,
+        started_at_unix_s: 0,
+    };
+    let (h, service, _device, mut job) = fixture();
+    let first = job.begin(&service, BOOT).unwrap();
+    h.w().state.component_activity = Some(activity(ComponentOperation::RefreshManifest));
+    job.finish(&service, &first, PASS).unwrap();
+    assert!(!job.paused());
+    // An install still pauses the search until Resume.
+    let second = job.begin(&service, BOOT + 70).unwrap();
+    h.w().state.component_activity = Some(activity(ComponentOperation::Install));
+    assert!(matches!(
+        job.finish(&service, &second, PASS),
+        Err(Error::Changed)
+    ));
+    assert!(job.paused());
+}
+
+#[test]
 fn crash_under_load_returns_to_stock_and_resume_skips_that_trial() {
     let (h, service, device, mut job) = fixture();
     let first = job.begin(&service, BOOT).unwrap();

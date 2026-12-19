@@ -904,7 +904,7 @@ impl BenchEngine {
                 "Millivolt's protected storage is insecure: {reason}"
             ));
         }
-        if st.component_activity.is_some() {
+        if millivolt_shared::components::blocks_gpu_tests(st.component_activity.as_ref()) {
             return Err(
                 "A component update is running. Start the benchmark when it has finished.".into(),
             );

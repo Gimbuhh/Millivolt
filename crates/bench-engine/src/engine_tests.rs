@@ -1403,6 +1403,36 @@ fn preflight_refuses_safe_mode_pending_auto_apply_and_a_busy_gpu() {
     assert!(matches!(out, BenchOutcome::Refused(_)));
 }
 
+fn component_activity(
+    operation: millivolt_shared::ComponentOperation,
+) -> millivolt_shared::ComponentActivity {
+    millivolt_shared::ComponentActivity {
+        operation,
+        component: None,
+        phase: millivolt_shared::InstallPhase::FetchingManifest,
+        bytes_done: 0,
+        bytes_total: None,
+        started_at_unix_s: 0,
+    }
+}
+
+#[test]
+fn a_component_list_check_never_holds_up_a_benchmark() {
+    use millivolt_shared::ComponentOperation;
+    let h = Harness::new("components");
+    let prior = daily_prior(&h);
+    h.w().state.component_activity = Some(component_activity(ComponentOperation::Install));
+    let out = h
+        .engine()
+        .start_queue(workload_def(1, vec![custom("uv-a", 925, 0)]), prior.clone());
+    assert!(matches!(out, BenchOutcome::Refused(ref m) if m.contains("component update")));
+    h.w().state.component_activity = Some(component_activity(ComponentOperation::RefreshManifest));
+    let out = h
+        .engine()
+        .start_queue(workload_def(1, vec![custom("uv-a", 925, 0)]), prior);
+    assert!(matches!(out, BenchOutcome::Completed { .. }), "{out:?}");
+}
+
 #[test]
 fn reference_curve_is_captured_once_at_stock_idle_and_cool_when_missing() {
     let h = Harness::new("refcurve");
