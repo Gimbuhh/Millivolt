@@ -121,6 +121,7 @@ fn an_import_never_replaces_a_saved_profile() {
         report,
         ImportReport {
             added: 1,
+            renamed: 1,
             already_saved: 1,
             starred: 2,
             ..ImportReport::default()
@@ -480,6 +481,58 @@ fn focus_copy_preserves_favorites_and_daily_until_explicit_adoption() {
     );
 }
 #[test]
+fn import_preview_lists_the_profiles_it_would_add() {
+    let (from, dir) = temp_core("incoming-from");
+    from.save_custom_profile(profile("same", "Same", 900, 2800))
+        .unwrap();
+    from.save_custom_profile(profile("named", "Daily", 925, 2850))
+        .unwrap();
+    from.save_custom_profile(profile("quiet", "Quiet", 875, 2700))
+        .unwrap();
+    from.toggle_favorite(&ProfileId::new("quiet").unwrap())
+        .unwrap();
+    let path = dir.join("incoming.json");
+    from.export_profiles(&path).unwrap();
+    let (to, _) = temp_core("incoming-to");
+    to.save_custom_profile(profile("same", "Same", 900, 2800))
+        .unwrap();
+    to.save_custom_profile(profile("mine", "Daily", 950, 2900))
+        .unwrap();
+    let preview = to.preview_import(&path).unwrap();
+    let incoming: Vec<_> = preview
+        .incoming
+        .iter()
+        .map(|p| (p.profile.name.as_str(), p.renamed, p.favorite))
+        .collect();
+    assert_eq!(
+        incoming,
+        vec![("Daily (imported)", true, false), ("Quiet", false, true)]
+    );
+    // No service in tests, so the card checks wait.
+    assert_eq!(
+        preview.notes,
+        "1 profile is already saved, so it is skipped. Card checks wait until the service is \
+         connected."
+    );
+    assert_eq!(custom(&to).len(), 2, "a preview saves nothing");
+}
+#[test]
+fn reimporting_an_own_export_has_nothing_to_confirm() {
+    let (core, dir) = temp_core("reimport-own");
+    core.save_custom_profile(profile("own-a", "A", 900, 2800))
+        .unwrap();
+    core.save_custom_profile(profile("own-b", "B", 925, 2850))
+        .unwrap();
+    let path = dir.join("own.json");
+    core.export_profiles(&path).unwrap();
+    let preview = core.preview_import(&path).unwrap();
+    assert!(!preview.changes, "{}", preview.summary);
+    assert_eq!(
+        preview.summary,
+        "Nothing new to import: 2 profiles in this file are already saved."
+    );
+}
+#[test]
 fn import_preview_is_immutable_and_revisions_are_remapped_without_authority() {
     let (from, dir) = temp_core("m9-from");
     let first = profile("family", "First", 900, 2800);
@@ -494,7 +547,13 @@ fn import_preview_is_immutable_and_revisions_are_remapped_without_authority() {
     to.save_custom_profile(profile("family", "Existing", 875, 2700))
         .unwrap();
     let preview = to.preview_import(&path).unwrap();
-    assert!(preview.summary.contains("1 existing IDs"));
+    assert!(preview.changes);
+    assert!(preview.summary.starts_with("Adds 1 profile."));
+    assert!(
+        preview
+            .summary
+            .contains("Your saved profiles stay as they are.")
+    );
     assert_eq!(custom(&to).len(), 1);
     fs::write(&path, "changed").unwrap();
     to.confirm_import(preview).unwrap();
@@ -711,4 +770,30 @@ fn profile_history_and_imported_runs_stay_bounded() {
     assert!(counts.values().all(|&n| n <= MAX_REVISIONS_PER_PROFILE));
     assert_eq!(settings.portable_runs.len(), MAX_PROFILES);
     assert_eq!(settings.portable_runs[0], serde_json::Value::from(7));
+}
+
+#[test]
+fn import_preview_says_in_plain_words_what_is_added_and_skipped() {
+    let report = |added, renamed, already_saved, out_of_bounds| ImportReport {
+        added,
+        renamed,
+        already_saved,
+        out_of_bounds,
+        ..ImportReport::default()
+    };
+    assert_eq!(
+        report(0, 0, 3, 0).preview(false),
+        "Nothing new to import: 3 profiles in this file are already saved."
+    );
+    assert_eq!(
+        report(0, 0, 1, 0).preview(false),
+        "Nothing new to import: 1 profile in this file is already saved."
+    );
+    assert_eq!(
+        report(2, 1, 1, 1).preview(false),
+        "Adds 2 profiles. 1 profile is already saved, so it is skipped. 1 profile gets \
+         \"(imported)\" after the name, because you already use that name. 1 profile is \
+         skipped because its settings don't fit this card. Your saved profiles stay as \
+         they are."
+    );
 }

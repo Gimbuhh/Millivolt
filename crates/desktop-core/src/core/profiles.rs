@@ -177,6 +177,8 @@ impl PreferencesReport {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ImportReport {
     added: usize,
+    /// Added with "(imported)" after the name, because a saved profile already uses it.
+    renamed: usize,
     already_saved: usize,
     out_of_bounds: usize,
     starred: usize,
@@ -184,6 +186,109 @@ struct ImportReport {
 }
 
 impl ImportReport {
+    /// What confirming will do, shown before the import (nothing is saved yet).
+    fn preview(&self, compatibility_pending: bool) -> String {
+        let parts: Vec<String> = self
+            .sentences(compatibility_pending)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        parts.join(" ")
+    }
+
+    /// The preview's sentences apart from the ones the faded new profiles already show (how
+    /// many are added, renamed, and that saved profiles stay).
+    fn notes(&self, compatibility_pending: bool) -> String {
+        let parts: Vec<String> = self
+            .sentences(compatibility_pending)
+            .into_iter()
+            .filter(|(shown, _)| !shown)
+            .map(|(_, s)| s)
+            .collect();
+        parts.join(" ")
+    }
+
+    /// Each preview sentence, `true` when the faded new profiles show the same thing.
+    fn sentences(&self, compatibility_pending: bool) -> Vec<(bool, String)> {
+        let mut parts = Vec::new();
+        // With new profiles the faded cards show what is added; without, this says why not.
+        parts.push((
+            self.added > 0,
+            match (self.added, self.starred) {
+                (0, 0) if self.already_saved > 0 => format!(
+                    "Nothing new to import: {} in this file {} already saved.",
+                    count(self.already_saved, "profile", "profiles"),
+                    if self.already_saved == 1 { "is" } else { "are" }
+                ),
+                (0, 0) => "This file has nothing to import.".to_string(),
+                (added, 0) => format!("Adds {}.", count(added, "profile", "profiles")),
+                (0, starred) => format!("Adds {}.", count(starred, "favorite", "favorites")),
+                (added, starred) => format!(
+                    "Adds {} and {}.",
+                    count(added, "profile", "profiles"),
+                    count(starred, "favorite", "favorites")
+                ),
+            },
+        ));
+        if self.already_saved > 0 && (self.added > 0 || self.starred > 0) {
+            parts.push((
+                false,
+                format!(
+                    "{} already saved, so {} skipped.",
+                    count(self.already_saved, "profile is", "profiles are"),
+                    if self.already_saved == 1 {
+                        "it is"
+                    } else {
+                        "they are"
+                    }
+                ),
+            ));
+        }
+        if self.renamed > 0 {
+            parts.push((
+                true,
+                format!(
+                    "{} \"(imported)\" after the name, because you already use that name.",
+                    count(self.renamed, "profile gets", "profiles get")
+                ),
+            ));
+        }
+        if self.out_of_bounds > 0 {
+            parts.push((
+                false,
+                format!(
+                    "{} skipped because {} this card.",
+                    count(self.out_of_bounds, "profile is", "profiles are"),
+                    if self.out_of_bounds == 1 {
+                        "its settings don't fit"
+                    } else {
+                        "their settings don't fit"
+                    }
+                ),
+            ));
+        }
+        if self.favorites_full > 0 {
+            parts.push((
+                false,
+                format!(
+                    "{} not added because your {MAX_FAVORITE_PROFILES} favorites are taken.",
+                    count(self.favorites_full, "favorite is", "favorites are")
+                ),
+            ));
+        }
+        if self.added > 0 {
+            parts.push((true, "Your saved profiles stay as they are.".to_string()));
+        }
+        // Only profiles being added are checked against the card.
+        if compatibility_pending && self.added > 0 {
+            parts.push((
+                false,
+                "Card checks wait until the service is connected.".to_string(),
+            ));
+        }
+        parts
+    }
+
     fn message(&self, other_gpu: Option<&str>) -> String {
         let mut parts = Vec::new();
         parts.push(match (self.added, self.starred) {
@@ -448,6 +553,7 @@ fn merge(
             let name = format!("{} (imported)", profile.name);
             if name.len() <= 128 {
                 profile.name = name;
+                report.renamed += 1;
             }
         }
         taken.insert(profile.id.as_str().to_string());
@@ -550,6 +656,45 @@ fn portable(mut run: AutoTuneRecord) -> AutoTuneRecord {
 pub struct ImportPreview {
     bytes: Vec<u8>,
     pub summary: String,
+    /// Confirming would change something. When it's false the file holds only what is
+    /// already saved, so there is nothing to confirm.
+    pub changes: bool,
+    /// The profiles confirming adds, with the IDs and names they get here, shown faded beside
+    /// the saved ones until the user decides.
+    pub incoming: Vec<IncomingProfile>,
+    /// What the faded profiles don't show: skipped profiles, full favorites, card checks and
+    /// restored preferences. Empty when there is nothing more to say.
+    pub notes: String,
+}
+
+impl Merged {
+    /// After confirming, only the message is used.
+    fn message(summary: String) -> Self {
+        Self {
+            summary,
+            changes: true,
+            incoming: Vec::new(),
+            notes: String::new(),
+        }
+    }
+}
+
+/// A profile an import would add.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomingProfile {
+    pub profile: TuningProfile,
+    /// "(imported)" was added to the name, because a saved profile already uses it.
+    pub renamed: bool,
+    /// It also takes a free favorite slot.
+    pub favorite: bool,
+}
+
+/// The result of merging a profile file: the preview, or after confirming, the message.
+struct Merged {
+    summary: String,
+    changes: bool,
+    incoming: Vec<IncomingProfile>,
+    notes: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -884,13 +1029,22 @@ impl AppCore {
         fs::File::open(path)
             .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|e| e.to_string())?;
-        let summary = self.merge_file(&bytes, None)?;
-        Ok(ImportPreview { bytes, summary })
+        let merged = self.merge_file(&bytes, None)?;
+        Ok(ImportPreview {
+            bytes,
+            summary: merged.summary,
+            changes: merged.changes,
+            incoming: merged.incoming,
+            notes: merged.notes,
+        })
     }
     pub fn confirm_import(&self, preview: ImportPreview) -> Result<String, String> {
         self.merge_file(&preview.bytes, Some(&preview.summary))
+            .map(|merged| merged.summary)
     }
-    fn merge_file(&self, bytes: &[u8], reviewed: Option<&str>) -> Result<String, String> {
+    /// Merges the file into a copy of the settings. Without `reviewed` it returns the preview
+    /// and whether confirming would change anything; with it, it saves and returns the result.
+    fn merge_file(&self, bytes: &[u8], reviewed: Option<&str>) -> Result<Merged, String> {
         let mut file = parse(bytes)?;
         // Runs archived on this PC are already in Past runs.
         let local: HashSet<String> = self.auto_tune_history().into_iter().map(|r| r.id).collect();
@@ -917,11 +1071,6 @@ impl AppCore {
             .clone()
             .filter(|made_on| here.as_ref().is_some_and(|here| here != made_on));
         let taken = taken_ids(&g);
-        let conflicts = file
-            .profiles
-            .iter()
-            .filter(|p| taken.contains(p.id.as_str()))
-            .count();
         let mut settings = g.settings.clone();
         let restored = file
             .preferences
@@ -929,24 +1078,37 @@ impl AppCore {
             .map(|prefs| restore_preferences(&mut settings, &g.layouts, &prefs));
         let mut report = merge(&mut settings, file, taken);
         report.out_of_bounds += skipped;
-        let mut summary = format!(
-            "{} new profiles, {} existing IDs, {} duplicates, {} incompatible, {} new favorites. Existing profiles stay unchanged. {}",
-            report.added,
-            conflicts,
-            report.already_saved,
-            report.out_of_bounds,
-            report.starred,
-            if device.is_none() {
-                "GPU compatibility is pending."
-            } else {
-                ""
-            }
-        );
+        let mut summary = report.preview(device.is_none());
+        let mut notes = report.notes(device.is_none());
         if let Some(restored) = &restored {
             summary = format!("{} {}", summary.trim_end(), restored.summary());
+            notes = format!("{notes} {}", restored.summary()).trim().to_string();
         }
         let Some(reviewed) = reviewed else {
-            return Ok(summary);
+            let saved = &g.settings.custom_profiles;
+            let incoming = settings
+                .custom_profiles
+                .iter()
+                .filter(|p| !saved.iter().any(|s| s.id == p.id))
+                .map(|p| IncomingProfile {
+                    renamed: p
+                        .name
+                        .strip_suffix(" (imported)")
+                        .is_some_and(|name| saved.iter().any(|s| s.name == name)),
+                    favorite: settings
+                        .favorite_profiles
+                        .iter()
+                        .flatten()
+                        .any(|f| f == &p.id),
+                    profile: p.clone(),
+                })
+                .collect();
+            return Ok(Merged {
+                changes: restored.is_some() || settings != g.settings,
+                summary,
+                incoming,
+                notes,
+            });
         };
         if summary != reviewed {
             return Err("Profiles changed. Review the import again.".into());
@@ -958,7 +1120,7 @@ impl AppCore {
         let Some(restored) = restored else {
             drop(g);
             self.emit_state_changed();
-            return Ok(report.message(other_gpu.as_deref()));
+            return Ok(Merged::message(report.message(other_gpu.as_deref())));
         };
         for layout in &restored.layouts {
             if let Err(e) = self.paths.save_layout(layout) {
@@ -986,10 +1148,10 @@ impl AppCore {
         self.reapply_hotkeys();
         self.send_hub_control(super::HubControl::UpdateLayout(Box::new(live)));
         self.emit_state_changed();
-        Ok(format!(
+        Ok(Merged::message(format!(
             "{} Your preferences are restored.",
             report.message(other_gpu.as_deref())
-        ))
+        )))
     }
 }
 

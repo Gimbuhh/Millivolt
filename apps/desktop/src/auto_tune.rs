@@ -909,6 +909,7 @@ impl MainView {
                     .child(self.profile_backup_buttons(cx)),
             )
             .child(note(detail))
+            .when_some(self.import_preview_note(), |d, preview| d.child(preview))
     }
 
     pub fn load_tune_history(&mut self) {

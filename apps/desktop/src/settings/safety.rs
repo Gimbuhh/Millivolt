@@ -1,7 +1,7 @@
 //! Settings tabs, the Safety summary (what is active now and what happens at the next sign-in),
 //! the Safe Mode explanation, settings backup and the driver-change notice.
 
-use gpui::{AnyElement, Context, Div, PathPromptOptions, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 use millivolt_desktop_core::core::DesktopStateSnapshot;
 use millivolt_shared::{ActiveTuningState, SafeModeReason, SafetyState, ServiceState};
 
@@ -349,12 +349,14 @@ impl MainView {
                     "Restore",
                     Btn::Secondary,
                     self.busy.is_none() && self.profile_import.is_none(),
-                    cx.listener(|this, _, _, cx| this.pick_restore(cx)),
+                    cx.listener(|this, _, window, cx| {
+                        this.pick_restore(crate::view::hwnd_of(window), cx)
+                    }),
                 ),
             )
             .into_any_element(),
         ];
-        if let Some(preview) = &self.profile_import {
+        if let Some(preview) = self.import_preview_note() {
             rows.push(
                 div()
                     .flex()
@@ -362,12 +364,7 @@ impl MainView {
                     .gap(px(8.))
                     .px(px(14.))
                     .py(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(c(text()))
-                            .child(SharedString::from(preview.summary.clone())),
-                    )
+                    .child(preview)
                     .child(self.profile_backup_buttons(cx))
                     .into_any_element(),
             );
@@ -400,21 +397,13 @@ impl MainView {
         .detach();
     }
 
-    fn pick_restore(&mut self, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Restore".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
+    fn pick_restore(&mut self, owner: isize, cx: &mut Context<Self>) {
+        self.pick_json_file(
+            owner,
+            "Millivolt backups (*.json)",
+            "Restore",
+            cx,
+            |this, path, cx| {
                 match this.core.preview_import(&path) {
                     Ok(preview) => {
                         this.toast_error = None;
@@ -423,9 +412,8 @@ impl MainView {
                     Err(e) => this.toast_error = Some(e),
                 }
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 }
 

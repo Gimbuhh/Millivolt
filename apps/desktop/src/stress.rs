@@ -52,6 +52,8 @@ pub struct StressForm {
     pub offer_dismissed_for: Option<ProfileId>,
     /// Whether the collapsible "What it runs" explanation is expanded.
     details_open: bool,
+    /// **Presets** opened or closed by the user (`None` = automatic).
+    presets_open: Option<bool>,
 }
 
 impl StressForm {
@@ -65,6 +67,7 @@ impl StressForm {
             dismissed_notice: None,
             offer_dismissed_for: None,
             details_open: false,
+            presets_open: None,
         }
     }
 }
@@ -694,6 +697,11 @@ impl MainView {
             "stress",
             &|id| chosen_id == Some(id),
             MainView::pick_stress_profile,
+            self.stress.presets_open,
+            |this, open, cx| {
+                this.stress.presets_open = Some(open);
+                cx.notify();
+            },
             cx,
         );
         rows.insert(

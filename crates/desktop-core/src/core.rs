@@ -18,8 +18,8 @@ pub use millivolt_bench_engine::auto_tune::stability::{Review, Symptom};
 pub use millivolt_bench_engine::auto_tune::{SAME_POWER_AS_STOCK, same_power_as_stock};
 pub use millivolt_bench_engine::stock_profile;
 pub use profiles::{
-    ImportPreview, RevisionComparison, free_profile_id, same_settings, saved_with_settings,
-    taken_profile_ids,
+    ImportPreview, IncomingProfile, RevisionComparison, free_profile_id, same_settings,
+    saved_with_settings, taken_profile_ids,
 };
 
 use std::collections::HashSet;

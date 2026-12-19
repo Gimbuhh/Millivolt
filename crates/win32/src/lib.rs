@@ -11,6 +11,7 @@ pub mod bench_window;
 pub mod display_reload;
 pub mod dwm;
 pub mod error;
+pub mod file_dialog;
 pub mod hotkey;
 pub mod http;
 pub mod job;

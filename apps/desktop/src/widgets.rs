@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
-    inset, line, line_strong, muted, section, text, text_soft, text_strong, white,
+    inset, line, line_strong, mint, muted, section, text, text_soft, text_strong, white,
 };
 
 /// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
@@ -351,7 +351,18 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, on_select)
+    segmented_inner(id_prefix, options, selected, enabled, false, 24., on_select)
+}
+
+/// Compact [`segmented`] as tall as the 26 px small buttons, for toolbars that mix the two.
+pub fn segmented_sm<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    selected: T,
+    enabled: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    segmented_inner(id_prefix, options, selected, enabled, false, 20., on_select)
 }
 
 /// [`segmented`] that fills the width it is given (a side panel's column), with the segments
@@ -363,7 +374,7 @@ pub fn segmented_full_width<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, true, on_select)
+    segmented_inner(id_prefix, options, selected, enabled, true, 24., on_select)
 }
 
 fn segmented_inner<T: Copy + PartialEq + 'static>(
@@ -372,6 +383,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
     selected: T,
     enabled: bool,
     full_width: bool,
+    seg_h: f32,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     let mut group = div()
@@ -392,7 +404,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
         let on_select = on_select.clone();
         let mut seg = div()
             .id((id_prefix, idx))
-            .h(px(24.))
+            .h(px(seg_h))
             .px(px(10.))
             .flex()
             .items_center()
@@ -405,7 +417,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
                     .shadow_sm()
             })
             .when(!is_selected, |d| d.text_color(c(muted())))
-            .child(centered_label(label.clone(), 12., 24.));
+            .child(centered_label(label.clone(), 12., seg_h));
         if enabled {
             seg = tab_stop(seg)
                 .cursor_pointer()
@@ -721,6 +733,17 @@ pub fn chip(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    chip_tagged(id, label, None, on, on_click)
+}
+
+/// [`chip`] with a small trailing tag such as "Everyday".
+pub fn chip_tagged(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tag: Option<&'static str>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -748,6 +771,21 @@ pub fn chip(
                 .hover(|s| s.border_color(white(0.2)))
         })
         .child(centered_label(label.into(), 12., 24.))
+        .when_some(tag, |d, tag| {
+            d.child(
+                div()
+                    .flex_none()
+                    .h(px(16.))
+                    .px(px(6.))
+                    .ml(px(1.))
+                    .rounded_full()
+                    .bg(ca(mint(), 0.14))
+                    .text_color(c(mint()))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(centered_label(tag, 10.5, 16.)),
+            )
+        })
         .on_click(on_click)
 }
 

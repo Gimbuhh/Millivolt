@@ -5,8 +5,8 @@
 mod focus;
 pub(crate) use focus::FocusCurve;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, PathPromptOptions,
-    SharedString, Subscription, div, prelude::*, px, relative,
+    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, SharedString,
+    Subscription, div, prelude::*, px, relative,
 };
 use millivolt_desktop_core::core::{
     DesktopStateSnapshot, VettedPresetDto, free_profile_id, taken_profile_ids,
@@ -29,7 +29,7 @@ use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
     button_sm_with_icon, card_bg, centered_text, disclosure, dropdown, error_line, grouped, ico,
     ico_hover, icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge,
-    section_label, segmented, select_trigger, star_button,
+    section_label, segmented, segmented_sm, select_trigger, star_button,
 };
 
 /// Value carried while a custom profile row is being dragged to reorder.
@@ -252,61 +252,134 @@ impl MainView {
     }
 
     /// Add the profiles and favorites from an exported file. Nothing saved is replaced.
-    pub(crate) fn import_profiles(&mut self, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
+    pub(crate) fn import_profiles(&mut self, owner: isize, cx: &mut Context<Self>) {
+        self.pick_json_file(
+            owner,
+            "Millivolt profiles (*.json)",
+            "Import",
+            cx,
+            |this, path, cx| {
                 match this.core.preview_import(&path) {
                     Ok(preview) => {
+                        // The summary stays next to **Confirm import** until the user decides.
                         this.toast_error = None;
-                        this.show_notice(preview.summary.clone(), cx);
                         this.profile_import = Some(preview);
                     }
                     Err(e) => this.toast_error = Some(e),
                 }
                 this.refresh(cx);
+            },
+        );
+    }
+
+    /// Open a `.json` file the user picks (the dialog lists only `.json` files) and hand its
+    /// path to `then`. The dialog runs on a thread of its own so this window keeps responding.
+    pub(crate) fn pick_json_file(
+        &mut self,
+        owner: isize,
+        type_name: &'static str,
+        ok_label: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut MainView, std::path::PathBuf, &mut Context<MainView>) + 'static,
+    ) {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(millivolt_win32::file_dialog::pick_file(
+                owner, type_name, "*.json", ok_label,
+            ));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(picked) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(Some(path)) => then(this, path, cx),
+                Ok(None) => {}
+                Err(e) => {
+                    this.toast_error = Some(format!("Couldn't open the file picker. {e}"));
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    /// What a waiting import adds and skips, shown beside **Confirm import** until the user
+    /// confirms or cancels it.
+    pub(crate) fn import_preview_note(&self) -> Option<Div> {
+        self.profile_import.as_ref().map(|preview| {
+            div()
+                .text_size(px(12.5))
+                .text_color(c(text()))
+                .child(SharedString::from(preview.summary.clone()))
+        })
+    }
+
+    /// The Custom profiles version of [`Self::import_preview_note`]: the new profiles show
+    /// faded in the list, so the text only points at them and adds what they can't show.
+    fn import_preview_with_profiles(&self) -> Option<Div> {
+        let preview = self.profile_import.as_ref()?;
+        if preview.incoming.is_empty() {
+            return self.import_preview_note();
+        }
+        let n = preview.incoming.len();
+        let mut lead = if n == 1 {
+            "1 new profile, shown faded below.".to_string()
+        } else {
+            format!("{n} new profiles, shown faded below.")
+        };
+        lead.push_str(" Nothing is saved until you choose Confirm import.");
+        if preview.incoming.iter().any(|p| p.renamed) {
+            lead.push_str(" A name you already use gets \"(imported)\".");
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(div().text_size(px(12.5)).text_color(c(text())).child(lead))
+                .when(!preview.notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(muted()))
+                            .child(SharedString::from(preview.notes.clone())),
+                    )
+                }),
+        )
     }
 
     /// **Import** and **Export** for the custom profiles and favorites. The Tuning and
     /// Auto-tune pages both offer them.
     pub(crate) fn profile_backup_buttons(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        if self.profile_import.is_some() {
+        if let Some(preview) = &self.profile_import {
+            // A file with only what is already saved has nothing to confirm.
+            let changes = preview.changes;
             return div()
                 .flex()
+                .items_center()
                 .gap(px(6.))
-                .child(button_sm(
-                    "confirm-import",
-                    "Confirm import",
-                    Btn::Primary,
-                    self.busy.is_none(),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(preview) = this.profile_import.take() {
-                            match this.core.confirm_import(preview) {
-                                Ok(message) => this.show_notice(message, cx),
-                                Err(e) => this.toast_error = Some(e),
+                .when(changes, |d| {
+                    d.child(button_sm(
+                        "confirm-import",
+                        "Confirm import",
+                        Btn::Primary,
+                        self.busy.is_none(),
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(preview) = this.profile_import.take() {
+                                match this.core.confirm_import(preview) {
+                                    Ok(message) => this.show_notice(message, cx),
+                                    Err(e) => this.toast_error = Some(e),
+                                }
+                                this.refresh(cx);
                             }
-                            this.refresh(cx);
-                        }
-                    }),
-                ))
+                        }),
+                    ))
+                })
                 .child(button_sm(
                     "cancel-import",
-                    "Cancel",
+                    if changes { "Cancel" } else { "Close" },
                     Btn::Secondary,
                     true,
                     cx.listener(|this, _, _, cx| {
@@ -319,13 +392,16 @@ impl MainView {
             || s.settings.favorite_profiles.iter().any(Option::is_some);
         div()
             .flex()
+            .items_center()
             .gap(px(6.))
             .child(button_sm(
                 "import-profiles",
                 "Import",
                 Btn::Secondary,
                 self.busy.is_none(),
-                cx.listener(|this, _, _, cx| this.import_profiles(cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.import_profiles(crate::view::hwnd_of(window), cx)
+                }),
             ))
             .child(button_sm(
                 "export-profiles",
@@ -1390,30 +1466,46 @@ impl MainView {
         let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
         let new_open = new_form.is_some();
         let saved = s.settings.custom_profiles.len();
+        // The count and how the list looks on the left, what to do with profiles on the right.
+        let count = match saved {
+            0 => "No saved profiles yet".to_owned(),
+            1 => "1 saved profile".to_owned(),
+            n => format!("{n} saved profiles"),
+        };
         let mut rows: Vec<AnyElement> = vec![
-            row(
-                match saved {
-                    0 => "No saved profiles yet".to_owned(),
-                    1 => "1 saved profile".to_owned(),
-                    n => format!("{n} saved profiles"),
-                },
-                None,
-                self.profile_backup_buttons(cx)
-                    .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx)))
-                    .child(button_sm_with_icon(
-                        "new-custom",
-                        icons::PLUS,
-                        "New profile",
-                        Btn::Secondary,
-                        // Greyed out while the blank form is open right under it (its own
-                        // Cancel closes it). While a profile is being edited it switches to a
-                        // blank form.
-                        !new_open,
-                        cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
-                    )),
-            )
-            .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .min_h(px(46.))
+                .px(px(14.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(div().text_size(px(13.)).text_color(c(text())).child(count))
+                        .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
+                )
+                .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
+                    "new-custom",
+                    icons::PLUS,
+                    "New profile",
+                    Btn::Secondary,
+                    // Greyed out while the blank form is open right under it (its own
+                    // Cancel closes it). While a profile is being edited it switches to a
+                    // blank form.
+                    !new_open,
+                    cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
+                )))
+                .into_any_element(),
         ];
+        if let Some(note) = self.import_preview_with_profiles() {
+            rows.push(note.px(px(14.)).py(px(10.)).into_any_element());
+        }
         if let Some(form) = new_form {
             rows.push(self.render_custom_form(form, cx).into_any_element());
         }
@@ -1446,7 +1538,10 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(badge("In use · every day", mint()))
+                        // A card shows this in its heading already.
+                        .when(!cards_view, |d| {
+                            d.child(badge("In use · every day", mint()))
+                        })
                         .child(button_sm(
                             ("c-try-now", idx),
                             "Try",
@@ -1463,7 +1558,9 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(badge("In use · until reboot", mint()))
+                        .when(!cards_view, |d| {
+                            d.child(badge("In use · until reboot", mint()))
+                        })
                         .child(button_sm(
                             ("c-daily-now", idx),
                             "Every day",
@@ -1537,43 +1634,65 @@ impl MainView {
                     ))
                 })
                 .child(
-                    // The pencil toggles this profile's edit form (tinted while it is open).
-                    icon_button(
-                        ("c-edit", idx),
-                        icons::PENCIL,
-                        !s.bench.running,
-                        cx.listener(move |this, _, _, cx| {
-                            if editing_this {
-                                this.custom_form = None;
-                                cx.notify();
-                            } else {
-                                this.open_custom_form(Some(&p_edit), cx);
-                            }
-                        }),
-                    )
-                    .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
-                )
-                .child(icon_button(
-                    ("c-delete", idx),
-                    icons::TRASH,
-                    !is_active,
-                    cx.listener(move |this, _, _, cx| {
-                        let r = this.core.delete_custom_profile(&delete_id);
-                        this.local_result(r, cx);
-                    }),
-                ));
-            let tag = profile
-                .id
-                .as_str()
-                .starts_with("auto-tuned-")
-                .then(|| ("Auto-tune", cyan()));
+                    // Edit and delete stay together at the end of the row, even when a card's
+                    // buttons wrap.
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .ml_auto()
+                        .child(
+                            // The pencil toggles this profile's edit form (tinted while it is open).
+                            icon_button(
+                                ("c-edit", idx),
+                                icons::PENCIL,
+                                !s.bench.running,
+                                cx.listener(move |this, _, _, cx| {
+                                    if editing_this {
+                                        this.custom_form = None;
+                                        cx.notify();
+                                    } else {
+                                        this.open_custom_form(Some(&p_edit), cx);
+                                    }
+                                }),
+                            )
+                            .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
+                        )
+                        .child(icon_button(
+                            ("c-delete", idx),
+                            icons::TRASH,
+                            !is_active,
+                            cx.listener(move |this, _, _, cx| {
+                                let r = this.core.delete_custom_profile(&delete_id);
+                                this.local_result(r, cx);
+                            }),
+                        )),
+                );
+            let tag = profile_tag(profile);
             let subtitle = profile_subtitle(profile);
             let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
             if cards_view {
                 let evidence = self.profile_evidence(profile);
+                let delta = self.hero_delta(&profile.id);
                 cards.push(
-                    profile_card(profile, is_active, active_daily, tag, evidence, control)
-                        .into_any_element(),
+                    profile_card(
+                        profile,
+                        is_active.then_some((
+                            if active_daily {
+                                "In use · every day"
+                            } else {
+                                "In use · until reboot"
+                            },
+                            mint(),
+                        )),
+                        tag,
+                        delta,
+                        evidence,
+                        control,
+                    )
+                    .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
+                    .into_any_element(),
                 );
                 if editing_this && let Some(form) = self.custom_form.as_ref() {
                     card_form = Some(self.render_custom_form(form, cx).into_any_element());
@@ -1669,6 +1788,59 @@ impl MainView {
                 rows.push(self.render_custom_form(form, cx).into_any_element());
             }
         }
+        // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
+        for incoming in self.profile_import.iter().flat_map(|p| &p.incoming) {
+            let profile = &incoming.profile;
+            let tag = profile_tag(profile);
+            let when = if incoming.favorite {
+                "Saved as a favorite when you confirm"
+            } else {
+                "Saved when you confirm"
+            };
+            if cards_view {
+                cards.push(
+                    profile_card(
+                        profile,
+                        Some(("New", mint())),
+                        tag,
+                        self.hero_delta(&profile.id),
+                        None,
+                        div().child(
+                            centered_text(when, 12., 26.)
+                                .text_size(px(12.))
+                                .text_color(c(faint())),
+                        ),
+                    )
+                    .opacity(0.6)
+                    .border_dashed()
+                    .border_color(ca(mint(), 0.55))
+                    .into_any_element(),
+                );
+            } else {
+                let subtitle = profile_subtitle(profile);
+                rows.push(
+                    row_with_badge(
+                        profile.name.clone(),
+                        tag,
+                        (!subtitle.is_empty()).then(|| SharedString::from(subtitle)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(badge("New", mint()))
+                            .child(
+                                centered_text(when, 12., 26.)
+                                    .text_size(px(12.))
+                                    .text_color(c(faint())),
+                            ),
+                    )
+                    .opacity(0.6)
+                    // Saved rows start after a drag handle when there are two or more.
+                    .when(saved > 1, |d| d.pl(px(36.)))
+                    .into_any_element(),
+                );
+            }
+        }
         if !cards_view || cards.is_empty() {
             return grouped(rows);
         }
@@ -1690,7 +1862,7 @@ impl MainView {
     /// **Cards** or **List** beside the Custom profiles buttons.
     fn profiles_view_toggle(&self, cx: &mut Context<Self>) -> Div {
         let view = cx.entity().downgrade();
-        segmented(
+        segmented_sm(
             "profiles-view",
             &[
                 (CollectionView::Cards, "Cards".into()),
@@ -1929,11 +2101,22 @@ impl MainView {
 /// The unit shown in the memory offset field.
 /// One saved profile as a card: origin, name, the three settings, what is known about its
 /// stability, and its actions.
+/// The **Auto-tune** badge for a profile Auto-tune found.
+fn profile_tag(profile: &TuningProfile) -> Option<(&'static str, u32)> {
+    profile
+        .id
+        .as_str()
+        .starts_with("auto-tuned-")
+        .then(|| ("Auto-tune", cyan()))
+}
+
+/// A saved profile as a card. `status` is a second badge after the tag ("In use", or "New" for
+/// a profile an import would add); the caller marks the active card's border.
 fn profile_card(
     profile: &TuningProfile,
-    is_active: bool,
-    active_daily: bool,
+    status: Option<(&'static str, u32)>,
     tag: Option<(&'static str, u32)>,
+    delta: Option<crate::trace::HeroDelta>,
     evidence: Option<(&'static str, u32)>,
     actions: Div,
 ) -> gpui::Stateful<Div> {
@@ -1960,37 +2143,49 @@ fn profile_card(
         .rounded(px(13.))
         .bg(crate::widgets::card_bg())
         .border_1()
-        .border_color(if is_active { ca(cyan(), 0.45) } else { line() })
+        .border_color(line())
+        // Every card has the same lines (name, tags, settings, vs Stock, evidence, actions), so
+        // cards side by side line up whatever their tags say.
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
+                .flex_col()
+                .gap(px(6.))
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(text_strong()))
                         .child(profile.name.clone()),
                 )
-                .when_some(tag, |d, (label, color)| d.child(badge(label, color)))
-                .when(is_active, |d| {
-                    d.child(badge(
-                        if active_daily {
-                            "In use · every day"
-                        } else {
-                            "In use · until reboot"
-                        },
-                        mint(),
-                    ))
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(match tag {
+                            Some((label, color)) => badge(label, color),
+                            None => badge("Custom", crate::theme::SLATE),
+                        })
+                        .when_some(status, |d, (label, color)| d.child(badge(label, color))),
+                ),
         )
         .child(div().flex().gap(px(10.)).children(specs))
+        // Measured against Stock (Auto-tune or a Cold Current benchmark), on every card.
+        .child(match delta {
+            Some(delta) => crate::trace::delta_badges(delta),
+            None => div().child(
+                centered_text("Not compared with Stock yet", 12., 22.)
+                    .text_size(px(12.))
+                    .text_color(c(faint())),
+            ),
+        })
         .when_some(evidence, |d, (label, color)| {
             d.child(div().text_size(px(12.)).text_color(c(color)).child(label))
         })
-        .child(actions.flex_wrap())
+        // In a grid row the shorter card's actions stay level with its neighbour's.
+        .child(actions.flex_wrap().mt_auto())
 }
 
 fn mem_unit(mode: MemMode) -> &'static str {

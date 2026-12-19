@@ -456,6 +456,7 @@ impl MainView {
         self.cancel_recording();
         self.family_menu_open = false;
         self.display_menu_open = false;
+        self.bench.history_menu_open = false;
         self.strength_open = false;
         self.confirm_remove = None;
         self.confirm_pawnio = None;
