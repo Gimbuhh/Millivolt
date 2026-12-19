@@ -387,3 +387,24 @@ All three goals, started by the maintainer from the installed v1.2.0 app (instal
 * No `nvlddmkm` or Display event from 00:59 to 04:02, and no driver reset. Clocks and frame rates held within 1 % for the full hour. The two results that passed verification after three minutes found nothing in 57 more.
 * **A manifest refresh refuses a test.** The first Efficiency start (02:00:32 UTC) was refused with "A component update is running. Start the benchmark when it has finished." because the service's routine `RefreshManifest` ran from 02:00:32 to 02:00:34 ("Manifest v6 is already the newest"). The runner logged it as a finished test; the second start a minute later ran.
 * The card ended at Stock with the everyday profile `auto-tuned-5` unchanged (paused), Safe Mode Normal.
+
+## v1.2.0 release validation (2026-12-19)
+
+Final state of the v1.2.0 release gates, moved from the archived [release validation](planning/v1.2.0/release-validation.md) when the plan was archived.
+
+| Area | Status | Evidence |
+| :--- | :--- | :--- |
+| Auto-tune duration | Met | Three goals in 40:05 (B6 rerun) and 40:12 (app-started run), against 49:18 for v1.1.0's fourth live run. Memory limit first came afterwards and saves about 2 minutes in simulation; no live three-goal run measured it. |
+| Safety rules | Met | Margins and shared verification unchanged; the three-minute settle applies only away from failures, and Efficiency always verifies for five minutes. |
+| Result quality | Met for the default search | B6 rerun and app-started run matched v1.1.0's fourth live run within one voltage step. Adaptive search found much worse results and stays development-only. |
+| Benchmark accuracy | Met | M3 Stock repeatability; each run measures Stock within itself. Run A (cold versus warm Stock) skipped by the maintainer's decision. |
+| Verification | Met | Run C: all three results of the app-started run passed 60-minute stress tests. |
+| Recovery and interruption | Met | Run D: quitting mid-trial left the card at Stock, and **Resume** retested the same trial. Operating system shutdown mid-search is not tested. |
+| Simulation | Partly met | Regression and parity suites pass; modelled thermal failures stay open. |
+| Historical learning | Not shipped | The default search starts fresh every time. |
+| Cold Current II | Met on hardware | M4 records. The hands-on window checks planned for run A were not repeated. |
+| Resources | Met | M11 records. |
+| Backward compatibility | Met | Windows Sandbox: fresh install and upgrades from v1.1.0, v1.1.1 and v1.1.2. The reference PC kept its v1.1.1 settings. |
+| User experience | Partly met | Keyboard and theme checks done. 100 to 200 % scaling, small windows and screen readers not tested (GPUI 0.3 exposes no accessibility tree). |
+| Game compatibility and security | Met | Game interaction policy tests (5) and the release import check (175 sources, 5 executables) pass. |
+| Release engineering | Met | Quality gates, Stream Deck checks, release notes check and installer build pass. Not code-signed. |

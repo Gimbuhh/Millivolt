@@ -92,6 +92,7 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - 1.1.0 (2026-12-16): Auto-tune (Efficiency, Balanced and Performance, each verified with a stress test and Cold Current comparisons), the Cold Current workload for the benchmark and stress test, the Stream Deck plugin v1.0.0.0, the Trace Glacial redesign of the app and overlay, **Tuning only**, profile **Export** and **Import**, and **Install PawnIO CPU sensors**. It is not code-signed. What was checked on hardware, in Windows Sandbox and with mocks only is under "1.1.0: Stream Deck and Auto-tune" below.
 - 1.1.1 (2026-12-16): the Stream Deck plugin v1.0.1.0, built with a newer version of its build tool; **Updates** offers **Update in Stream Deck** to users who added the plugin from v1.1.0. It is not code-signed.
 - 1.1.2 (2026-12-18): **Update** replaces an older PawnIO, including one another app installed, after **Update PawnIO?** (2.0.1 to 2.2.0 confirmed on the reference PC, with a restart; Repair and rollback use the same path, mock tests only); a failed component change shows under its row on **Updates**; **Tuning only** says the PawnIO driver stays installed. Started because a maintainer's friend couldn't update Fan Control's PawnIO 2.0.1. Windows Sandbox passed fresh install and upgrades from v1.1.0 and v1.1.1 on the published installer. It is not code-signed. Not tested: Fan Control running during the update, and Fan Control on 2.2.0 afterwards.
+- 1.2.0 (2026-12-19): adaptive curves with the **Focus curve editor**; a faster Auto-tune (about 40 minutes for all three goals on the reference card, from 49) that counts a stalled frame as a failure, keeps the card lightly busy beside each trial and tries the memory limit first; Cold Current II with statistical Stock comparisons; guided **Improve stability**; profile revisions, **Cards** and **List**, **Back up** and **Restore**; the **Emergency reset to Stock** shortcut; four **Settings** tabs; less memory and CPU in the tray; a component list check no longer holds up tests. It is not code-signed. The final release gates are in hardware-records ("v1.2.0 release validation"). Not tested: operating system shutdown mid-search, 100 to 200 % scaling, small windows and screen readers.
 
 ### 1.1.0: Stream Deck and Auto-tune
 
@@ -143,14 +144,12 @@ Published as v1.1.0 on 2026-12-16. Status at release (branch `release/1.1.0`, st
 
 ### 1.2.0: Adaptive Tuning
 
-[Agreed plan, milestones, release gates and interactive concepts](docs/planning/v1.2.0/README.md). Every live Auto-tune run still requires explicit approval.
-
-- Branch `release/1.2.0`, synced with `main` at v1.1.2 on 2026-12-18. M0 to M11 and M12.1 (faster default search) are implemented; M12 (validation and release gates) is in progress, with its status in [release-validation.md](docs/planning/v1.2.0/release-validation.md).
-- **Before merging 1.2.0 into `main`:** the notes describe the change from v1.1.2, the latest published version; installed v1.1.x copies must update to v1.2.0 with settings intact; archive `docs/planning/v1.2.0` (DEVELOPMENT.md section 6, step 1).
+Published as v1.2.0 on 2026-12-19. The [archived plan](docs/planning/v1.2.0/README.md) keeps the specification, milestones, concepts and acceptance criteria as a frozen record. Adaptive search stays development-only (see the decision log). Every live Auto-tune run still requires explicit approval.
 
 ### Later
 
 - Record the workload and driver version in benchmark results.
+- Deferred from v1.2.0, candidates for v1.3.0: passive validation of profiles in real games, and longer-term stability analytics. Later, not planned: community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
 - **Microsoft Store edition (not decided).** It would give a free Microsoft signature. A packaged SYSTEM service works when sideloaded, but Store policy blocks the PawnIO driver and PresentMon's service, and rarely approves SYSTEM services (see hardware-notes). Before any work:
   - ask Partner Center for pre-approval of `packagedServices` and `localSystemServices`;

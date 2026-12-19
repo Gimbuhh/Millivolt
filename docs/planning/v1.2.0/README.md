@@ -1,6 +1,8 @@
 # Millivolt v1.2.0 · Adaptive Tuning
 
-**M1 through M9 implemented.** See the [recovery and profile checks](../../hardware-records.md#m9-recovery-and-profiles-2026-12-18). See the [Focus checks](../../hardware-records.md#m8-focus-curve-editor-2026-12-18). See the [memory regression results](../../../tools/simulation/README.md#m7-memory-regression-record). [Adaptive search](../../../tools/simulation/README.md#m6-regression-record) used fewer trials but took longer at the median in simulation. [Adaptive V1](../../hardware-records.md#m5-adaptive-replay-2026-12-17) is opt-in pending hardware validation. [Cold Current II measurements](../../hardware-records.md#m4-cold-current-ii-2026-12-17) cover the reference card. The M8 installer passed fresh installation, upgrade from v1.1.1 and removal in Windows Sandbox. Hands-on window checks remain open. The [baseline](../../../tools/baseline/README.md) and [simulation tools](../../../tools/simulation/README.md) cover hardware measurements, replay and independent evaluation. The [12 completed Stock tests](../../hardware-records.md#m3-stock-calibration-2026-12-16) settled within the limit. Broader validation remains open. See [architecture](../../architecture.md) and [hardware notes](../../hardware-notes.md) for what exists and what has been verified.
+> Archived at the v1.2.0 release (2026-12-19). Not maintained; [docs/architecture.md](../../architecture.md) is binding.
+
+**M0 to M12 complete.** v1.2.0 ships the default search (Adaptive search stays development-only) and the M12.1 speedups. The [final release validation](release-validation.md) and the [records](../../hardware-records.md#v120-release-validation-2026-12-19) hold the evidence. See [architecture](../../architecture.md) and [hardware notes](../../hardware-notes.md) for what exists and what has been verified.
 
 ## Start here
 

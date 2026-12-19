@@ -8,7 +8,7 @@
 //! cargo run --release -p millivolt-desktop-core --example live_validation -- <out-dir> <step>...
 //! ```
 //!
-//! Steps, in the order of `docs/planning/v1.2.0/release-validation.md`:
+//! Steps, in the order of the archived v1.2.0 run sheet (`docs/planning/v1.2.0/release-validation.md`):
 //! `b1` all goals, default search; `b2` and `b3` all goals, Adaptive search (fresh, then with
 //! history); `b4` Efficiency only, Adaptive; `b5` like `b4` with a session profile applied
 //! first, which must come back afterwards; `d-start` quits abruptly during a trial and
