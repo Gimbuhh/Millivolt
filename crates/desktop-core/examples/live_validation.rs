@@ -15,7 +15,7 @@
 //! `d-resume` recovers it in a new process; `a` benchmarks Stock against the newest three-goal
 //! Adaptive results (five rounds); `c` runs a 60-minute stress test per distinct result of that
 //! run; `c-early` does the same for the newest three-goal run of either search, Balanced and
-//! Performance only; `final` leaves the card at Stock.
+//! Performance only, and `c-efficiency` for its Efficiency result; `final` leaves the card at Stock.
 //!
 //! `ab-stock` (20 s at Stock) and `ab-790` (790 mV / 2737 MHz, at most 150 s) compare driver
 //! recovery between workloads: the runner uses the `millivolt-bench.exe` beside it.
@@ -668,6 +668,13 @@ fn main() {
                 let early =
                     |goals: &[AutoTuneGoal]| goals.iter().any(|g| *g != AutoTuneGoal::Efficiency);
                 for profile in run.newest_results(false, early) {
+                    run.stress(step, profile);
+                }
+            }
+            // Run C for the newest three-goal run's Efficiency result, the closest to a failure.
+            "c-efficiency" => {
+                let efficiency = |goals: &[AutoTuneGoal]| goals.contains(&AutoTuneGoal::Efficiency);
+                for profile in run.newest_results(false, efficiency) {
                     run.stress(step, profile);
                 }
             }
