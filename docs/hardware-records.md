@@ -373,3 +373,17 @@ All three goals, started by the maintainer from the installed v1.2.0 app (instal
 
   The same settings as every default-search run, within one clock step. The result FPS matched the B6 rerun; only Stock read lower, so the percentages are larger.
 * The card ended at Stock with the everyday profile `auto-tuned-5` unchanged (paused).
+
+## Run C stress tests (2026-12-19)
+
+60-minute **Stress test** (background Cold Current, all four loads) of each result of the app-started run above, unattended with the maintainer's approval, through the development runner (`c-early`, then `c-efficiency`) with the desktop app closed. Balanced and Performance came first because their verification ended after three minutes; Efficiency was added because it sits 20 mV above a failure.
+
+| Result | Status | Checks | Minute 1 | Minute 60 |
+| :--- | :--- | ---: | :--- | :--- |
+| Balanced, 910 mV / 2850 MHz, memory +3000 MHz | Passed | 720 | 63 °C, 2558 MHz, 179 W, 551.8 FPS | 68 °C, 2560 MHz, 184 W, 551.3 FPS |
+| Performance, 985 mV / 3030 MHz, memory +3000 MHz | Passed | 720 | 71 °C, 2723 MHz, 213 W, 574.3 FPS | 74 °C, 2721 MHz, 215 W, 570.5 FPS |
+| Efficiency, 835 mV / 2730 MHz | Passed | 720 | 62 °C, 2488 MHz, 157 W, 534.6 FPS | 63 °C, 2488 MHz, 158 W, 534.7 FPS |
+
+* No `nvlddmkm` or Display event from 00:59 to 04:02, and no driver reset. Clocks and frame rates held within 1 % for the full hour. The two results that passed verification after three minutes found nothing in 57 more.
+* **A manifest refresh refuses a test.** The first Efficiency start (02:00:32 UTC) was refused with "A component update is running. Start the benchmark when it has finished." because the service's routine `RefreshManifest` ran from 02:00:32 to 02:00:34 ("Manifest v6 is already the newest"). The runner logged it as a finished test; the second start a minute later ran.
+* The card ended at Stock with the everyday profile `auto-tuned-5` unchanged (paused), Safe Mode Normal.
