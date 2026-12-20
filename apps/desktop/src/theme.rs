@@ -382,6 +382,9 @@ pub const AMBER_TEXT: u32 = 0xFDE68A;
 pub const CORAL: u32 = 0xF87171;
 pub const CORAL_SOFT: u32 = 0xFCA5A5;
 pub const SLATE: u32 = 0x94A3B8;
+/// A switch that is on, in every theme. Glacial's and Graphite's pale selection blue looked
+/// washed out on a filled track.
+pub const SWITCH_ON: u32 = 0x38BDF8;
 /// Windows 11 caption close-button hover red.
 pub const CLOSE_RED: u32 = 0xC42B1C;
 

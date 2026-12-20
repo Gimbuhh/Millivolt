@@ -919,30 +919,18 @@ impl MainView {
         }
     }
 
-    fn export_tune_record(&mut self, record: AutoTuneRecord, cx: &mut Context<Self>) {
+    fn export_tune_record(&mut self, owner: isize, record: AutoTuneRecord, cx: &mut Context<Self>) {
         let suggested = self.core.default_auto_tune_record_export_path(&record);
-        let dir = suggested
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let name = suggested
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
         let record_id = record.id;
-        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = prompt.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                match this.core.export_auto_tune_record(&record_id, &path) {
-                    Ok(message) => this.show_notice(message, cx),
-                    Err(e) => this.toast_error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.pick_save_path(
+            owner,
+            suggested,
+            "Millivolt profiles (*.json)",
+            cx,
+            move |this, path, cx| {
+                this.export_result(this.core.export_auto_tune_record(&record_id, &path), cx)
+            },
+        );
     }
 
     fn delete_tune_record(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1066,8 +1054,12 @@ impl MainView {
                             "Export",
                             Btn::Secondary,
                             self.busy.is_none(),
-                            cx.listener(move |this, _, _, cx| {
-                                this.export_tune_record(export_record.clone(), cx)
+                            cx.listener(move |this, _, window, cx| {
+                                this.export_tune_record(
+                                    crate::view::hwnd_of(window),
+                                    export_record.clone(),
+                                    cx,
+                                )
                             }),
                         ))
                         .child(icon_button(

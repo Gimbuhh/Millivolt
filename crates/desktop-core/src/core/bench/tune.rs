@@ -479,6 +479,10 @@ impl AppCore {
             .map_err(|e| e.to_string())?
         {
             ServiceResponse::ReferenceCurve { curve } => *curve,
+            // Callers wrap this message again, so don't repeat "validation error:".
+            ServiceResponse::Error {
+                error: ServiceError::Validation { message },
+            } => return Err(message),
             ServiceResponse::Error { error } => return Err(error.to_string()),
             other => return Err(unexpected("GetReferenceCurve", &other).to_string()),
         };

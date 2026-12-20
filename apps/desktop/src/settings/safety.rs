@@ -333,7 +333,9 @@ impl MainView {
                     "Back up",
                     Btn::Secondary,
                     self.busy.is_none(),
-                    cx.listener(|this, _, _, cx| this.save_backup(cx)),
+                    cx.listener(|this, _, window, cx| {
+                        this.save_backup(crate::view::hwnd_of(window), cx)
+                    }),
                 ),
             )
             .into_any_element(),
@@ -372,29 +374,15 @@ impl MainView {
         grouped(rows)
     }
 
-    fn save_backup(&mut self, cx: &mut Context<Self>) {
+    fn save_backup(&mut self, owner: isize, cx: &mut Context<Self>) {
         let suggested = self.core.default_backup_path();
-        let dir = suggested
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let name = suggested
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = prompt.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                match this.core.export_settings_backup(&path) {
-                    Ok(message) => this.show_notice(message, cx),
-                    Err(e) => this.toast_error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.pick_save_path(
+            owner,
+            suggested,
+            "Millivolt backups (*.json)",
+            cx,
+            |this, path, cx| this.export_result(this.core.export_settings_backup(&path), cx),
+        );
     }
 
     fn pick_restore(&mut self, owner: isize, cx: &mut Context<Self>) {

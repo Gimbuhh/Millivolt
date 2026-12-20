@@ -57,7 +57,7 @@ pub struct MainView {
     pub snapshot: DesktopStateSnapshot,
     pub tab: NavTab,
     /// One scroll handle per sidebar page so each tab remembers its own scroll offset.
-    scroll_handles: [ScrollHandle; NavTab::COUNT],
+    pub(crate) scroll_handles: [ScrollHandle; NavTab::COUNT],
     /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
     pub mica: bool,
     pub slider_bounds: HashMap<SliderKey, Rc<Cell<Bounds<Pixels>>>>,
@@ -540,7 +540,6 @@ impl MainView {
         let err = self.toast_error.clone()?;
         Some(
             banner(CORAL)
-                .mb(px(16.))
                 .child(banner_text("Something went wrong", err, CORAL_SOFT))
                 .child(button_sm(
                     "toast-dismiss",
@@ -650,6 +649,15 @@ impl Render for MainView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            // Pinned above the scrolling page, so an error from a button far
+                            // down the page is seen where the user is.
+                            .children(self.render_error(cx).map(|banner| {
+                                div()
+                                    .flex_none()
+                                    .px(px(28.))
+                                    .pt(px(18.))
+                                    .child(div().max_w(px(760.)).mx_auto().child(banner))
+                            }))
                             .child(
                                 div()
                                     // One tracked scroll handle per page: switching tabs keeps
@@ -662,13 +670,7 @@ impl Render for MainView {
                                     .px(px(28.))
                                     .pt(px(18.))
                                     .pb(px(32.))
-                                    .child(
-                                        div()
-                                            .max_w(px(760.))
-                                            .mx_auto()
-                                            .children(self.render_error(cx))
-                                            .child(page),
-                                    ),
+                                    .child(div().max_w(px(760.)).mx_auto().child(page)),
                             )
                             .children(self.render_notice()),
                     ),
