@@ -28,8 +28,8 @@ use crate::view::{MainView, NavTab};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
     button_sm_with_icon, card_bg, centered_text, disclosure, dropdown, error_line, grouped, ico,
-    ico_hover, icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge,
-    section_label, segmented, segmented_sm, select_trigger, star_button,
+    ico_hover, icon_button_md, icons, menu_item, menu_panel, page_header, row, row_with_badge,
+    section_label, segmented, segmented_sm, select_trigger, star_button, star_button_md,
 };
 
 /// Value carried while a custom profile row is being dragged to reorder.
@@ -55,6 +55,8 @@ pub struct CustomForm {
     pub mem_val: Entity<TextField>,
     pub mem_mode: MemMode,
     pub error: Option<String>,
+    /// Frames left to scroll the page so the whole form shows: set when the form opens.
+    reveal: std::rc::Rc<std::cell::Cell<u8>>,
     _submit: Vec<Subscription>,
 }
 
@@ -104,6 +106,7 @@ impl MainView {
             mem_val,
             mem_mode: f.mem_mode,
             error: None,
+            reveal: std::rc::Rc::new(std::cell::Cell::new(3)),
             _submit: submit,
         });
         cx.notify();
@@ -232,26 +235,89 @@ impl MainView {
 
     /// Save the custom profiles and favorites to a file the user picks (any folder, such as
     /// one a cloud drive syncs).
-    pub(crate) fn export_profiles(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn export_profiles(&mut self, owner: isize, cx: &mut Context<Self>) {
         let suggested = self.core.default_profiles_export_path();
-        let dir = suggested
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let name = suggested
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
+        self.pick_save_path(
+            owner,
+            suggested,
+            "Millivolt profiles (*.json)",
+            cx,
+            |this, path, cx| this.export_result(this.core.export_profiles(&path), cx),
+        );
+    }
+
+    /// Save one custom profile (with its history and stress-test pass) to a file.
+    fn export_one_profile(
+        &mut self,
+        owner: isize,
+        profile: &TuningProfile,
+        cx: &mut Context<Self>,
+    ) {
+        let suggested = self.core.default_profile_export_path(profile);
+        let id = profile.id.clone();
+        self.pick_save_path(
+            owner,
+            suggested,
+            "Millivolt profiles (*.json)",
+            cx,
+            move |this, path, cx| this.export_result(this.core.export_profile(&id, &path), cx),
+        );
+    }
+
+    pub(crate) fn export_result(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(message) => self.show_notice(message, cx),
+            Err(e) => self.toast_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Ask where to save a file, starting from `suggested`. The dialog lists only files with
+    /// the same extension, adds it when the user leaves it out and asks before replacing a
+    /// file. It runs on a thread of its own so this window keeps responding.
+    pub(crate) fn pick_save_path(
+        &mut self,
+        owner: isize,
+        suggested: std::path::PathBuf,
+        type_name: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut MainView, std::path::PathBuf, &mut Context<MainView>) + 'static,
+    ) {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let dir = suggested
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let name = suggested
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let extension = suggested
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "json".into());
+            let _ = tx.send(millivolt_win32::file_dialog::save_file(
+                owner,
+                type_name,
+                &format!("*.{extension}"),
+                &extension,
+                &dir,
+                &name,
+                "Save",
+            ));
+        });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = prompt.await else {
+            let Ok(picked) = rx.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                match this.core.export_profiles(&path) {
-                    Ok(message) => this.show_notice(message, cx),
-                    Err(e) => this.toast_error = Some(e),
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(Some(path)) => then(this, path, cx),
+                Ok(None) => {}
+                Err(e) => {
+                    this.toast_error = Some(format!("Couldn't open the file picker. {e}"));
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -414,7 +480,9 @@ impl MainView {
                 "Export",
                 Btn::Secondary,
                 self.busy.is_none() && anything,
-                cx.listener(|this, _, _, cx| this.export_profiles(cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.export_profiles(crate::view::hwnd_of(window), cx)
+                }),
             ))
     }
 
@@ -1520,7 +1588,7 @@ impl MainView {
             rows.push(note.px(px(14.)).py(px(10.)).into_any_element());
         }
         if let Some(form) = new_form {
-            rows.push(self.render_custom_form(form, cx).into_any_element());
+            rows.push(self.revealed_custom_form(form, cx).into_any_element());
         }
 
         let (active_id, active_daily) = applied_profile(s);
@@ -1529,10 +1597,12 @@ impl MainView {
             self.busy.is_none() && s.service_connected && !in_safe_mode && !s.bench.running;
         let cards_view = s.settings.profiles_view == CollectionView::Cards;
         let mut cards: Vec<AnyElement> = Vec::new();
-        let mut card_form: Option<AnyElement> = None;
+        // The edit form and the index of the card it edits.
+        let mut card_form: Option<(usize, AnyElement)> = None;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
             let is_active = active_id.as_ref() == Some(&profile.id);
             let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
+            let p_export = profile.clone();
             let (p_try_now, p_daily_now) = (profile.clone(), profile.clone());
             let delete_id = profile.id.clone();
             let star_id = profile.id.clone();
@@ -1608,16 +1678,6 @@ impl MainView {
                         ))
                         .into_any_element()
                 })
-                .child(star_button(
-                    ("c-star", idx),
-                    None,
-                    starred,
-                    starred || !favorites_full,
-                    cx.listener(move |this, _, _, cx| {
-                        let r = this.core.toggle_favorite(&star_id);
-                        this.local_result(r, cx);
-                    }),
-                ))
                 .when(matches!(profile.curve, CurveSpec::AdaptiveV1 { .. }), |d| {
                     let source = profile.clone();
                     d.child(button_sm(
@@ -1645,52 +1705,73 @@ impl MainView {
                             this.improve_stability(source.clone(), cx)
                         }),
                     ))
-                })
+                });
+            // Favorite, export, edit and delete: beside the name on a card, at the end of a row.
+            let tools = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .child(star_button_md(
+                    ("c-star", idx),
+                    starred,
+                    starred || !favorites_full,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.toggle_favorite(&star_id);
+                        this.local_result(r, cx);
+                    }),
+                ))
+                .child(icon_button_md(
+                    ("c-export", idx),
+                    icons::EXPORT,
+                    self.busy.is_none(),
+                    cx.listener(move |this, _, window, cx| {
+                        this.export_one_profile(crate::view::hwnd_of(window), &p_export, cx)
+                    }),
+                ))
                 .child(
-                    // Edit and delete stay together at the end of the row, even when a card's
-                    // buttons wrap.
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .ml_auto()
-                        .child(
-                            // The pencil toggles this profile's edit form (tinted while it is open).
-                            icon_button(
-                                ("c-edit", idx),
-                                icons::PENCIL,
-                                !s.bench.running,
-                                cx.listener(move |this, _, _, cx| {
-                                    if editing_this {
-                                        this.custom_form = None;
-                                        cx.notify();
-                                    } else {
-                                        this.open_custom_form(Some(&p_edit), cx);
-                                    }
-                                }),
-                            )
-                            .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
-                        )
-                        .child(icon_button(
-                            ("c-delete", idx),
-                            icons::TRASH,
-                            !is_active,
-                            cx.listener(move |this, _, _, cx| {
-                                let r = this.core.delete_custom_profile(&delete_id);
-                                this.local_result(r, cx);
-                            }),
-                        )),
-                );
+                    // The pencil toggles this profile's edit form (tinted while it is open).
+                    icon_button_md(
+                        ("c-edit", idx),
+                        icons::PENCIL,
+                        !s.bench.running,
+                        cx.listener(move |this, _, _, cx| {
+                            if editing_this {
+                                this.custom_form = None;
+                                cx.notify();
+                            } else {
+                                this.open_custom_form(Some(&p_edit), cx);
+                            }
+                        }),
+                    )
+                    .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
+                )
+                .child(icon_button_md(
+                    ("c-delete", idx),
+                    icons::TRASH,
+                    !is_active,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.delete_custom_profile(&delete_id);
+                        this.local_result(r, cx);
+                    }),
+                ));
+            let (control, card_tools) = if cards_view {
+                (control, Some(tools))
+            } else {
+                (control.child(tools.ml_auto()), None)
+            };
             let tag = self.profile_tag(profile);
             let subtitle = profile_subtitle(profile);
             let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
             if cards_view {
                 let evidence = self.profile_evidence(profile);
                 let delta = self.hero_delta(&profile.id);
+                let drop_id = profile.id.clone();
+                let grip = (saved > 1).then(|| reorder_grip(profile).into_any_element());
                 cards.push(
                     profile_card(
                         profile,
+                        grip,
                         is_active.then_some((
                             if active_daily {
                                 "In use · every day"
@@ -1702,20 +1783,34 @@ impl MainView {
                         tag,
                         delta,
                         evidence,
+                        card_tools.unwrap_or_else(div),
                         control,
                     )
                     .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
+                    .when(editing_this, |d| d.border_color(ca(cyan(), 0.7)))
+                    .when(saved > 1, |d| {
+                        d.drag_over::<DraggedProfile>(|style, _, _, _| {
+                            style.bg(ca(cyan(), 0.08)).border_color(ca(cyan(), 0.45))
+                        })
+                        .on_drop(cx.listener(
+                            move |this, dragged: &DraggedProfile, _, cx| {
+                                let r = this.core.reorder_custom_profile(&dragged.0, &drop_id);
+                                this.local_result(r, cx);
+                            },
+                        ))
+                    })
                     .into_any_element(),
                 );
                 if editing_this && let Some(form) = self.custom_form.as_ref() {
-                    card_form = Some(self.render_custom_form(form, cx).into_any_element());
+                    card_form = Some((
+                        cards.len() - 1,
+                        self.revealed_custom_form(form, cx).into_any_element(),
+                    ));
                 }
                 continue;
             }
             let row_el: AnyElement = if saved > 1 {
-                let drag_id = profile.id.clone();
                 let drop_id = profile.id.clone();
-                let drag_title: SharedString = profile.name.clone().into();
                 let heading = match tag {
                     Some((label, color)) => div()
                         .flex()
@@ -1749,27 +1844,7 @@ impl MainView {
                         let r = this.core.reorder_custom_profile(&dragged.0, &drop_id);
                         this.local_result(r, cx);
                     }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "custom-handle-{}",
-                                profile.id.as_str()
-                            )))
-                            .flex_none()
-                            .p(px(3.))
-                            .rounded(px(5.))
-                            .text_color(c(faint()))
-                            .cursor(REORDER_CURSOR)
-                            .group(ICO_HOST)
-                            .hover(|s| s.bg(white(0.05)))
-                            .child(ico_hover(icons::GRIP, 13., faint(), c(text_soft())))
-                            .on_drag(DraggedProfile(drag_id), move |_, offset, _, cx| {
-                                cx.new(|_| DragGhost {
-                                    title: drag_title.clone(),
-                                    offset,
-                                })
-                            }),
-                    )
+                    .child(reorder_grip(profile))
                     .child(
                         div()
                             .flex()
@@ -1798,7 +1873,7 @@ impl MainView {
                 .as_ref()
                 .filter(|f| f.editing.as_ref() == Some(&profile.id))
             {
-                rows.push(self.render_custom_form(form, cx).into_any_element());
+                rows.push(self.revealed_custom_form(form, cx).into_any_element());
             }
         }
         // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
@@ -1814,10 +1889,12 @@ impl MainView {
                 cards.push(
                     profile_card(
                         profile,
+                        None,
                         Some(("New", mint())),
                         tag,
                         self.hero_delta(&profile.id),
                         None,
+                        div(),
                         div().child(
                             centered_text(when, 12., 26.)
                                 .text_size(px(12.))
@@ -1857,6 +1934,18 @@ impl MainView {
         if !cards_view || cards.is_empty() {
             return grouped(rows);
         }
+        // The edit form opens right below the row of the card it edits, across the whole grid.
+        let columns = if self.narrow { 1 } else { 2 };
+        if let Some((index, form)) = card_form {
+            let at = ((index / columns + 1) * columns).min(cards.len());
+            cards.insert(
+                at,
+                grouped(vec![form])
+                    .col_span_full()
+                    .border_color(ca(cyan(), 0.7))
+                    .into_any_element(),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -1865,11 +1954,10 @@ impl MainView {
             .child(
                 div()
                     .grid()
-                    .grid_cols(if self.narrow { 1 } else { 2 })
+                    .grid_cols(columns as u16)
                     .gap(px(10.))
                     .children(cards),
             )
-            .children(card_form.map(|f| grouped(vec![f])))
     }
 
     /// **Cards** or **List** beside the Custom profiles buttons.
@@ -1990,6 +2078,44 @@ impl MainView {
         self.switch_tab(NavTab::AutoTune, cx);
         self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
         cx.notify();
+    }
+
+    /// [`Self::render_custom_form`], scrolled into view when it has just opened. The page moves
+    /// only as far as the form's bottom edge, and never past its top, so the card or row it
+    /// edits stays in sight when there is room.
+    fn revealed_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
+        let reveal = form.reveal.clone();
+        let handle = self.scroll_handles[self.tab as usize].clone();
+        div()
+            .on_children_prepainted(move |bounds, window, _| {
+                let tries = reveal.replace(0);
+                if tries == 0 {
+                    return;
+                }
+                let Some(form) = bounds.first() else {
+                    return;
+                };
+                let view = handle.bounds();
+                let margin = px(16.);
+                let below = form.bottom() + margin - view.bottom();
+                let room = (form.top() - view.top() - margin).max(px(0.));
+                let shift = below.min(room);
+                if shift <= px(0.) {
+                    return;
+                }
+                let mut offset = handle.offset();
+                let floor = -handle.max_offset().y;
+                let wanted = offset.y - shift;
+                offset.y = wanted.max(floor);
+                // The page may not have grown by the form's height yet: try again next frame.
+                if wanted < floor {
+                    reveal.set(tries - 1);
+                }
+                handle.set_offset(offset);
+                // A refresh is ignored while the window draws, so ask for the next frame instead.
+                window.on_next_frame(|window, _| window.refresh());
+            })
+            .child(self.render_custom_form(form, cx))
     }
 
     fn render_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
@@ -2242,12 +2368,40 @@ impl MainView {
 
 /// A saved profile as a card. `status` is a second badge after the tag ("In use", or "New" for
 /// a profile an import would add); the caller marks the active card's border.
+/// The handle a saved profile is dragged by to reorder it, in a list row or on a card.
+fn reorder_grip(profile: &TuningProfile) -> gpui::Stateful<Div> {
+    let drag_id = profile.id.clone();
+    let title: SharedString = profile.name.clone().into();
+    div()
+        .id(SharedString::from(format!(
+            "custom-handle-{}",
+            profile.id.as_str()
+        )))
+        .flex_none()
+        .p(px(3.))
+        .rounded(px(5.))
+        .text_color(c(faint()))
+        .cursor(REORDER_CURSOR)
+        .group(ICO_HOST)
+        .hover(|s| s.bg(white(0.05)))
+        .child(ico_hover(icons::GRIP, 13., faint(), c(text_soft())))
+        .on_drag(DraggedProfile(drag_id), move |_, offset, _, cx| {
+            cx.new(|_| DragGhost {
+                title: title.clone(),
+                offset,
+            })
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn profile_card(
     profile: &TuningProfile,
+    grip: Option<AnyElement>,
     status: Option<(&'static str, u32)>,
     tag: Option<(&'static str, u32)>,
     delta: Option<crate::trace::HeroDelta>,
     evidence: Option<(&'static str, u32)>,
+    tools: Div,
     actions: Div,
 ) -> gpui::Stateful<Div> {
     let specs = spec_cells(profile).into_iter().map(|(label, value)| {
@@ -2282,12 +2436,25 @@ fn profile_card(
                 .flex_col()
                 .gap(px(6.))
                 .child(
+                    // With two or more saved profiles a grip before the name drags the card. The
+                    // favorite, export, edit and delete buttons sit at the right of the name, and
+                    // the negative margins keep their padding from making the line taller.
                     div()
-                        .truncate()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(text_strong()))
-                        .child(profile.name.clone()),
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when_some(grip, |d, grip| d.child(grip).ml(px(-5.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(text_strong()))
+                                .child(profile.name.clone()),
+                        )
+                        .child(tools.my(px(-4.)).mr(px(-6.))),
                 )
                 .child(
                     div()

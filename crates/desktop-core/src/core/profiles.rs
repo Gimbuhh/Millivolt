@@ -1141,6 +1141,68 @@ impl AppCore {
         self.default_export_dir().join("millivolt-profiles.json")
     }
 
+    /// `Documents\millivolt-profile-<name>.json` (the export dialog's default for one profile).
+    /// Characters Windows doesn't allow in file names become `-`.
+    pub fn default_profile_export_path(&self, profile: &TuningProfile) -> PathBuf {
+        let name: String = profile
+            .name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let name = name.trim_end_matches(['.', ' ']);
+        let name = if name.is_empty() { "profile" } else { name };
+        self.default_export_dir()
+            .join(format!("millivolt-profile-{name}.json"))
+    }
+
+    /// Write one saved profile, with its earlier revisions and its stress-test pass on this
+    /// card, in `millivolt-profiles.json` format. Favorites and Auto-tune runs stay out.
+    pub fn export_profile(&self, id: &ProfileId, path: &Path) -> Result<String, String> {
+        let (profile, revisions, gpu) = {
+            let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let profile = g
+                .settings
+                .custom_profiles
+                .iter()
+                .find(|p| &p.id == id)
+                .cloned()
+                .ok_or("That profile is no longer saved.")?;
+            let revisions: Vec<TuningProfile> = g
+                .settings
+                .profile_revisions
+                .iter()
+                .filter(|p| &p.id == id)
+                .cloned()
+                .collect();
+            (profile, revisions, gpu_name(&g))
+        };
+        let (card_salt, passes) = self.card_passes(std::iter::once(&profile).chain(&revisions));
+        let name = profile.name.clone();
+        write_profile_file(
+            ProfileFile {
+                card_salt,
+                passes,
+                format: FORMAT.into(),
+                version: VERSION,
+                gpu,
+                revisions,
+                runs: vec![],
+                profiles: vec![profile],
+                favorites: vec![],
+                preferences: None,
+            },
+            path,
+        )?;
+        Ok(format!("Exported {name}"))
+    }
+
     /// `Documents\millivolt-auto-tune-<id>.json` (export dialog default for a past run).
     pub fn default_auto_tune_record_export_path(&self, record: &AutoTuneRecord) -> PathBuf {
         self.default_export_dir()

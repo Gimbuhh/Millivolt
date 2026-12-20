@@ -57,7 +57,7 @@ pub struct MainView {
     pub snapshot: DesktopStateSnapshot,
     pub tab: NavTab,
     /// One scroll handle per sidebar page so each tab remembers its own scroll offset.
-    scroll_handles: [ScrollHandle; NavTab::COUNT],
+    pub(crate) scroll_handles: [ScrollHandle; NavTab::COUNT],
     /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
     pub mica: bool,
     pub slider_bounds: HashMap<SliderKey, Rc<Cell<Bounds<Pixels>>>>,

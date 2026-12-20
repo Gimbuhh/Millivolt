@@ -678,6 +678,49 @@ fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
 }
 
 #[test]
+fn one_profile_exports_alone_with_its_history_and_pass() {
+    let (from, dir) = temp_core("one-profile-from");
+    let first = profile("tested", "Tested: v1/2?", 900, 2800);
+    let mut next = first.clone();
+    next.curve = CurveSpec::Custom {
+        max_mv: 905,
+        mhz_at_max: Some(2800),
+    };
+    from.save_custom_profile(first).unwrap();
+    from.save_custom_profile(next.clone()).unwrap();
+    from.save_custom_profile(profile("other", "Other", 925, 2800))
+        .unwrap();
+    from.toggle_favorite(&next.id).unwrap();
+    passed_stress(&from, &next, "stress-1", "driver");
+    let suggested = from.default_profile_export_path(&next);
+    assert_eq!(
+        suggested.file_name().unwrap(),
+        "millivolt-profile-Tested- v1-2-.json"
+    );
+    let path = dir.join("one.json");
+    assert_eq!(
+        from.export_profile(&next.id, &path).unwrap(),
+        "Exported Tested: v1/2?"
+    );
+    let file = parse(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file.profiles, vec![next.clone()]);
+    assert_eq!(file.revisions.len(), 1);
+    assert!(file.favorites.is_empty() && file.runs.is_empty());
+    assert_eq!(file.passes.len(), 1);
+
+    let (to, _) = temp_core("one-profile-to");
+    to.refresh_service_state(false);
+    to.import_profiles(&path).unwrap();
+    let here = custom(&to);
+    assert_eq!(here.len(), 1);
+    to.check_imported(&here[0], true).unwrap();
+    assert!(
+        from.export_profile(&ProfileId::new("gone").unwrap(), &path)
+            .is_err()
+    );
+}
+
+#[test]
 fn a_local_pass_with_an_earlier_driver_still_unlocks_imported_settings() {
     let (core, dir) = temp_core("local-pass-driver");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();

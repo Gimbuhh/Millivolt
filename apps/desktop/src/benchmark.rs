@@ -488,30 +488,28 @@ impl MainView {
         self.refresh_bench(cx);
     }
 
-    fn export_bench(&mut self, id: String, format: BenchExportFormat, cx: &mut Context<Self>) {
+    fn export_bench(
+        &mut self,
+        owner: isize,
+        id: String,
+        format: BenchExportFormat,
+        cx: &mut Context<Self>,
+    ) {
         let suggested = self.core.default_benchmark_export_path(&id, format);
-        let dir = suggested
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let _ = std::fs::create_dir_all(&dir);
-        let name = suggested
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let prompt = cx.prompt_for_new_path(&dir, name.as_deref());
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = prompt.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                match this.core.export_benchmark_session(&id, format, &path) {
-                    Ok(_) => this.show_notice("Benchmark exported", cx),
-                    Err(e) => this.toast_error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        if let Some(dir) = suggested.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let type_name = match format {
+            BenchExportFormat::Json => "JSON files (*.json)",
+            BenchExportFormat::Csv => "CSV files (*.csv)",
+        };
+        self.pick_save_path(owner, suggested, type_name, cx, move |this, path, cx| {
+            let result = this
+                .core
+                .export_benchmark_session(&id, format, &path)
+                .map(|_| "Benchmark exported".to_string());
+            this.export_result(result, cx)
+        });
     }
 
     fn set_daily_from_bench(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
@@ -1401,8 +1399,13 @@ impl MainView {
                     "Export JSON",
                     Btn::Secondary,
                     true,
-                    cx.listener(move |this, _, _, cx| {
-                        this.export_bench(export_id.clone(), BenchExportFormat::Json, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.export_bench(
+                            crate::view::hwnd_of(window),
+                            export_id.clone(),
+                            BenchExportFormat::Json,
+                            cx,
+                        );
                     }),
                 ))
                 .child(button_sm(
@@ -1410,8 +1413,13 @@ impl MainView {
                     "Export CSV",
                     Btn::Secondary,
                     true,
-                    cx.listener(move |this, _, _, cx| {
-                        this.export_bench(csv_id.clone(), BenchExportFormat::Csv, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.export_bench(
+                            crate::view::hwnd_of(window),
+                            csv_id.clone(),
+                            BenchExportFormat::Csv,
+                            cx,
+                        );
                     }),
                 ))
                 .child(div().flex_1())
