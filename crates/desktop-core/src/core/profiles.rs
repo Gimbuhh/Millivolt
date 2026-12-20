@@ -121,7 +121,15 @@ fn restore_preferences(
     settings.profiles_view = prefs.profiles_view;
     settings.results_view = prefs.results_view;
     for action in HotkeyAction::ALL {
+        if action == HotkeyAction::ResetToStock {
+            continue;
+        }
         match super::canonicalize_hotkey(&prefs.hotkeys.binding(action).cloned()) {
+            Ok(Some(binding))
+                if settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
+            {
+                report.shortcuts_skipped += 1
+            }
             Ok(binding) => *settings.hotkeys.binding_mut(action) = binding,
             Err(_) => report.shortcuts_skipped += 1,
         }
@@ -156,7 +164,7 @@ fn restore_preferences(
 impl PreferencesReport {
     fn summary(&self) -> String {
         let mut text = format!(
-            "Restores the app and overlay themes, keyboard shortcuts and view choices, and adds {} and {}.",
+            "Restores the app and overlay themes, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
             count(self.layouts.len(), "overlay layout", "overlay layouts"),
             count(self.games_added, "ignored game", "ignored games"),
         );
@@ -176,6 +184,8 @@ impl PreferencesReport {
 /// What an import changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ImportReport {
+    runs: usize,
+    revisions: usize,
     added: usize,
     /// Added with "(imported)" after the name, because a saved profile already uses it.
     renamed: usize,
@@ -187,6 +197,21 @@ struct ImportReport {
 
 impl ImportReport {
     /// What confirming will do, shown before the import (nothing is saved yet).
+    fn history_summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.runs > 0 {
+            parts.push(count(self.runs, "Auto-tune run", "Auto-tune runs"));
+        }
+        if self.revisions > 0 {
+            parts.push(count(
+                self.revisions,
+                "earlier revision",
+                "earlier revisions",
+            ));
+        }
+        parts.join(" and ")
+    }
+
     fn preview(&self, compatibility_pending: bool) -> String {
         let parts: Vec<String> = self
             .sentences(compatibility_pending)
@@ -230,6 +255,12 @@ impl ImportReport {
                 ),
             },
         ));
+        if self.runs + self.revisions > 0 {
+            if self.added + self.starred == 0 {
+                parts.clear();
+            }
+            parts.push((false, format!("Adds {}.", self.history_summary())));
+        }
         if self.already_saved > 0 && (self.added > 0 || self.starred > 0) {
             parts.push((
                 false,
@@ -304,6 +335,12 @@ impl ImportReport {
                 count(starred, "favorite", "favorites")
             ),
         });
+        if self.runs + self.revisions > 0 {
+            if self.added + self.starred == 0 {
+                parts.clear();
+            }
+            parts.push(format!("Added {}.", self.history_summary()));
+        }
         if self.out_of_bounds > 0 {
             parts.push(format!(
                 "{} skipped because {} outside Millivolt's limits.",
@@ -576,6 +613,7 @@ fn merge(
                     settings.imported_settings.push(key);
                 }
                 settings.profile_revisions.push(rev);
+                report.revisions += 1;
             }
         }
     }
@@ -584,6 +622,7 @@ fn merge(
             && !settings.portable_runs.contains(&value)
         {
             settings.portable_runs.push(value);
+            report.runs += 1;
         }
     }
     let presets: HashSet<&str> = list_presets().iter().map(|p| p.id).collect();
@@ -721,6 +760,32 @@ impl AppCore {
             after,
         })
     }
+    /// Copy only a saved revision, preserving the original and its import restrictions.
+    pub fn restore_revision_copy(&self, prior: &TuningProfile) -> Result<(), String> {
+        let mut g = self.state.write().map_err(|_| "Settings unavailable")?;
+        if !g.settings.profile_revisions.contains(prior) {
+            return Err("Review the profile history again.".into());
+        }
+        if g.settings.custom_profiles.len() >= MAX_PROFILES {
+            return Err("Remove a profile before restoring a copy.".into());
+        }
+        let taken = taken_ids(&g);
+        let mut copy = prior.clone();
+        let id = free_profile_id("restored", |id| taken.contains(id));
+        copy.id = ProfileId::new(id.clone()).map_err(|e| e.to_string())?;
+        copy.name = restored_copy_name(&prior.name, &id);
+        validate_profile(&copy, None).map_err(|e| e.to_string())?;
+        let mut settings = g.settings.clone();
+        settings.custom_profiles.push(copy);
+        self.paths
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        g.settings = settings;
+        drop(g);
+        self.emit_state_changed();
+        Ok(())
+    }
+
     pub fn profile_history(&self, id: &ProfileId) -> Vec<TuningProfile> {
         let g = self.state.read().unwrap_or_else(|e| e.into_inner());
         g.settings
@@ -775,7 +840,16 @@ impl AppCore {
         let passed = self
             .stress_results()
             .into_iter()
-            .find(|r| same_settings(&r.profile, p) && r.context.as_ref() == Some(&ctx))
+            .filter(|r| {
+                same_settings(&r.profile, p)
+                    && r.context.as_ref() == Some(&ctx)
+                    && matches!(
+                        r.status,
+                        millivolt_shared::StressStatus::Passed
+                            | millivolt_shared::StressStatus::Failed { .. }
+                    )
+            })
+            .max_by_key(|r| r.created_unix_s)
             .is_some_and(|r| {
                 r.status == millivolt_shared::StressStatus::Passed
                     && matches!(r.minutes, 10 | 30 | 60)
@@ -1167,6 +1241,27 @@ fn export_runs(
     runs.retain(|r| seen.insert(r.id.clone()));
     runs.truncate(MAX_PROFILES);
     runs
+}
+
+fn restored_copy_name(prior_name: &str, id: &str) -> String {
+    let suffix = format!(" ({id})");
+    let max_base = 128usize.saturating_sub(suffix.len());
+    let trimmed = prior_name.trim();
+    let base = if trimmed.len() <= max_base {
+        trimmed
+    } else {
+        let end = trimmed
+            .char_indices()
+            .take_while(|&(i, ch)| i + ch.len_utf8() <= max_base)
+            .last()
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        trimmed[..end].trim_end()
+    };
+    if base.is_empty() {
+        format!("Restored ({id})")
+    } else {
+        format!("{base}{suffix}")
+    }
 }
 
 fn write_profile_file(mut file: ProfileFile, path: &Path) -> Result<String, String> {

@@ -11,8 +11,9 @@ use crate::theme::{SLATE, c, ca, cyan, faint, line, mint, muted, text_strong, wh
 use crate::widgets::badge;
 
 /// Measured comparison against Stock `(fps_pct, power_pct)` for the active profile.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HeroDelta {
+    pub source: String,
     pub fps_pct: f64,
     pub power_pct: f64,
 }
@@ -316,7 +317,7 @@ pub fn delta_badges(delta: HeroDelta) -> Div {
             power_color,
         ))
         .child(
-            crate::widgets::centered_text("vs Stock", 11., 22.)
+            crate::widgets::centered_text(format!("vs Stock \u{b7} {}", delta.source), 11., 22.)
                 .text_size(px(11.))
                 .text_color(c(faint())),
         )

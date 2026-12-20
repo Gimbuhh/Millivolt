@@ -9,6 +9,7 @@
 //! ```
 //!
 //! Steps, in the order of the archived v1.2.0 run sheet (`docs/planning/v1.2.0/release-validation.md`):
+//! `m13` one supervised default search with no automatic resume. Only clear a newly archived completion.
 //! `b1` all goals, default search; `b2` and `b3` all goals, Adaptive search (fresh, then with
 //! history); `b4` Efficiency only, Adaptive; `b5` like `b4` with a session profile applied
 //! first, which must come back afterwards; `d-start` quits abruptly during a trial and
@@ -242,7 +243,7 @@ impl Run {
                         "paused",
                         json!({ "elapsed_s": elapsed_s, "reason": reason, "next": format!("{next:?}"), "service": self.service_summary() }),
                     );
-                    if resumes >= MAX_RESUMES {
+                    if step == "m13" || resumes >= MAX_RESUMES {
                         break;
                     }
                     resumes += 1;
@@ -293,14 +294,16 @@ impl Run {
             );
         }
         // Clear the checkpoint so the next step starts fresh. The result is already archived.
-        if self.core.discard_auto_tune().is_ok() {
+        let archived_completion = record.is_some()
+            && matches!(self.core.auto_tune_state(), AutoTuneState::Finished { .. });
+        if (step != "m13" || archived_completion) && self.core.discard_auto_tune().is_ok() {
             self.wait(|core| {
                 (!core.bench_running()
                     && !matches!(core.auto_tune_state(), AutoTuneState::Preparing))
                 .then_some(())
             });
         }
-        if blocked && self.component_retries < 5 {
+        if step != "m13" && blocked && self.component_retries < 5 {
             self.component_retries += 1;
             self.idle();
             return self.auto_tune(step, goals, adaptive, resume, quit_after_s);
@@ -576,6 +579,11 @@ fn main() {
     if steps.first().map(String::as_str) != Some("d-resume")
         && !matches!(startup, AutoTuneState::Idle)
     {
+        if steps.iter().any(|s| s == "m13") {
+            run.log("startup", "existing search preserved", Value::Null);
+            run.core.shutdown();
+            return;
+        }
         // A search left over from an earlier attempt. Its results are already archived.
         let discarded = run.core.discard_auto_tune();
         run.log(
@@ -594,7 +602,7 @@ fn main() {
     for step in &steps {
         let step = step.as_str();
         match step {
-            "b1" => {
+            "b1" | "m13" => {
                 run.auto_tune(step, all(), false, false, None);
             }
             "b2" | "b3" => {

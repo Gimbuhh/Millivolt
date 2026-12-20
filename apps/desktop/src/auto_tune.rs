@@ -621,12 +621,10 @@ impl MainView {
         actions: Div,
     ) -> Div {
         let heading = goals_heading(&result.goals);
-        let detail = result
-            .goals
-            .first()
-            .map_or("A larger voltage margin with Stock memory.", |&g| {
-                goal_note(g)
-            });
+        let detail = result.goals.first().map_or(
+            "This adjustment passed verification and comparison with Stock.",
+            |&g| goal_note(g),
+        );
         let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
         div()
             .flex()
@@ -960,7 +958,8 @@ impl MainView {
     /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
     /// comparison cards and Stock vs Target clock curve, with Save/Favorite and Export/Delete.
     fn tune_past_runs(&self, cx: &mut Context<Self>) -> Div {
-        if self.tune_history.is_empty() {
+        let imported = self.core.portable_history();
+        if self.tune_history.is_empty() && imported.is_empty() {
             return panel()
                 .child(title("No past runs yet"))
                 .child(note(
@@ -1188,6 +1187,40 @@ impl MainView {
             }
             list = list.child(card);
         }
+        if !imported.is_empty() {
+            let count_label = if imported.len() == 1 {
+                "1 run".to_owned()
+            } else {
+                format!("{} runs", imported.len())
+            };
+            list = list
+                .child(section_label_with("Imported", count_label))
+                .child(note(
+                    "Historical measurements only. These results do not verify settings on this PC.",
+                ));
+            for run in imported.iter().rev() {
+                let mut card = panel().child(title(format!(
+                    "{} \u{b7} {}",
+                    millivolt_bench_time(run.created_unix_s),
+                    run.gpu_name
+                )));
+                for result in &run.results {
+                    card = card.child(note(format!(
+                        "{} \u{b7} {} \u{b7} {:.1} FPS \u{b7} {:.1} W",
+                        result
+                            .goals
+                            .iter()
+                            .map(|g| g.name())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        crate::tuning::profile_settings(&result.profile),
+                        result.measured.fps,
+                        result.measured.watts
+                    )));
+                }
+                list = list.child(card);
+            }
+        }
         list
     }
 
@@ -1382,10 +1415,13 @@ impl MainView {
         let history_btn = can_show_history.then(|| {
             let label = if self.tune_history_open {
                 "Back".to_owned()
-            } else if self.tune_history.is_empty() {
+            } else if self.tune_history.is_empty() && s.settings.portable_runs.is_empty() {
                 "Past runs".to_owned()
             } else {
-                format!("Past runs ({})", self.tune_history.len())
+                format!(
+                    "Past runs ({})",
+                    self.tune_history.len() + s.settings.portable_runs.len()
+                )
             };
             button_sm(
                 "tune-past-runs-btn",
@@ -1526,16 +1562,16 @@ impl MainView {
                         .child(note(match review.symptom {
                             Symptom::Heavy => "Increase upper voltage headroom.",
                             Symptom::Menus => {
-                                "Reduce intermediate clock offsets with an adaptive curve."
+                                "Reduce the clock target to ease the load in menus."
                             }
                             Symptom::Launch => {
-                                "Keep factory clocks below the cap with an adaptive curve."
+                                "Lower the clock target for application launches."
                             }
-                            Symptom::Artifacts => "Keep the core curve and test Stock memory.",
+                            Symptom::Artifacts => "Test with Stock memory and the core settings shown below.",
                             _ => "Increase voltage headroom and use Stock memory.",
                         }))
                         .when_some(review.goal, |d, g| {
-                            d.child(note(format!("Compare against the {} goal.", g.name())))
+                            d.child(note(format!("Originally tuned for {}. This test compares the adjustment with Stock.", g.name())))
                         })
                         .child(settings(&review.candidate))
                         .child(note("The original stays saved. Testing ends at Stock.")),

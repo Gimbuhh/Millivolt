@@ -33,14 +33,16 @@ impl AppCore {
         if self.mock_mode {
             return;
         }
-        let version = millivolt_win32::nvml::NvmlSession::open()
-            .ok()
-            .and_then(|session| session.benchmark_identity(0))
-            .map(|(_, driver)| driver);
+        let ctx = super::bench::measurement_context(false);
+        let version = ctx.driver.clone();
+        let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
+        g.current_context = version.as_ref().map(|_| ctx);
+        drop(g);
         match version {
             Some(version) => self.note_driver(version),
             None => warn!("couldn't read the NVIDIA driver version"),
         }
+        self.emit_state_changed();
     }
 
     /// Record the driver version read now. The first version ever read becomes the known one

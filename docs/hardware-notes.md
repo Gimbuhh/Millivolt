@@ -77,7 +77,7 @@ Measured on the reference card with custom caps at 2850 MHz, with the first vers
 
 ## Auto-tune on the reference card
 
-Live runs from 2026-12-12 to 2026-12-18, each approved by the maintainer. Each ended with the card at Stock, the everyday profile unchanged, Safe Mode Normal and no incident counted against the everyday profile. Full logs are in [hardware-records.md](hardware-records.md#auto-tune-live-runs) and, for v1.2.0, under [M1](hardware-records.md#m1-live-reference-2026-12-16), [M12](hardware-records.md#m12-live-validation-2026-12-18) and [M12.1](hardware-records.md#m121-live-run-b6-rerun-2026-12-18).
+Live runs from 2026-12-12 to 2026-12-20, each approved by the maintainer. Each ended with the card at Stock (or restored to the prior everyday profile), the everyday profile unchanged, Safe Mode Normal and no incident counted against the everyday profile. Full logs are in [hardware-records.md](hardware-records.md#auto-tune-live-runs) and, for v1.2.0, under [M1](hardware-records.md#m1-live-reference-2026-12-16), [M12](hardware-records.md#m12-live-validation-2026-12-18), [M12.1](hardware-records.md#m121-live-run-b6-rerun-2026-12-18) and [M13](hardware-records.md#m13-supervised-live-auto-tune-2026-12-20).
 
 | Run | Search | Length | Efficiency | Balanced | Performance |
 | :--- | :--- | ---: | :--- | :--- | :--- |
@@ -88,6 +88,7 @@ Live runs from 2026-12-12 to 2026-12-18, each approved by the maintainer. Each e
 | 2026-12-18, window shown | v1.2.0 default search, Cold Current II | 48 min 40 s | 835 / 2730 | 910 / 2850, +3000 | 985 / 3030, +3000 |
 | 2026-12-18, monitors asleep | v1.2.0 default search with the keepalive | 48 min 32 s | 835 / 2737 | 910 / 2857, +3000 | 985 / 3037, +3000 |
 | B6 rerun (2026-12-18) | v1.2.0 default search with M12.1 | 40 min 5 s | 835 / 2737 | 910 / 2857, +3000 | 985 / 3037, +3000 |
+| M13 supervised (2026-12-20) | v1.2.0 M13 default search (lower memory check, 5-minute OC verify) | 42 min 37 s | 835 / 2737 | 885 / 2797, +3000 | 960 / 2977, +3000 |
 | B2 and B3 (2026-12-18) | Adaptive search, fresh and with history | 24 min 30 s, 24 min 11 s | 935 / 2737 | 965 / 2797, Stock memory | none |
 
 Memory offsets are in MHz. Stock's sustained clock moved from 2692 to 2737 MHz with the workload changes.
@@ -297,3 +298,7 @@ At `841df4b`, SHA-256 matched between the five installed Millivolt executables a
 ### Desktop monitoring check (2026-12-13)
 
 A temporary desktop-core harness used isolated settings, simulated telemetry and the real debug overlay child on Windows. The supervisor reported running and visible in Always on, stopped in Off with game data still present, then running again in Always on. Enabling Tuning only stopped the child and cleared game and frame readings. Disabling it restored Always on and game readings. This did not test a live game, driver or anti-cheat product.
+
+### M13 installer checks (2026-12-20)
+
+The [M13 candidate](hardware-records.md#m13-software-validation) passed the automated offline Windows Sandbox fresh install, upgrade and default removal checks. This covers the packaged service, five executables and both Stream Deck packages. It does not exercise a live GPU or an online PresentMon install.

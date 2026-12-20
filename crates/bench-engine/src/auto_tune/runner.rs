@@ -323,7 +323,15 @@ impl BenchEngine {
                 }
                 None => self.tune_benchmark(gpu, true).map(|(e, _)| e),
             };
-            let evidence = match self.end_measurement().and(measurement) {
+            let settle = self.end_measurement();
+            // A cancellation during settling cannot erase an observed failure.
+            if matches!(measurement, Ok(Evidence::Unstable))
+                && let Err(stop) = settle
+            {
+                job.finish(&*self.service, &trial, Evidence::Unstable)?;
+                return Err(stop.into());
+            }
+            let evidence = match settle.and(measurement) {
                 Ok(e) => e,
                 Err(Stop::Abort) => {
                     job.stop(&*self.service)?;
@@ -614,14 +622,14 @@ impl BenchEngine {
                 Some(BenchEvent::Telemetry(snap)) => {
                     if started && load == StressLoad::Sustained {
                         samples.push(millivolt_shared::BenchTelemetrySample {
-                            t_ms: self.env.now_ms().saturating_sub(segment_start),
+                            t_ms: self.env.sample_ms(&snap).saturating_sub(segment_start),
                             gpu_w: snap.gpu.power_w,
                             ..Default::default()
                         });
                         score.sensors(&snap.gpu);
                         segment.sensors(&snap.gpu);
                     }
-                    let elapsed = self.env.now_ms().saturating_sub(start);
+                    let elapsed = self.env.sample_ms(&snap).saturating_sub(start);
                     if minutes > 1 && elapsed / 60_000 > u64::from(minute_no) && minute_no < minutes
                     {
                         minute_no += 1;

@@ -747,6 +747,9 @@ where
                 {
                     warn!(profile_id = %profile_id, detail = %detail, "read-back no longer matches the applied tuning");
                     let profile_id = profile_id.clone();
+                    if matches!(self.active_tuning, ActiveTuningState::DailyActive { .. }) {
+                        self.close_daily_run_cleanly()?;
+                    }
                     self.set_active_tuning(
                         ActiveTuningState::ApplyMismatch {
                             profile_id,

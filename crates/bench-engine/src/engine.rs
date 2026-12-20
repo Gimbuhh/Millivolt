@@ -115,6 +115,9 @@ pub trait BenchEnv: Send {
         millivolt_shared::MeasurementContext::current(None)
     }
     fn now_ms(&self) -> u64;
+    fn sample_ms(&self, _snap: &TelemetrySnapshot) -> u64 {
+        self.now_ms()
+    }
     /// UNIX time this Windows boot started (now − uptime).
     fn boot_time_unix_s(&self) -> u64;
     /// Next event, or `None` once `deadline_ms` has passed.
@@ -1213,7 +1216,7 @@ impl BenchEngine {
                     frames.extend(batch.samples);
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    let elapsed = self.env.sample_ms(&snap).saturating_sub(t0);
                     telemetry.push(sample_from(&snap, elapsed, None));
                     if snap.game.as_ref().map(|g| g.pid) != Some(pid) {
                         game_closed = true;
@@ -1339,7 +1342,11 @@ impl BenchEngine {
                     ));
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    trend.push(self.env.now_ms(), snap.gpu.temp_c, snap.gpu.clock_mhz);
+                    trend.push(
+                        self.env.sample_ms(&snap),
+                        snap.gpu.temp_c,
+                        snap.gpu.clock_mhz,
+                    );
                     self.progress.step = BenchStep::WarmingUp {
                         elapsed_s: (elapsed / 1_000) as u32,
                         max_s: (warmup_max_ms / 1_000) as u32,
@@ -1430,7 +1437,7 @@ impl BenchEngine {
                     ));
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    let elapsed = self.env.sample_ms(&snap).saturating_sub(t0);
                     let sample = sample_from(&snap, elapsed, Some(phase));
                     if let Some(start) = scored_start {
                         let mut scored = sample.clone();

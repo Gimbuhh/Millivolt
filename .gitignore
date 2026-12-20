@@ -20,6 +20,8 @@ Thumbs.db
 .vscode/
 .idea/
 .ruff_cache/
+__pycache__/
+*.pyc
 
 # Maintainer-only notes: old milestone prompts and archived agent history
 /MILESTONE_PROMPTS.md

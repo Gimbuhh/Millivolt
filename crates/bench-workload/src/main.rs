@@ -421,6 +421,13 @@ impl<'a> Runner<'a> {
                         samples: std::mem::take(&mut batch),
                     })?;
                 }
+                // A new minute can end verification. Flush all GPU errors first.
+                if load == StressLoad::Sustained
+                    && let Some(prev) = current
+                {
+                    self.stress_check(prev)?;
+                    last_check = Instant::now();
+                }
                 send(&WorkloadEvent::Phase {
                     phase: load.phase(),
                 })?;

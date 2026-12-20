@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Decision::Test(t) => {
                     json!({"stage":t.stage,"goal":t.goal,"point":point(&t.profile,&input)?,
                     "seconds":t.stress_seconds(),"settle_early":t.settle_early,
-                    "bandwidth":t.measures_bandwidth()})
+                    "bandwidth":t.measures_bandwidth() && (!input.legacy || t.stage == millivolt_bench_engine::auto_tune::Stage::TuneMemory)})
                 }
                 Decision::Recommend { results, .. } => {
                     let mut picks = Vec::new();

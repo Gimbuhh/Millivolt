@@ -16,7 +16,8 @@ use std::path::PathBuf;
 // Version 8: the 45 s screening mix, early verification passes and the stop at Stock's power.
 // Versions 6 and 7 replay with the earlier rules.
 // Version 9: the memory search tries the card's limit first. Version 8 replays with steps.
-const VERSION: u32 = 9;
+// Version 10 separates lost measurements from failures and rechecks memory.
+const VERSION: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,11 +113,12 @@ impl Checkpoint {
         }
         let base = &self.baseline;
         let mut search = match &base.improve {
-            Some(profile) if base.review.is_some() => base
-                .review
-                .as_ref()
-                .unwrap()
-                .search(device, base, profile)?,
+            Some(profile) if base.review.is_some() => {
+                base.review
+                    .as_ref()
+                    .unwrap()
+                    .search(device, base, profile, self.version >= 10)?
+            }
             Some(profile) => Search::improve_stability(
                 &device.reference,
                 base.screen,
@@ -142,6 +144,7 @@ impl Checkpoint {
             )?
             .for_goals(&base.goals)?,
         };
+        search.hardened = self.version >= 10;
         if self.version < 8 {
             search = search.legacy();
         } else if self.version == 8 {
@@ -552,7 +555,20 @@ impl Job {
         let state = service.state()?;
         let reset = self.reset_during_trial(&state);
         let ours = owns(&state, trial);
-        if !normal(&state) || !(ours || reset && state.active_tuning == ActiveTuningState::Stock) {
+        // A reload can remove the trial before the service reports the reset.
+        // Never credit a pass or reset unrelated settings in that window.
+        if normal(&state)
+            && !ours
+            && (reset || matches!(evidence, Evidence::Unstable))
+            && (state.active_tuning == ActiveTuningState::Stock
+                || matches!(&state.active_tuning,ActiveTuningState::ApplyMismatch{profile_id,..} if profile_id==&trial.profile.id))
+        {
+            self.release(service, trial)?;
+            self.commit_event(Event::Completed(trial.clone(), Evidence::Unstable))?;
+            self.paused = false;
+            return Ok(());
+        }
+        if !normal(&state) || !ours {
             self.pause(service)?;
             return Err(Error::Changed);
         }
@@ -576,7 +592,9 @@ impl Job {
                 }
                 evidence
             }
-            _ => return self.pause(service),
+            // A noisy reading is no evidence about the settings. Keep the
+            // exact trial queued for explicit Resume, like an orderly Stop.
+            _ => return self.stop(service),
         };
         let last = self.release(service, trial)?;
         if !normal(&last)

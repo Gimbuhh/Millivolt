@@ -19,6 +19,14 @@ impl Review {
         original: &TuningProfile,
         symptom: Symptom,
     ) -> Result<Self, SearchError> {
+        Self::build(device, original, symptom, true)
+    }
+    fn build(
+        device: &Device,
+        original: &TuningProfile,
+        symptom: Symptom,
+        hardened: bool,
+    ) -> Result<Self, SearchError> {
         let r = &device.reference;
         validate_profile(original, Some(r)).map_err(|_| InvalidCurve)?;
         let (mv, mhz) = match &original.curve {
@@ -50,11 +58,16 @@ impl Review {
                 if matches!(
                     original.memory,
                     MemorySpec::Stock | MemorySpec::OffsetMhz(0)
-                ) || adaptive::target(original).is_none()
-                {
+                ) {
                     return Err(InvalidCurve);
                 }
                 candidate.memory = MemorySpec::Stock;
+                if adaptive::target(original).is_none() {
+                    candidate.curve = CurveSpec::Custom {
+                        max_mv: mv,
+                        mhz_at_max: Some(mhz),
+                    };
+                }
             }
             Symptom::Menus | Symptom::Launch => {
                 // Smoothstep scales all intermediate lifts. Zero lift restores factory bins below the cap.
@@ -68,7 +81,16 @@ impl Review {
                     .iter()
                     .rev()
                     .filter(|p| p.mhz <= ceiling && p.mhz <= mhz)
-                    .find_map(|p| policy.curve(mv, p.mhz))
+                    .find_map(|p| {
+                        if hardened && matches!(original.curve, CurveSpec::Custom { .. }) {
+                            (p.mhz < mhz).then_some(CurveSpec::Custom {
+                                max_mv: mv,
+                                mhz_at_max: Some(p.mhz),
+                            })
+                        } else {
+                            policy.curve(mv, p.mhz)
+                        }
+                    })
                     .ok_or(InvalidCurve)?;
             }
             Symptom::Heavy | Symptom::Mixed => {
@@ -86,7 +108,8 @@ impl Review {
                                 mhz_at_max: Some(_),
                                 ..
                             }
-                        ) {
+                        ) || hardened && matches!(original.curve, CurveSpec::Custom { .. })
+                        {
                             Some(CurveSpec::Custom {
                                 max_mv: p.mv,
                                 mhz_at_max: Some(mhz),
@@ -97,6 +120,9 @@ impl Review {
                     })
                     .ok_or(InvalidCurve)?;
             }
+        }
+        if matches!(candidate.memory, MemorySpec::OffsetPct(_)) {
+            candidate.memory = MemorySpec::Stock;
         }
         if candidate.curve == original.curve && candidate.memory == original.memory
             || !matches!(candidate.memory, MemorySpec::Stock)
@@ -125,8 +151,13 @@ impl Review {
         d: &Device,
         b: &Baseline,
         old: &TuningProfile,
+        hardened: bool,
     ) -> Result<Search, SearchError> {
-        self.validate(d, old)?;
+        let mut expected = Self::build(d, old, self.symptom, hardened)?;
+        expected.goal = self.goal;
+        if expected != *self {
+            return Err(InvalidCurve);
+        }
         let mut s = Search::start(
             &d.reference,
             b.screen,

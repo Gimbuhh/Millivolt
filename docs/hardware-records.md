@@ -408,3 +408,44 @@ Final state of the v1.2.0 release gates, moved from the archived [release valida
 | User experience | Partly met | Keyboard and theme checks done. 100 to 200 % scaling, small windows and screen readers not tested (GPUI 0.3 exposes no accessibility tree). |
 | Game compatibility and security | Met | Game interaction policy tests (5) and the release import check (175 sources, 5 executables) pass. |
 | Release engineering | Met | Quality gates, Stream Deck checks, release notes check and installer build pass. Not code-signed. |
+
+## M13 software validation
+
+Release branch at aad3c86 with working-tree changes. The original run C, run D and M12.1 timing evidence above predates this policy; see the M13 supervised live Auto-tune record below for the new reference-card run.
+
+The 100-case legacy check reproduced all timelines. The 1,000-case regression passed. The first 10,000-case comparison exposed a Balanced quality regression (770 near-optimal against 825 on the matched development split). Development traces showed that Performance's higher core power could eliminate a useful offset for Balanced. M13 now checks Balanced separately and retries one lower screened offset on a comparison miss. The new calibration command uses only development seeds 0 through 7999. The original held-out aggregates were visible on the first attempt, so the repeat is not a new blind sample. No held-out cases were used to choose parameters.
+
+Final 10,000-case suite, 921,574 generated curves and 4,032,026 rejected targets. The comparison gates passed without threshold changes. Results below cover matched conclusive scenarios only. The other 2,000 scenarios remain inconclusive.
+
+| Split and search | Cases | Median seconds | p95 seconds | Near-optimal Efficiency / Balanced / Performance | Scenarios with modeled faults |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Development, v1.1.0 | 6400 | 1574 | 3026 | 566 / 825 / 418 | 1190 |
+| Development, M13 | 6400 | 1484 | 2833 | 576 / 835 / 498 | 1160 |
+| Held out, v1.1.0 | 1600 | 1574 | 3026 | 131 / 193 / 93 | 323 |
+| Held out, M13 | 1600 | 1454 | 2815 | 136 / 201 / 112 | 317 |
+
+No selected setting had an observed failure in those traces. Independent model challenges still found faults, including thermal cases. The model also flags possible superior alternatives, including 18 held-out Balanced results. These are synthetic estimates. They do not establish live stability, exact hardware duration or global optimality.
+
+Validation includes 568 passing Rust tests (12 ignored), formatting and Clippy, 9 simulation tests, 5 game interaction tests, 176 sources and five staged executable imports, manifest v6 verification, Stream Deck checks (19 tests) and both packages. Draft release notes match after substituting the date in an isolated copy. The Sandbox-verified installer is 15,617,287 bytes, SHA-256 `8bcf003e0ce4d58d2d89481fa4b6911d23297b187546b3b5f699bfba430bc8df`; after desktop UI, restored-copy name, and overlay preset cleanups (no installer, service, dependency or migration changes), the rebuilt unsigned installer is 15,616,630 bytes, SHA-256 `5490218fb711d4cdc60c5637744321c7ea5abffeb13499c344978f69957c9cfa`.
+
+Windows Sandbox passed fresh install and upgrades from v1.1.0, v1.1.1 and v1.1.2 with `8bcf003e0ce4d58d2d89481fa4b6911d23297b187546b3b5f699bfba430bc8df` on 2026-12-20. Each scenario checked the automatic service, executable and plugin versions, and default removal with settings retained. PresentMon was unavailable offline as expected. No interactive optional cleanup check in this run.
+
+## M13 supervised live Auto-tune (2026-12-20)
+
+One supervised three-goal default search (`live_validation m13`, no automatic resume) on the reference RTX 5070 Ti (driver 621.47, idle 46 °C), run with maintainer approval using the installed service and the M13 release `millivolt-bench.exe` and keepalive, with the tray app closed during the run.
+
+* **Prior state:** `auto-tuned-1` (**Auto-tuned 1 (Efficiency)**, 835 mV / 2730 MHz, Stock memory, 90 tuned anchors from −457 to +548 MHz), `auto_apply` enabled, `daily_paused` false, Safe Mode Normal, 0 resets in 24 h.
+* **Length:** 42 min 37 s (2,557 s, 23:04:40 to 23:47:18 UTC on 2026-12-19; archived as `tune-1797724038`). No incomplete trials, no pauses, and continuous telemetry (512 samples at 5 s intervals).
+* **Failures:** three screening failures (`790 mV / 2737 MHz`, `815 mV / 2737 MHz` and `835 mV / 2827 MHz`), each logging one `nvlddmkm` 153 Error (23:10:09, 23:10:41 and 23:11:57 UTC) and no `Display` 4101 or `nvlddmkm` 14 events.
+* **Memory tuning:** at `960 mV / 2977 MHz`, the search screened Stock, `+3000 MHz` and `+2000 MHz`, selecting `+3000 MHz`.
+* **Verification:** all three goals ran 5 full minutes (15 logged verification minutes total: Balanced and Performance ran 5 minutes because of the positive memory offset, and Efficiency always runs 5 minutes next to its failure boundary). Balanced held 66 °C / 2797 MHz / 172 W, Efficiency 65 to 62 °C / 2737 MHz / 156 to 157 W (followed by an extra confirmation benchmark), and Performance 72 to 73 °C / 2932 MHz / 202 to 205 W.
+* **Results** against Stock (`476.3 FPS`, 1 % low `244.0`, `287.9 W`, `74 °C`, `2737 MHz`):
+
+  | Goal | Settings | FPS | 1 % low | W | Clock / temp |
+  | :--- | :--- | ---: | ---: | ---: | :--- |
+  | Balanced | 885 mV / 2797 MHz, memory +3000 MHz | 496.0 (+4.2 %) | 251.8 (+3.2 %) | 238.4 (−17.2 %) | 2805 MHz, 69 °C |
+  | Efficiency | 835 mV / 2737 MHz, Stock memory | 479.8 (+0.7 %) | 245.6 (+0.7 %) | 211.3 (−26.6 %) | 2752 MHz, 66 °C |
+  | Performance | 960 mV / 2977 MHz, memory +3000 MHz | 513.8 (+7.9 %) | 265.6 (+8.8 %) | 284.9 (−1.1 %) | 2925 MHz, 76 °C |
+
+* **Restoration:** after completion, the tuner read-back matched the pre-run `auto-tuned-1` snapshot identically except for `savedAt`; `daily_paused` stayed false, Safe Mode stayed Normal with `driver_resets_24h` at 0, the checkpoint was cleared and the installed tray app was restarted.
+* **Not run in this pass:** independent 60-minute stress tests on these three M13 results and an OS-shutdown or Stop-during-settling interruption test.

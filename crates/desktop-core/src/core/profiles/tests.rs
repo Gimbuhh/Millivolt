@@ -405,7 +405,7 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
     let (other, _) = temp_core("auto-tune-archive-import");
     assert_eq!(
         other.import_profiles(&exported).unwrap(),
-        "Imported 2 profiles. They were made on NVIDIA GeForce RTX 5070 Ti. \
+        "Imported 2 profiles. Added 1 Auto-tune run. They were made on NVIDIA GeForce RTX 5070 Ti. \
          Run a stress test before you use one every day."
     );
     assert_eq!(other.portable_history(), vec![record.clone()]);
@@ -568,6 +568,13 @@ fn import_preview_is_immutable_and_revisions_are_remapped_without_authority() {
             .is_err()
     );
     assert!(to.check_imported(&first, true).is_err());
+    let before = to.snapshot().service_state;
+    to.restore_revision_copy(&history[0]).unwrap();
+    let copy = custom(&to).pop().unwrap();
+    assert_ne!(copy.id, history[0].id);
+    assert!(same_settings(&copy, &history[0]));
+    assert!(to.check_imported(&copy, true).is_err());
+    assert_eq!(before, to.snapshot().service_state);
     assert_eq!(to.paths.load_settings().profile_revisions.len(), 1);
 }
 
@@ -612,6 +619,18 @@ fn only_a_complete_local_pass_on_the_current_driver_unlocks_imported_settings() 
     };
     core.bench.store.save_stress(&record).unwrap();
     core.check_imported(&p, true).unwrap();
+    let mut later = record.clone();
+    later.id = "stress-124".into();
+    later.created_unix_s += 700;
+    later.status = millivolt_shared::StressStatus::Stopped;
+    core.bench.store.save_stress(&later).unwrap();
+    core.check_imported(&p, true).unwrap();
+    later.status = millivolt_shared::StressStatus::Failed {
+        reason: millivolt_shared::StressFailure::DriverReset,
+        detail: None,
+    };
+    core.bench.store.save_stress(&later).unwrap();
+    assert!(core.check_imported(&p, true).is_err());
     record.context.as_mut().unwrap().driver = Some("previous".into());
     core.bench.store.save_stress(&record).unwrap();
     assert!(core.check_imported(&p, true).is_err());
@@ -656,6 +675,12 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     }
 
     let (to, _) = temp_core("backup-to");
+    *to.state
+        .write()
+        .unwrap()
+        .settings
+        .hotkeys
+        .binding_mut(HotkeyAction::ResetToStock) = Some("Ctrl+Alt+R".into());
     let preview = to.preview_import(&path).unwrap();
     assert!(
         preview
@@ -689,7 +714,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
             .hotkeys
             .binding(HotkeyAction::ResetToStock)
             .map(String::as_str),
-        Some("Ctrl+Shift+Alt+S")
+        Some("Ctrl+Alt+R")
     );
     assert!(s.layouts.iter().any(|l| l.preset_id == "mine"));
     assert_eq!(custom(&to).len(), 1);
@@ -796,4 +821,16 @@ fn import_preview_says_in_plain_words_what_is_added_and_skipped() {
          skipped because its settings don't fit this card. Your saved profiles stay as \
          they are."
     );
+}
+
+#[test]
+fn restored_copy_name_preserves_normal_names_and_respects_utf8_limit() {
+    assert_eq!(
+        restored_copy_name("Auto-tuned 3 (Performance)", "restored"),
+        "Auto-tuned 3 (Performance) (restored)"
+    );
+    let long = "é".repeat(80); // 160 UTF-8 bytes
+    let named = restored_copy_name(&long, "restored-2");
+    assert!(named.len() <= 128);
+    assert!(named.ends_with(" (restored-2)"));
 }

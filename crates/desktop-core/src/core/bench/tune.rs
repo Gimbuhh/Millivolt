@@ -224,16 +224,21 @@ impl AppCore {
 
     fn spawn_tune(self: &Arc<Self>, action: Action) -> Result<(), String> {
         let core = Arc::clone(self);
-        self.spawn_bench_job(SessionKind::AutoTune, move |engine| {
-            core.set_tune_state(AutoTuneState::Preparing);
-            let state =
-                core.tune_action(engine, action)
-                    .unwrap_or_else(|message| AutoTuneState::Error {
+        self.spawn_job(
+            SessionKind::AutoTune,
+            false,
+            matches!(action, Action::Run(_)),
+            move |engine| {
+                core.set_tune_state(AutoTuneState::Preparing);
+                let state = core.tune_action(engine, action).unwrap_or_else(|message| {
+                    AutoTuneState::Error {
                         message,
                         saved: Job::exists(&core.bench.store).unwrap_or(true),
-                    });
-            core.set_tune_state(state);
-        })
+                    }
+                });
+                core.set_tune_state(state);
+            },
+        )
     }
 
     fn tune_action(

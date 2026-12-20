@@ -14,7 +14,7 @@ import { scenario, machine, version } from "./model.mjs";
 import { oracle, evaluate, stats, same } from "./evaluate.mjs";
 
 const [suite, focus, ref, head, ...flags] = process.argv.slice(2);
-const count = { development: 100, regression: 1000, release: 10000 }[suite];
+const count = { development: 100, regression: 1000, calibration: 8000, release: 10000 }[suite];
 const root = "target/simulation",
   dir = root + "/" + suite;
 const read = (file) => readFileSync(file, "utf8").replace(/^\uFEFF/, "");

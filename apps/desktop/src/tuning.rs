@@ -48,6 +48,7 @@ pub enum MemMode {
 pub struct CustomForm {
     /// The custom profile being edited (its ID stays); `None` = a new profile.
     pub editing: Option<ProfileId>,
+    history_open: bool,
     pub name: Entity<TextField>,
     pub mv: Entity<TextField>,
     pub mhz: Entity<TextField>,
@@ -95,6 +96,7 @@ impl MainView {
             .map(|f| cx.subscribe(f, |this, _, _: &Submit, cx| this.submit_custom_form(cx)))
             .collect();
         self.custom_form = Some(CustomForm {
+            history_open: false,
             editing: existing.map(|p| p.id.clone()),
             name,
             mv,
@@ -783,12 +785,13 @@ impl MainView {
         self.bench
             .sessions
             .iter()
+            .filter(|s| self.compatible(s.context.as_ref()))
             .filter_map(|s| preset_change(s, &p, gpu).map(|(power, fps)| (s, power, fps)))
             .max_by_key(|(s, ..)| s.created_unix_s)
     }
 
     /// Measured FPS and GPU power change vs Stock for the currently active profile, matching the
-    /// installed GPU and exact profile settings (Auto-tune history first, then Cold Current runs).
+    /// installed GPU and exact profile settings (most recent compatible measurement).
     fn hero_delta(&self, profile_id: &ProfileId) -> Option<crate::trace::HeroDelta> {
         let s = &self.snapshot;
         let gpu = s
@@ -799,41 +802,47 @@ impl MainView {
         let profile = self.core.resolve_profile(profile_id)?;
         let fp = millivolt_shared::tuning_fingerprint(&profile);
 
-        for rec in &self.tune_history {
-            if !rec.gpu_name.eq_ignore_ascii_case(gpu)
-                || rec.stock.fps <= 0.0
-                || rec.stock.watts <= 0.0
-            {
-                continue;
-            }
-            if let Some(found) = rec
-                .results
-                .iter()
-                .find(|r| millivolt_shared::tuning_fingerprint(&r.profile) == fp)
-            {
-                return Some(crate::trace::HeroDelta {
-                    fps_pct: (found.measured.fps - rec.stock.fps) / rec.stock.fps * 100.0,
-                    power_pct: (found.measured.watts - rec.stock.watts) / rec.stock.watts * 100.0,
-                });
-            }
-        }
-
-        self.bench
+        let runs = self
+            .tune_history
+            .iter()
+            .filter(|rec| {
+                self.compatible(rec.context.as_ref()) && rec.stock.fps > 0. && rec.stock.watts > 0.
+            })
+            .filter_map(|rec| {
+                let found = rec
+                    .results
+                    .iter()
+                    .find(|r| millivolt_shared::tuning_fingerprint(&r.profile) == fp)?;
+                Some((
+                    rec.created_unix_s,
+                    "Auto-tune",
+                    (found.measured.fps / rec.stock.fps - 1.) * 100.,
+                    (found.measured.watts / rec.stock.watts - 1.) * 100.,
+                ))
+            });
+        let tests = self
+            .bench
             .sessions
             .iter()
+            .filter(|s| self.compatible(s.context.as_ref()))
             .filter_map(|sess| {
-                preset_change(sess, &profile, gpu).map(|(power, fps)| {
-                    (
-                        sess.created_unix_s,
-                        crate::trace::HeroDelta {
-                            fps_pct: fps,
-                            power_pct: power,
-                        },
-                    )
-                })
+                preset_change(sess, &profile, gpu)
+                    .map(|(power, fps)| (sess.created_unix_s, "Benchmark", fps, power))
+            });
+        runs.chain(tests)
+            .max_by_key(|r| r.0)
+            .map(|(when, source, fps_pct, power_pct)| {
+                let when_text = crate::benchmark::millivolt_bench_time(when);
+                let source = match s.driver_version.as_deref().filter(|v| !v.is_empty()) {
+                    Some(driver) => format!("{source} \u{b7} {when_text} \u{b7} {driver}"),
+                    None => format!("{source} \u{b7} {when_text}"),
+                };
+                crate::trace::HeroDelta {
+                    fps_pct,
+                    power_pct,
+                    source,
+                }
             })
-            .max_by_key(|(ts, _)| *ts)
-            .map(|(_, d)| d)
     }
 
     fn render_goals(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -1669,7 +1678,7 @@ impl MainView {
                             }),
                         )),
                 );
-            let tag = profile_tag(profile);
+            let tag = self.profile_tag(profile);
             let subtitle = profile_subtitle(profile);
             let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
             if cards_view {
@@ -1791,7 +1800,7 @@ impl MainView {
         // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
         for incoming in self.profile_import.iter().flat_map(|p| &p.incoming) {
             let profile = &incoming.profile;
-            let tag = profile_tag(profile);
+            let tag = self.profile_tag(profile);
             let when = if incoming.favorite {
                 "Saved as a favorite when you confirm"
             } else {
@@ -1881,24 +1890,64 @@ impl MainView {
 
     /// What is known about a saved profile's stability on this PC.
     fn profile_evidence(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
-        let passed = self.stress.records.iter().any(|r| {
-            r.status == millivolt_shared::StressStatus::Passed
-                && millivolt_desktop_core::core::same_settings(&r.profile, profile)
-        });
-        let imported = self
+        use millivolt_shared::StressStatus;
+        let latest = self
+            .stress
+            .records
+            .iter()
+            .filter(|r| {
+                self.compatible(r.context.as_ref())
+                    && millivolt_desktop_core::core::same_settings(&r.profile, profile)
+                    && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+            })
+            .max_by_key(|r| r.created_unix_s);
+        if let Some(r) = latest {
+            if matches!(r.status, StressStatus::Failed { .. }) {
+                return Some(("Stress test failed", AMBER));
+            }
+            if matches!(r.minutes, 10 | 30 | 60)
+                && r.elapsed_s == r.minutes * 60
+                && r.checks_passed > 0
+            {
+                return Some(("Stress test passed", mint()));
+            }
+        }
+        if self
             .snapshot
             .settings
             .imported_settings
-            .contains(&millivolt_shared::tuning_fingerprint(profile));
-        if passed {
-            Some(("Stress test passed", mint()))
-        } else if imported {
-            Some(("Imported · run a stress test here", AMBER))
-        } else if profile.id.as_str().starts_with("auto-tuned-") {
+            .contains(&millivolt_shared::tuning_fingerprint(profile))
+        {
+            Some(("Imported \u{b7} run a stress test here", AMBER))
+        } else if self.tune_history.iter().any(|r| {
+            self.compatible(r.context.as_ref())
+                && r.results.iter().any(|result| {
+                    millivolt_desktop_core::core::same_settings(&result.profile, profile)
+                })
+        }) {
             Some(("Auto-tune verified", mint()))
         } else {
-            Some(("Not stress tested yet", faint()))
+            Some(("Needs a stress test", faint()))
         }
+    }
+
+    fn compatible(&self, context: Option<&millivolt_shared::MeasurementContext>) -> bool {
+        context.is_some_and(|c| {
+            c.gpu_hash.is_some()
+                && c.driver.is_some()
+                && Some(c) == self.snapshot.measurement_context.as_ref()
+        })
+    }
+
+    fn profile_tag(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
+        self.tune_history
+            .iter()
+            .any(|run| {
+                run.results.iter().any(|result| {
+                    millivolt_desktop_core::core::same_settings(&result.profile, profile)
+                })
+            })
+            .then(|| ("Auto-tune", cyan()))
     }
 
     /// Open **Improve stability** for `profile` on the Auto-tune page.
@@ -2040,18 +2089,27 @@ impl MainView {
             .when_some(saved, |d, profile| {
                 let history = self.core.profile_history(&profile.id);
                 let last = history.len().saturating_sub(1);
-                let mut row = div().flex().flex_wrap().items_center().gap(px(8.));
+                let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
                 if last > 0 {
-                    row = row.child(div().text_size(px(12.)).text_color(c(muted())).child(
-                        format!(
-                            "Previous revision {}   {}   /   Current   {}",
-                            last,
-                            profile_subtitle(&history[last - 1]),
-                            profile_subtitle(&profile)
-                        ),
+                    actions = actions.child(button_sm(
+                        "revision-history",
+                        if form.history_open {
+                            "Hide history"
+                        } else {
+                            "History"
+                        },
+                        Btn::Secondary,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(form) = this.custom_form.as_mut() {
+                                form.history_open = !form.history_open;
+                            }
+                            cx.notify();
+                        }),
                     ));
                 }
-                d.child(row.child(button_sm(
+                let profile_for_improve = profile.clone();
+                let mut d = d.child(actions.child(button_sm(
                     "improve-custom",
                     "Improve stability",
                     Btn::Secondary,
@@ -2060,8 +2118,58 @@ impl MainView {
                             self.core.auto_tune_state(),
                             millivolt_desktop_core::core::AutoTuneState::Idle
                         ),
-                    cx.listener(move |this, _, _, cx| this.improve_stability(profile.clone(), cx)),
-                )))
+                    cx.listener(move |this, _, _, cx| {
+                        this.improve_stability(profile_for_improve.clone(), cx);
+                    }),
+                )));
+                if last > 0 && form.history_open {
+                    let mut list = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .pl(px(10.))
+                        .border_l_1()
+                        .border_color(line())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(text_soft()))
+                                .child(format!("Current \u{b7} {}", profile_settings(&profile))),
+                        );
+                    for (index, prior) in history[..last].iter().enumerate().rev() {
+                        let prior = prior.clone();
+                        let settings = profile_settings(&prior);
+                        let label = match self.profile_evidence(&prior) {
+                            Some((evidence, _)) => {
+                                format!(
+                                    "Revision {} \u{b7} {settings} \u{b7} {evidence}",
+                                    index + 1
+                                )
+                            }
+                            None => format!("Revision {} \u{b7} {settings}", index + 1),
+                        };
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().text_size(px(12.)).text_color(c(muted())).child(label))
+                                .child(button_sm(
+                                    ("restore-revision", index),
+                                    "Restore as copy",
+                                    Btn::Secondary,
+                                    true,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let result = this.core.restore_revision_copy(&prior);
+                                        this.local_result(result, cx);
+                                    }),
+                                )),
+                        );
+                    }
+                    d = d.child(list);
+                }
+                d
             })
             .when_some(form.error.clone(), |d, err| d.child(error_line(err)))
             .child(
@@ -2096,18 +2204,6 @@ impl MainView {
                     )),
             )
     }
-}
-
-/// The unit shown in the memory offset field.
-/// One saved profile as a card: origin, name, the three settings, what is known about its
-/// stability, and its actions.
-/// The **Auto-tune** badge for a profile Auto-tune found.
-fn profile_tag(profile: &TuningProfile) -> Option<(&'static str, u32)> {
-    profile
-        .id
-        .as_str()
-        .starts_with("auto-tuned-")
-        .then(|| ("Auto-tune", cyan()))
 }
 
 /// A saved profile as a card. `status` is a second badge after the tag ("In use", or "New" for
@@ -2344,7 +2440,6 @@ fn preset_change(
         .iter()
         .find(|r| {
             summary(r)
-                && r.profile.id == p.id
                 && r.profile.gpu == p.gpu
                 && r.profile.curve == p.curve
                 && r.profile.memory == p.memory

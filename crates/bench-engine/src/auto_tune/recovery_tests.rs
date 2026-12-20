@@ -158,6 +158,15 @@ fn a_new_reset_overrides_pass_but_a_late_old_event_does_not() {
 }
 
 #[test]
+fn a_confirmed_failure_survives_reload_to_stock() {
+    let (h, service, _, mut job) = fixture();
+    let trial = job.begin(&service, BOOT).unwrap();
+    h.w().state.active_tuning = ActiveTuningState::Stock;
+    job.finish(&service, &trial, Evidence::Unstable).unwrap();
+    assert!(job.ruled_out(&trial.profile));
+}
+
+#[test]
 fn manual_changes_win_including_same_id_with_different_settings() {
     let (h, service, device, mut job) = fixture();
     let trial = job.begin(&service, BOOT).unwrap();
@@ -269,6 +278,7 @@ fn inconclusive_or_mismatched_trials_pause_without_awarding_a_pass() {
         } else {
             job.finish(&service, &trial, Evidence::Inconclusive)
                 .unwrap();
+            assert_eq!(job.decision(), &Decision::Test(trial));
         }
         assert!(job.paused());
         assert!(h.w().applied.is_stock());
@@ -514,6 +524,28 @@ fn adaptive_history_only_orders_trials_and_verified_results_survive_restart() {
     assert!(h.w().applied.is_stock());
 }
 
+#[test]
+fn stability_preserves_custom_curve_type_and_tests_artifacts_at_stock_memory() {
+    use crate::auto_tune::stability::{Review, Symptom};
+    let (_h, _, mut d, _job) = fixture();
+    d.memory_limit = Some(1500);
+    let mut old = custom("custom", 900, 1000);
+    old.curve = CurveSpec::Custom {
+        max_mv: 900,
+        mhz_at_max: Some(2850),
+    };
+    for symptom in [Symptom::Menus, Symptom::Launch, Symptom::Heavy] {
+        let review = Review::new(&d, &old, symptom).unwrap();
+        assert!(matches!(review.candidate.curve, CurveSpec::Custom { .. }));
+        review.validate(&d, &old).unwrap();
+    }
+    old.curve = CurveSpec::Custom {
+        max_mv: 900,
+        mhz_at_max: None,
+    };
+    let review = Review::new(&d, &old, Symptom::Artifacts).unwrap();
+    assert_eq!(review.candidate.memory, MemorySpec::Stock);
+}
 #[test]
 fn reviewed_stability_is_exact_and_failure_never_queues_another_copy() {
     use crate::auto_tune::stability::{Review, Symptom};

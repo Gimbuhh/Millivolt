@@ -40,8 +40,8 @@ use millivolt_shared::{
     PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier, ProfileId,
     ReferenceCurveDocument, SafetyState, SavedWindowBounds, ServiceError, ServiceRequest,
     ServiceResponse, ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
-    UndervoltIndicator, WsProfileEntry, WsProfileGroup, built_in_overlay_presets, find_preset,
-    list_presets, normalize_game_exe, validate_auto_apply, validate_profile,
+    UndervoltIndicator, WsProfileEntry, WsProfileGroup, find_preset, list_presets,
+    normalize_game_exe, shipped_overlay_preset, validate_auto_apply, validate_profile,
 };
 use millivolt_telemetry::stall::{HUB_STAGE, Stage};
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
@@ -170,6 +170,7 @@ pub struct DesktopStateSnapshot {
     /// NVIDIA driver version read at start-up, if known.
     #[serde(default)]
     pub driver_version: Option<String>,
+    pub measurement_context: Option<millivolt_shared::MeasurementContext>,
 }
 
 /// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
@@ -275,6 +276,7 @@ struct MutableState {
     stream_deck: StreamDeckStatus,
     /// NVIDIA driver version read through NVML at start-up or when the window opened.
     current_driver: Option<String>,
+    current_context: Option<millivolt_shared::MeasurementContext>,
 }
 
 /// Configuration for initializing [`AppCore`].
@@ -397,6 +399,7 @@ impl AppCore {
                 presentmon_paused: false,
                 stream_deck: crate::streamdeck::detect(),
                 current_driver: None,
+                current_context: None,
             }),
             events_tx,
             hub_tx: Arc::new(Mutex::new(None)),
@@ -535,6 +538,7 @@ impl AppCore {
                 g.current_driver.as_deref(),
             ),
             driver_version: g.current_driver.clone(),
+            measurement_context: g.current_context.clone(),
         }
     }
 
@@ -1321,11 +1325,11 @@ impl AppCore {
     }
 
     pub fn reset_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
-        let fresh = built_in_overlay_presets()
-            .into_iter()
-            .find(|l| l.preset_id == preset_id)
+        let fresh = shipped_overlay_preset(preset_id)
             .ok_or_else(|| format!("'{preset_id}' is not a built-in preset"))?;
-        let _ = self.paths.delete_layout(preset_id);
+        if preset_id == PRESET_CLASSIC_COMPACT_ID || preset_id == PRESET_TOP_BAR_ID {
+            let _ = self.paths.delete_layout(preset_id);
+        }
         self.update_overlay_layout(fresh)
     }
 
@@ -2604,7 +2608,9 @@ fn run_hub_loop(
             };
             snap.capture = core.bench_capture_indicator();
             if let Some(ref tx) = bench_tx {
-                let _ = tx.send(BenchEvent::Telemetry(Box::new(snap.clone())));
+                let mut sample = snap.clone();
+                sample.timestamp_ms = bench::capture_ms();
+                let _ = tx.send(BenchEvent::Telemetry(Box::new(sample)));
             }
             let stalled = core.frames_stalled(&snap);
             core.observe_gaming(snap.game.is_some(), stalled);

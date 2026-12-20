@@ -66,7 +66,10 @@ impl BenchEngine {
 
         let now_s = self.now_s();
         let mut record = StressRecord {
-            context: Some(self.env.measurement_context()),
+            context: Some(millivolt_shared::MeasurementContext {
+                workload_revision: def.scene.revision(),
+                ..self.env.measurement_context()
+            }),
             app_version: Some(millivolt_shared::APP_VERSION.into()),
             workload_revision: Some(def.scene.revision()),
             scene: def.scene,

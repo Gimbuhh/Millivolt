@@ -543,6 +543,16 @@ impl AppCore {
         needs_game: bool,
         job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
+        self.spawn_job(kind, needs_game, false, job)
+    }
+
+    fn spawn_job<R: std::fmt::Debug>(
+        self: &Arc<Self>,
+        kind: SessionKind,
+        needs_game: bool,
+        running_search: bool,
+        job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
+    ) -> Result<(), String> {
         let mut slot = self
             .bench
             .job
@@ -603,7 +613,7 @@ impl AppCore {
         // card reset that could stall until a Windows restart (hardware-notes, "Driver recovery
         // after a failed trial"). The keepalive does that without a window, so the displays may
         // sleep; the PC may not.
-        let auto_tune = kind == SessionKind::AutoTune && !self.mock_mode;
+        let auto_tune = running_search && !self.mock_mode;
         let spawned = thread::Builder::new()
             .name("millivolt-bench".into())
             .spawn(move || {
@@ -889,13 +899,19 @@ fn unexpected(what: &str, other: &ServiceResponse) -> ServiceError {
     }
 }
 
-/// Wall clock + the job's event channel.
+/// Anchor deadlines and telemetry to the same monotonic clock.
+pub(super) fn capture_ms() -> u64 {
+    static BASE: std::sync::OnceLock<(std::time::Instant, u64)> = std::sync::OnceLock::new();
+    let (start, epoch) = BASE.get_or_init(|| (std::time::Instant::now(), unix_ms()));
+    epoch.saturating_add(start.elapsed().as_millis() as u64)
+}
+
 struct ChannelEnv {
     rx: Receiver<BenchEvent>,
     core: Arc<AppCore>,
 }
 
-fn measurement_context(mock: bool) -> millivolt_shared::MeasurementContext {
+pub(super) fn measurement_context(mock: bool) -> millivolt_shared::MeasurementContext {
     use sha2::{Digest, Sha256};
     let identity = if mock {
         None
@@ -912,8 +928,11 @@ impl BenchEnv for ChannelEnv {
     fn measurement_context(&self) -> millivolt_shared::MeasurementContext {
         measurement_context(self.core.mock_mode)
     }
+    fn sample_ms(&self, snap: &millivolt_shared::TelemetrySnapshot) -> u64 {
+        snap.timestamp_ms
+    }
     fn now_ms(&self) -> u64 {
-        unix_ms()
+        capture_ms()
     }
 
     fn boot_time_unix_s(&self) -> u64 {
@@ -921,7 +940,7 @@ impl BenchEnv for ChannelEnv {
     }
 
     fn next_event(&mut self, deadline_ms: u64) -> Option<BenchEvent> {
-        let wait = Duration::from_millis(deadline_ms.saturating_sub(unix_ms()));
+        let wait = Duration::from_millis(deadline_ms.saturating_sub(capture_ms()));
         match self.rx.recv_timeout(wait) {
             Ok(ev) => Some(ev),
             Err(RecvTimeoutError::Timeout) => None,

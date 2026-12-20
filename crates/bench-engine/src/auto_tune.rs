@@ -177,13 +177,12 @@ pub fn same_power_as_stock(power_pct: f64) -> bool {
 /// Rough length of a search in minutes, for the start screen. Based on the default-search
 /// runs on the reference card (2026-12-18: 48 min 40 s and 48 min 32 s with one-minute
 /// screening and five-minute verification), with each screening trial 15 s shorter.
-/// Efficiency's verification sits next to the voltage that failed, so it runs all five minutes;
-/// Balanced and Performance usually pass after three.
+/// Budget full verification for every goal. Memory checks always need the full run.
 pub fn estimated_minutes(goals: &[Goal]) -> u32 {
     const STOCK: u32 = 4;
     const VOLTAGE: u32 = 5;
     const CLOCK: u32 = 10;
-    const MEMORY: u32 = 2;
+    const MEMORY: u32 = 3;
     const COMPARE: u32 = 3;
     if goals.is_empty() {
         return 0;
@@ -196,14 +195,7 @@ pub fn estimated_minutes(goals: &[Goal]) -> u32 {
     let results: u32 = Goal::ALL
         .iter()
         .filter(|g| goals.contains(g))
-        .map(|g| {
-            COMPARE
-                + if *g == Goal::Efficiency {
-                    VERIFY_MINUTES
-                } else {
-                    SETTLED_VERIFY_MINUTES
-                }
-        })
+        .map(|_| COMPARE + VERIFY_MINUTES)
         .sum();
     STOCK + VOLTAGE + boost + results
 }
@@ -281,11 +273,10 @@ impl Trial {
         self.stress().map(|(n, cycle)| n * cycle.ms() / 1000)
     }
 
-    /// Adaptive final verification repeats the bandwidth check with the selected offset.
+    /// Final verification repeats the bandwidth check with the selected offset.
     pub fn measures_bandwidth(&self) -> bool {
         self.stage == Stage::TuneMemory
             || (self.stage == Stage::Verify
-                && matches!(self.profile.curve, CurveSpec::AdaptiveV1 { .. })
                 && matches!(self.profile.memory,MemorySpec::OffsetMhz(n) if n>0))
     }
 
@@ -357,6 +348,11 @@ struct Candidate {
 
 /// Each observation must match the pending trial.
 pub struct Search {
+    hardened: bool,
+    limit_candidate: Option<(i32, Score)>,
+    // Balanced has a different core and checks its own combined power on verification.
+    balanced_memory: Option<(i32, Score)>,
+    lower_memory: Option<i32>,
     adaptive: Option<adaptive::Policy>,
     /// Stock's 1-minute screening, the yardstick for screening points.
     stock: Score,
@@ -467,6 +463,10 @@ impl Search {
             memory_refine: false,
             memory: None,
             memory_offset: 0,
+            hardened: true,
+            limit_candidate: None,
+            balanced_memory: None,
+            lower_memory: None,
             limit_first: true,
             limit_probe: false,
             memory_ceiling: None,
@@ -502,6 +502,7 @@ impl Search {
     /// verification and no stop at Stock's power, so its saved trials match again.
     pub fn legacy(mut self) -> Self {
         self.fast = false;
+        self.hardened = false;
         self.limit_first = false;
         if let Decision::Test(trial) = &mut self.decision {
             trial.cycle = StressCycle::Full;
@@ -512,6 +513,7 @@ impl Search {
 
     /// Replay a checkpoint written before the memory search tried the card's limit first.
     pub fn memory_ladder(mut self) -> Self {
+        self.hardened = false;
         self.limit_first = false;
         self
     }
@@ -563,6 +565,7 @@ impl Search {
     fn settles_early(&self, stage: Stage, mv: u32, mhz: u32, memory: i32) -> bool {
         stage == Stage::Verify
             && self.fast
+            && (!self.hardened || memory == 0)
             && !self.improve
             && self.reviewed.is_none()
             && self.adaptive.is_none()
@@ -805,7 +808,11 @@ impl Search {
     }
     fn winner(&self, goal: Goal) -> Option<Point> {
         let fastest = |b: &Point, a: &Point| {
-            if self.adaptive.is_some() {
+            if self.adaptive.is_some()
+                || self.hardened
+                    && b.mhz != a.mhz
+                    && (a.score.fps - b.score.fps).abs() <= a.score.fps * 0.005
+            {
                 adaptive::faster(b, a)
             } else {
                 b.score.fps > a.score.fps
@@ -911,6 +918,9 @@ impl Search {
         match goal {
             Goal::Efficiency => 0,
             Goal::Balanced if self.adaptive.is_some() => 0,
+            Goal::Balanced if self.hardened => self
+                .balanced_memory
+                .map_or(self.memory_offset, |(offset, _)| offset),
             _ => self.memory_offset,
         }
     }
@@ -940,7 +950,7 @@ impl Search {
             // Settings verified for an earlier goal are not tested again.
             if let Some(index) = self.results.iter().position(profile_matches) {
                 let measured = self.results[index].measured;
-                let shared = if self.adaptive.is_some() {
+                let shared = if self.adaptive.is_some() || self.hardened {
                     self.acceptable(Some(goal), measured)
                 } else {
                     goal.accepts(measured, self.bench)
@@ -975,7 +985,7 @@ impl Search {
 
     fn acceptable(&self, goal: Option<Goal>, score: Score) -> bool {
         // Compare relative savings because screening and the benchmark draw different power.
-        if self.adaptive.is_some()
+        if (self.adaptive.is_some() || self.hardened && self.reviewed.is_none())
             && goal == Some(Goal::Balanced)
             && self.balanced_budget().is_none_or(|budget| {
                 score.watts / self.bench.watts > budget / self.stock.watts * 1.02
@@ -999,6 +1009,9 @@ impl Search {
                 .is_some_and(|v| v.is_finite() && v >= low * 0.97)
         {
             return false;
+        }
+        if self.hardened && self.reviewed.is_some() {
+            return improved(score, self.bench);
         }
         match goal {
             Some(goal) => self.qualifies(goal, score, self.bench),
@@ -1029,6 +1042,9 @@ impl Search {
         {
             return false;
         }
+        if self.hardened && self.reviewed.is_some() {
+            return clearly_improved(score, self.bench);
+        }
         match goal {
             Some(goal) => goal.clearly_accepts(score, self.bench),
             None => clearly_improved(score, self.bench),
@@ -1042,7 +1058,11 @@ impl Search {
             sweep.annotate(&mut measured);
         }
         self.results.push(Recommendation {
-            goals: trial.goal.into_iter().collect(),
+            goals: trial
+                .goal
+                .filter(|_| !(self.hardened && self.reviewed.is_some()))
+                .into_iter()
+                .collect(),
             profile: trial.profile.clone(),
             measured,
         });
@@ -1129,6 +1149,43 @@ impl Search {
                     }
                     return Ok(());
                 }
+                if self.hardened
+                    && let Some(base) = self.memory_base
+                {
+                    let clean = adaptive::consistent(score, base) && !score.slower(base);
+                    // A power miss on the highest clock need not disqualify a lower clock.
+                    // Keep the better measured bandwidth, preferring less memory on ties.
+                    if clean
+                        && let Some((_, baseline)) = self.memory
+                        && score.more_bandwidth(baseline)
+                    {
+                        if let Some((prev, _)) = self.balanced_memory {
+                            self.lower_memory = Some(prev.min(offset));
+                        }
+                        if self.balanced_memory.is_none_or(|(prev, best)| {
+                            score.more_bandwidth(best)
+                                || offset < prev && !best.more_bandwidth(score)
+                        }) {
+                            self.balanced_memory = Some((offset, score));
+                        }
+                    }
+                    if !clean || score.watts > self.stock.watts {
+                        self.reject(trial, mv, offset, false);
+                        return Ok(());
+                    }
+                }
+                if let Some((limit, top)) = self.limit_candidate.take() {
+                    let (_, base) = self.memory.expect("memory baseline");
+                    self.memory = Some(
+                        if score.more_bandwidth(base) && !top.more_bandwidth(score) {
+                            (offset, score)
+                        } else {
+                            (limit, top)
+                        },
+                    );
+                    self.end_memory();
+                    return Ok(());
+                }
                 if std::mem::take(&mut self.limit_probe) {
                     // Keep the limit only for a real gain at no cost; otherwise step up below it.
                     match self.memory {
@@ -1137,8 +1194,18 @@ impl Search {
                                 && !score.slower(base)
                                 && !score.less_bandwidth(base) =>
                         {
-                            self.memory = Some((offset, score));
-                            self.end_memory();
+                            if self.hardened {
+                                self.limit_candidate = Some((offset, score));
+                                self.test(
+                                    Stage::TuneMemory,
+                                    None,
+                                    mv,
+                                    offset - MEMORY_COARSE_STEP_MHZ,
+                                );
+                            } else {
+                                self.memory = Some((offset, score));
+                                self.end_memory();
+                            }
                         }
                         _ => self.memory_fallback(offset),
                     }
@@ -1208,6 +1275,16 @@ impl Search {
                 self.finish_goal(
                     trial,
                     Score {
+                        clock_mhz: first
+                            .clock_mhz
+                            .zip(score.clock_mhz)
+                            .filter(|_| self.hardened)
+                            .map(|(a, b)| a.midpoint(b)),
+                        temp_c: first
+                            .temp_c
+                            .zip(score.temp_c)
+                            .filter(|_| self.hardened)
+                            .map(|(a, b)| a.max(b)),
                         section_fps: first
                             .section_fps
                             .zip(score.section_fps)
@@ -1237,10 +1314,31 @@ impl Search {
             MemorySpec::OffsetMhz(mhz) => mhz,
             _ => 0,
         };
+        if self.hardened
+            && matches!(trial.stage, Stage::Verify | Stage::Compare | Stage::Confirm)
+            && let Some(candidate) = self.current
+        {
+            // Exclude the interrupted point across goals without inventing a failure band.
+            for goal in Goal::ALL {
+                self.rejected.push((goal, candidate.mv, candidate.mhz));
+            }
+            self.lower_memory = None;
+        }
         if trial.stage == Stage::ProbeClock {
             self.end_screening();
         } else {
-            self.reject(trial, max_mv, offset, true);
+            self.reject(
+                trial,
+                max_mv,
+                if self.hardened
+                    && matches!(trial.stage, Stage::Verify | Stage::Compare | Stage::Confirm)
+                {
+                    0
+                } else {
+                    offset
+                },
+                !self.hardened,
+            );
         }
         Ok(())
     }
@@ -1273,7 +1371,18 @@ impl Search {
                 self.advance_memory(offset, None)
             }
             Stage::TuneMemory => {
-                if std::mem::take(&mut self.limit_probe) {
+                if unstable && self.balanced_memory.is_some_and(|(m, _)| m >= offset) {
+                    self.balanced_memory = None;
+                    self.lower_memory = None;
+                }
+                if let Some(top) = self.limit_candidate.take() {
+                    if unstable {
+                        self.memory_fallback(offset);
+                    } else {
+                        self.memory = Some(top);
+                        self.end_memory();
+                    }
+                } else if std::mem::take(&mut self.limit_probe) {
                     self.memory_fallback(offset);
                 } else if offset > 0 {
                     self.refine_or_end_memory(offset);
@@ -1296,9 +1405,18 @@ impl Search {
                     return;
                 };
                 if offset > 0 {
-                    // Retry without memory. Memory that fails here is unsafe for every goal.
+                    // A comparison outside budget can try a lower screened offset once.
+                    // An actual failure rules out memory for the remaining goals.
+                    if !unstable
+                        && candidate.goal == Some(Goal::Balanced)
+                        && let Some(lower) = self.lower_memory.take().filter(|n| *n < offset)
+                    {
+                        self.test(Stage::Verify, candidate.goal, mv, lower);
+                        return;
+                    }
                     if unstable {
                         self.memory_offset = 0;
+                        self.balanced_memory = None;
                     }
                     self.test(Stage::Verify, candidate.goal, mv, 0);
                     return;

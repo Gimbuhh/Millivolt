@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('development','regression','release')][string]$Suite='development',
+    [ValidateSet('development','regression','calibration','release')][string]$Suite='development',
     [ValidateRange(0,7999)][int]$Seed=0,
     [switch]$ExpectParity,
     [switch]$Adaptive,

@@ -71,7 +71,10 @@ fn step(s: &mut Search, stage: Stage, mv: u32, memory: i32, evidence: Evidence) 
     };
     assert_eq!((t.stage, pair(&t), offset(&t)), (stage, (mv, 2850), memory));
     assert_eq!(t.scene(), WorkloadScene::ColdCurrent);
-    assert_eq!(t.measures_bandwidth(), stage == Stage::TuneMemory);
+    assert_eq!(
+        t.measures_bandwidth(),
+        stage == Stage::TuneMemory || stage == Stage::Verify && memory > 0
+    );
     assert_eq!(
         t.stress(),
         match stage {
@@ -311,7 +314,7 @@ fn comparisons_need_more_than_noise() {
     step(&mut s, Stage::Compare, 850, 0, score(100., 245.));
     // The next candidate is tried once more; a borderline Compare triggers Confirm.
     step(&mut s, Stage::Verify, 875, 0, PASS);
-    step(&mut s, Stage::Compare, 875, 0, score(99.5, 243.));
+    step(&mut s, Stage::Compare, 875, 0, score(99.5, 220.));
     step(&mut s, Stage::Confirm, 875, 0, score(96., 200.));
     // Efficiency had no failures of its own and starts with the best point again.
     verify(&mut s, Goal::Efficiency, 850, 0, PASS);
@@ -332,7 +335,7 @@ fn no_failure_still_requires_headroom_and_a_power_saving() {
     // Efficiency tries the same settings; a borderline Compare triggers Confirm which fails.
     for mv in [825, 875] {
         step(&mut s, Stage::Verify, mv, 0, PASS);
-        step(&mut s, Stage::Compare, mv, 0, score(99.5, 243.));
+        step(&mut s, Stage::Compare, mv, 0, score(99.5, 220.));
         step(&mut s, Stage::Confirm, mv, 0, Evidence::Passed(STOCK));
     }
     assert_eq!(s.decision(), &Decision::KeepStock);
@@ -494,25 +497,47 @@ fn only_the_chosen_goals_are_verified() {
 fn the_estimate_follows_the_chosen_goals() {
     assert_eq!(estimated_minutes(&[]), 0);
     assert_eq!(estimated_minutes(&[Goal::Efficiency]), 17);
-    assert_eq!(estimated_minutes(&[Goal::Balanced]), 27);
-    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 35);
-    assert_eq!(estimated_minutes(&Goal::ALL), 41);
+    assert_eq!(estimated_minutes(&[Goal::Balanced]), 30);
+    assert_eq!(estimated_minutes(&[Goal::Balanced, Goal::Efficiency]), 38);
+    assert_eq!(estimated_minutes(&Goal::ALL), 46);
 }
 
 #[test]
 fn the_second_live_run_keeps_the_full_memory_offset() {
     // Bandwidth readings from the reference card at 965 mV / 2992 MHz (2026-12-13). The limit
-    // takes one stress trial after the 5-second Stock baseline; the earlier +1000 MHz steps
+    // takes two stress trials after the 5-second Stock baseline; the earlier +1000 MHz steps
     // took three.
     let fast = score(110., 200.);
     let mut s = at_margin(Some(3000), fast);
     step(&mut s, Stage::CheckMargin, 850, 0, fast);
-    for (mhz, gbs) in [(0, 781.5), (3000, 926.0)] {
+    for (mhz, gbs) in [(0, 781.5), (3000, 926.0), (2000, 882.2)] {
         step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
     }
     verify(&mut s, Goal::Balanced, 850, 3000, fast);
 }
 
+#[test]
+fn lower_memory_offset_wins_when_the_limit_regresses() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    for (offset, gbs) in [(0, 780.), (3000, 850.), (2000, 890.)] {
+        step(&mut s, Stage::TuneMemory, 850, offset, bandwidth(gbs));
+    }
+    verify(&mut s, Goal::Balanced, 850, 2000, fast);
+}
+#[test]
+fn balanced_rechecks_a_lower_offset_when_the_limit_exceeds_its_budget() {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    for (mhz, gbs) in [(0, 780.), (3000, 920.), (2000, 880.)] {
+        step(&mut s, Stage::TuneMemory, 850, mhz, bandwidth(gbs));
+    }
+    step(&mut s, Stage::Verify, 850, 3000, fast);
+    step(&mut s, Stage::Compare, 850, 3000, score(110., 235.));
+    verify(&mut s, Goal::Balanced, 850, 2000, fast);
+}
 #[test]
 fn a_failed_memory_limit_steps_up_below_it() {
     let fast = score(110., 200.);
@@ -580,16 +605,16 @@ fn borderline_comparison_runs_confirm_while_clear_pass_skips_it() {
     step(&mut clear, Stage::Compare, 850, 0, score(105., 200.));
     assert!(matches!(clear.decision(), Decision::Recommend { .. }));
 
-    // Borderline pass: 99.5 FPS / 243 W is within 1x noise of Stock thresholds -> runs Confirm.
+    // Borderline pass: 99.5 FPS / 220 W is within 1x noise of Stock thresholds -> runs Confirm.
     let mut borderline = at_margin(None, PASS);
     step(&mut borderline, Stage::CheckMargin, 850, 0, PASS);
     step(&mut borderline, Stage::Verify, 850, 0, PASS);
-    step(&mut borderline, Stage::Compare, 850, 0, score(99.5, 243.));
-    step(&mut borderline, Stage::Confirm, 850, 0, score(100.5, 241.));
+    step(&mut borderline, Stage::Compare, 850, 0, score(99.5, 220.));
+    step(&mut borderline, Stage::Confirm, 850, 0, score(100.5, 218.));
     let Decision::Recommend { results, .. } = borderline.decision() else {
         panic!()
     };
-    assert_eq!(results[0].measured, Score::new(100., 242.));
+    assert_eq!(results[0].measured, Score::new(100., 219.));
 }
 
 #[test]
@@ -655,7 +680,7 @@ fn a_failed_verification_rules_out_harder_settings_nearby() {
 }
 
 #[test]
-fn a_hang_in_a_comparison_counts_as_a_failure() {
+fn an_interrupted_comparison_skips_without_recording_a_failure() {
     let mut s = at_margin(None, PASS);
     step(&mut s, Stage::CheckMargin, 850, 0, PASS);
     step(&mut s, Stage::Verify, 850, 0, PASS);
@@ -663,8 +688,8 @@ fn a_hang_in_a_comparison_counts_as_a_failure() {
         panic!()
     };
     s.skip_interrupted(&t).unwrap();
-    assert_eq!(s.unstable, [(850, 2850)]);
-    // 863 and 869 mV are within the margin; 875 mV is not.
+    assert!(s.unstable.is_empty());
+    assert!(s.rejected.contains(&(Goal::Balanced, 850, 2850)));
     step(&mut s, Stage::Verify, 875, 0, PASS);
 }
 
@@ -909,7 +934,7 @@ fn a_memory_failure_keeps_the_offset_s_verification_in_full() {
     let mut s = boost_search();
     s.failures.push((800, 2850, 3000));
     assert!(!s.settles_early(Stage::Verify, 950, 3030, 2500));
-    assert!(s.settles_early(Stage::Verify, 950, 3030, 2000));
+    assert!(!s.settles_early(Stage::Verify, 950, 3030, 2000));
     assert!(s.settles_early(Stage::Verify, 950, 3030, 0));
     assert!(!s.settles_early(Stage::Compare, 950, 3030, 0));
 }
