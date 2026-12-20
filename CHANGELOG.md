@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.0 - Unreleased
+## v1.2.0 - 2026-12-20
 
 Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, a faster Auto-tune, a more careful Cold Current II benchmark, guided Improve stability, settings backup and an emergency reset shortcut. In the tray, Millivolt now uses less memory and CPU.
 
