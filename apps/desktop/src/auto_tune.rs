@@ -2,27 +2,27 @@
 use crate::{
     benchmark::{clock, millivolt_bench_time, step_text},
     theme::{
-        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, line, mint, muted, text,
+        AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, mint, muted, text,
         text_strong, white,
     },
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icon_button, icons, page_header, row, section_label_with, star_button, switch,
+        icon_button, icons, page_header, row, section_label_with, segmented, star_button, switch,
     },
 };
 use gpui::{
-    Context, Div, FontWeight, PathBuilder, SharedString, canvas, div, point, prelude::*, px,
-    relative,
+    AnyElement, Context, Div, FontWeight, PathBuilder, SharedString, canvas, div, point,
+    prelude::*, px, relative,
 };
 use millivolt_desktop_core::core::{
     AutoTuneDecision as Decision, AutoTuneGoal as Goal, AutoTuneRecommendation, AutoTuneRecord,
-    AutoTuneStage as Stage, AutoTuneState as State, AutoTuneTrial as Trial, auto_tune_minutes,
-    saved_with_settings,
+    AutoTuneStage as Stage, AutoTuneState as State, AutoTuneTrial as Trial, Review,
+    SAME_POWER_AS_STOCK, Symptom, auto_tune_minutes, same_power_as_stock, saved_with_settings,
 };
 use millivolt_shared::{
-    ActiveTuningState, CurveSpec, MemorySpec, SafetyState, SessionKind, StorageHealth,
-    TuningProfile, tuning_fingerprint,
+    ActiveTuningState, CollectionView, CurveSpec, MemorySpec, SafetyState, SessionKind,
+    StorageHealth, TuningProfile, tuning_fingerprint,
 };
 
 #[derive(Clone)]
@@ -32,6 +32,7 @@ pub enum Confirm {
     Discard,
     ClearResults,
     Improve(TuningProfile),
+    Reviewed(TuningProfile, Box<Review>),
 }
 
 fn line_up() -> Div {
@@ -138,13 +139,18 @@ fn ordered_result_indices(results: &[AutoTuneRecommendation]) -> Vec<usize> {
 
 fn goal_note(g: Goal) -> &'static str {
     match g {
-        Goal::Balanced => "Faster than Stock at well below its power.",
+        Goal::Balanced => "Balances speed and power savings.",
         Goal::Efficiency => "Stock speed at the lowest power.",
         Goal::Performance => "The most speed within Stock's power.",
     }
 }
 fn target(p: &TuningProfile) -> Option<(u32, u32)> {
-    if let CurveSpec::Custom {
+    if let CurveSpec::AdaptiveV1 {
+        max_mv,
+        mhz_at_max: mhz,
+        ..
+    }
+    | CurveSpec::Custom {
         max_mv,
         mhz_at_max: Some(mhz),
     } = p.curve
@@ -391,9 +397,22 @@ fn intro() -> Div {
     )
     .mt(px(18.))
 }
-fn comparison(label: &'static str, unit: &'static str, stock: f64, result: f64, color: u32) -> Div {
+/// `power` reads a change within the measurement noise as [`SAME_POWER_AS_STOCK`].
+fn comparison(
+    label: &'static str,
+    unit: &'static str,
+    stock: f64,
+    result: f64,
+    color: u32,
+    power: bool,
+) -> Div {
     let pct = if stock > 0.0 && stock.is_finite() && result.is_finite() {
-        format!("{:+.1}%", (result / stock - 1.) * 100.)
+        let change = (result / stock - 1.) * 100.;
+        if power && same_power_as_stock(change) {
+            SAME_POWER_AS_STOCK.into()
+        } else {
+            format!("{change:+.1}%")
+        }
     } else {
         "—".into()
     };
@@ -570,6 +589,27 @@ impl MainView {
         panel().child(self.curve_for_results_body(results, id_prefix, cx))
     }
 
+    fn save_result_button(
+        &self,
+        index: usize,
+        to_save: TuningProfile,
+        is_saved: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        button(
+            SharedString::from(format!("tune-save-{index}")),
+            if is_saved { "Saved" } else { "Save profile" },
+            Btn::Secondary,
+            self.busy.is_none() && !is_saved,
+            cx.listener(move |this, _, _, cx| {
+                match this.core.save_auto_tune_profile(&to_save) {
+                    Ok(message) => this.show_notice(message, cx),
+                    Err(e) => this.toast_error = Some(e),
+                }
+                this.refresh(cx);
+            }),
+        )
+    }
     /// Full visual results body for a verified Auto-tune recommendation (shared between
     /// standalone finished cards and sections inside an expanded **Past runs** card).
     fn tune_result_body(
@@ -581,12 +621,10 @@ impl MainView {
         actions: Div,
     ) -> Div {
         let heading = goals_heading(&result.goals);
-        let detail = result
-            .goals
-            .first()
-            .map_or("A larger voltage margin with Stock memory.", |&g| {
-                goal_note(g)
-            });
+        let detail = result.goals.first().map_or(
+            "This adjustment passed verification and comparison with Stock.",
+            |&g| goal_note(g),
+        );
         let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
         div()
             .flex()
@@ -604,6 +642,14 @@ impl MainView {
             )
             .child(note(detail))
             .child(settings(&result.profile))
+            .when_some(
+                result.measured.stock_memory_gbs.zip(result.measured.bandwidth_gbs),
+                |d, (base, verified)| {
+                    d.child(note(format!(
+                        "Memory bandwidth rose from {base:.1} GB/s at Stock memory to {verified:.1} GB/s."
+                    )))
+                },
+            )
             .when_some(diff, |d, text| d.child(note(text)))
             .child(comparison(
                 "Performance",
@@ -611,6 +657,7 @@ impl MainView {
                 stock_fps,
                 result.measured.fps,
                 cyan(),
+                false,
             ))
             .child(comparison(
                 "GPU power",
@@ -618,8 +665,151 @@ impl MainView {
                 stock_watts,
                 result.measured.watts,
                 mint(),
+                true,
             ))
             .child(line_up().child(div()).child(actions))
+    }
+
+    /// Step 2 of **Improve stability**: what the user saw. Each choice leads to a review of
+    /// a temporary copy; nothing is applied yet.
+    fn symptom_picker(&self, profile: &TuningProfile, cx: &mut Context<Self>) -> Div {
+        const CHOICES: [(&str, &str, &str, Symptom); 6] = [
+            (
+                "heavy",
+                "Heavy games",
+                "Crashes or driver resets under full load.",
+                Symptom::Heavy,
+            ),
+            (
+                "menus",
+                "Menus or light games",
+                "Hangs at medium clocks, in menus or older games.",
+                Symptom::Menus,
+            ),
+            (
+                "launch",
+                "Opening apps",
+                "Problems when a game or app starts.",
+                Symptom::Launch,
+            ),
+            (
+                "artifacts",
+                "Visual artifacts",
+                "Flickering, dots or wrong colors.",
+                Symptom::Artifacts,
+            ),
+            (
+                "mixed",
+                "Mixed or unsure",
+                "A conservative change to voltage and memory.",
+                Symptom::Mixed,
+            ),
+            (
+                "stock-problem",
+                "Also happens at Stock",
+                "Check the PC and driver first. No tuning change is proposed.",
+                Symptom::AtStock,
+            ),
+        ];
+        let mut grid = div()
+            .grid()
+            .grid_cols(if self.narrow { 1 } else { 2 })
+            .gap(px(8.))
+            .mt(px(10.));
+        for (id, label, detail, symptom) in CHOICES {
+            let old = profile.clone();
+            grid = grid.child(
+                div()
+                    .id(id)
+                    .tab_index(0)
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .p(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(line())
+                    .bg(white(0.02))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(white(0.05)))
+                    .focus_visible(crate::widgets::focus_ring)
+                    .child(div().text_size(px(13.5)).text_color(c(text())).child(label))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(muted()))
+                            .child(detail),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_symptom(&old, symptom, cx);
+                    })),
+            );
+        }
+        panel()
+            .child(title(format!("Improve stability for {}", profile.name)))
+            .child(note(
+                "What did you notice? Symptoms guide the change but can't prove the cause. The \
+                 original profile stays saved.",
+            ))
+            .child(grid)
+            .child(line_up().mt(px(12.)).child(button(
+                "cancel-symptom",
+                "Cancel",
+                Btn::Secondary,
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.tune_confirm = None;
+                    cx.notify();
+                }),
+            )))
+    }
+
+    fn choose_symptom(&mut self, old: &TuningProfile, symptom: Symptom, cx: &mut Context<Self>) {
+        if symptom == Symptom::AtStock {
+            match self.core.record_stability_report(
+                millivolt_desktop_core::core::stock_profile(),
+                symptom,
+                None,
+            ) {
+                Ok(()) => {
+                    self.tune_confirm = None;
+                    self.show_notice(
+                        "Noted. Run a Stock stress test and check the driver first. No tuning \
+                         change is proposed.",
+                        cx,
+                    );
+                }
+                Err(e) => self.toast_error = Some(e),
+            }
+        } else {
+            match self.core.review_stability(old, symptom) {
+                Ok(review) => {
+                    self.tune_confirm = Some(Confirm::Reviewed(old.clone(), Box::new(review)));
+                }
+                Err(e) => self.toast_error = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    /// **Cards** or **Table** for finished results (remembered).
+    fn results_view_toggle(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity().downgrade();
+        segmented(
+            "results-view",
+            &[
+                (CollectionView::Cards, "Cards".into()),
+                (CollectionView::List, "Table".into()),
+            ],
+            self.snapshot.settings.results_view,
+            true,
+            move |v, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let r = this.core.set_results_view(v);
+                    this.local_result(r, cx);
+                });
+            },
+        )
     }
 
     fn tune_result_card(
@@ -674,7 +864,7 @@ impl MainView {
         if s.pending_reboot {
             return Some("Restart Windows before tuning.");
         }
-        if s.component_activity.is_some() {
+        if millivolt_shared::components::blocks_gpu_tests(s.component_activity.as_ref()) {
             return Some("Wait for the component update to finish.");
         }
         if self.snapshot.bench.paused.is_some() {
@@ -691,10 +881,11 @@ impl MainView {
         self.tune_history_open = false;
         self.scroll_tab_to_top(NavTab::AutoTune);
         let result = match action {
-            Confirm::Start => self.core.start_auto_tune(self.tune_goal_list()),
+            Confirm::Start => self.core.start_auto_tune(self.tune_goal_list(), false),
             Confirm::Resume => self.core.resume_auto_tune(),
             Confirm::Discard | Confirm::ClearResults => self.core.discard_auto_tune(),
-            Confirm::Improve(p) => self.core.improve_auto_tune(p),
+            Confirm::Reviewed(p, review) => self.core.improve_auto_tune(p, *review),
+            Confirm::Improve(_) => return,
         };
         if let Err(e) = result {
             self.toast_error = Some(e);
@@ -716,6 +907,7 @@ impl MainView {
                     .child(self.profile_backup_buttons(cx)),
             )
             .child(note(detail))
+            .when_some(self.import_preview_note(), |d, preview| d.child(preview))
     }
 
     pub fn load_tune_history(&mut self) {
@@ -766,7 +958,8 @@ impl MainView {
     /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
     /// comparison cards and Stock vs Target clock curve, with Save/Favorite and Export/Delete.
     fn tune_past_runs(&self, cx: &mut Context<Self>) -> Div {
-        if self.tune_history.is_empty() {
+        let imported = self.core.portable_history();
+        if self.tune_history.is_empty() && imported.is_empty() {
             return panel()
                 .child(title("No past runs yet"))
                 .child(note(
@@ -808,6 +1001,9 @@ impl MainView {
             if let Some(secs) = record.duration_s {
                 meta.push(format_run_duration(secs));
             }
+            meta.push(millivolt_shared::app_version_label(
+                record.app_version.as_deref(),
+            ));
             let toggle_id = id.clone();
             let export_record = record.clone();
             let delete_id = id.clone();
@@ -990,6 +1186,40 @@ impl MainView {
                 }
             }
             list = list.child(card);
+        }
+        if !imported.is_empty() {
+            let count_label = if imported.len() == 1 {
+                "1 run".to_owned()
+            } else {
+                format!("{} runs", imported.len())
+            };
+            list = list
+                .child(section_label_with("Imported", count_label))
+                .child(note(
+                    "Historical measurements only. These results do not verify settings on this PC.",
+                ));
+            for run in imported.iter().rev() {
+                let mut card = panel().child(title(format!(
+                    "{} \u{b7} {}",
+                    millivolt_bench_time(run.created_unix_s),
+                    run.gpu_name
+                )));
+                for result in &run.results {
+                    card = card.child(note(format!(
+                        "{} \u{b7} {} \u{b7} {:.1} FPS \u{b7} {:.1} W",
+                        result
+                            .goals
+                            .iter()
+                            .map(|g| g.name())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        crate::tuning::profile_settings(&result.profile),
+                        result.measured.fps,
+                        result.measured.watts
+                    )));
+                }
+                list = list.child(card);
+            }
         }
         list
     }
@@ -1185,10 +1415,13 @@ impl MainView {
         let history_btn = can_show_history.then(|| {
             let label = if self.tune_history_open {
                 "Back".to_owned()
-            } else if self.tune_history.is_empty() {
+            } else if self.tune_history.is_empty() && s.settings.portable_runs.is_empty() {
                 "Past runs".to_owned()
             } else {
-                format!("Past runs ({})", self.tune_history.len())
+                format!(
+                    "Past runs ({})",
+                    self.tune_history.len() + s.settings.portable_runs.len()
+                )
             };
             button_sm(
                 "tune-past-runs-btn",
@@ -1272,9 +1505,40 @@ impl MainView {
                     )),
             );
         }
+        if let State::Running { verified, .. } | State::Paused { verified, .. } = &state {
+            for (index, result) in verified.iter().enumerate() {
+                page = page.child(
+                    panel()
+                        .child(badge(
+                            format!("{} verified", goals_heading(&result.goals)),
+                            mint(),
+                        ))
+                        .child(settings(&result.profile))
+                        .child(note(format!(
+                            "{:.1} FPS at {:.1} W",
+                            result.measured.fps, result.measured.watts
+                        )))
+                        .when(matches!(state, State::Paused { .. }), |d| {
+                            d.child(
+                                self.save_result_button(
+                                    index,
+                                    result.profile.clone(),
+                                    saved_with_settings(
+                                        &s.settings.custom_profiles,
+                                        &result.profile,
+                                    )
+                                    .is_some(),
+                                    cx,
+                                ),
+                            )
+                        }),
+                );
+            }
+        }
         if let State::Running {
             trial,
             memory_limit,
+            ..
         } = state
         {
             return page.child(self.tune_live(trial, memory_limit, cx));
@@ -1288,6 +1552,33 @@ impl MainView {
             )));
         }
         if let Some(action) = self.tune_confirm.clone() {
+            if let Confirm::Improve(p) = &action {
+                return page.child(self.symptom_picker(p, cx));
+            }
+            let proposed = if let Confirm::Reviewed(old, review) = &action {
+                Some(
+                    panel()
+                        .child(title(format!("Test a copy of {}", old.name)))
+                        .child(note(match review.symptom {
+                            Symptom::Heavy => "Increase upper voltage headroom.",
+                            Symptom::Menus => {
+                                "Reduce the clock target to ease the load in menus."
+                            }
+                            Symptom::Launch => {
+                                "Lower the clock target for application launches."
+                            }
+                            Symptom::Artifacts => "Test with Stock memory and the core settings shown below.",
+                            _ => "Increase voltage headroom and use Stock memory.",
+                        }))
+                        .when_some(review.goal, |d, g| {
+                            d.child(note(format!("Originally tuned for {}. This test compares the adjustment with Stock.", g.name())))
+                        })
+                        .child(settings(&review.candidate))
+                        .child(note("The original stays saved. Testing ends at Stock.")),
+                )
+            } else {
+                None
+            };
             let discard = matches!(action, Confirm::Discard);
             let clear = matches!(action, Confirm::ClearResults);
             let (heading, body, label) = match &action {
@@ -1323,7 +1614,7 @@ impl MainView {
             };
             let length = matches!(action, Confirm::Start).then(|| {
                 format!(
-                    "{} on your PC for: {}.",
+                    "{} for {}.",
                     duration(auto_tune_minutes(&self.tune_goal_list())),
                     self.tune_goal_list()
                         .into_iter()
@@ -1335,6 +1626,7 @@ impl MainView {
             return page.child(
                 panel()
                     .child(title(heading))
+                    .when_some(proposed, |d, p| d.child(p))
                     .child(note(body))
                     .when_some(length, |d, text| d.child(note(text)))
                     .child(
@@ -1378,7 +1670,7 @@ impl MainView {
             State::Idle => {
                 let warning = banner_text(
                     "Save your work and close games first.",
-                    "The screen may go black during a driver reset. If your PC restarts, reopen Millivolt and choose Resume.",
+                    "Fans get loud, and the card may whine or buzz under load. Both are normal. Your displays can turn off, but Millivolt keeps the PC awake until the search ends. The screen may go black during a driver reset. If your PC restarts, reopen Millivolt and choose Resume.",
                     AMBER_TEXT,
                 );
                 page = page
@@ -1416,13 +1708,13 @@ impl MainView {
                     .service_state
                     .as_ref()
                     .and_then(|v| v.daily_profile.clone())
-                    .filter(|p| p.id.as_str().starts_with("auto-tuned-") && target(p).is_some())
+                    .filter(|p| !p.is_stock())
                 {
                     page = page.child(
                         panel()
                             .child(title("Having crashes in games?"))
                             .child(note(format!(
-                                "Test {} with a larger voltage margin and Stock memory.",
+                                "Review a temporary change to {} based on the symptom.",
                                 p.name
                             )))
                             .child(line_up().child(self.tune_button(
@@ -1439,7 +1731,7 @@ impl MainView {
                     cx,
                 ))
             }
-            State::Paused { next, reason } => {
+            State::Paused { next, reason, .. } => {
                 let reason = reason.unwrap_or_else(|| {
                     "Your saved search is ready. Interrupted settings are skipped.".into()
                 });
@@ -1464,8 +1756,15 @@ impl MainView {
             State::Finished {
                 result: Decision::Recommend { stock, results },
             } => {
-                let info = "Each result passed a 5-minute stress test and Cold Current comparison. Games can still expose instability. Save any result to Custom profiles or star it as a favorite.";
-                page = page.child(note(info).mt(px(5.)));
+                let info = "Each result passed a 3- to 5-minute stress test and a Cold Current comparison. Games can still expose instability. Save any result to Custom profiles or star it as a favorite.";
+                let table_view = s.settings.results_view == CollectionView::List;
+                page = page.child(
+                    line_up()
+                        .mt(px(5.))
+                        .child(note(info).flex_1())
+                        .child(self.results_view_toggle(cx)),
+                );
+                let mut table_rows: Vec<(usize, Div)> = Vec::new();
                 let enabled = blocked.is_none() && self.busy.is_none();
                 let favorites = &s.settings.favorite_profiles;
                 let favorites_full = favorites.iter().all(Option::is_some);
@@ -1473,10 +1772,6 @@ impl MainView {
                     .service_state
                     .as_ref()
                     .and_then(|v| v.daily_profile.as_ref());
-                let primary_index = results
-                    .iter()
-                    .position(|r| r.goals.contains(&Goal::Balanced))
-                    .unwrap_or(0);
                 for index in ordered_result_indices(&results) {
                     let result = &results[index];
                     let shown = result.profile.clone();
@@ -1488,19 +1783,7 @@ impl MainView {
                     let starred = saved
                         .as_ref()
                         .is_some_and(|id| favorites.iter().flatten().any(|f| f == id));
-                    let save_btn = button(
-                        SharedString::from(format!("tune-save-{index}")),
-                        if is_saved { "Saved" } else { "Save profile" },
-                        Btn::Secondary,
-                        self.busy.is_none() && !is_saved,
-                        cx.listener(move |this, _, _, cx| {
-                            match this.core.save_auto_tune_profile(&to_save) {
-                                Ok(message) => this.show_notice(message, cx),
-                                Err(e) => this.toast_error = Some(e),
-                            }
-                            this.refresh(cx);
-                        }),
-                    );
+                    let save_btn = self.save_result_button(index, to_save, is_saved, cx);
                     let favorite = star_button(
                         SharedString::from(format!("tune-star-{index}")),
                         Some(if favorites_full && !starred {
@@ -1531,11 +1814,8 @@ impl MainView {
                         .child(button(
                             SharedString::from(format!("adopt-tune-{index}")),
                             "Make it my everyday profile",
-                            if index == primary_index {
-                                Btn::Primary
-                            } else {
-                                Btn::Secondary
-                            },
+                            // The three goals have equal weight: none is recommended.
+                            Btn::Secondary,
                             enabled,
                             cx.listener(move |this, _, _, cx| {
                                 if let Err(e) = this.core.make_auto_tune_everyday(shown.clone()) {
@@ -1544,6 +1824,10 @@ impl MainView {
                                 this.refresh(cx);
                             }),
                         ));
+                    if table_view {
+                        table_rows.push((index, actions));
+                        continue;
+                    }
                     page = page.child(self.tune_result_card(
                         result,
                         stock.fps,
@@ -1551,6 +1835,9 @@ impl MainView {
                         everyday,
                         actions,
                     ));
+                }
+                if table_view {
+                    page = page.child(results_table(&results, stock.fps, stock.watts, table_rows));
                 }
                 let already_archived = self
                     .tune_history
@@ -1626,6 +1913,113 @@ impl MainView {
             _ => page,
         }
     }
+}
+
+/// The **Table** view of finished results: one row per goal with the settings, measured
+/// values and changes against Stock always visible, and each row's actions beneath it.
+fn results_table(
+    results: &[AutoTuneRecommendation],
+    stock_fps: f64,
+    stock_watts: f64,
+    rows: Vec<(usize, Div)>,
+) -> Div {
+    let pct = |v: f64, base: f64| {
+        if base > 0.0 {
+            format!("{:+.1} %", (v / base - 1.0) * 100.0)
+        } else {
+            "N/A".to_owned()
+        }
+    };
+    let cell = |w: f32, content: SharedString, color: u32| {
+        div()
+            .w(px(w))
+            .flex_none()
+            .text_size(px(12.5))
+            .text_color(c(color))
+            .child(content)
+    };
+    let header = div()
+        .flex()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(90.))
+                .text_size(px(11.))
+                .text_color(c(faint()))
+                .child("Goal"),
+        )
+        .child(cell(78., "Voltage".into(), faint()).text_size(px(11.)))
+        .child(cell(86., "Core clock".into(), faint()).text_size(px(11.)))
+        .child(cell(82., "Memory".into(), faint()).text_size(px(11.)))
+        .child(cell(108., "FPS".into(), faint()).text_size(px(11.)))
+        .child(cell(108., "Power".into(), faint()).text_size(px(11.)));
+    let mut list: Vec<AnyElement> = vec![header.into_any_element()];
+    for (index, actions) in rows {
+        let Some(result) = results.get(index) else {
+            continue;
+        };
+        let [voltage, clock, memory] = crate::tuning::spec_cells(&result.profile).map(|(_, v)| v);
+        let m = &result.measured;
+        list.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(90.))
+                                .text_size(px(13.))
+                                .text_color(c(text()))
+                                .child(goals_heading(&result.goals)),
+                        )
+                        .child(cell(78., voltage.into(), text()))
+                        .child(cell(86., clock.into(), text()))
+                        .child(cell(82., memory.into(), text()))
+                        .child(cell(
+                            108.,
+                            format!("{:.1} ({})", m.fps, pct(m.fps, stock_fps)).into(),
+                            text(),
+                        ))
+                        .child(cell(
+                            108.,
+                            if stock_watts > 0.0
+                                && same_power_as_stock((m.watts / stock_watts - 1.0) * 100.0)
+                            {
+                                format!("{:.0} W (same as Stock)", m.watts)
+                            } else {
+                                format!("{:.0} W ({})", m.watts, pct(m.watts, stock_watts))
+                            }
+                            .into(),
+                            text(),
+                        )),
+                )
+                .child(actions.flex_wrap().justify_end())
+                .into_any_element(),
+        );
+    }
+    list.push(
+        div()
+            .px(px(14.))
+            .py(px(8.))
+            .text_size(px(11.5))
+            .text_color(c(muted()))
+            .child(format!(
+                "Stock measured {stock_fps:.1} FPS at {stock_watts:.0} W. Changes compare with Stock."
+            ))
+            .into_any_element(),
+    );
+    grouped(list).mt(px(12.))
 }
 
 #[cfg(test)]

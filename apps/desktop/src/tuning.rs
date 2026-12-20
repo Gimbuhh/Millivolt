@@ -2,9 +2,11 @@
 //! vetted preset risk tiers, Try/Every-day apply buttons, custom profiles with Import and Export,
 //! and an Advanced section for the card family and the stock reference curve.
 
+mod focus;
+pub(crate) use focus::FocusCurve;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, PathPromptOptions,
-    SharedString, Subscription, deferred, div, prelude::*, px, relative,
+    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, SharedString,
+    Subscription, div, prelude::*, px, relative,
 };
 use millivolt_desktop_core::core::{
     DesktopStateSnapshot, VettedPresetDto, free_profile_id, taken_profile_ids,
@@ -13,8 +15,8 @@ use millivolt_desktop_core::preset_families::{
     guess_family_for_gpu, preset_families, short_family_label,
 };
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, CurveSpec, GpuSelector, MemorySpec, PresetGoal, PresetId,
-    PresetRiskTier, ProfileId, SafeModeReason, SafetyState, StorageHealth, TuningProfile,
+    ActiveTuningState, ApplyMode, CollectionView, CurveSpec, GpuSelector, MemorySpec, PresetGoal,
+    PresetId, PresetRiskTier, ProfileId, SafeModeReason, SafetyState, StorageHealth, TuningProfile,
 };
 
 use crate::text_field::{Submit, TextField};
@@ -22,12 +24,12 @@ use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
     muted, text, text_soft, text_strong, white,
 };
-use crate::view::MainView;
+use crate::view::{MainView, NavTab};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
-    button_sm_with_icon, card_bg, centered_text, disclosure, error_line, grouped, ico, ico_hover,
-    icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge, section_label,
-    segmented, select_trigger, star_button,
+    button_sm_with_icon, card_bg, centered_text, disclosure, dropdown, error_line, grouped, ico,
+    ico_hover, icon_button, icons, menu_item, menu_panel, page_header, row, row_with_badge,
+    section_label, segmented, segmented_sm, select_trigger, star_button,
 };
 
 /// Value carried while a custom profile row is being dragged to reorder.
@@ -46,6 +48,7 @@ pub enum MemMode {
 pub struct CustomForm {
     /// The custom profile being edited (its ID stays); `None` = a new profile.
     pub editing: Option<ProfileId>,
+    history_open: bool,
     pub name: Entity<TextField>,
     pub mv: Entity<TextField>,
     pub mhz: Entity<TextField>,
@@ -93,6 +96,7 @@ impl MainView {
             .map(|f| cx.subscribe(f, |this, _, _: &Submit, cx| this.submit_custom_form(cx)))
             .collect();
         self.custom_form = Some(CustomForm {
+            history_open: false,
             editing: existing.map(|p| p.id.clone()),
             name,
             mv,
@@ -128,6 +132,36 @@ impl MainView {
             form.mem_mode,
             form.mem_val.read(cx).text(),
         );
+        let built = built.and_then(|mut p| {
+            if let Some(old) = self
+                .snapshot
+                .settings
+                .custom_profiles
+                .iter()
+                .find(|old| Some(&old.id) == editing.as_ref())
+                && let CurveSpec::AdaptiveV1 { reference_hash, .. } = old.curve
+            {
+                let CurveSpec::Custom {
+                    max_mv,
+                    mhz_at_max: Some(mhz_at_max),
+                } = p.curve
+                else {
+                    return Err("Adaptive profiles require an explicit clock.".into());
+                };
+                p.curve = CurveSpec::AdaptiveV1 {
+                    max_mv,
+                    mhz_at_max,
+                    reference_hash,
+                };
+                let r = self
+                    .snapshot
+                    .reference_curve
+                    .as_ref()
+                    .ok_or("Missing reference curve.")?;
+                millivolt_shared::adaptive::generate(r, &p).map_err(|e| e.to_string())?;
+            }
+            Ok(p)
+        });
         let profile = match built {
             Ok(p) => p,
             Err(err) => {
@@ -220,49 +254,156 @@ impl MainView {
     }
 
     /// Add the profiles and favorites from an exported file. Nothing saved is replaced.
-    pub(crate) fn import_profiles(&mut self, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                match this.core.import_profiles(&path) {
-                    Ok(message) => {
+    pub(crate) fn import_profiles(&mut self, owner: isize, cx: &mut Context<Self>) {
+        self.pick_json_file(
+            owner,
+            "Millivolt profiles (*.json)",
+            "Import",
+            cx,
+            |this, path, cx| {
+                match this.core.preview_import(&path) {
+                    Ok(preview) => {
+                        // The summary stays next to **Confirm import** until the user decides.
                         this.toast_error = None;
-                        this.show_notice(message, cx);
+                        this.profile_import = Some(preview);
                     }
                     Err(e) => this.toast_error = Some(e),
                 }
                 this.refresh(cx);
+            },
+        );
+    }
+
+    /// Open a `.json` file the user picks (the dialog lists only `.json` files) and hand its
+    /// path to `then`. The dialog runs on a thread of its own so this window keeps responding.
+    pub(crate) fn pick_json_file(
+        &mut self,
+        owner: isize,
+        type_name: &'static str,
+        ok_label: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut MainView, std::path::PathBuf, &mut Context<MainView>) + 'static,
+    ) {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(millivolt_win32::file_dialog::pick_file(
+                owner, type_name, "*.json", ok_label,
+            ));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(picked) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(Some(path)) => then(this, path, cx),
+                Ok(None) => {}
+                Err(e) => {
+                    this.toast_error = Some(format!("Couldn't open the file picker. {e}"));
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    /// What a waiting import adds and skips, shown beside **Confirm import** until the user
+    /// confirms or cancels it.
+    pub(crate) fn import_preview_note(&self) -> Option<Div> {
+        self.profile_import.as_ref().map(|preview| {
+            div()
+                .text_size(px(12.5))
+                .text_color(c(text()))
+                .child(SharedString::from(preview.summary.clone()))
+        })
+    }
+
+    /// The Custom profiles version of [`Self::import_preview_note`]: the new profiles show
+    /// faded in the list, so the text only points at them and adds what they can't show.
+    fn import_preview_with_profiles(&self) -> Option<Div> {
+        let preview = self.profile_import.as_ref()?;
+        if preview.incoming.is_empty() {
+            return self.import_preview_note();
+        }
+        let n = preview.incoming.len();
+        let mut lead = if n == 1 {
+            "1 new profile, shown faded below.".to_string()
+        } else {
+            format!("{n} new profiles, shown faded below.")
+        };
+        lead.push_str(" Nothing is saved until you choose Confirm import.");
+        if preview.incoming.iter().any(|p| p.renamed) {
+            lead.push_str(" A name you already use gets \"(imported)\".");
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(div().text_size(px(12.5)).text_color(c(text())).child(lead))
+                .when(!preview.notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(muted()))
+                            .child(SharedString::from(preview.notes.clone())),
+                    )
+                }),
+        )
     }
 
     /// **Import** and **Export** for the custom profiles and favorites. The Tuning and
     /// Auto-tune pages both offer them.
     pub(crate) fn profile_backup_buttons(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
+        if let Some(preview) = &self.profile_import {
+            // A file with only what is already saved has nothing to confirm.
+            let changes = preview.changes;
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(changes, |d| {
+                    d.child(button_sm(
+                        "confirm-import",
+                        "Confirm import",
+                        Btn::Primary,
+                        self.busy.is_none(),
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(preview) = this.profile_import.take() {
+                                match this.core.confirm_import(preview) {
+                                    Ok(message) => this.show_notice(message, cx),
+                                    Err(e) => this.toast_error = Some(e),
+                                }
+                                this.refresh(cx);
+                            }
+                        }),
+                    ))
+                })
+                .child(button_sm(
+                    "cancel-import",
+                    if changes { "Cancel" } else { "Close" },
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.profile_import = None;
+                        cx.notify();
+                    }),
+                ));
+        }
         let anything = !s.settings.custom_profiles.is_empty()
             || s.settings.favorite_profiles.iter().any(Option::is_some);
         div()
             .flex()
+            .items_center()
             .gap(px(6.))
             .child(button_sm(
                 "import-profiles",
                 "Import",
                 Btn::Secondary,
                 self.busy.is_none(),
-                cx.listener(|this, _, _, cx| this.import_profiles(cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.import_profiles(crate::view::hwnd_of(window), cx)
+                }),
             ))
             .child(button_sm(
                 "export-profiles",
@@ -288,6 +429,9 @@ impl MainView {
     }
 
     pub fn render_tuning(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
+        if let Some(editor) = &self.focus_curve {
+            return self.render_focus(editor, cx);
+        }
         div()
             .flex()
             .flex_col()
@@ -298,6 +442,7 @@ impl MainView {
             .child(self.preset_options(cx))
             .when(self.strength_open, |d| d.child(self.render_strength(cx)))
             .child(self.render_apply_row(cx))
+            .child(self.focus_entry(cx))
             .children(self.render_track_record(cx))
             .child(section_label("Custom profiles"))
             .child(self.render_custom_profiles(cx))
@@ -320,6 +465,9 @@ impl MainView {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref();
         let mut out = Vec::new();
+        if let Some(notice) = self.render_driver_notice(cx) {
+            out.push(div().mt(px(16.)).child(notice).into_any_element());
+        }
         if !s.service_connected {
             out.push(
                 banner(CORAL)
@@ -637,12 +785,13 @@ impl MainView {
         self.bench
             .sessions
             .iter()
+            .filter(|s| self.compatible(s.context.as_ref()))
             .filter_map(|s| preset_change(s, &p, gpu).map(|(power, fps)| (s, power, fps)))
             .max_by_key(|(s, ..)| s.created_unix_s)
     }
 
     /// Measured FPS and GPU power change vs Stock for the currently active profile, matching the
-    /// installed GPU and exact profile settings (Auto-tune history first, then Cold Current runs).
+    /// installed GPU and exact profile settings (most recent compatible measurement).
     fn hero_delta(&self, profile_id: &ProfileId) -> Option<crate::trace::HeroDelta> {
         let s = &self.snapshot;
         let gpu = s
@@ -653,41 +802,47 @@ impl MainView {
         let profile = self.core.resolve_profile(profile_id)?;
         let fp = millivolt_shared::tuning_fingerprint(&profile);
 
-        for rec in &self.tune_history {
-            if !rec.gpu_name.eq_ignore_ascii_case(gpu)
-                || rec.stock.fps <= 0.0
-                || rec.stock.watts <= 0.0
-            {
-                continue;
-            }
-            if let Some(found) = rec
-                .results
-                .iter()
-                .find(|r| millivolt_shared::tuning_fingerprint(&r.profile) == fp)
-            {
-                return Some(crate::trace::HeroDelta {
-                    fps_pct: (found.measured.fps - rec.stock.fps) / rec.stock.fps * 100.0,
-                    power_pct: (found.measured.watts - rec.stock.watts) / rec.stock.watts * 100.0,
-                });
-            }
-        }
-
-        self.bench
+        let runs = self
+            .tune_history
+            .iter()
+            .filter(|rec| {
+                self.compatible(rec.context.as_ref()) && rec.stock.fps > 0. && rec.stock.watts > 0.
+            })
+            .filter_map(|rec| {
+                let found = rec
+                    .results
+                    .iter()
+                    .find(|r| millivolt_shared::tuning_fingerprint(&r.profile) == fp)?;
+                Some((
+                    rec.created_unix_s,
+                    "Auto-tune",
+                    (found.measured.fps / rec.stock.fps - 1.) * 100.,
+                    (found.measured.watts / rec.stock.watts - 1.) * 100.,
+                ))
+            });
+        let tests = self
+            .bench
             .sessions
             .iter()
+            .filter(|s| self.compatible(s.context.as_ref()))
             .filter_map(|sess| {
-                preset_change(sess, &profile, gpu).map(|(power, fps)| {
-                    (
-                        sess.created_unix_s,
-                        crate::trace::HeroDelta {
-                            fps_pct: fps,
-                            power_pct: power,
-                        },
-                    )
-                })
+                preset_change(sess, &profile, gpu)
+                    .map(|(power, fps)| (sess.created_unix_s, "Benchmark", fps, power))
+            });
+        runs.chain(tests)
+            .max_by_key(|r| r.0)
+            .map(|(when, source, fps_pct, power_pct)| {
+                let when_text = crate::benchmark::millivolt_bench_time(when);
+                let source = match s.driver_version.as_deref().filter(|v| !v.is_empty()) {
+                    Some(driver) => format!("{source} \u{b7} {when_text} \u{b7} {driver}"),
+                    None => format!("{source} \u{b7} {when_text}"),
+                };
+                crate::trace::HeroDelta {
+                    fps_pct,
+                    power_pct,
+                    source,
+                }
             })
-            .max_by_key(|(ts, _)| *ts)
-            .map(|(_, d)| d)
     }
 
     fn render_goals(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -1198,6 +1353,14 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .when(self.goal.is_some(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(muted()))
+                        .child("Classic preset"),
+                )
+            })
             .child(actions)
             .when_some(note, |d, note| {
                 d.child(div().text_size(px(12.)).text_color(c(muted())).child(note))
@@ -1217,9 +1380,6 @@ impl MainView {
         // Card family picker.
         let open = self.family_menu_open;
         let mut menu = menu_panel()
-            .absolute()
-            .top(px(32.))
-            .right_0()
             .w(px(300.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.family_menu_open = false;
@@ -1243,24 +1403,23 @@ impl MainView {
                 ),
             );
         }
-        let picker = div()
-            .relative()
-            .child(
-                select_trigger(
-                    "family-picker",
-                    short_family_label(&active_family).to_string(),
-                    open,
-                )
-                // Mouse-down (not click) so it pairs with the menu's click-outside close.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.family_menu_open = !open;
-                        cx.notify();
-                    }),
-                ),
+        let picker = dropdown(
+            select_trigger(
+                "family-picker",
+                short_family_label(&active_family).to_string(),
+                open,
             )
-            .when(open, |d| d.child(deferred(menu).with_priority(1)));
+            // Mouse-down (not click) so it pairs with the menu's click-outside close.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.family_menu_open = !open;
+                    cx.notify();
+                }),
+            ),
+            open,
+            menu,
+        );
 
         // Stock reference curve.
         let ref_range = s
@@ -1316,15 +1475,31 @@ impl MainView {
         let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
         let new_open = new_form.is_some();
         let saved = s.settings.custom_profiles.len();
+        // The count and how the list looks on the left, what to do with profiles on the right.
+        let count = match saved {
+            0 => "No saved profiles yet".to_owned(),
+            1 => "1 saved profile".to_owned(),
+            n => format!("{n} saved profiles"),
+        };
         let mut rows: Vec<AnyElement> = vec![
-            row(
-                match saved {
-                    0 => "No saved profiles yet".to_owned(),
-                    1 => "1 saved profile".to_owned(),
-                    n => format!("{n} saved profiles"),
-                },
-                None,
-                self.profile_backup_buttons(cx).child(button_sm_with_icon(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .min_h(px(46.))
+                .px(px(14.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(div().text_size(px(13.)).text_color(c(text())).child(count))
+                        .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
+                )
+                .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
                     "new-custom",
                     icons::PLUS,
                     "New profile",
@@ -1334,10 +1509,12 @@ impl MainView {
                     // blank form.
                     !new_open,
                     cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
-                )),
-            )
-            .into_any_element(),
+                )))
+                .into_any_element(),
         ];
+        if let Some(note) = self.import_preview_with_profiles() {
+            rows.push(note.px(px(14.)).py(px(10.)).into_any_element());
+        }
         if let Some(form) = new_form {
             rows.push(self.render_custom_form(form, cx).into_any_element());
         }
@@ -1346,6 +1523,9 @@ impl MainView {
         let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
         let can_apply =
             self.busy.is_none() && s.service_connected && !in_safe_mode && !s.bench.running;
+        let cards_view = s.settings.profiles_view == CollectionView::Cards;
+        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut card_form: Option<AnyElement> = None;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
             let is_active = active_id.as_ref() == Some(&profile.id);
             let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
@@ -1367,7 +1547,10 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(badge("In use · every day", mint()))
+                        // A card shows this in its heading already.
+                        .when(!cards_view, |d| {
+                            d.child(badge("In use · every day", mint()))
+                        })
                         .child(button_sm(
                             ("c-try-now", idx),
                             "Try",
@@ -1384,7 +1567,9 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(badge("In use · until reboot", mint()))
+                        .when(!cards_view, |d| {
+                            d.child(badge("In use · until reboot", mint()))
+                        })
                         .child(button_sm(
                             ("c-daily-now", idx),
                             "Every day",
@@ -1429,39 +1614,100 @@ impl MainView {
                         this.local_result(r, cx);
                     }),
                 ))
-                .child(
-                    // The pencil toggles this profile's edit form (tinted while it is open).
-                    icon_button(
-                        ("c-edit", idx),
-                        icons::PENCIL,
-                        !s.bench.running,
+                .when(matches!(profile.curve, CurveSpec::AdaptiveV1 { .. }), |d| {
+                    let source = profile.clone();
+                    d.child(button_sm(
+                        ("focus-copy", idx),
+                        "Focus",
+                        Btn::Secondary,
+                        self.busy.is_none() && s.service_connected && !s.bench.running,
                         cx.listener(move |this, _, _, cx| {
-                            if editing_this {
-                                this.custom_form = None;
-                                cx.notify();
-                            } else {
-                                this.open_custom_form(Some(&p_edit), cx);
-                            }
+                            this.open_focus(
+                                focus::FocusSource::Copy(source.clone()),
+                                format!("{} copy", source.name),
+                                cx,
+                            );
                         }),
-                    )
-                    .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
-                )
-                .child(icon_button(
-                    ("c-delete", idx),
-                    icons::TRASH,
-                    !is_active,
-                    cx.listener(move |this, _, _, cx| {
-                        let r = this.core.delete_custom_profile(&delete_id);
-                        this.local_result(r, cx);
-                    }),
-                ));
-            let tag = profile
-                .id
-                .as_str()
-                .starts_with("auto-tuned-")
-                .then(|| ("Auto-tune", cyan()));
+                    ))
+                })
+                .when(cards_view, |d| {
+                    let source = profile.clone();
+                    d.child(button_sm(
+                        ("c-improve", idx),
+                        "Improve stability",
+                        Btn::Secondary,
+                        self.busy.is_none() && s.service_connected && !s.bench.running,
+                        cx.listener(move |this, _, _, cx| {
+                            this.improve_stability(source.clone(), cx)
+                        }),
+                    ))
+                })
+                .child(
+                    // Edit and delete stay together at the end of the row, even when a card's
+                    // buttons wrap.
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .ml_auto()
+                        .child(
+                            // The pencil toggles this profile's edit form (tinted while it is open).
+                            icon_button(
+                                ("c-edit", idx),
+                                icons::PENCIL,
+                                !s.bench.running,
+                                cx.listener(move |this, _, _, cx| {
+                                    if editing_this {
+                                        this.custom_form = None;
+                                        cx.notify();
+                                    } else {
+                                        this.open_custom_form(Some(&p_edit), cx);
+                                    }
+                                }),
+                            )
+                            .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
+                        )
+                        .child(icon_button(
+                            ("c-delete", idx),
+                            icons::TRASH,
+                            !is_active,
+                            cx.listener(move |this, _, _, cx| {
+                                let r = this.core.delete_custom_profile(&delete_id);
+                                this.local_result(r, cx);
+                            }),
+                        )),
+                );
+            let tag = self.profile_tag(profile);
             let subtitle = profile_subtitle(profile);
             let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
+            if cards_view {
+                let evidence = self.profile_evidence(profile);
+                let delta = self.hero_delta(&profile.id);
+                cards.push(
+                    profile_card(
+                        profile,
+                        is_active.then_some((
+                            if active_daily {
+                                "In use · every day"
+                            } else {
+                                "In use · until reboot"
+                            },
+                            mint(),
+                        )),
+                        tag,
+                        delta,
+                        evidence,
+                        control,
+                    )
+                    .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
+                    .into_any_element(),
+                );
+                if editing_this && let Some(form) = self.custom_form.as_ref() {
+                    card_form = Some(self.render_custom_form(form, cx).into_any_element());
+                }
+                continue;
+            }
             let row_el: AnyElement = if saved > 1 {
                 let drag_id = profile.id.clone();
                 let drop_id = profile.id.clone();
@@ -1551,10 +1797,179 @@ impl MainView {
                 rows.push(self.render_custom_form(form, cx).into_any_element());
             }
         }
-        grouped(rows)
+        // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
+        for incoming in self.profile_import.iter().flat_map(|p| &p.incoming) {
+            let profile = &incoming.profile;
+            let tag = self.profile_tag(profile);
+            let when = if incoming.favorite {
+                "Saved as a favorite when you confirm"
+            } else {
+                "Saved when you confirm"
+            };
+            if cards_view {
+                cards.push(
+                    profile_card(
+                        profile,
+                        Some(("New", mint())),
+                        tag,
+                        self.hero_delta(&profile.id),
+                        None,
+                        div().child(
+                            centered_text(when, 12., 26.)
+                                .text_size(px(12.))
+                                .text_color(c(faint())),
+                        ),
+                    )
+                    .opacity(0.6)
+                    .border_dashed()
+                    .border_color(ca(mint(), 0.55))
+                    .into_any_element(),
+                );
+            } else {
+                let subtitle = profile_subtitle(profile);
+                rows.push(
+                    row_with_badge(
+                        profile.name.clone(),
+                        tag,
+                        (!subtitle.is_empty()).then(|| SharedString::from(subtitle)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(badge("New", mint()))
+                            .child(
+                                centered_text(when, 12., 26.)
+                                    .text_size(px(12.))
+                                    .text_color(c(faint())),
+                            ),
+                    )
+                    .opacity(0.6)
+                    // Saved rows start after a drag handle when there are two or more.
+                    .when(saved > 1, |d| d.pl(px(36.)))
+                    .into_any_element(),
+                );
+            }
+        }
+        if !cards_view || cards.is_empty() {
+            return grouped(rows);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(grouped(rows))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if self.narrow { 1 } else { 2 })
+                    .gap(px(10.))
+                    .children(cards),
+            )
+            .children(card_form.map(|f| grouped(vec![f])))
+    }
+
+    /// **Cards** or **List** beside the Custom profiles buttons.
+    fn profiles_view_toggle(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity().downgrade();
+        segmented_sm(
+            "profiles-view",
+            &[
+                (CollectionView::Cards, "Cards".into()),
+                (CollectionView::List, "List".into()),
+            ],
+            self.snapshot.settings.profiles_view,
+            true,
+            move |v, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let r = this.core.set_profiles_view(v);
+                    this.local_result(r, cx);
+                });
+            },
+        )
+    }
+
+    /// What is known about a saved profile's stability on this PC.
+    fn profile_evidence(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
+        use millivolt_shared::StressStatus;
+        let latest = self
+            .stress
+            .records
+            .iter()
+            .filter(|r| {
+                self.compatible(r.context.as_ref())
+                    && millivolt_desktop_core::core::same_settings(&r.profile, profile)
+                    && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+            })
+            .max_by_key(|r| r.created_unix_s);
+        if let Some(r) = latest {
+            if matches!(r.status, StressStatus::Failed { .. }) {
+                return Some(("Stress test failed", AMBER));
+            }
+            if matches!(r.minutes, 10 | 30 | 60)
+                && r.elapsed_s == r.minutes * 60
+                && r.checks_passed > 0
+            {
+                return Some(("Stress test passed", mint()));
+            }
+        }
+        if self
+            .snapshot
+            .settings
+            .imported_settings
+            .contains(&millivolt_shared::tuning_fingerprint(profile))
+        {
+            Some(("Imported \u{b7} run a stress test here", AMBER))
+        } else if self.tune_history.iter().any(|r| {
+            self.compatible(r.context.as_ref())
+                && r.results.iter().any(|result| {
+                    millivolt_desktop_core::core::same_settings(&result.profile, profile)
+                })
+        }) {
+            Some(("Auto-tune verified", mint()))
+        } else {
+            Some(("Needs a stress test", faint()))
+        }
+    }
+
+    fn compatible(&self, context: Option<&millivolt_shared::MeasurementContext>) -> bool {
+        context.is_some_and(|c| {
+            c.gpu_hash.is_some()
+                && c.driver.is_some()
+                && Some(c) == self.snapshot.measurement_context.as_ref()
+        })
+    }
+
+    fn profile_tag(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
+        self.tune_history
+            .iter()
+            .any(|run| {
+                run.results.iter().any(|result| {
+                    millivolt_desktop_core::core::same_settings(&result.profile, profile)
+                })
+            })
+            .then(|| ("Auto-tune", cyan()))
+    }
+
+    /// Open **Improve stability** for `profile` on the Auto-tune page.
+    pub(crate) fn improve_stability(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
+        // Switching tabs clears any open confirmation, so open the screen afterwards.
+        self.switch_tab(NavTab::AutoTune, cx);
+        self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
+        cx.notify();
     }
 
     fn render_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
+        let saved = form
+            .editing
+            .as_ref()
+            .and_then(|id| {
+                self.snapshot
+                    .settings
+                    .custom_profiles
+                    .iter()
+                    .find(|p| &p.id == id)
+            })
+            .cloned();
         let save_note = form
             .editing
             .as_ref()
@@ -1671,6 +2086,91 @@ impl MainView {
                             }),
                     ),
             )
+            .when_some(saved, |d, profile| {
+                let history = self.core.profile_history(&profile.id);
+                let last = history.len().saturating_sub(1);
+                let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
+                if last > 0 {
+                    actions = actions.child(button_sm(
+                        "revision-history",
+                        if form.history_open {
+                            "Hide history"
+                        } else {
+                            "History"
+                        },
+                        Btn::Secondary,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(form) = this.custom_form.as_mut() {
+                                form.history_open = !form.history_open;
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                let profile_for_improve = profile.clone();
+                let mut d = d.child(actions.child(button_sm(
+                    "improve-custom",
+                    "Improve stability",
+                    Btn::Secondary,
+                    !self.core.bench_running()
+                        && matches!(
+                            self.core.auto_tune_state(),
+                            millivolt_desktop_core::core::AutoTuneState::Idle
+                        ),
+                    cx.listener(move |this, _, _, cx| {
+                        this.improve_stability(profile_for_improve.clone(), cx);
+                    }),
+                )));
+                if last > 0 && form.history_open {
+                    let mut list = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .pl(px(10.))
+                        .border_l_1()
+                        .border_color(line())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(text_soft()))
+                                .child(format!("Current \u{b7} {}", profile_settings(&profile))),
+                        );
+                    for (index, prior) in history[..last].iter().enumerate().rev() {
+                        let prior = prior.clone();
+                        let settings = profile_settings(&prior);
+                        let label = match self.profile_evidence(&prior) {
+                            Some((evidence, _)) => {
+                                format!(
+                                    "Revision {} \u{b7} {settings} \u{b7} {evidence}",
+                                    index + 1
+                                )
+                            }
+                            None => format!("Revision {} \u{b7} {settings}", index + 1),
+                        };
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().text_size(px(12.)).text_color(c(muted())).child(label))
+                                .child(button_sm(
+                                    ("restore-revision", index),
+                                    "Restore as copy",
+                                    Btn::Secondary,
+                                    true,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let result = this.core.restore_revision_copy(&prior);
+                                        this.local_result(result, cx);
+                                    }),
+                                )),
+                        );
+                    }
+                    d = d.child(list);
+                }
+                d
+            })
             .when_some(form.error.clone(), |d, err| d.child(error_line(err)))
             .child(
                 div()
@@ -1706,7 +2206,84 @@ impl MainView {
     }
 }
 
-/// The unit shown in the memory offset field.
+/// A saved profile as a card. `status` is a second badge after the tag ("In use", or "New" for
+/// a profile an import would add); the caller marks the active card's border.
+fn profile_card(
+    profile: &TuningProfile,
+    status: Option<(&'static str, u32)>,
+    tag: Option<(&'static str, u32)>,
+    delta: Option<crate::trace::HeroDelta>,
+    evidence: Option<(&'static str, u32)>,
+    actions: Div,
+) -> gpui::Stateful<Div> {
+    let specs = spec_cells(profile).into_iter().map(|(label, value)| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(div().text_size(px(11.)).text_color(c(faint())).child(label))
+            .child(div().text_size(px(14.)).text_color(c(text())).child(value))
+    });
+    div()
+        .id(SharedString::from(format!(
+            "custom-card-{}",
+            profile.id.as_str()
+        )))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(14.))
+        .min_w_0()
+        .rounded(px(13.))
+        .bg(crate::widgets::card_bg())
+        .border_1()
+        .border_color(line())
+        // Every card has the same lines (name, tags, settings, vs Stock, evidence, actions), so
+        // cards side by side line up whatever their tags say.
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(text_strong()))
+                        .child(profile.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(match tag {
+                            Some((label, color)) => badge(label, color),
+                            None => badge("Custom", crate::theme::SLATE),
+                        })
+                        .when_some(status, |d, (label, color)| d.child(badge(label, color))),
+                ),
+        )
+        .child(div().flex().gap(px(10.)).children(specs))
+        // Measured against Stock (Auto-tune or a Cold Current benchmark), on every card.
+        .child(match delta {
+            Some(delta) => crate::trace::delta_badges(delta),
+            None => div().child(
+                centered_text("Not compared with Stock yet", 12., 22.)
+                    .text_size(px(12.))
+                    .text_color(c(faint())),
+            ),
+        })
+        .when_some(evidence, |d, (label, color)| {
+            d.child(div().text_size(px(12.)).text_color(c(color)).child(label))
+        })
+        // In a grid row the shorter card's actions stay level with its neighbour's.
+        .child(actions.flex_wrap().mt_auto())
+}
+
 fn mem_unit(mode: MemMode) -> &'static str {
     match mode {
         MemMode::OffsetPct => "%",
@@ -1776,6 +2353,9 @@ impl CustomFields {
     /// The fields of a saved custom profile, so saving them unchanged gives the same profile.
     pub fn from_profile(p: &TuningProfile) -> Self {
         let (mv, mhz) = match p.curve {
+            CurveSpec::AdaptiveV1 {
+                max_mv, mhz_at_max, ..
+            } => (max_mv.to_string(), mhz_at_max.to_string()),
             CurveSpec::Custom { max_mv, mhz_at_max } => (
                 max_mv.to_string(),
                 mhz_at_max.map(|m| m.to_string()).unwrap_or_default(),
@@ -1860,7 +2440,6 @@ fn preset_change(
         .iter()
         .find(|r| {
             summary(r)
-                && r.profile.id == p.id
                 && r.profile.gpu == p.gpu
                 && r.profile.curve == p.curve
                 && r.profile.memory == p.memory
@@ -1962,6 +2541,33 @@ fn hero_curve(s: &DesktopStateSnapshot, tuned: bool) -> Option<crate::trace::Her
 }
 
 /// Catalog entry for a profile id, if it is a vetted preset.
+/// Voltage cap, core clock and memory for a profile card. Missing values read "Factory".
+pub fn spec_cells(profile: &TuningProfile) -> [(&'static str, String); 3] {
+    let (mv, mhz) = match &profile.curve {
+        CurveSpec::AdaptiveV1 {
+            max_mv, mhz_at_max, ..
+        } => (Some(*max_mv), Some(*mhz_at_max)),
+        CurveSpec::Custom { max_mv, mhz_at_max } => (Some(*max_mv), *mhz_at_max),
+        CurveSpec::Stock | CurveSpec::Preset { .. } => (None, None),
+    };
+    let memory = match profile.memory {
+        MemorySpec::Stock => "Stock".to_owned(),
+        MemorySpec::OffsetMhz(n) => format!("{n:+} MHz"),
+        MemorySpec::OffsetPct(p) => format!("{p:+.0} %"),
+    };
+    [
+        (
+            "Voltage cap",
+            mv.map_or_else(|| "Factory".into(), |v| format!("{v} mV")),
+        ),
+        (
+            "Core clock",
+            mhz.map_or_else(|| "Factory".into(), |v| format!("{v} MHz")),
+        ),
+        ("Memory", memory),
+    ]
+}
+
 pub fn preset_for_id<'a>(presets: &'a [VettedPresetDto], id: &str) -> Option<&'a VettedPresetDto> {
     presets.iter().find(|p| p.id == id)
 }
@@ -2051,7 +2657,18 @@ pub fn profile_subtitle(profile: &TuningProfile) -> String {
     if !trimmed.is_empty() {
         return trimmed.to_owned();
     }
+    profile_settings(profile)
+}
+
+/// The settings alone ("850 mV cap @ 2700 MHz · +1000 MHz memory"), never the description.
+pub fn profile_settings(profile: &TuningProfile) -> String {
     let mut parts = Vec::new();
+    if let CurveSpec::AdaptiveV1 {
+        max_mv, mhz_at_max, ..
+    } = profile.curve
+    {
+        parts.push(format!("Adaptive {max_mv} mV @ {mhz_at_max} MHz"));
+    }
     if let CurveSpec::Custom { max_mv, mhz_at_max } = profile.curve {
         let mut core = format!("{max_mv} mV cap");
         if let Some(m) = mhz_at_max {

@@ -58,6 +58,11 @@ pub const WORKLOAD_READY_TIMEOUT_MS: u64 = 30_000;
 pub const WORKLOAD_GRACE_MS: u64 = 30_000;
 /// Pause after a measurement so a driver-reset event reaches the service before the checks.
 pub const POST_RUN_SETTLE_MS: u64 = 3_000;
+/// After a failed trial, the next one starts once the card reads idle (the reference curve's
+/// idle rule) on fresh readings: right after a driver reset the driver may still refuse a new
+/// device ("Parent device is lost") and report the card busy. A card that doesn't settle within
+/// this time pauses the search.
+pub const RECOVERY_MAX_WAIT_MS: u64 = 120_000;
 /// Mode B preflight: GPU usage above this (median over 5 s) means something else is running.
 pub const BUSY_CHECK_MS: u64 = 5_000;
 pub const BUSY_USAGE_PCT: f32 = 30.0;
@@ -106,7 +111,13 @@ pub const CHANGED_ELSEWHERE: &str = "The card's settings were changed outside Mi
 
 /// Clock, boot time, progress sink and the single ordered event stream.
 pub trait BenchEnv: Send {
+    fn measurement_context(&self) -> millivolt_shared::MeasurementContext {
+        millivolt_shared::MeasurementContext::current(None)
+    }
     fn now_ms(&self) -> u64;
+    fn sample_ms(&self, _snap: &TelemetrySnapshot) -> u64 {
+        self.now_ms()
+    }
     /// UNIX time this Windows boot started (now − uptime).
     fn boot_time_unix_s(&self) -> u64;
     /// Next event, or `None` once `deadline_ms` has passed.
@@ -117,6 +128,7 @@ pub trait BenchEnv: Send {
         &mut self,
         _trial: Option<&crate::auto_tune::Trial>,
         _memory_limit: Option<i32>,
+        _verified: &[crate::auto_tune::Recommendation],
     ) {
     }
 }
@@ -309,10 +321,27 @@ impl BenchEngine {
 
     /// Resumes a paused queue from where it stopped.
     pub fn resume(&mut self) -> BenchOutcome {
-        let (session, queue) = match self.load_paused() {
+        let (mut session, queue) = match self.load_paused() {
             Ok(v) => v,
             Err(msg) => return self.refuse(msg),
         };
+        let mut context = self.env.measurement_context();
+        context.workload_revision = session.definition.scene.revision();
+        if session.results.iter().all(|r| r.runs.is_empty()) {
+            session.context = Some(context);
+        } else if context.gpu_hash.is_none()
+            && session
+                .context
+                .as_ref()
+                .is_some_and(|c| c.gpu_hash.is_some())
+        {
+            // NVML can fail briefly while the driver recovers.
+            return self.refuse_keep_paused(
+                "Millivolt couldn't read the graphics card's identity, which can happen right after a driver reset. Try Resume again in a moment.".into(),
+            );
+        } else if session.context.as_ref() != Some(&context) {
+            return self.refuse_keep_paused("The GPU, driver or measurement method changed. Finish this queue and start a new one.".into());
+        }
         self.progress = BenchProgress {
             session_id: Some(session.id.clone()),
             mode: Some(session.definition.mode),
@@ -383,6 +412,8 @@ impl BenchEngine {
     pub fn quick_capture(&mut self, profile: TuningProfile) -> BenchOutcome {
         let now_s = self.now_s();
         let mut session = BenchSession {
+            context: Some(self.env.measurement_context()),
+            app_version: Some(millivolt_shared::APP_VERSION.into()),
             schema_version: BENCH_SCHEMA_VERSION,
             id: self.new_session_id("quick", now_s),
             kind: SessionKind::QuickCapture,
@@ -472,14 +503,24 @@ impl BenchEngine {
         profiles.extend(def.profiles.iter().filter(|p| !p.is_stock()).cloned());
         let plan = (1..=def.runs_per_profile)
             .flat_map(|run_number| {
-                (0..profiles.len()).map(move |profile_index| PlannedRun {
-                    profile_index,
+                let count = profiles.len();
+                (0..count).map(move |index| PlannedRun {
+                    profile_index: if run_number % 2 == 0 {
+                        count - 1 - index
+                    } else {
+                        index
+                    },
                     run_number,
                 })
             })
             .collect();
         let id = self.new_session_id("bench", now_s);
         let session = BenchSession {
+            context: Some(millivolt_shared::MeasurementContext {
+                workload_revision: def.scene.revision(),
+                ..self.env.measurement_context()
+            }),
+            app_version: Some(millivolt_shared::APP_VERSION.into()),
             schema_version: BENCH_SCHEMA_VERSION,
             id: id.clone(),
             kind: SessionKind::Queue,
@@ -627,6 +668,13 @@ impl BenchEngine {
                 RunOutcome::Unstable(reason) => {
                     self.mark_unstable(run, pi, reason);
                     advance(run);
+                    // Let the driver recover from a reset before the next workload run starts.
+                    // A game capture measures the user's game, which keeps the card busy.
+                    if run.session.definition.mode == BenchMode::Workload
+                        && run.queue.cursor < run.queue.plan.len()
+                    {
+                        self.wait_until_idle()?;
+                    }
                 }
                 RunOutcome::Reverted => {
                     if run.retries_at_cursor == 0 {
@@ -798,7 +846,13 @@ impl BenchEngine {
         started: u64,
         m: Measured,
     ) -> Result<(), String> {
-        let metrics = compute_run_metrics(&m.frames, &m.avg_telemetry, &m.all_telemetry);
+        let mut metrics = compute_run_metrics(&m.frames, &m.avg_telemetry, &m.all_telemetry);
+        if session.definition.mode == BenchMode::Workload
+            && session.definition.scene != millivolt_shared::WorkloadScene::Classic
+        {
+            metrics.section_fps =
+                crate::metrics::section_fps(&m.frames, session.definition.workload);
+        }
         let samples = RunSamples {
             schema_version: BENCH_SCHEMA_VERSION,
             run_id: run_id.to_string(),
@@ -853,7 +907,7 @@ impl BenchEngine {
                 "Millivolt's protected storage is insecure: {reason}"
             ));
         }
-        if st.component_activity.is_some() {
+        if millivolt_shared::components::blocks_gpu_tests(st.component_activity.as_ref()) {
             return Err(
                 "A component update is running. Start the benchmark when it has finished.".into(),
             );
@@ -1162,7 +1216,7 @@ impl BenchEngine {
                     frames.extend(batch.samples);
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    let elapsed = self.env.sample_ms(&snap).saturating_sub(t0);
                     telemetry.push(sample_from(&snap, elapsed, None));
                     if snap.game.as_ref().map(|g| g.pid) != Some(pid) {
                         game_closed = true;
@@ -1253,6 +1307,7 @@ impl BenchEngine {
         }
 
         // Warm-up (thermal equalization)
+        let mut trend = crate::metrics::ThermalWindow::default();
         if let Err(e) = self.workload.send(&WorkloadCommand::WarmUp) {
             return Ok(Measure::Failed(format!(
                 "The benchmark workload stopped responding ({e})."
@@ -1263,7 +1318,7 @@ impl BenchEngine {
         loop {
             let now = self.env.now_ms();
             let elapsed = now.saturating_sub(t0);
-            if self.settled(now, t0) {
+            if elapsed >= SETTLE_MIN_MS && trend.settled(now) {
                 settled = true;
                 break;
             }
@@ -1286,7 +1341,12 @@ impl BenchEngine {
                         "The benchmark workload closed unexpectedly.".into(),
                     ));
                 }
-                Some(BenchEvent::Telemetry(_)) => {
+                Some(BenchEvent::Telemetry(snap)) => {
+                    trend.push(
+                        self.env.sample_ms(&snap),
+                        snap.gpu.temp_c,
+                        snap.gpu.clock_mhz,
+                    );
                     self.progress.step = BenchStep::WarmingUp {
                         elapsed_s: (elapsed / 1_000) as u32,
                         max_s: (warmup_max_ms / 1_000) as u32,
@@ -1313,6 +1373,7 @@ impl BenchEngine {
         let total_ms = u64::from(p1) + u64::from(p2);
         let deadline = t0 + total_ms + WORKLOAD_GRACE_MS;
         let mut phase: u8 = 1;
+        let mut scored_start = None;
         let mut frames = Vec::new();
         let mut all_telemetry = Vec::new();
         let mut avg_telemetry = Vec::new();
@@ -1331,8 +1392,23 @@ impl BenchEngine {
                 ));
             }
             match self.next((now + 1_000).min(deadline))? {
-                Some(BenchEvent::Workload(WorkloadEvent::Phase { phase: p })) => phase = p,
+                Some(BenchEvent::Workload(WorkloadEvent::Phase { phase: p })) => {
+                    if scored_start.is_some() || !matches!(p, 1 | 2) {
+                        return Ok(Measure::Failed("Unexpected measurement phase.".into()));
+                    }
+                    phase = p;
+                    if phase == 2 {
+                        scored_start = Some(self.env.now_ms().saturating_sub(t0));
+                    }
+                }
                 Some(BenchEvent::Workload(WorkloadEvent::Frames { phase: p, samples })) => {
+                    if p != phase
+                        || samples
+                            .iter()
+                            .any(|s| !s.frametime_ms.is_finite() || s.frametime_ms <= 0.0)
+                    {
+                        return Ok(Measure::Failed("Invalid benchmark frame data.".into()));
+                    }
                     if !samples.is_empty() {
                         let ms: f32 = samples.iter().map(|s| s.frametime_ms).sum();
                         if ms > 0.0 {
@@ -1361,10 +1437,12 @@ impl BenchEngine {
                     ));
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    let elapsed = self.env.now_ms().saturating_sub(t0);
+                    let elapsed = self.env.sample_ms(&snap).saturating_sub(t0);
                     let sample = sample_from(&snap, elapsed, Some(phase));
-                    if phase == 2 {
-                        avg_telemetry.push(sample.clone());
+                    if let Some(start) = scored_start {
+                        let mut scored = sample.clone();
+                        scored.t_ms = elapsed.saturating_sub(start);
+                        avg_telemetry.push(scored);
                     }
                     all_telemetry.push(sample);
                     self.progress.step = BenchStep::Measuring {
@@ -1382,8 +1460,9 @@ impl BenchEngine {
                 "The benchmark workload finished without its calculation checks.".into(),
             ));
         }
-        if frames.is_empty() {
-            return Ok(Measure::Failed("No frames were measured.".into()));
+        let elapsed: f64 = frames.iter().map(|s| f64::from(s.frametime_ms)).sum();
+        if scored_start.is_none() || !(0.98..=1.02).contains(&(elapsed / f64::from(p2))) {
+            return Ok(Measure::Failed("The scored route was incomplete.".into()));
         }
         Ok(Measure::Done(Measured {
             frames,
@@ -1421,6 +1500,7 @@ impl BenchEngine {
                     adapter,
                     backend,
                     scene: actual,
+                    revision,
                 })) => {
                     if actual != scene {
                         return Err(Stop::Pause(format!(
@@ -1428,6 +1508,11 @@ impl BenchEngine {
                             actual.label(),
                             scene.label()
                         )));
+                    }
+                    if revision != scene.revision() {
+                        return Err(Stop::Pause(
+                            "The workload version does not match. Reinstall Millivolt.".into(),
+                        ));
                     }
                     if expected_gpu
                         .is_some_and(|gpu| !gpu.trim().eq_ignore_ascii_case(adapter.trim()))
@@ -1445,6 +1530,9 @@ impl BenchEngine {
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::DeviceLost { .. })) => {
                     return Ok(Err(UnstableReason::DeviceLost));
+                }
+                Some(BenchEvent::Workload(WorkloadEvent::Stalled { .. })) => {
+                    return Ok(Err(UnstableReason::GpuStalled));
                 }
                 Some(BenchEvent::WorkloadExited) => {
                     return Err(Stop::Pause(
@@ -1542,6 +1630,43 @@ impl BenchEngine {
         let now = self.env.now_ms();
         while self.next(now)?.is_some() {}
         Ok(())
+    }
+
+    /// Waits until fresh readings show the card idle: median usage at most
+    /// [`REFERENCE_IDLE_USAGE_PCT`] over the last [`REFERENCE_IDLE_WINDOW_MS`]. Pauses after
+    /// [`RECOVERY_MAX_WAIT_MS`], naming missing readings when none arrived.
+    fn wait_until_idle(&mut self) -> Result<(), Stop> {
+        let t0 = self.env.now_ms();
+        let mut usage: VecDeque<(u64, f32)> = VecDeque::new();
+        loop {
+            let now = self.env.now_ms();
+            while usage
+                .front()
+                .is_some_and(|(ts, _)| now.saturating_sub(*ts) > REFERENCE_IDLE_WINDOW_MS)
+            {
+                usage.pop_front();
+            }
+            let waited = now.saturating_sub(t0);
+            if waited >= REFERENCE_IDLE_WINDOW_MS && !usage.is_empty() {
+                let mut window: Vec<f32> = usage.iter().map(|(_, u)| *u).collect();
+                window.sort_by(f32::total_cmp);
+                if window[window.len() / 2] <= REFERENCE_IDLE_USAGE_PCT {
+                    return Ok(());
+                }
+            }
+            if waited >= RECOVERY_MAX_WAIT_MS {
+                return Err(Stop::Pause(if usage.is_empty() {
+                    "Millivolt stopped getting readings from the graphics card after a driver reset. Restart Millivolt, then resume.".into()
+                } else {
+                    "The graphics card still reads busy 2 minutes after a failed test, so the graphics driver may not have recovered. If no game or other GPU-heavy app is running, restart Windows, then choose Resume.".into()
+                }));
+            }
+            if let Some(BenchEvent::Telemetry(snap)) = self.next(now + 1_000)?
+                && let Some(u) = snap.gpu.usage_pct
+            {
+                usage.push_back((self.env.now_ms(), u));
+            }
+        }
     }
 
     fn wait_quietly(&mut self, ms: u64) -> Result<(), Stop> {
@@ -1642,6 +1767,7 @@ fn advance(run: &mut Run) {
 fn workload_failure(ev: WorkloadEvent) -> Option<Measure> {
     match ev {
         WorkloadEvent::DeviceLost { .. } => Some(Measure::Unstable(UnstableReason::DeviceLost)),
+        WorkloadEvent::Stalled { .. } => Some(Measure::Unstable(UnstableReason::GpuStalled)),
         WorkloadEvent::Checksum { ok: false, .. } => {
             Some(Measure::Unstable(UnstableReason::CalculationErrors))
         }

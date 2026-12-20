@@ -65,7 +65,13 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .unwrap_or_else(std::env::temp_dir);
     let log_dir = base.join("Millivolt").join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
-    let appender = tracing_appender::rolling::daily(&log_dir, "millivolt-overlay.log");
+    let appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("millivolt-overlay.log")
+        // Two weeks of daily files; older ones are deleted at start and at each rollover.
+        .max_log_files(14)
+        .build(&log_dir)
+        .ok()?;
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
     let _ = tracing_subscriber::fmt()
         .with_writer(non_blocking)

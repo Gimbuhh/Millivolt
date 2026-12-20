@@ -63,6 +63,12 @@ impl Default for GpuSelector {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CurveSpec {
+    /// Explicit opt-in. The service derives all offsets from its own reference.
+    AdaptiveV1 {
+        max_mv: u32,
+        mhz_at_max: u32,
+        reference_hash: [u8; 32],
+    },
     Stock,
     Preset {
         preset_id: PresetId,
@@ -420,6 +426,8 @@ pub struct TdrEvent {
 /// Validation errors for typed contracts.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
+    #[error("invalid adaptive curve: {0}")]
+    Adaptive(&'static str),
     #[error("invalid profile id '{0}': must match [a-z0-9-]{{1,48}}")]
     InvalidProfileId(String),
     #[error("unknown vetted preset id '{0}'")]

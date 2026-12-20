@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
-    inset, line, line_strong, muted, section, text, text_soft, text_strong, white,
+    inset, line, line_strong, mint, muted, section, text, text_soft, text_strong, white,
 };
 
 /// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
@@ -135,6 +135,68 @@ pub fn page_header(title: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(text_strong()))
         .child(title)
+}
+
+/// A row of underlined section tabs (Settings). Each tab is a keyboard tab stop; Enter or
+/// Space selects it.
+pub fn tab_strip<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    tabs: &[(T, &'static str)],
+    selected: T,
+    on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = std::rc::Rc::new(on_select);
+    let mut strip = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .mt(px(12.))
+        .border_b_1()
+        .border_color(line());
+    for (idx, (value, label)) in tabs.iter().enumerate() {
+        let value = *value;
+        let on = value == selected;
+        let on_select = std::rc::Rc::clone(&on_select);
+        strip = strip.child(
+            div()
+                .id((id_prefix, idx))
+                .tab_index(0)
+                .px(px(12.))
+                .py(px(9.))
+                .mb(px(-1.))
+                .border_b_2()
+                .border_color(if on {
+                    c(cyan())
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_size(px(13.))
+                .text_color(if on { c(text_strong()) } else { c(muted()) })
+                .cursor_pointer()
+                .hover(|s| s.text_color(c(text())))
+                .focus_visible(focus_ring)
+                .child(*label)
+                .on_click(move |_, window, cx| on_select(&value, window, cx)),
+        );
+    }
+    strip
+}
+
+/// The keyboard focus ring every tab stop shows: a 2 px ice-blue halo that never moves the
+/// layout. It appears only after keyboard navigation, not on mouse clicks.
+pub fn focus_ring(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style.shadow(vec![gpui::BoxShadow {
+        color: ca(cyan(), 0.85),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }])
+}
+
+/// Make an enabled control a keyboard tab stop (Enter or Space clicks it) with the focus ring.
+pub fn tab_stop(el: Stateful<Div>) -> Stateful<Div> {
+    el.tab_index(0).focus_visible(focus_ring)
 }
 
 /// Small heading above a group.
@@ -275,7 +337,7 @@ pub fn switch(
                 .ml(if on { px(18.) } else { px(2.) }),
         );
     if enabled {
-        base.cursor_pointer().on_click(on_click)
+        tab_stop(base).cursor_pointer().on_click(on_click)
     } else {
         base.opacity(0.4)
     }
@@ -289,7 +351,18 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, on_select)
+    segmented_inner(id_prefix, options, selected, enabled, false, 24., on_select)
+}
+
+/// Compact [`segmented`] as tall as the 26 px small buttons, for toolbars that mix the two.
+pub fn segmented_sm<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    selected: T,
+    enabled: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    segmented_inner(id_prefix, options, selected, enabled, false, 20., on_select)
 }
 
 /// [`segmented`] that fills the width it is given (a side panel's column), with the segments
@@ -301,7 +374,7 @@ pub fn segmented_full_width<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, true, on_select)
+    segmented_inner(id_prefix, options, selected, enabled, true, 24., on_select)
 }
 
 fn segmented_inner<T: Copy + PartialEq + 'static>(
@@ -310,6 +383,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
     selected: T,
     enabled: bool,
     full_width: bool,
+    seg_h: f32,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     let mut group = div()
@@ -330,7 +404,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
         let on_select = on_select.clone();
         let mut seg = div()
             .id((id_prefix, idx))
-            .h(px(24.))
+            .h(px(seg_h))
             .px(px(10.))
             .flex()
             .items_center()
@@ -343,9 +417,9 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
                     .shadow_sm()
             })
             .when(!is_selected, |d| d.text_color(c(muted())))
-            .child(centered_label(label.clone(), 12., 24.));
+            .child(centered_label(label.clone(), 12., seg_h));
         if enabled {
-            seg = seg
+            seg = tab_stop(seg)
                 .cursor_pointer()
                 .when(!is_selected, |d| d.hover(|s| s.text_color(c(text()))))
                 .on_click(move |_, window, cx| on_select(value, window, cx));
@@ -421,7 +495,8 @@ fn button_base(
         .text_color(text_col)
         .child(centered_label(label, text_size, content_h));
     if enabled {
-        base.cursor_pointer()
+        tab_stop(base)
+            .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(on_click)
     } else {
@@ -491,7 +566,8 @@ pub fn button_sm_with_icon(
         .child(ico(icon, 12.).text_color(icon_col))
         .child(centered_text(label.into(), 12., content_h));
     if enabled {
-        base.cursor_pointer()
+        tab_stop(base)
+            .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(on_click)
     } else {
@@ -544,7 +620,8 @@ pub fn icon_button(
             ico(data, 13.).text_color(c(muted()))
         });
     if enabled {
-        base.cursor_pointer()
+        tab_stop(base)
+            .cursor_pointer()
             .hover(|s| s.bg(white(0.07)).text_color(c(text())))
             .on_click(on_click)
     } else {
@@ -601,7 +678,8 @@ pub fn star_button(
         } else {
             white(0.07)
         };
-        base.cursor_pointer()
+        tab_stop(base)
+            .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(on_click)
     } else {
@@ -628,6 +706,8 @@ pub fn disclosure(
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(section()))
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .cursor_pointer()
         .group(ICO_HOST)
         .hover(|s| s.text_color(c(text())))
@@ -653,6 +733,17 @@ pub fn chip(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    chip_tagged(id, label, None, on, on_click)
+}
+
+/// [`chip`] with a small trailing tag such as "Everyday".
+pub fn chip_tagged(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tag: Option<&'static str>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -663,6 +754,8 @@ pub fn chip(
         .rounded_full()
         .border_1()
         .text_size(px(12.))
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .cursor_pointer()
         .when(on, |d| {
             d.bg(ca(cyan(), 0.12))
@@ -678,6 +771,21 @@ pub fn chip(
                 .hover(|s| s.border_color(white(0.2)))
         })
         .child(centered_label(label.into(), 12., 24.))
+        .when_some(tag, |d, tag| {
+            d.child(
+                div()
+                    .flex_none()
+                    .h(px(16.))
+                    .px(px(6.))
+                    .ml(px(1.))
+                    .rounded_full()
+                    .bg(ca(mint(), 0.14))
+                    .text_color(c(mint()))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(centered_label(tag, 10.5, 16.)),
+            )
+        })
         .on_click(on_click)
 }
 
@@ -798,7 +906,35 @@ pub fn select_trigger(
         .child(ico(icons::CHEVRON_DOWN, 12.).text_color(c(muted())))
 }
 
-/// Floating menu panel for [`select_trigger`] (wrap in `deferred`).
+/// A [`select_trigger`] with its [`menu_panel`] while `open`. The menu opens below the
+/// trigger, right-aligned, and flips above it when the window has no room below, so a picker
+/// near the bottom of a page never runs past the window.
+pub fn dropdown(trigger: impl IntoElement, open: bool, menu: Div) -> Div {
+    use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, deferred, point, size};
+    const GAP: f32 = 4.;
+    div().relative().child(trigger).when(open, |d| {
+        d.child(
+            // A zero-size box at the trigger's top-right corner gives `anchored` its origin.
+            div().absolute().top_0().right_0().child(
+                deferred(
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Local)
+                        .attach(
+                            Bounds::new(point(px(0.), px(0.)), size(px(0.), px(28.))),
+                            Anchor::BottomRight,
+                        )
+                        .anchor(Anchor::TopRight)
+                        .offset(point(px(0.), px(GAP)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(menu),
+                )
+                .with_priority(1),
+            ),
+        )
+    })
+}
+
+/// Floating menu panel for [`select_trigger`], shown through [`dropdown`].
 pub fn menu_panel() -> Div {
     div()
         .flex()

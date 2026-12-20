@@ -11,8 +11,9 @@ use crate::theme::{SLATE, c, ca, cyan, faint, line, mint, muted, text_strong, wh
 use crate::widgets::badge;
 
 /// Measured comparison against Stock `(fps_pct, power_pct)` for the active profile.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HeroDelta {
+    pub source: String,
     pub fps_pct: f64,
     pub power_pct: f64,
 }
@@ -76,7 +77,7 @@ fn wire(tuned: bool) -> gpui::Canvas<()> {
 }
 
 /// Voltage and clock axis bounds `(lo_mv, hi_mv, min_mhz, max_mhz)` covering all plotted points.
-fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
+pub(crate) fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
     let mut lo_mv = u32::MAX;
     let mut hi_mv = 0;
     let mut min_mhz = u32::MAX;
@@ -105,7 +106,7 @@ fn curve_bounds(data: &HeroCurve) -> (u32, u32, u32, u32) {
     )
 }
 
-fn curve_canvas(data: HeroCurve) -> gpui::Canvas<()> {
+pub(crate) fn curve_canvas(data: HeroCurve) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -289,6 +290,39 @@ fn curve_widget(data: HeroCurve, compact: bool) -> Div {
         )
 }
 
+/// Measured FPS and power change as badges, then "vs Stock" (the Tuning hero and the profile
+/// cards).
+pub fn delta_badges(delta: HeroDelta) -> Div {
+    let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
+    let same_power = millivolt_desktop_core::core::same_power_as_stock(delta.power_pct);
+    let power_color = if delta.power_pct < 0.0 && !same_power {
+        mint()
+    } else {
+        SLATE
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
+        // "vs Stock" follows, so a change within the noise reads "Same power", not
+        // "Same power as Stock vs Stock".
+        .child(badge(
+            if same_power {
+                "Same power".to_string()
+            } else {
+                format!("{:+.1}% power", delta.power_pct)
+            },
+            power_color,
+        ))
+        .child(
+            crate::widgets::centered_text(format!("vs Stock \u{b7} {}", delta.source), 11., 22.)
+                .text_size(px(11.))
+                .text_color(c(faint())),
+        )
+}
+
 pub fn hero(
     compact: bool,
     name: String,
@@ -331,32 +365,7 @@ pub fn hero(
                     .child(detail),
             )
         })
-        .when_some(delta, |d, delta| {
-            let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
-            let power_color = if delta.power_pct <= -0.5 {
-                mint()
-            } else {
-                SLATE
-            };
-            d.child(
-                div()
-                    .mt(px(7.))
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
-                    .child(badge(
-                        format!("{:+.1}% power", delta.power_pct),
-                        power_color,
-                    ))
-                    .child(
-                        crate::widgets::centered_text("vs Stock", 11., 22.)
-                            .text_size(px(11.))
-                            .text_color(c(faint())),
-                    ),
-            )
-        });
+        .when_some(delta, |d, delta| d.child(delta_badges(delta).mt(px(7.))));
 
     div()
         .mt(px(if compact { 8. } else { 12. }))

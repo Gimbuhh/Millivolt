@@ -1,5 +1,7 @@
 # Simulation and validation · M2
 
+See the [offline harness, replay viewer and regression record](../../../tools/simulation/README.md) for the M2 baseline and M6 matched comparisons.
+
 [Planning index](README.md) · [Evaluation thresholds](acceptance-criteria.md#5-simulation-and-algorithm-validation)
 
 | Feature | Plan |

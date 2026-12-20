@@ -66,13 +66,19 @@ const WM_APP_DESTROY: u32 = WM_APP + 3;
 #[derive(Clone, Debug, PartialEq)]
 pub enum BenchWindowEvent {
     /// Client area in pixels (0 × 0 while minimized) and the DPI scale (1.0 = 96 DPI).
-    Resized { width: u32, height: u32, scale: f32 },
+    Resized {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
     /// Visibility, fullscreen or the window's position changed.
     Placement(WorkloadWindow),
     /// A hit region was clicked (pressed and released on the same region).
     Clicked(u32),
     /// The pointer moved onto a hit region (`None`: onto none of them).
     Hover(Option<u32>),
+    Activity,
+    CycleHud,
 }
 
 /// Hit regions in client pixels: `(id, [left, top, right, bottom])`.
@@ -487,6 +493,8 @@ fn report_placement(window: HWND) {
     send(
         window,
         BenchWindowEvent::Placement(WorkloadWindow {
+            layout: Default::default(),
+            hide_hud: false,
             visible,
             fullscreen: is_fullscreen(window),
             rect: normal.map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top]),
@@ -647,7 +655,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN => {
             let key = wparam.0 as u16;
-            if key == VK_F11.0 {
+            if lparam.0 & (1 << 30) != 0 {
+                return LRESULT(0);
+            }
+            send(window, BenchWindowEvent::Activity);
+            if key == u16::from(b'H') {
+                send(window, BenchWindowEvent::CycleHud);
+            } else if key == VK_F11.0 {
                 set_fullscreen(window, !is_fullscreen(window), true);
             } else if key == VK_ESCAPE.0 && is_fullscreen(window) {
                 set_fullscreen(window, false, true);
@@ -655,6 +669,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            send(window, BenchWindowEvent::Activity);
             let (x, y) = lparam_point(lparam);
             // SAFETY: Called on the owning thread; asks for one `WM_MOUSELEAVE`.
             unsafe {

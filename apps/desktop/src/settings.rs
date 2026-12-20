@@ -1,5 +1,11 @@
-//! Settings page: appearance, startup and auto-apply, keyboard shortcuts (with a recorder), CPU
-//! sensor backend, game tracking, Stream Deck apply mode, and Safe Mode, as grouped lists.
+//! Settings page in four tabs: General (appearance, startup, backup and restore), Safety
+//! (what is active now and at the next sign-in, everyday apply, crash protection and Safe Mode),
+//! Games & sensors (Tuning only, game detection, CPU sensors) and Controls (keyboard shortcuts,
+//! including the emergency reset, and Stream Deck).
+
+mod safety;
+
+pub use safety::SettingsTab;
 
 use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
 use millivolt_shared::{
@@ -20,7 +26,7 @@ use crate::widgets::{
     page_header, row, section_label, segmented, switch,
 };
 
-pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
+pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 7] = [
     (HotkeyAction::ToggleOverlay, "Overlay visibility", ""),
     (
         HotkeyAction::CycleOverlayPreset,
@@ -35,6 +41,11 @@ pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 6] = [
     (HotkeyAction::ApplyFavorite1, "Use favorite 1", ""),
     (HotkeyAction::ApplyFavorite2, "Use favorite 2", ""),
     (HotkeyAction::ApplyFavorite3, "Use favorite 3", ""),
+    (
+        HotkeyAction::ResetToStock,
+        "Emergency reset to Stock",
+        "Puts the GPU at Stock and pauses the everyday profile, even in a game. Works in Safe Mode and with Tuning only on.",
+    ),
 ];
 
 fn action_label(action: HotkeyAction) -> &'static str {
@@ -289,35 +300,113 @@ impl MainView {
     }
 
     pub fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
-        div()
+        let tab = self.settings_tab;
+        let in_safe_mode = matches!(
+            self.snapshot.service_state.as_ref().map(|v| &v.safety),
+            Some(SafetyState::SafeMode { .. })
+        );
+        let mut page = div()
             .flex()
             .flex_col()
             .child(page_header("Settings"))
-            .child(section_label("Appearance"))
-            .child(self.render_appearance(cx))
-            .child(section_label("Startup"))
-            .child(self.render_startup(cx))
-            .child(section_label("Keyboard shortcuts"))
-            .child(self.render_shortcuts(cx))
-            .child(section_label("Sensors"))
-            .child(self.render_sensors(cx))
-            .child(section_label("Games"))
-            .child(self.render_games(cx))
-            .child(section_label("Stream Deck"))
-            .child(self.render_stream_deck(cx))
-            .child(section_label("Safety"))
-            .child(self.render_safety(cx))
-            .child(
-                div()
-                    .mt(px(18.))
-                    .mx(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(c(faint()))
-                    .child(
-                        "Millivolt is designed to avoid known anti-cheat triggers: no injection, no \
-                         hooks, no vulnerable drivers.",
-                    ),
+            .child(crate::widgets::tab_strip(
+                "settings-tab",
+                &SettingsTab::ALL,
+                tab,
+                cx.listener(|this, t: &SettingsTab, _, cx| {
+                    this.settings_tab = *t;
+                    this.scroll_tab_to_top(crate::view::NavTab::Settings);
+                    cx.notify();
+                }),
+            ));
+        if in_safe_mode && tab != SettingsTab::Safety {
+            page = page.child(
+                grouped(vec![
+                    row(
+                        "Safe Mode is on",
+                        Some("Automatic tuning is blocked.".into()),
+                        button_sm(
+                            "review-safe",
+                            "Review",
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_tab = SettingsTab::Safety;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                ])
+                .mt(px(12.)),
+            );
+        }
+        match tab {
+            SettingsTab::General => page
+                .child(section_label("Windows"))
+                .child(self.render_autostart(cx))
+                .child(section_label("Appearance"))
+                .child(self.render_appearance(cx))
+                .child(section_label("Backup and restore"))
+                .child(self.render_backup(cx)),
+            SettingsTab::Safety => {
+                page = page
+                    .children(
+                        self.render_driver_notice(cx)
+                            .map(|n| div().mt(px(12.)).child(n)),
+                    )
+                    .child(section_label("GPU settings"))
+                    .children(self.render_safety_summary());
+                if let Some(panel) = self.render_safe_mode_panel(cx) {
+                    return page.child(section_label("Safe Mode")).child(panel);
+                }
+                page.child(section_label("Everyday profile"))
+                    .child(self.render_startup(cx))
+                    .child(section_label("Crash protection"))
+                    .child(self.render_safety(cx))
+            }
+            SettingsTab::GamesSensors => page
+                .child(section_label("Games"))
+                .child(self.render_games(cx))
+                .child(section_label("Sensors"))
+                .child(self.render_sensors(cx))
+                .child(
+                    div()
+                        .mt(px(18.))
+                        .mx(px(4.))
+                        .text_size(px(11.5))
+                        .text_color(c(faint()))
+                        .child(
+                            "Millivolt is designed to avoid known anti-cheat triggers: no \
+                             injection, no hooks, no vulnerable drivers. Check each game's rules.",
+                        ),
+                ),
+            SettingsTab::Controls => page
+                .child(section_label("Keyboard shortcuts"))
+                .child(self.render_shortcuts(cx))
+                .child(section_label("Stream Deck"))
+                .child(self.render_stream_deck(cx)),
+        }
+    }
+
+    fn render_autostart(&mut self, cx: &mut Context<Self>) -> Div {
+        let autostart = self.snapshot.autostart_enabled;
+        grouped(vec![
+            row(
+                "Open Millivolt when Windows starts",
+                Some("Starts the tray app. Applying the everyday profile is under Safety.".into()),
+                switch(
+                    "autostart",
+                    autostart,
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        let r = this.core.set_windows_autostart(!autostart);
+                        this.local_result(r, cx);
+                    }),
+                ),
             )
+            .into_any_element(),
+        ])
     }
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
@@ -386,7 +475,6 @@ impl MainView {
         let s = &self.snapshot;
         let can_edit = s.service_connected && self.busy.is_none();
         let delay = self.logon_delay_draft.unwrap_or(auto.logon_delay_s);
-        let autostart = s.autostart_enabled;
         let daily = s
             .service_state
             .as_ref()
@@ -429,20 +517,6 @@ impl MainView {
         );
 
         grouped(vec![
-            row(
-                "Open Millivolt when Windows starts",
-                None,
-                switch(
-                    "autostart",
-                    autostart,
-                    true,
-                    cx.listener(move |this, _, _, cx| {
-                        let r = this.core.set_windows_autostart(!autostart);
-                        this.local_result(r, cx);
-                    }),
-                ),
-            )
-            .into_any_element(),
             row(
                 "Apply my everyday profile at sign-in",
                 Some(auto_sub.into()),
@@ -970,42 +1044,17 @@ impl MainView {
     fn render_safety(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref();
-        let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
         let can_act = s.service_connected && self.busy.is_none();
-        if in_safe_mode {
-            return grouped(vec![
-                row(
-                    "Safe mode is on",
-                    Some("Your card stays at stock and nothing is applied automatically.".into()),
-                    button_sm(
-                        "leave-safe",
-                        "Leave safe mode",
-                        Btn::Secondary,
-                        can_act,
-                        cx.listener(|this, _, _, cx| {
-                            this.run_action(
-                                "clear-safe",
-                                Some("Safe mode is off. Your card stays at stock for now"),
-                                cx,
-                                |core| {
-                                    core.clear_safe_mode()
-                                        .map(|_| ())
-                                        .map_err(|e| e.to_string())
-                                },
-                            );
-                        }),
-                    ),
-                )
-                .into_any_element(),
-            ]);
-        }
+        let at_stock = svc.is_none_or(|v| {
+            matches!(v.active_tuning, millivolt_shared::ActiveTuningState::Stock) && v.daily_paused
+        });
         let crashes = svc.map_or(0, |v| v.unclean_stops_24h + v.driver_resets_24h);
         grouped(vec![
             row(
                 "Crash protection",
                 Some(
                     "If your everyday profile causes 2 crashes within a day, Millivolt goes back to \
-                     stock and stops applying it."
+                     Stock and turns on Safe Mode. Protection is always on."
                         .into(),
                 ),
                 if crashes == 0 {
@@ -1019,17 +1068,48 @@ impl MainView {
             )
             .into_any_element(),
             row(
-                "Safe mode",
-                Some("Go back to stock now and pause automatic tuning.".into()),
+                "Reset GPU to Stock",
+                Some(
+                    "Factory settings now. The everyday profile stays saved and paused at sign-in \
+                     until you turn Undervolt on."
+                        .into(),
+                ),
+                button_sm(
+                    "safety-reset",
+                    "Reset to Stock",
+                    Btn::Secondary,
+                    can_act && !at_stock,
+                    cx.listener(|this, _, _, cx| {
+                        this.run_action(
+                            "reset-stock",
+                            Some("Your GPU is at Stock. The everyday profile is paused"),
+                            cx,
+                            |core| {
+                                core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            },
+                        );
+                    }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Safe Mode",
+                Some(
+                    "Go back to Stock now and block tuning until you leave Safe Mode. Saved \
+                     profiles don't change. Tests never count as crashes."
+                        .into(),
+                ),
                 button_sm(
                     "enter-safe",
-                    "Enter safe mode",
+                    "Enter Safe Mode",
                     Btn::Danger,
                     can_act,
                     cx.listener(|this, _, _, cx| {
                         this.run_action(
                             "enter-safe",
-                            Some("Safe mode is on. Your card is at stock"),
+                            Some("Safe Mode is on. Your GPU is at Stock"),
                             cx,
                             |core| core.enter_safe_mode().map(|_| ()).map_err(|e| e.to_string()),
                         );

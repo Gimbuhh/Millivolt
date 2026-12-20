@@ -259,7 +259,21 @@ impl ServiceBackend for MockServiceBridge {
                     }
                 })?;
 
-                let doc = mock_doc_for_profile(&profile);
+                let doc = if matches!(profile.curve, CurveSpec::AdaptiveV1 { .. }) {
+                    let reference =
+                        g.reference_curve
+                            .as_ref()
+                            .ok_or_else(|| ServiceError::Validation {
+                                message: "Capture a Stock reference first.".into(),
+                            })?;
+                    millivolt_shared::adaptive::generate(reference, &profile).map_err(|e| {
+                        ServiceError::Validation {
+                            message: e.to_string(),
+                        }
+                    })?
+                } else {
+                    mock_doc_for_profile(&profile)
+                };
                 let status = TunerStatus::from_document(profile.gpu, doc.clone());
                 g.tuner_status = status.clone();
                 g.state.safety = SafetyState::Normal;
@@ -342,19 +356,20 @@ impl ServiceBackend for MockServiceBridge {
                     gpu_name: Some("NVIDIA GeForce RTX 5070 Ti (Mock)".into()),
                     gpu_pci_ids: Some("10DE:2C05".into()),
                     temp_c: Some(34),
-                    curve: vec![
-                        StockCurvePoint { mv: 800, mhz: 1920 },
-                        StockCurvePoint { mv: 850, mhz: 2445 },
-                        StockCurvePoint { mv: 875, mhz: 2535 },
-                        StockCurvePoint { mv: 900, mhz: 2610 },
-                        StockCurvePoint { mv: 925, mhz: 2685 },
-                        StockCurvePoint { mv: 950, mhz: 2730 },
-                        StockCurvePoint { mv: 975, mhz: 2775 },
-                        StockCurvePoint {
-                            mv: 1040,
-                            mhz: 2895,
-                        },
-                    ],
+                    // Dense synthetic bins for the offline adaptive editor.
+                    curve: (500..=1200)
+                        .step_by(5)
+                        .map(|mv| StockCurvePoint {
+                            mv,
+                            mhz: if mv <= 800 {
+                                180 + (mv - 500) * 6
+                            } else if mv <= 950 {
+                                1980 + (mv - 800) * 5
+                            } else {
+                                2730 + (mv - 950) * 2
+                            },
+                        })
+                        .collect(),
                 };
                 g.reference_curve = Some(curve.clone());
                 g.state.reference_curve_stored = true;
@@ -532,6 +547,9 @@ fn mock_doc_for_profile(profile: &TuningProfile) -> TuningDocument {
             };
             (def.max_mv, Some(2745), mem)
         }
+        CurveSpec::AdaptiveV1 {
+            max_mv, mhz_at_max, ..
+        } => (*max_mv, Some(*mhz_at_max), profile.memory),
         CurveSpec::Custom { max_mv, mhz_at_max } => {
             (*max_mv, mhz_at_max.or(Some(2730)), profile.memory)
         }

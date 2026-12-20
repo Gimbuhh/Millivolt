@@ -298,7 +298,11 @@ impl BenchHudPainter {
                 .and_then(|_| {
                     self.ctx
                         .SetTransform(&Matrix3x2::translation(0.0, header_h as f32 / scale));
-                    self.footer(width_dip, content)
+                    if content.metrics.is_empty() {
+                        Ok(())
+                    } else {
+                        self.footer(width_dip, content)
+                    }
                 });
             self.ctx.SetTransform(&Matrix3x2::identity());
             let ended = self.ctx.EndDraw(None, None).map_err(RenderError::from_win);
@@ -503,6 +507,9 @@ impl BenchHudPainter {
                 x += w + 8.0;
             }
         }
+        if content.title.is_empty() || width - buttons_w < 180. {
+            return Ok(hits);
+        }
         // Logo panel.
         let left = INSET_X;
         let room = width - INSET_X * 2.0 - buttons_w - 12.0 - 16.0;
@@ -607,8 +614,19 @@ impl BenchHudPainter {
 
     /// Readings, progress bar, phase and time left.
     fn footer(&self, width: f32, content: &HudContent) -> Result<(), RenderError> {
-        let left = INSET_X;
-        let right = width - INSET_X;
+        // Compact hugs the corner. Cinematic leaves the scene visible on both sides.
+        let available = width - 2. * INSET_X;
+        let span = match content.metrics.len() {
+            1 => available.min(320.),
+            3 => available.min(590.),
+            _ => available,
+        };
+        let left = if content.metrics.len() == 1 {
+            INSET_X
+        } else {
+            (width - span) * 0.5
+        };
+        let right = left + span;
         let top = 4.0;
         self.fill(rect(left, top, right, top + STRIP_H), RADIUS, APP_BG, 0.92)?;
         let inner_l = left + STRIP_PAD_X;

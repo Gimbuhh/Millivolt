@@ -42,6 +42,7 @@ pub const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// What one frame renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameLoad {
+    Scored(u8),
     /// The full scene, the whole calculation check and the memory copy.
     Heavy,
     /// The light scene only (Mode B Phase 1 light segments and the stress test's load steps):
@@ -53,7 +54,9 @@ pub enum FrameLoad {
     /// (or `steps` Classic raymarch steps), a small part of the calculation check and the memory
     /// copy. The copy keeps the card in P0 at medium clocks; without memory traffic the driver
     /// drops to P5/P8 instead.
-    Paced { steps: u32 },
+    Paced {
+        steps: u32,
+    },
 }
 
 const SHADER: &str = r#"
@@ -125,6 +128,8 @@ fn check(@builtin(global_invocation_id) gid: vec3<u32>) {
 #[derive(Debug)]
 pub enum GpuFailure {
     DeviceLost(String),
+    /// A frame did not finish within [`FRAME_TIMEOUT`]: the GPU hung.
+    Stalled(String),
     Error(String),
 }
 
@@ -464,14 +469,24 @@ impl Gpu {
             };
             let mut encoder = self.device.create_command_encoder(&Default::default());
             renderer
-                .encode(&mut encoder, size, view, route_frame(elapsed))
+                .encode(
+                    &mut encoder,
+                    size,
+                    view,
+                    route_frame(elapsed),
+                    if let FrameLoad::Scored(i) = load {
+                        i
+                    } else {
+                        0
+                    },
+                )
                 .map_err(|e| GpuFailure::Error(e.into()))?;
             self.light_latest.store(light, Ordering::Relaxed);
             return Ok(self.finish_frame(encoder, load));
         }
         let time_s = elapsed.as_secs_f32();
         let steps = match load {
-            FrameLoad::Heavy => HEAVY_STEPS,
+            FrameLoad::Heavy | FrameLoad::Scored(_) => HEAVY_STEPS,
             FrameLoad::Paced { steps } => steps.clamp(1, HEAVY_STEPS),
             FrameLoad::Light | FrameLoad::LightChecked => LIGHT_STEPS,
         };
@@ -514,7 +529,7 @@ impl Gpu {
         load: FrameLoad,
     ) -> Option<wgpu::SubmissionIndex> {
         let check_count = match load {
-            FrameLoad::Heavy => CHECK_COUNT,
+            FrameLoad::Heavy | FrameLoad::Scored(_) => CHECK_COUNT,
             FrameLoad::LightChecked | FrameLoad::Paced { .. } => LIGHT_CHECK_COUNT,
             FrameLoad::Light => 0,
         };
@@ -527,7 +542,13 @@ impl Gpu {
             pass.set_bind_group(0, &self.check_bind, &[]);
             pass.dispatch_workgroups(check_count.div_ceil(256), 1, 1);
         }
-        if matches!(load, FrameLoad::Heavy | FrameLoad::Paced { .. }) {
+        let copies = match load {
+            FrameLoad::Scored(2) => 6,
+            FrameLoad::Scored(4) => 3,
+            FrameLoad::Heavy | FrameLoad::Scored(_) | FrameLoad::Paced { .. } => 1,
+            _ => 0,
+        };
+        for _ in 0..copies {
             encoder.copy_buffer_to_buffer(&self.copy_src, 0, &self.copy_dst, 0, COPY_BYTES);
         }
         self.queue.submit([encoder.finish()])
@@ -565,8 +586,12 @@ impl Gpu {
             })
             .map(|_| ())
             .map_err(|e| {
-                self.health().err().unwrap_or_else(|| {
-                    GpuFailure::Error(format!("The GPU stopped responding: {e}"))
+                self.health().err().unwrap_or_else(|| match e {
+                    wgpu::PollError::Timeout => GpuFailure::Stalled(format!(
+                        "The GPU stopped responding for {} s.",
+                        FRAME_TIMEOUT.as_secs()
+                    )),
+                    e => GpuFailure::Error(format!("The GPU stopped responding: {e}")),
                 })
             })?;
         self.health()

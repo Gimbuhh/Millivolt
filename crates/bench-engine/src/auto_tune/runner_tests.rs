@@ -23,6 +23,8 @@ fn start(h: &Harness, device: &Device) -> Result<Decision, TuneError> {
     h.engine().auto_tune(
         device,
         TuneRequest::Start {
+            adaptive: false,
+
             improve: None,
             goals: Goal::ALL.to_vec(),
         },
@@ -121,12 +123,100 @@ fn child_exit_pauses_and_explicit_resume_does_not_repeat_stock() {
 }
 
 #[test]
+fn resume_sets_the_everyday_profile_aside_and_puts_it_back() {
+    let (h, device) = ready();
+    h.w()
+        .workload_script
+        .insert(("auto-tune".into(), 2), WorkloadFault::Exit);
+    assert!(matches!(start(&h, &device), Err(TuneError::Paused(_))));
+    // After a restart the service applies the everyday profile again at sign-in.
+    daily_prior(&h);
+    let everyday = h.w().applied.clone();
+    assert!(matches!(
+        h.engine().auto_tune(&device, TuneRequest::Resume),
+        Ok(Decision::Recommend { .. })
+    ));
+    assert_eq!(h.w().applied, everyday);
+    assert!(matches!(
+        h.w().state.active_tuning,
+        ActiveTuningState::DailyActive { .. }
+    ));
+}
+
+#[test]
+fn improve_stability_for_another_profile_restores_the_everyday_one() {
+    let (h, device) = ready();
+    daily_prior(&h);
+    let everyday = h.w().applied.clone();
+    let other = custom("other-950", 950, 0);
+    let review = crate::auto_tune::stability::Review::new(
+        &device,
+        &other,
+        crate::auto_tune::stability::Symptom::Mixed,
+    )
+    .unwrap();
+    let result = h.engine().auto_tune(
+        &device,
+        TuneRequest::Start {
+            adaptive: false,
+            improve: Some(Box::new((other, review))),
+            goals: Vec::new(),
+        },
+    );
+    assert!(
+        matches!(result, Ok(Decision::Recommend { .. })),
+        "{result:?}"
+    );
+    assert_eq!(h.w().applied, everyday);
+}
+
+#[test]
 fn driver_reset_during_trial_rejects_that_point_and_continues() {
     let (h, device) = ready();
     h.w().driver_reset_on = Some(("auto-tune".into(), 2));
     assert!(matches!(start(&h, &device), Ok(Decision::Recommend { .. })));
     assert!(h.w().applied.is_stock());
     assert!(session_applies_only(&h.w().calls));
+}
+
+#[test]
+fn a_stalled_frame_without_a_driver_reset_rejects_that_point_and_continues() {
+    let (h, device) = ready();
+    h.w()
+        .workload_script
+        .insert(("auto-tune".into(), 2), WorkloadFault::Stalled);
+    assert!(matches!(start(&h, &device), Ok(Decision::Recommend { .. })));
+    assert!(h.w().applied.is_stock());
+    assert!(session_applies_only(&h.w().calls));
+}
+
+#[test]
+fn after_a_driver_reset_the_next_trial_waits_for_an_idle_card() {
+    let (h, device) = ready();
+    h.w().driver_reset_on = Some(("auto-tune".into(), 2));
+    // The driver is still recovering: the card reads busy after the failed trial.
+    h.w().hooks.push(Box::new(|_, w| {
+        if trial(w) && w.workload_measures.get("auto-tune") == Some(&2) {
+            w.gpu_usage_idle = 97.0;
+        }
+    }));
+    let Err(TuneError::Paused(reason)) = start(&h, &device) else {
+        panic!("a card that stays busy pauses the search");
+    };
+    assert!(reason.contains("restart Windows"), "{reason}");
+    assert_eq!(
+        h.w().workload_measures["auto-tune"],
+        2,
+        "no launch while busy"
+    );
+    assert!(h.w().applied.is_stock());
+    // Once it reads idle, Resume carries on from the next trial.
+    h.w().hooks.clear();
+    h.w().gpu_usage_idle = 3.0;
+    assert!(matches!(
+        h.engine().auto_tune(&device, TuneRequest::Resume),
+        Ok(Decision::Recommend { .. })
+    ));
 }
 
 #[test]
@@ -150,6 +240,32 @@ fn stop_mid_screen_kills_child_and_restores_daily() {
 }
 
 #[test]
+fn stop_keeps_the_trial_queued_and_never_exhausts_the_budget() {
+    let (h, device) = ready();
+    let mut stops = 0;
+    h.w().hooks.push(Box::new(move |p, w| {
+        if stops < 4 && trial(w) && matches!(p.step, BenchStep::Stressing { elapsed_s: 2, .. }) {
+            stops += 1;
+            w.schedule(w.now_ms, Src::External, BenchEvent::Abort);
+        }
+    }));
+    assert!(matches!(start(&h, &device), Err(TuneError::Stopped)));
+    for _ in 0..3 {
+        assert!(matches!(
+            h.engine().auto_tune(&device, TuneRequest::Resume),
+            Err(TuneError::Stopped)
+        ));
+        assert!(h.w().applied.is_stock());
+    }
+    // Four stops later the same search finishes, with the stopped setting still tested.
+    let result = h.engine().auto_tune(&device, TuneRequest::Resume);
+    assert!(
+        matches!(result, Ok(Decision::Recommend { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn improve_stability_does_not_restore_the_reported_problem_profile() {
     let (h, device) = ready();
     daily_prior(&h);
@@ -159,7 +275,17 @@ fn improve_stability_does_not_restore_the_reported_problem_profile() {
         .auto_tune(
             &device,
             TuneRequest::Start {
-                improve: Some(old.clone()),
+                adaptive: false,
+
+                improve: Some(Box::new((
+                    old.clone(),
+                    crate::auto_tune::stability::Review::new(
+                        &device,
+                        &old,
+                        crate::auto_tune::stability::Symptom::Mixed,
+                    )
+                    .unwrap(),
+                ))),
                 goals: Vec::new(),
             },
         )
@@ -269,4 +395,74 @@ fn a_memory_trial_without_a_bandwidth_reading_is_inconclusive() {
     }));
     assert!(matches!(start(&h, &device), Err(TuneError::Paused(_))));
     assert!(h.w().applied.is_stock());
+}
+
+#[test]
+fn adaptive_runner_rechecks_bandwidth_and_replays_the_verified_combination() {
+    let (h, mut device) = ready();
+    device.reference.curve = (0..=100)
+        .map(|i| millivolt_shared::StockCurvePoint {
+            mv: 500 + i * 6,
+            mhz: 180 + i * 30,
+        })
+        .collect();
+    device.memory_limit = Some(1250);
+    h.w().bandwidth_per_mhz = 0.1;
+    let result = h
+        .engine()
+        .auto_tune(
+            &device,
+            TuneRequest::Start {
+                adaptive: true,
+
+                improve: None,
+                goals: vec![Goal::Performance],
+            },
+        )
+        .unwrap();
+    let Decision::Recommend { results, .. } = &result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(results[0].profile.memory, MemorySpec::OffsetMhz(1000));
+    assert_eq!(results[0].measured.stock_memory_gbs, Some(900.));
+    assert_eq!(results[0].measured.bandwidth_gbs, Some(1000.));
+    assert_eq!(
+        h.engine().auto_tune(&device, TuneRequest::Resume).unwrap(),
+        result
+    );
+    assert!(h.w().applied.is_stock());
+}
+
+#[test]
+fn settled_verification_passes_after_three_minutes() {
+    let (h, device) = ready();
+    start(&h, &device).unwrap();
+    let w = h.w();
+    // The mock reads the same temperature and clock every minute, and the shared profile sits
+    // away from every failure, so its verification ends after three of five minutes.
+    let longest = w
+        .published
+        .iter()
+        .filter_map(|p| match p.step {
+            BenchStep::Stressing {
+                elapsed_s,
+                total_s: 300,
+                ..
+            } => Some(elapsed_s),
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    assert!((175..200).contains(&longest), "{longest}");
+    // Screening trials run the 45-second mix.
+    assert!(
+        w.published
+            .iter()
+            .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 45, .. }))
+    );
+    assert!(
+        !w.published
+            .iter()
+            .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 60, .. }))
+    );
 }

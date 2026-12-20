@@ -3,14 +3,14 @@
 //! the less common options behind "More options". The preview mirrors `millivolt-overlay.exe`.
 
 use gpui::{
-    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString,
-    deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString, div,
+    img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
     MpoFallbackSuggestion, OverlayAnchor, OverlayBlockId, OverlayLayout, OverlayOrientation,
-    OverlayVisibilityMode, PresentMode, PresentMonStatus, built_in_overlay_presets,
-    default_section_order,
+    OverlayVisibilityMode, PresentMode, PresentMonStatus, default_section_order,
+    shipped_overlay_preset,
 };
 
 use crate::overlay_preview::{
@@ -20,14 +20,14 @@ use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, MEM_ACCENT, SLATE, c, ca, cpu_accent, cyan, faint, gpu_accent,
-    line_strong, mint, muted, section, text, text_soft, white,
+    line_strong, mint, muted, section, text, text_soft, text_strong, white,
 };
 use crate::view::{MainView, SliderKey};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, banner, banner_text, button_sm, centered_label,
-    centered_text, chip, disclosure, group, grouped, ico_hover, icons, menu_item, menu_panel,
-    page_header, row, section_label, section_label_with, segmented, segmented_full_width,
-    select_trigger, switch,
+    centered_text, chip, disclosure, dropdown, focus_ring, group, grouped, ico, ico_hover, icons,
+    menu_item, menu_panel, page_header, row, section_label, section_label_with, segmented,
+    segmented_full_width, select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
@@ -321,7 +321,7 @@ impl MainView {
                             }),
                     ),
             )
-            .child(label("Preset"))
+            .child(self.render_preset_header(cx))
             .child(self.render_layouts(cx))
     }
 
@@ -596,80 +596,161 @@ impl MainView {
 
     // ------------------------------------------------------------------ presets
 
+    /// Fixed-height header above the preset list; Reset appears on the right without shifting
+    /// the layout when the active shipped preset is edited.
+    fn render_preset_header(&self, cx: &mut Context<Self>) -> Div {
+        let active = &self.snapshot.active_layout;
+        let show_reset = edited_built_in(active);
+        let reset_id = active.preset_id.clone();
+        div()
+            .mx(px(4.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(section()))
+                    .child("Preset"),
+            )
+            .when(show_reset, |d| {
+                d.child(
+                    div()
+                        .id("layout-reset-chip")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(line_strong())
+                        .text_size(px(11.5))
+                        .text_color(c(section()))
+                        .tab_index(0)
+                        .focus_visible(focus_ring)
+                        .cursor_pointer()
+                        .group(ICO_HOST)
+                        .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
+                        .child(ico_hover(icons::RESET, 10.5, section(), c(text())))
+                        .child(centered_text("Reset", 11.5, 20.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let r = this.core.reset_overlay_preset(&reset_id);
+                            this.local_result(r, cx);
+                        })),
+                )
+            })
+    }
+
     fn render_layouts(&self, cx: &mut Context<Self>) -> Div {
         let active_id = self.snapshot.active_layout.preset_id.clone();
-        let mut chips = div().flex().flex_wrap().gap(px(6.));
+        let mut rows = div().flex().flex_col().gap(px(4.));
         for (idx, l) in self.snapshot.layouts.iter().enumerate() {
             let id = l.preset_id.clone();
             let selected = id == active_id;
-            chips = chips.child(
-                chip(
-                    ("layout", idx),
-                    l.name.clone(),
-                    selected,
-                    cx.listener(move |this, _, _, cx| {
+            let edited = edited_built_in(l);
+            rows = rows.child(
+                div()
+                    .id(("layout", idx))
+                    .w_full()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .tab_index(0)
+                    .focus_visible(focus_ring)
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(ca(cyan(), 0.12))
+                            .border_color(ca(cyan(), 0.45))
+                            .text_color(c(text_strong()))
+                    })
+                    .when(!selected, |d| {
+                        d.border_color(line_strong())
+                            .text_color(c(section()))
+                            .hover(|s| s.border_color(white(0.2)))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(11.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(selected, |d| {
+                                        d.child(ico(icons::CHECK, 11.).text_color(c(cyan())))
+                                    }),
+                            )
+                            .child(div().min_w_0().text_ellipsis().child(centered_label(
+                                l.name.clone(),
+                                12.,
+                                26.,
+                            ))),
+                    )
+                    .when(edited, |d| {
+                        d.child(
+                            centered_text("Edited", 10.5, 26.)
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(if selected {
+                                    ca(cyan(), 0.75)
+                                } else {
+                                    c(faint())
+                                }),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let r = this.core.select_overlay_preset(&id);
                         this.local_result(r, cx);
-                    }),
-                )
-                .when(edited_built_in(l), |d| {
-                    d.child(
-                        centered_text("Edited", 10.5, 24.)
-                            .text_size(px(10.5))
-                            .text_color(if selected {
-                                ca(cyan(), 0.75)
-                            } else {
-                                c(faint())
-                            }),
-                    )
-                }),
+                    })),
             );
         }
         // An opt-in copy keeps existing layout cycles and custom presets untouched.
         if !self.snapshot.layouts.iter().any(|l| {
             l.preset_id.eq_ignore_ascii_case("minimal") || l.name.eq_ignore_ascii_case("Minimal")
         }) {
-            chips = chips.child(chip(
-                "add-minimal",
-                "+ Minimal",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    let layout = minimal_layout(&this.snapshot.active_layout);
-                    let result = this.core.update_overlay_layout(layout);
-                    this.local_result(result, cx);
-                }),
-            ));
-        }
-        let active = &self.snapshot.active_layout;
-        if edited_built_in(active) {
-            let id = active.preset_id.clone();
-            chips = chips.child(
+            rows = rows.child(
                 div()
-                    .id("layout-reset-chip")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(26.))
+                    .id("add-minimal")
+                    .w_full()
+                    .h(px(28.))
                     .px(px(10.))
-                    .rounded_full()
+                    .rounded(px(7.))
                     .border_1()
                     .border_dashed()
                     .border_color(line_strong())
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_size(px(12.))
                     .text_color(c(section()))
+                    .tab_index(0)
+                    .focus_visible(focus_ring)
                     .cursor_pointer()
-                    .group(ICO_HOST)
                     .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
-                    .child(ico_hover(icons::RESET, 11., section(), c(text())))
-                    .child(centered_text("Reset", 12., 24.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let r = this.core.reset_overlay_preset(&id);
-                        this.local_result(r, cx);
+                    .child(centered_text("+ Minimal", 12., 26.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let result = this.core.update_overlay_layout(OverlayLayout::minimal());
+                        this.local_result(result, cx);
                     })),
             );
         }
 
-        group().p(px(10.)).child(chips)
+        group().p(px(6.)).child(rows)
     }
 
     /// Save the current layout under a new name (lowercase `a-z0-9-` slug).
@@ -926,7 +1007,7 @@ impl MainView {
             SliderKey::OverlaySize,
             layout.scale,
             Range::new(0.75, 1.75, 0.05),
-            |this, v, cx| this.patch_layout(cx, |d| d.scale = v),
+            |this, v, cx| this.patch_layout(cx, |d| d.scale = (v * 100.0).round() / 100.0),
             None,
             cx,
         );
@@ -934,7 +1015,7 @@ impl MainView {
             SliderKey::OverlayOpacity,
             layout.opacity,
             Range::new(0.25, 1.0, 0.05),
-            |this, v, cx| this.patch_layout(cx, |d| d.opacity = v),
+            |this, v, cx| this.patch_layout(cx, |d| d.opacity = (v * 100.0).round() / 100.0),
             None,
             cx,
         );
@@ -1285,9 +1366,6 @@ impl MainView {
             .map_or_else(|| "Main display".to_string(), |(l, _)| l.clone());
         let open = self.display_menu_open;
         let mut menu = menu_panel()
-            .absolute()
-            .top(px(32.))
-            .right_0()
             .w(px(280.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.display_menu_open = false;
@@ -1304,18 +1382,17 @@ impl MainView {
                 ),
             );
         }
-        div()
-            .relative()
-            .child(
-                select_trigger("display-picker", current, open).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.display_menu_open = !open;
-                        cx.notify();
-                    }),
-                ),
-            )
-            .when(open, |d| d.child(deferred(menu).with_priority(1)))
+        dropdown(
+            select_trigger("display-picker", current, open).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.display_menu_open = !open;
+                    cx.notify();
+                }),
+            ),
+            open,
+            menu,
+        )
     }
 }
 
@@ -1364,31 +1441,24 @@ fn stepper(
         .child(step_button("inc", "+", 1.0, cx))
 }
 
-fn minimal_layout(source: &OverlayLayout) -> OverlayLayout {
-    let mut layout = OverlayLayout::top_bar();
-    layout.name = "Minimal".into();
-    layout.preset_id = "minimal".into();
-    layout.anchor = OverlayAnchor::TopLeft;
-    layout.scale = source.scale;
-    layout.opacity = source.opacity;
-    layout.monitor = source.monitor;
-    layout.oled_pixel_shift = source.oled_pixel_shift;
-    layout.sections.gpu.enabled = false;
-    layout.sections.gpu.show_vram = false;
-    layout.sections.cpu.enabled = false;
-    layout.sections.ram = false;
-    layout.show_undervolt_indicator = false;
-    layout
+/// Whether `layout` is a shipped preset (built-in or opt-in Minimal) that differs from how
+/// Millivolt ships it. Every change on this page edits the selected layout, so this shows when
+/// that happened.
+fn edited_built_in(layout: &OverlayLayout) -> bool {
+    shipped_overlay_preset(&layout.preset_id).is_some_and(|shipped| !same_preset(&shipped, layout))
 }
 
-/// Whether `layout` is a built-in layout that differs from how Millivolt ships it. Every
-/// change on this page edits the selected layout, so this shows when that happened.
-fn edited_built_in(layout: &OverlayLayout) -> bool {
-    static BUILT_INS: std::sync::LazyLock<Vec<OverlayLayout>> =
-        std::sync::LazyLock::new(built_in_overlay_presets);
-    BUILT_INS
-        .iter()
-        .any(|b| b.preset_id == layout.preset_id && b != layout)
+fn same_preset(shipped: &OverlayLayout, current: &OverlayLayout) -> bool {
+    if (shipped.scale - current.scale).abs() > 1e-4
+        || (shipped.opacity - current.opacity).abs() > 1e-4
+    {
+        return false;
+    }
+    let mut normalized = current.clone();
+    normalized.scale = shipped.scale;
+    normalized.opacity = shipped.opacity;
+    normalized.theme = shipped.theme;
+    normalized == *shipped
 }
 
 /// Layout id for a "Save as new" name: lowercase `a-z0-9-`, trimmed of dashes, at most 44
@@ -1440,7 +1510,7 @@ mod tests {
     #[test]
     fn minimal_is_an_independent_frame_only_layout() {
         let original = OverlayLayout::classic_compact();
-        let copy = minimal_layout(&original);
+        let copy = OverlayLayout::minimal();
         copy.validate().unwrap();
         assert_ne!(copy.preset_id, original.preset_id);
         assert_eq!(
@@ -1454,18 +1524,36 @@ mod tests {
 
     #[test]
     fn only_changed_built_in_layouts_count_as_edited() {
-        for preset in built_in_overlay_presets() {
+        let mut presets = millivolt_shared::built_in_overlay_presets();
+        presets.push(OverlayLayout::minimal());
+        for preset in presets {
             assert!(!edited_built_in(&preset), "{}", preset.preset_id);
             // A saved copy read back from disk is unchanged too.
             let json = preset.to_json_pretty().expect("valid preset");
             let read = OverlayLayout::from_json_str(&json).expect("round trip");
             assert!(!edited_built_in(&read), "{}", preset.preset_id);
-            let mut moved = read;
+            let mut moved = read.clone();
             moved.orientation = match moved.orientation {
                 OverlayOrientation::Vertical => OverlayOrientation::Horizontal,
                 OverlayOrientation::Horizontal => OverlayOrientation::Vertical,
             };
             assert!(edited_built_in(&moved), "{}", preset.preset_id);
+            let mut edged = read.clone();
+            edged.margin_x = 8;
+            edged.margin_y = 8;
+            assert!(edited_built_in(&edged), "{}", preset.preset_id);
+            edged.margin_x = 6;
+            edged.margin_y = 6;
+            assert!(!edited_built_in(&edged), "{}", preset.preset_id);
+
+            let opacity_range = Range::new(0.25, 1.0, 0.05);
+            let mut op = read;
+            if (op.opacity - 0.90).abs() < 1e-4 {
+                op.opacity = (opacity_range.value_at((0.85 - 0.25) / 0.75) * 100.0).round() / 100.0;
+                assert!(edited_built_in(&op), "{}", preset.preset_id);
+                op.opacity = (opacity_range.value_at((0.90 - 0.25) / 0.75) * 100.0).round() / 100.0;
+                assert!(!edited_built_in(&op), "{}", preset.preset_id);
+            }
         }
         let mut copy = OverlayLayout::classic_compact();
         copy.preset_id = "my-hud".into();

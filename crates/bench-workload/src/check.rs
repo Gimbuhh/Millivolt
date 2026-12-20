@@ -89,9 +89,10 @@ pub fn heavy_at(schedule: &[Segment], t_ms: u32) -> bool {
     true
 }
 
-/// Length of the load-steps part of the stress cycle.
-pub fn stress_steps_ms() -> u32 {
-    millivolt_shared::STRESS_CYCLE
+/// Length of the load-steps part of `cycle`.
+pub fn stress_steps_ms(cycle: millivolt_shared::StressCycle) -> u32 {
+    cycle
+        .parts()
         .iter()
         .find(|(load, _)| *load == millivolt_shared::StressLoad::Steps)
         .map_or(10_000, |(_, ms)| *ms)
@@ -114,43 +115,34 @@ pub const GAME_LIKE_PERIOD_US: u64 = 4_000;
 /// 2670); 122–145 W. At 7 ms and faster the card stayed at its top clock.
 pub const COLD_CURRENT_GAME_LIKE_US: [u64; 3] = [9_300, 8_400, 7_600];
 
-/// Which game-like hold runs `into_ms` into that part of the cycle.
-pub fn game_like_hold(into_ms: u32) -> usize {
+/// Which game-like hold runs `into_ms` into that part of the cycle, for the cycle's hold
+/// lengths (`StressCycle::game_like_holds_ms`).
+pub fn game_like_hold(holds_ms: [u32; 3], into_ms: u32) -> usize {
     let mut t = into_ms;
-    for (i, (ms, _)) in GAME_LIKE_HOLDS.iter().enumerate() {
+    for (i, ms) in holds_ms.iter().enumerate() {
         if t < *ms {
             return i;
         }
         t -= ms;
     }
-    GAME_LIKE_HOLDS.len() - 1
+    holds_ms.len() - 1
 }
 
 /// Classic's raymarch steps for the game-like frame `into_ms` into that part of the cycle.
-pub fn game_like_steps(into_ms: u32) -> u32 {
-    GAME_LIKE_HOLDS[game_like_hold(into_ms)].1
-}
-
-/// Which part of the repeating stress cycle runs `t_ms` into the test, and how far into it.
-pub fn stress_at(t_ms: u64) -> (millivolt_shared::StressLoad, u32) {
-    let cycle: u64 = millivolt_shared::STRESS_CYCLE
-        .iter()
-        .map(|(_, ms)| u64::from(*ms))
-        .sum();
-    let mut t = t_ms % cycle.max(1);
-    for (load, ms) in millivolt_shared::STRESS_CYCLE {
-        if t < u64::from(ms) {
-            return (load, t as u32);
-        }
-        t -= u64::from(ms);
-    }
-    (millivolt_shared::StressLoad::Sustained, 0)
+pub fn game_like_steps(holds_ms: [u32; 3], into_ms: u32) -> u32 {
+    GAME_LIKE_HOLDS[game_like_hold(holds_ms, into_ms)].1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use millivolt_shared::StressLoad;
+    use millivolt_shared::{StressCycle, StressLoad};
+
+    const FULL: [u32; 3] = StressCycle::Full.game_like_holds_ms();
+
+    fn stress_at(t_ms: u64) -> (StressLoad, u32) {
+        StressCycle::Full.at(t_ms)
+    }
 
     #[test]
     fn stress_cycle_repeats_every_minute() {
@@ -162,7 +154,8 @@ mod tests {
         assert_eq!(stress_at(59_999), (StressLoad::GameLike, 14_999));
         assert_eq!(stress_at(60_000), (StressLoad::Sustained, 0));
         assert_eq!(stress_at(61 * 60_000 + 26_000), (StressLoad::Steps, 1_000));
-        assert_eq!(stress_steps_ms(), 10_000);
+        assert_eq!(stress_steps_ms(StressCycle::Full), 10_000);
+        assert_eq!(stress_steps_ms(StressCycle::Screening), 5_000);
     }
 
     #[test]
@@ -173,14 +166,21 @@ mod tests {
             .map(|(_, ms)| *ms);
         let holds: u32 = GAME_LIKE_HOLDS.iter().map(|(ms, _)| ms).sum();
         assert_eq!(part, Some(holds));
-        assert_eq!(game_like_steps(0), 96);
-        assert_eq!(game_like_steps(7_999), 96);
-        assert_eq!(game_like_steps(8_000), 112);
-        assert_eq!(game_like_steps(11_500), 128);
-        assert_eq!(game_like_steps(20_000), 128);
-        assert_eq!(game_like_hold(7_999), 0);
-        assert_eq!(game_like_hold(8_000), 1);
-        assert_eq!(game_like_hold(20_000), 2);
+        assert_eq!(GAME_LIKE_HOLDS.map(|(ms, _)| ms), FULL);
+        assert_eq!(game_like_steps(FULL, 0), 96);
+        assert_eq!(game_like_steps(FULL, 7_999), 96);
+        assert_eq!(game_like_steps(FULL, 8_000), 112);
+        assert_eq!(game_like_steps(FULL, 11_500), 128);
+        assert_eq!(game_like_steps(FULL, 20_000), 128);
+        assert_eq!(game_like_hold(FULL, 7_999), 0);
+        assert_eq!(game_like_hold(FULL, 8_000), 1);
+        assert_eq!(game_like_hold(FULL, 20_000), 2);
+        // The screening mix keeps all three holds, shorter.
+        let short = StressCycle::Screening.game_like_holds_ms();
+        assert_eq!(game_like_hold(short, 4_999), 0);
+        assert_eq!(game_like_hold(short, 5_000), 1);
+        assert_eq!(game_like_hold(short, 7_500), 2);
+        assert_eq!(game_like_steps(short, 9_999), 128);
         // Cold Current's holds give the card more work each time, like Classic's.
         assert!(COLD_CURRENT_GAME_LIKE_US.windows(2).all(|w| w[0] > w[1]));
         // Rising holds, below the full frame.

@@ -78,8 +78,29 @@ const sun = vec3f(.216,.964,.155);
 const amber = vec3f(1.,.44,.14);
 const arc = vec3f(.08,.68,1.);
 
-@vertex fn full_screen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return triangle(i);
+struct LensVertex {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) quality: u32,
+}
+@vertex fn full_screen(@builtin(vertex_index) i: u32, @builtin(instance_index) quality: u32) -> LensVertex {
+    return LensVertex(triangle(i), quality);
+}
+
+// Stable world-space particles driven by the baked camera timeline.
+@vertex fn mote_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> @builtin(position) vec4f {
+    let seed = vec2f(f32(id % 256u), f32(id / 256u));
+    let r = vec3f(hash(seed), hash(seed.yx+7.), hash(seed+21.));
+    let center = vec3f(0.,select(-8.,22.,pose.params.z==2.),6.);
+    let p = center + (fract(r+pose.params.y*vec3f(.015,0.,-.04))-.5)*vec3f(32.,36.,16.);
+    let eye = p-pose.camera[3].xyz;
+    let z = -dot(eye,pose.camera[2].xyz);
+    let xy = vec2f(dot(eye,pose.camera[0].xyz),dot(eye,pose.camera[1].xyz));
+    let size = min(.006,max(z,0.)*.001);
+    let corner = array<vec2f,3>(vec2f(-1.,-.35),vec2f(.7,-.6),vec2f(.25,1.))[v];
+    return vec4f((xy+corner*size)*vec2f(1.,16./9.)*pose.params.x,(z-.05)*1.0000625,z);
+}
+@fragment fn mote_fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return vec4f(.43,.64,.78,1./pos.w);
 }
 fn triangle(i: u32) -> vec4f {
     return vec4f(select(-1.,3.,i==1u),select(-1.,3.,i==2u),1,1);

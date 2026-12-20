@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
     AutoApplySettings, CpuStats, FrameStats, GameInfo, GpuStats, GraphicsApi, MemStats,
-    PresentMode, RegressionFlag, STRESS_CYCLE, SafeModeReason, SessionStatus, StorageHealth,
+    PresentMode, RegressionFlag, SafeModeReason, SessionStatus, StorageHealth, StressCycle,
     StressDefinition, StressFailure, StressLoad, StressStatus,
 };
 
@@ -60,8 +60,25 @@ struct World {
 #[derive(Clone, Copy, Debug)]
 enum WorkloadFault {
     DeviceLost,
+    /// A frame ran past the workload's frame timeout (no device loss, no driver reset).
+    Stalled,
     BadChecksum,
     Exit,
+}
+
+impl WorkloadFault {
+    /// The workload's last event for a fault that ends it.
+    fn event(self) -> Option<WorkloadEvent> {
+        match self {
+            Self::DeviceLost => Some(WorkloadEvent::DeviceLost {
+                reason: "Lost".into(),
+            }),
+            Self::Stalled => Some(WorkloadEvent::Stalled {
+                reason: "The GPU stopped responding for 5 s.".into(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl World {
@@ -168,7 +185,7 @@ impl World {
 impl World {
     /// The mock workload's answer to `Stress`: the one-minute cycle with frames, a passing
     /// check every 5 s (unless scripted otherwise) and `Finished`.
-    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64) {
+    fn schedule_stress(&mut self, duration_ms: u64, bandwidth_ms: u64, cycle: StressCycle) {
         let id = self.applied.id.to_string();
         let n = {
             let c = self.workload_measures.entry(id.clone()).or_insert(0);
@@ -187,7 +204,8 @@ impl World {
             if fault.is_some() && at >= fault_at {
                 break;
             }
-            let (load, into) = stress_at(t);
+            let (load, into) = cycle.at(t);
+            let into = u64::from(into);
             if into == 0 {
                 self.schedule(
                     at,
@@ -219,14 +237,9 @@ impl World {
             t += 500;
         }
         match fault {
-            Some(WorkloadFault::DeviceLost) => {
-                self.schedule(
-                    fault_at,
-                    Src::Workload,
-                    BenchEvent::Workload(WorkloadEvent::DeviceLost {
-                        reason: "Lost".into(),
-                    }),
-                );
+            Some(f @ (WorkloadFault::DeviceLost | WorkloadFault::Stalled)) => {
+                let event = f.event().expect("fault event");
+                self.schedule(fault_at, Src::Workload, BenchEvent::Workload(event));
                 self.schedule(fault_at + 10, Src::Workload, BenchEvent::WorkloadExited);
             }
             Some(WorkloadFault::BadChecksum) => self.schedule(
@@ -265,18 +278,6 @@ impl World {
             }
         }
     }
-}
-
-/// Same cycle as the workload (`check::stress_at`): which load runs `t` ms in, and how far in.
-fn stress_at(t: u64) -> (StressLoad, u64) {
-    let mut t = t % 60_000;
-    for (load, ms) in STRESS_CYCLE {
-        if t < u64::from(ms) {
-            return (load, t);
-        }
-        t -= u64::from(ms);
-    }
-    (StressLoad::Sustained, 0)
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -456,6 +457,7 @@ impl WorkloadHost for MockWorkload {
             now + 500,
             Src::Workload,
             BenchEvent::Workload(WorkloadEvent::Ready {
+                revision: scene.revision(),
                 scene,
                 adapter: "Mock RTX".into(),
                 backend: "Dx12".into(),
@@ -469,9 +471,10 @@ impl WorkloadHost for MockWorkload {
         if let WorkloadCommand::Stress {
             duration_ms,
             bandwidth_ms,
+            cycle,
         } = cmd
         {
-            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms));
+            w.schedule_stress(u64::from(*duration_ms), u64::from(*bandwidth_ms), *cycle);
             return Ok(());
         }
         let WorkloadCommand::Measure {
@@ -499,14 +502,9 @@ impl WorkloadHost for MockWorkload {
             BenchEvent::Workload(WorkloadEvent::Phase { phase: 1 }),
         );
         match fault {
-            Some(WorkloadFault::DeviceLost) => {
-                w.schedule(
-                    t0 + p1 / 2,
-                    Src::Workload,
-                    BenchEvent::Workload(WorkloadEvent::DeviceLost {
-                        reason: "Lost".into(),
-                    }),
-                );
+            Some(f @ (WorkloadFault::DeviceLost | WorkloadFault::Stalled)) => {
+                let event = f.event().expect("fault event");
+                w.schedule(t0 + p1 / 2, Src::Workload, BenchEvent::Workload(event));
                 w.schedule(t0 + p1 / 2 + 10, Src::Workload, BenchEvent::WorkloadExited);
                 return Ok(());
             }
@@ -719,7 +717,7 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
     );
 
     let w = h.w();
-    // Round-robin: stock, a, b, stock, a, b — all as Session; then the Daily profile is back.
+    // Reverse the second round, then restore the everyday profile.
     let applies: Vec<&String> = w.calls.iter().filter(|c| c.starts_with("apply:")).collect();
     assert_eq!(
         applies,
@@ -727,9 +725,9 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
             "apply:stock:Session",
             "apply:uv-a:Session",
             "apply:uv-b:Session",
-            "apply:stock:Session",
-            "apply:uv-a:Session",
             "apply:uv-b:Session",
+            "apply:uv-a:Session",
+            "apply:stock:Session",
             "apply:daily-900:Daily",
         ]
     );
@@ -746,6 +744,25 @@ fn workload_queue_averages_runs_round_robin_and_restores_the_daily_profile() {
     let samples = h.store.load_run_samples(&s.id, &run.run_id).unwrap();
     assert!(!samples.frames.is_empty());
     assert!(samples.telemetry.iter().any(|t| t.phase == Some(1)));
+}
+
+#[test]
+fn a_stalled_frame_marks_the_profile_unstable_at_once() {
+    let h = Harness::new("stalled");
+    let prior = daily_prior(&h);
+    h.w()
+        .workload_script
+        .insert(("uv-b".into(), 2), WorkloadFault::Stalled);
+    let out = h.engine().start_queue(
+        workload_def(3, vec![custom("uv-a", 925, 0), custom("uv-b", 850, 0)]),
+        prior,
+    );
+    let s = h.session(&out);
+    assert_eq!(s.status, SessionStatus::Completed);
+    assert_eq!(
+        h.result(&s, "uv-b").unstable,
+        Some(UnstableReason::GpuStalled)
+    );
 }
 
 #[test]
@@ -978,7 +995,7 @@ fn abort_restores_the_previous_daily_profile_and_keeps_completed_results() {
     assert!(matches!(out, BenchOutcome::Aborted { .. }), "{out:?}");
     let s = h.session(&out);
     assert_eq!(s.status, SessionStatus::Aborted);
-    assert_eq!(h.result(&s, "stock").runs.len(), 2);
+    assert_eq!(h.result(&s, "stock").runs.len(), 1);
     assert_eq!(
         h.result(&s, "uv-a").runs.len(),
         1,
@@ -1386,6 +1403,36 @@ fn preflight_refuses_safe_mode_pending_auto_apply_and_a_busy_gpu() {
     assert!(matches!(out, BenchOutcome::Refused(_)));
 }
 
+fn component_activity(
+    operation: millivolt_shared::ComponentOperation,
+) -> millivolt_shared::ComponentActivity {
+    millivolt_shared::ComponentActivity {
+        operation,
+        component: None,
+        phase: millivolt_shared::InstallPhase::FetchingManifest,
+        bytes_done: 0,
+        bytes_total: None,
+        started_at_unix_s: 0,
+    }
+}
+
+#[test]
+fn a_component_list_check_never_holds_up_a_benchmark() {
+    use millivolt_shared::ComponentOperation;
+    let h = Harness::new("components");
+    let prior = daily_prior(&h);
+    h.w().state.component_activity = Some(component_activity(ComponentOperation::Install));
+    let out = h
+        .engine()
+        .start_queue(workload_def(1, vec![custom("uv-a", 925, 0)]), prior.clone());
+    assert!(matches!(out, BenchOutcome::Refused(ref m) if m.contains("component update")));
+    h.w().state.component_activity = Some(component_activity(ComponentOperation::RefreshManifest));
+    let out = h
+        .engine()
+        .start_queue(workload_def(1, vec![custom("uv-a", 925, 0)]), prior);
+    assert!(matches!(out, BenchOutcome::Completed { .. }), "{out:?}");
+}
+
 #[test]
 fn reference_curve_is_captured_once_at_stock_idle_and_cool_when_missing() {
     let h = Harness::new("refcurve");
@@ -1526,6 +1573,22 @@ fn stock_stress_test_uses_factory_settings_then_restores_daily() {
     let record = stress_record(&h, &outcome);
     assert!(record.profile.is_stock());
     assert_eq!(record.status, StressStatus::Passed);
+    assert_eq!(
+        record.app_version.as_deref(),
+        Some(millivolt_shared::APP_VERSION)
+    );
+    // Records from before versions were stored still load and read as older.
+    let mut json = serde_json::to_value(&record).unwrap();
+    json.as_object_mut().unwrap().remove("app_version");
+    let old: millivolt_shared::StressRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        millivolt_shared::app_version_label(old.app_version.as_deref()),
+        "Before v1.2.0"
+    );
+    assert_eq!(
+        millivolt_shared::app_version_label(record.app_version.as_deref()),
+        format!("v{}", millivolt_shared::APP_VERSION)
+    );
     let w = h.w();
     assert!(w.calls.contains(&"apply:stock:Session".to_string()));
     assert!(w.calls.contains(&"verify".to_string()));
@@ -1596,6 +1659,11 @@ fn stress_test_fails_on_each_instability_signal() {
         ),
         (
             Some(WorkloadFault::Exit),
+            false,
+            StressFailure::WorkloadCrashed,
+        ),
+        (
+            Some(WorkloadFault::Stalled),
             false,
             StressFailure::WorkloadCrashed,
         ),
@@ -1697,6 +1765,9 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     let daily = h.w().state.daily_profile.clone().unwrap();
     let started = h.w().now_ms / 1_000;
     let rec = millivolt_shared::StressRecord {
+        app_version: None,
+        context: None,
+        workload_revision: None,
         scene: Default::default(),
         schema_version: BENCH_SCHEMA_VERSION,
         id: "stress-y".into(),
@@ -1830,6 +1901,9 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
         let p = custom("uv-875", 875, 0);
         let started = h.w().now_ms / 1_000;
         let mut rec = millivolt_shared::StressRecord {
+            app_version: None,
+            context: None,
+            workload_revision: None,
             scene: Default::default(),
             schema_version: BENCH_SCHEMA_VERSION,
             id: "stress-x".into(),

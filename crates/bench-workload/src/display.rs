@@ -27,6 +27,8 @@ const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 
 const BUTTON_FULLSCREEN: u32 = 1;
 const BUTTON_HIDE: u32 = 2;
+const BUTTON_LAYOUT: u32 = 4;
+const BUTTON_HUD: u32 = 5;
 const BUTTON_STOP: u32 = 3;
 const CYAN: u32 = 0x38BDF8;
 
@@ -128,6 +130,7 @@ pub struct Display {
     painter: Option<HudWorker>,
     painted: Option<(u32, u32, u32, HudContent)>,
     last_paint: Option<Instant>,
+    activity: Instant,
     next_present: Instant,
     /// Why the picture stopped (the test carries on).
     failed: Option<String>,
@@ -162,6 +165,7 @@ impl Display {
             painter: None,
             painted: None,
             last_paint: None,
+            activity: now,
             next_present: now,
             failed: None,
         }
@@ -224,14 +228,17 @@ impl Display {
             self.failed = Some("no wgpu instance".into());
             return;
         };
-        let window =
-            match BenchWindow::open("Cold Current - Millivolt", &state, self.events_tx.clone()) {
-                Ok(w) => w,
-                Err(e) => {
-                    self.failed = Some(format!("window: {e}"));
-                    return;
-                }
-            };
+        let window = match BenchWindow::open(
+            "Cold Current II - Millivolt",
+            &state,
+            self.events_tx.clone(),
+        ) {
+            Ok(w) => w,
+            Err(e) => {
+                self.failed = Some(format!("window: {e}"));
+                return;
+            }
+        };
         let surface = match instance.create_surface(Arc::clone(&window)) {
             Ok(s) => s,
             Err(e) => {
@@ -294,7 +301,10 @@ impl Display {
                 self.scale = scale;
                 self.reconfigure = true;
             }
-            BenchWindowEvent::Placement(state) => {
+            BenchWindowEvent::Placement(mut state) => {
+                state.layout = self.state.layout;
+                state.hide_hud = self.state.hide_hud;
+                self.activity = Instant::now();
                 (self.report)(&WorkloadEvent::Window {
                     window: state.clone(),
                 });
@@ -313,6 +323,19 @@ impl Display {
             BenchWindowEvent::Clicked(BUTTON_STOP) => {
                 (self.report)(&WorkloadEvent::StopRequested);
             }
+            BenchWindowEvent::Activity => self.activity = Instant::now(),
+            BenchWindowEvent::CycleHud | BenchWindowEvent::Clicked(BUTTON_LAYOUT | BUTTON_HUD) => {
+                if event == BenchWindowEvent::Clicked(BUTTON_HUD) {
+                    self.state.hide_hud = !self.state.hide_hud;
+                } else {
+                    self.state.layout = self.state.layout.next_layout();
+                    self.state.hide_hud = false;
+                }
+                self.activity = Instant::now();
+                (self.report)(&WorkloadEvent::Window {
+                    window: self.state.clone(),
+                });
+            }
             BenchWindowEvent::Clicked(_) => {}
             BenchWindowEvent::Hover(hovered) => self.hovered = hovered,
         }
@@ -329,7 +352,20 @@ impl Display {
         if width == 0 || height == 0 {
             return;
         }
-        let content = hud_content(&self.hud, self.fps.fps, self.state.fullscreen, self.hovered);
+        let controls = now.duration_since(self.activity) < Duration::from_secs(3);
+        // Skip text formatting at display rate. Input and size changes bypass this gate.
+        if let Some((w, h, s, old)) = &self.painted
+            && (*w, *h, *s) == (width, height, self.scale.to_bits())
+            && controls != old.buttons.is_empty()
+            && old.hovered == self.hovered
+            && self
+                .last_paint
+                .is_some_and(|t| t >= self.activity && now.duration_since(t) < HUD_INTERVAL)
+        {
+            return;
+        }
+        let mut content = hud_content(&self.hud, self.fps.fps, self.state.fullscreen, self.hovered);
+        style_hud(&mut content, &self.state, controls);
         let scale = self.scale.to_bits();
         let urgent = match &self.painted {
             None => true,
@@ -517,6 +553,57 @@ fn reading(v: Option<f32>, unit: &str) -> String {
 }
 
 /// What the HUD shows.
+fn style_hud(c: &mut HudContent, state: &WorkloadWindow, controls: bool) {
+    use millivolt_shared::HudLayout;
+    let label = match state.layout {
+        HudLayout::Cinematic => {
+            c.metrics.truncate(3);
+            "Cinematic"
+        }
+        HudLayout::Compact => {
+            c.metrics.truncate(1);
+            c.title.clear();
+            c.profile.clear();
+            "Compact"
+        }
+        HudLayout::Detailed => "Detailed",
+    };
+    if state.hide_hud {
+        c.metrics.clear();
+        c.title.clear();
+        c.profile.clear();
+        c.phase.clear();
+        c.remaining.clear();
+        c.progress = 0.;
+    }
+    if controls {
+        c.buttons.insert(
+            1,
+            HudButton {
+                id: BUTTON_LAYOUT,
+                label: format!("{label} (H)"),
+                danger: false,
+            },
+        );
+        c.buttons.insert(
+            2,
+            HudButton {
+                id: BUTTON_HUD,
+                label: if state.hide_hud {
+                    "Show HUD"
+                } else {
+                    "Hide HUD"
+                }
+                .into(),
+                danger: false,
+            },
+        );
+    } else {
+        c.buttons.clear();
+        c.hovered = None;
+    }
+}
+
 fn hud_content(
     hud: &WorkloadHud,
     fps: Option<f32>,
@@ -538,7 +625,7 @@ fn hud_content(
         danger,
     };
     HudContent {
-        title: "Cold Current".into(),
+        title: "Cold Current II".into(),
         profile: hud.profile.clone(),
         buttons: vec![
             button(
@@ -611,6 +698,28 @@ mod tests {
     }
 
     #[test]
+    fn layouts_cycle_and_hidden_controls_return_without_readings() {
+        use millivolt_shared::HudLayout;
+        let mut state = WorkloadWindow::default();
+        for n in [3, 1, 5] {
+            let mut c = hud_content(&hud(), Some(120.), false, None);
+            style_hud(&mut c, &state, false);
+            assert!(c.buttons.is_empty());
+            assert_eq!(c.metrics.len(), n);
+            assert_eq!(c.metrics[0].0, "Workload FPS");
+            state.layout = state.layout.next_layout();
+        }
+        assert_eq!(state.layout, HudLayout::Cinematic);
+        state.hide_hud = true;
+        for controls in [false, true] {
+            let mut c = hud_content(&hud(), None, false, None);
+            style_hud(&mut c, &state, controls);
+            assert!(c.title.is_empty() && c.metrics.is_empty());
+            assert_eq!(c.buttons.iter().any(|b| b.id == BUTTON_STOP), controls);
+        }
+    }
+
+    #[test]
     fn the_hud_shows_readings_progress_and_the_buttons() {
         let c = hud_content(&hud(), Some(538.7), false, None);
         assert_eq!(c.remaining, "3:45 left");
@@ -664,6 +773,8 @@ mod tests {
         display.report = |event| REPORTED.lock().unwrap().push(event.clone());
         tx.send(DisplayCommand::Window(WorkloadWindow {
             visible: true,
+            layout: Default::default(),
+            hide_hud: false,
             fullscreen: false,
             rect: Some([120, 120, 960, 600]),
         }))
@@ -688,6 +799,8 @@ mod tests {
         run(&mut display, 0.5);
         tx.send(DisplayCommand::Window(WorkloadWindow {
             visible: false,
+            layout: Default::default(),
+            hide_hud: false,
             fullscreen: false,
             rect: None,
         }))

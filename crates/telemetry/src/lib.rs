@@ -8,6 +8,7 @@ pub mod hub;
 pub mod nvml;
 pub mod presentmon;
 pub mod ring_buffer;
+pub mod stall;
 
 pub use cpu::{
     PdhCpuSensorProvider, PipeServiceCpuClient, ServiceCpuClient, TieredCpuSensorProvider,

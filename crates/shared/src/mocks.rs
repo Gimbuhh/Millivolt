@@ -173,7 +173,9 @@ fn doc_for_profile(profile: &TuningProfile) -> TuningDocument {
             let def = preset_id.definition();
             (Some(def.max_mv), def.memory)
         }
-        CurveSpec::Custom { max_mv, .. } => (Some(*max_mv), MemorySpec::Stock),
+        CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
+            (Some(*max_mv), MemorySpec::Stock)
+        }
     };
     if let Some(mv) = mv_opt {
         doc.curve.push(CurvePoint {
@@ -231,6 +233,25 @@ impl GpuTuner for MockTuner {
             readback_matched: true,
             mismatch_detail: None,
         })
+    }
+
+    fn apply_adaptive(
+        &self,
+        profile: &TuningProfile,
+        reference: &ReferenceCurveDocument,
+    ) -> Result<TunerApplyResult, ServiceError> {
+        let applied = crate::adaptive::generate(reference, profile).map_err(|e| {
+            ServiceError::Validation {
+                message: e.to_string(),
+            }
+        })?;
+        let mut result = self.apply(profile)?;
+        if result.readback_matched {
+            self.inner.lock().unwrap().current_doc = applied.clone();
+            result.verified_status = TunerStatus::from_document(profile.gpu, applied.clone());
+        }
+        result.applied_tuning = applied;
+        Ok(result)
     }
 
     fn reset_to_stock(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError> {

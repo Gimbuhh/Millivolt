@@ -17,6 +17,7 @@ pub const OVERLAY_LAYOUT_SCHEMA_VERSION: u32 = 1;
 
 pub const PRESET_CLASSIC_COMPACT_ID: &str = "classic-compact";
 pub const PRESET_TOP_BAR_ID: &str = "top-bar";
+pub const PRESET_MINIMAL_ID: &str = "minimal";
 
 // ---------------------------------------------------------------------------
 // Anonymous-pipe protocol (Hub <-> Overlay)
@@ -435,8 +436,8 @@ impl OverlayLayout {
             name: "Classic Compact".to_string(),
             orientation: OverlayOrientation::Vertical,
             anchor: OverlayAnchor::TopLeft,
-            margin_x: 8,
-            margin_y: 8,
+            margin_x: 6,
+            margin_y: 6,
             bar_style: BarStyle::FloatingPill,
             monitor: MonitorSelection::Primary,
             graph_hz: GraphCadenceHz::Hz60,
@@ -490,7 +491,7 @@ impl OverlayLayout {
             name: "Top Bar".to_string(),
             orientation: OverlayOrientation::Horizontal,
             anchor: OverlayAnchor::TopCenter,
-            margin_x: 12,
+            margin_x: 6,
             margin_y: 6,
             bar_style: BarStyle::FloatingPill,
             monitor: MonitorSelection::Primary,
@@ -534,6 +535,22 @@ impl OverlayLayout {
                 },
             },
         }
+    }
+
+    /// Opt-in **Minimal** preset (frame rate and frame-time graph in the top-left corner).
+    pub fn minimal() -> Self {
+        let mut layout = Self::top_bar();
+        layout.name = "Minimal".to_string();
+        layout.preset_id = PRESET_MINIMAL_ID.to_string();
+        layout.anchor = OverlayAnchor::TopLeft;
+        layout.margin_x = 6;
+        layout.margin_y = 6;
+        layout.sections.gpu.enabled = false;
+        layout.sections.gpu.show_vram = false;
+        layout.sections.cpu.enabled = false;
+        layout.sections.ram = false;
+        layout.show_undervolt_indicator = false;
+        layout
     }
 
     /// Validate all fields and numeric bounds.
@@ -736,6 +753,17 @@ fn migrate_layout_json(value: &mut Value) -> Result<(), LayoutValidationError> {
 /// Return all built-in overlay presets in cycle order.
 pub fn built_in_overlay_presets() -> Vec<OverlayLayout> {
     vec![OverlayLayout::classic_compact(), OverlayLayout::top_bar()]
+}
+
+/// Return the shipped default for a built-in or opt-in preset (`classic-compact`, `top-bar`,
+/// or `minimal`), used to detect edits and reset back to defaults.
+pub fn shipped_overlay_preset(id: &str) -> Option<OverlayLayout> {
+    match id {
+        PRESET_CLASSIC_COMPACT_ID => Some(OverlayLayout::classic_compact()),
+        PRESET_TOP_BAR_ID => Some(OverlayLayout::top_bar()),
+        PRESET_MINIMAL_ID => Some(OverlayLayout::minimal()),
+        _ => None,
+    }
 }
 
 /// Look up a built-in overlay preset by ID (case-insensitive, accepts `"classic"`, `"vertical"`,
@@ -1167,6 +1195,10 @@ pub struct HotkeyConfig {
     pub apply_favorite_2: Option<String>,
     #[serde(default)]
     pub apply_favorite_3: Option<String>,
+    /// Emergency reset: put the GPU at Stock and pause the everyday profile (unbound by
+    /// default).
+    #[serde(default)]
+    pub reset_to_stock: Option<String>,
 }
 
 #[cfg(test)]
