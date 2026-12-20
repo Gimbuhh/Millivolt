@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.1 - Unreleased
+
+Millivolt v1.2.1 brings your tested profiles back after a Windows reinstall without another stress test, and shows errors where you can see them.
+
+### Profiles
+
+- **Tested profiles come back ready**: **Export** and **Back up** now record which profiles passed a full stress test on your graphics card. Import the file on the same card, for example after reinstalling Windows, and those profiles work with **Every day** straight away. A file from another card still needs a stress test.
+  - Files exported before v1.2.1 don't include this, so their profiles still need one stress test each.
+  - The file holds only a check value for your card, made with a random value new to each file. It doesn't include your card's identifier, and two files can't be linked to each other.
+- **Driver updates**: An imported profile that passed a stress test on this card stays ready after you change the NVIDIA driver, like the profiles you make yourself.
+
+### Fixes
+
+- **Errors stay in view**: The **Something went wrong** banner stays at the top of the window instead of scrolling away with the page. Before, **Every day** on a profile further down **Tuning** seemed to do nothing.
+- **Clearer messages**: **Try** on an imported profile before the card's Stock curve is saved now says to choose **Capture** under **Advanced** > **Stock reference**, instead of "validation error: validation error: No saved reference curve for this graphics card." Apply errors no longer start with "validation error:".
+
 ## v1.2.0 - 2026-12-20
 
 Millivolt v1.2.0 adds adaptive curves with a Focus curve editor, a faster Auto-tune, a more careful Cold Current II benchmark, guided Improve stability, settings backup and an emergency reset shortcut. In the tray, Millivolt now uses less memory and CPU.
