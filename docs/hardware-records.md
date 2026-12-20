@@ -449,3 +449,14 @@ One supervised three-goal default search (`live_validation m13`, no automatic re
 
 * **Restoration:** after completion, the tuner read-back matched the pre-run `auto-tuned-1` snapshot identically except for `savedAt`; `daily_paused` stayed false, Safe Mode stayed Normal with `driver_resets_24h` at 0, the checkpoint was cleared and the installed tray app was restarted.
 * **Not run in this pass:** independent 60-minute stress tests on these three M13 results and an OS-shutdown or Stop-during-settling interruption test.
+
+## v1.2.1 release validation (2026-12-21)
+
+* **Automated checks:** formatting, Clippy and `cargo test --workspace` pass, as do the game interaction tests and the release import check (176 sources, five executables). `tools/check-release-notes.ps1 -Version 1.2.1` reports the release notes and changelog match.
+* **Windows Sandbox:** the unsigned installer (15,654,733 bytes, SHA-256 `b53a997c69906c677027773c4ae2516c39da7f2f3471e8f7d380c58d0797321d`) passed a fresh install and an upgrade from v1.2.0. Each scenario checked the automatic service, the five program versions (1.2.1), both Stream Deck packages (1.0.1.0) and default removal with settings kept. PresentMon was unavailable offline as expected. No interactive wizard check, because the installer didn't change.
+* **Maintainer checks on the reference PC:**
+  * Exporting with stress-test passes and importing on the same card made the profiles ready for **Every day**.
+  * A file from before v1.2.1 still asked for a stress test.
+  * The error banner stayed in view.
+  * Single-profile export, the card buttons, reordering in **Cards**, the edit form placement and scroll, and the switch animation all worked.
+* **Not checked on hardware:** a card match after a Windows reinstall with a file exported by v1.2.1.
