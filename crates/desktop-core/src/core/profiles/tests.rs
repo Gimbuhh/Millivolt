@@ -46,6 +46,8 @@ fn file(profiles: Vec<TuningProfile>, favorites: Vec<Option<&str>>) -> ProfileFi
             .map(|f| f.map(|id| ProfileId::new(id).unwrap()))
             .collect(),
         preferences: None,
+        card_salt: None,
+        passes: vec![],
     }
 }
 
@@ -116,6 +118,7 @@ fn an_import_never_replaces_a_saved_profile() {
             vec![Some("uv-900"), None, Some("other")],
         ),
         taken,
+        &HashSet::new(),
     );
     assert_eq!(
         report,
@@ -164,6 +167,7 @@ fn an_import_skips_settings_outside_the_limits_and_says_when_favorites_are_full(
             vec![Some("uv-900"), Some("wild"), Some("not-in-file")],
         ),
         HashSet::new(),
+        &HashSet::new(),
     );
     assert_eq!(
         report,
@@ -587,6 +591,128 @@ fn duplicate_ids_and_invalid_history_never_enter_a_backup() {
     f.revisions.push(profile("other", "Orphan", 900, 2800));
     assert!(parse(&serde_json::to_vec(&f).unwrap()).is_err());
 }
+fn passed_stress(core: &AppCore, p: &TuningProfile, id: &str, driver: &str) {
+    let mut context = super::super::bench::measurement_context(true);
+    context.driver = Some(driver.into());
+    core.bench
+        .store
+        .save_stress(&millivolt_shared::StressRecord {
+            app_version: None,
+            context: Some(context),
+            workload_revision: Some(2),
+            schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+            id: id.into(),
+            created_unix_s: 1,
+            finished_unix_s: Some(601),
+            profile: p.clone(),
+            minutes: 10,
+            scene: millivolt_shared::WorkloadScene::ColdCurrent,
+            status: millivolt_shared::StressStatus::Passed,
+            elapsed_s: 600,
+            checks_passed: 1,
+            gpu_name: None,
+            workload_adapter: None,
+            minutes_log: vec![],
+            prior: millivolt_shared::PriorTuning::Stock,
+            boot_time_unix_s: 0,
+            started_unix_s: 1,
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
+    let (from, dir) = temp_core("card-pass-from");
+    let tested = profile("tested", "Tested", 900, 2800);
+    let untested = profile("untested", "Untested", 925, 2800);
+    from.save_custom_profile(tested.clone()).unwrap();
+    from.save_custom_profile(untested.clone()).unwrap();
+    passed_stress(&from, &tested, "stress-1", "an older driver");
+    let path = dir.join("card-pass.json");
+    from.export_profiles(&path).unwrap();
+    let raw = fs::read(&path).unwrap();
+    let file = parse(&raw).unwrap();
+    assert_eq!(file.passes.len(), 1);
+    let salt = file.card_salt.clone().unwrap();
+    assert_eq!(salt.len(), SALT_HEX_LEN);
+    // The file never holds the card's own identity.
+    assert_eq!(file.passes[0].card, card_key(&salt, ""));
+
+    // The same card after a reinstall: no Stock curve and no local stress tests yet.
+    let (to, _) = temp_core("card-pass-to");
+    to.refresh_service_state(false);
+    let preview = to.preview_import(&path).unwrap();
+    assert!(
+        preview
+            .summary
+            .contains("1 profile passed a full stress test on this card, so it is ready")
+    );
+    to.confirm_import(preview).unwrap();
+    let saved = custom(&to);
+    let tested_here = saved.iter().find(|p| p.name == "Tested").unwrap();
+    let untested_here = saved.iter().find(|p| p.name == "Untested").unwrap();
+    to.apply_profile(tested_here.clone(), millivolt_shared::ApplyMode::Daily)
+        .unwrap();
+    assert_eq!(
+        to.check_imported(untested_here, false).unwrap_err(),
+        NEEDS_REFERENCE
+    );
+
+    // Another card: the pass doesn't match, so both stay imported.
+    let mut other = parse(&raw).unwrap();
+    other.passes[0].card = card_key(&salt, "another card");
+    let other_path = dir.join("other-card.json");
+    write_profile_file(other, &other_path).unwrap();
+    let (third, _) = temp_core("card-pass-other");
+    third.refresh_service_state(false);
+    third.import_profiles(&other_path).unwrap();
+    let tested_there = custom(&third)
+        .into_iter()
+        .find(|p| p.name == "Tested")
+        .unwrap();
+    assert!(third.check_imported(&tested_there, false).is_err());
+
+    // Importing the original file again unlocks the profile saved from the other one.
+    third.import_profiles(&path).unwrap();
+    third.check_imported(&tested_there, true).unwrap();
+}
+
+#[test]
+fn a_local_pass_with_an_earlier_driver_still_unlocks_imported_settings() {
+    let (core, dir) = temp_core("local-pass-driver");
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    let p = profile("imported", "Imported", 900, 2800);
+    let path = dir.join("imported.json");
+    write_profile_file(file(vec![p.clone()], vec![]), &path).unwrap();
+    core.import_profiles(&path).unwrap();
+    assert_eq!(
+        core.check_imported(&p, true).unwrap_err(),
+        NEEDS_STRESS_PASS
+    );
+    passed_stress(&core, &p, "stress-1", "an older driver");
+    core.check_imported(&p, true).unwrap();
+}
+
+#[test]
+fn imported_settings_on_a_fresh_install_ask_for_the_stock_reference() {
+    let (core, dir) = temp_core("fresh-ref");
+    core.refresh_service_state(false);
+    let p = profile("imported", "Imported", 900, 2800);
+    let path = dir.join("imported.json");
+    write_profile_file(file(vec![p.clone()], vec![]), &path).unwrap();
+    core.import_profiles(&path).unwrap();
+    let local = custom(&core).pop().unwrap();
+    let err = core
+        .apply_profile(local.clone(), millivolt_shared::ApplyMode::Session)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, format!("validation error: {NEEDS_REFERENCE}"));
+    // Once the curve is saved, the check moves on to the profile itself.
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    core.refresh_service_state(false);
+    assert!(core.check_imported(&local, false).is_ok());
+}
+
 #[test]
 fn only_a_complete_local_pass_on_the_current_driver_unlocks_imported_settings() {
     let (core, dir) = temp_core("m9-pass");

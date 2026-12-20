@@ -203,7 +203,11 @@ impl MainView {
         self.run_action("apply", Some(ok), cx, move |core| {
             core.apply_profile(profile, mode)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| match e {
+                    // Already written for users; "validation error:" adds nothing.
+                    millivolt_shared::ServiceError::Validation { message } => message,
+                    e => e.to_string(),
+                })
         });
     }
 
@@ -1917,6 +1921,7 @@ impl MainView {
             .settings
             .imported_settings
             .contains(&millivolt_shared::tuning_fingerprint(profile))
+            && !self.passed_on_this_card(profile)
         {
             Some(("Imported \u{b7} run a stress test here", AMBER))
         } else if self.tune_history.iter().any(|r| {
@@ -1929,6 +1934,35 @@ impl MainView {
         } else {
             Some(("Needs a stress test", faint()))
         }
+    }
+
+    /// Whether the latest completed stress test of these settings on this card, with any
+    /// driver, was a full pass. That is what lets imported settings be used every day.
+    fn passed_on_this_card(&self, profile: &TuningProfile) -> bool {
+        use millivolt_shared::StressStatus;
+        let Some(card) = self
+            .snapshot
+            .measurement_context
+            .as_ref()
+            .and_then(|c| c.gpu_hash.as_ref())
+        else {
+            return false;
+        };
+        self.stress
+            .records
+            .iter()
+            .filter(|r| {
+                r.context.as_ref().and_then(|c| c.gpu_hash.as_ref()) == Some(card)
+                    && millivolt_desktop_core::core::same_settings(&r.profile, profile)
+                    && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+            })
+            .max_by_key(|r| r.created_unix_s)
+            .is_some_and(|r| {
+                r.status == StressStatus::Passed
+                    && matches!(r.minutes, 10 | 30 | 60)
+                    && r.elapsed_s == r.minutes * 60
+                    && r.checks_passed > 0
+            })
     }
 
     fn compatible(&self, context: Option<&millivolt_shared::MeasurementContext>) -> bool {

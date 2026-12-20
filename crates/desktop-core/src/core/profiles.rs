@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
     ActiveTuningState, AppSettings, AppTheme, CollectionView, HotkeyAction, HotkeyConfig,
-    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, OverlayLayout, OverlayShortcut, ProfileId,
-    ServiceState, TuningProfile, built_in_overlay_presets, list_presets, normalize_game_exe,
-    validate_profile,
+    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MeasurementContext, OverlayLayout,
+    OverlayShortcut, ProfileId, ServiceState, StressRecord, StressStatus, TuningProfile,
+    built_in_overlay_presets, list_presets, normalize_game_exe, validate_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,11 @@ const VERSION: u32 = 2;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_PROFILES: usize = 500;
 const NOT_A_PROFILE_FILE: &str = "This isn't a Millivolt profile file, or it is damaged.";
+/// Imported settings are checked against this card's own Stock curve before they are applied.
+const NEEDS_REFERENCE: &str = "Imported settings are checked against this card's Stock curve, which isn't saved yet. Choose Capture under Advanced > Stock reference while the card is idle and cool. A stress test also saves it.";
+
+/// Imported settings without a full stress-test pass on this card.
+const NEEDS_STRESS_PASS: &str = "Imported settings need a full stress test on this card before you use them every day. Run one on the Stress test page.";
 
 /// `millivolt-profiles.json`: the saved custom profiles and the favorite slots.
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,6 +50,65 @@ struct ProfileFile {
     /// App preferences, in a settings backup only (a plain profile export leaves them out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preferences: Option<Preferences>,
+    /// A random value made for each file, so [`CardPass`] card keys match only the card that
+    /// made them and can't link one file to another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_salt: Option<String>,
+    /// Full local stress-test passes of the profiles in this file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passes: Vec<CardPass>,
+}
+
+/// A profile whose latest completed stress test on the exporting card was a full pass.
+/// Importing it on the same card counts as a local pass, whatever the driver (Millivolt keeps
+/// using its own profiles after a driver update too); on any other card it is ignored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CardPass {
+    /// [`millivolt_shared::tuning_fingerprint`] of the settings that passed.
+    settings: String,
+    /// [`card_key`] of the card it passed on.
+    card: String,
+}
+
+const SALT_HEX_LEN: usize = 64;
+
+/// The card's identity hash mixed with the file's salt.
+fn card_key(salt: &str, gpu_hash: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(format!("{salt}:{gpu_hash}")))
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn new_card_salt() -> Option<String> {
+    let mut bytes = [0u8; SALT_HEX_LEN / 2];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether the latest completed stress test of `p`'s settings in a context `in_context` accepts
+/// is a full pass. A failure after a pass overrides it; stopped tests are ignored.
+fn latest_is_full_pass(
+    records: &[StressRecord],
+    p: &TuningProfile,
+    in_context: impl Fn(&MeasurementContext) -> bool,
+) -> bool {
+    records
+        .iter()
+        .filter(|r| {
+            same_settings(&r.profile, p)
+                && r.context.as_ref().is_some_and(&in_context)
+                && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+        })
+        .max_by_key(|r| r.created_unix_s)
+        .is_some_and(|r| {
+            r.status == StressStatus::Passed
+                && matches!(r.minutes, 10 | 30 | 60)
+                && r.elapsed_s == r.minutes * 60
+                && r.checks_passed > 0
+        })
 }
 
 const MAX_BACKUP_LAYOUTS: usize = 64;
@@ -193,6 +257,8 @@ struct ImportReport {
     out_of_bounds: usize,
     starred: usize,
     favorites_full: usize,
+    /// Profiles whose full stress-test pass on this card and driver came with the file.
+    verified: usize,
 }
 
 impl ImportReport {
@@ -307,6 +373,9 @@ impl ImportReport {
                 ),
             ));
         }
+        if self.verified > 0 {
+            parts.push((false, self.verified_sentence()));
+        }
         if self.added > 0 {
             parts.push((true, "Your saved profiles stay as they are.".to_string()));
         }
@@ -358,12 +427,29 @@ impl ImportReport {
                 count(self.favorites_full, "favorite was", "favorites were")
             ));
         }
+        if self.verified > 0 {
+            parts.push(self.verified_sentence());
+        }
         if let Some(gpu) = other_gpu.filter(|_| self.added > 0) {
             parts.push(format!(
                 "They were made on {gpu}. Run a stress test before you use one every day."
             ));
         }
         parts.join(" ")
+    }
+}
+
+impl ImportReport {
+    fn verified_sentence(&self) -> String {
+        format!(
+            "{} passed a full stress test on this card, so {} ready to use every day.",
+            count(self.verified, "profile", "profiles"),
+            if self.verified == 1 {
+                "it is"
+            } else {
+                "they are"
+            }
+        )
     }
 }
 
@@ -560,8 +646,25 @@ fn merge(
     settings: &mut AppSettings,
     file: ProfileFile,
     mut taken: HashSet<String>,
+    verified: &HashSet<String>,
 ) -> ImportReport {
     let mut report = ImportReport::default();
+    // Settings that passed on this card count as tested here, also for a saved profile that
+    // came from an earlier import.
+    let unlocked: Vec<String> = settings
+        .imported_settings
+        .iter()
+        .filter(|key| verified.contains(*key))
+        .cloned()
+        .collect();
+    settings
+        .imported_settings
+        .retain(|key| !verified.contains(key));
+    report.verified = settings
+        .custom_profiles
+        .iter()
+        .filter(|p| unlocked.contains(&millivolt_shared::tuning_fingerprint(p)))
+        .count();
     // File ID -> local ID, for the favorites.
     let mut ids: HashMap<String, ProfileId> = HashMap::new();
     for mut profile in file.profiles {
@@ -596,7 +699,9 @@ fn merge(
         taken.insert(profile.id.as_str().to_string());
         ids.insert(file_id, profile.id.clone());
         let key = millivolt_shared::tuning_fingerprint(&profile);
-        if !settings.imported_settings.contains(&key) {
+        if verified.contains(&key) {
+            report.verified += 1;
+        } else if !settings.imported_settings.contains(&key) {
             settings.imported_settings.push(key);
         }
         settings.custom_profiles.push(profile);
@@ -607,7 +712,8 @@ fn merge(
             rev.id = id.clone();
             if !settings.profile_revisions.contains(&rev) {
                 let key = millivolt_shared::tuning_fingerprint(&rev);
-                if !settings.imported_settings.contains(&key)
+                if !verified.contains(&key)
+                    && !settings.imported_settings.contains(&key)
                     && saved_with_settings(&settings.custom_profiles, &rev).is_none()
                 {
                     settings.imported_settings.push(key);
@@ -808,6 +914,70 @@ impl AppCore {
             .collect()
     }
 
+    /// This card's identity hash from NVML, or `None` when NVML can't tell. Mock mode has no
+    /// hash and uses an empty one.
+    fn card_hash(&self) -> Option<String> {
+        super::bench::measurement_context(self.mock_mode)
+            .gpu_hash
+            .or_else(|| self.mock_mode.then(String::new))
+    }
+
+    /// The salt and passes an export carries: each profile whose latest completed stress test
+    /// on this card, with any driver, was a full pass.
+    fn card_passes<'a>(
+        &self,
+        profiles: impl Iterator<Item = &'a TuningProfile>,
+    ) -> (Option<String>, Vec<CardPass>) {
+        let Some(hash) = self.card_hash() else {
+            return (None, vec![]);
+        };
+        let records = self.stress_results();
+        let on_this_card = |c: &MeasurementContext| {
+            c.gpu_hash.as_deref().or(self.mock_mode.then_some("")) == Some(hash.as_str())
+        };
+        let mut seen = HashSet::new();
+        let passed: Vec<String> = profiles
+            .filter(|p| !p.is_stock())
+            .filter(|p| seen.insert(millivolt_shared::tuning_fingerprint(p)))
+            .filter(|p| latest_is_full_pass(&records, p, on_this_card))
+            .map(millivolt_shared::tuning_fingerprint)
+            .collect();
+        let Some(salt) = (!passed.is_empty()).then(new_card_salt).flatten() else {
+            return (None, vec![]);
+        };
+        let card = card_key(&salt, &hash);
+        let passes = passed
+            .into_iter()
+            .map(|settings| CardPass {
+                settings,
+                card: card.clone(),
+            })
+            .collect();
+        (Some(salt), passes)
+    }
+
+    /// Settings in `file` that passed a full stress test on this card.
+    fn passed_on_this_card(&self, file: &ProfileFile) -> HashSet<String> {
+        let (Some(salt), false) = (&file.card_salt, file.passes.is_empty()) else {
+            return HashSet::new();
+        };
+        let Some(hash) = self.card_hash() else {
+            return HashSet::new();
+        };
+        let card = card_key(salt, &hash);
+        let in_file: HashSet<String> = file
+            .profiles
+            .iter()
+            .chain(&file.revisions)
+            .map(millivolt_shared::tuning_fingerprint)
+            .collect();
+        file.passes
+            .iter()
+            .filter(|p| p.card == card && in_file.contains(&p.settings))
+            .map(|p| p.settings.clone())
+            .collect()
+    }
+
     pub(super) fn check_imported(&self, p: &TuningProfile, daily: bool) -> Result<(), String> {
         if p.is_stock() {
             return Ok(());
@@ -823,6 +993,17 @@ impl AppCore {
         {
             return Ok(());
         }
+        // A fresh install has no Stock curve to check imported settings against yet.
+        // A capture fills the cached curve before the next state refresh reports it stored.
+        let reference_stored = self.state.read().map_or(true, |g| {
+            g.reference_curve.is_some()
+                || g.service_state
+                    .as_ref()
+                    .is_none_or(|s| s.reference_curve_stored)
+        });
+        if !reference_stored {
+            return Err(NEEDS_REFERENCE.into());
+        }
         let device = self.tune_device()?;
         validate_profile(p, Some(&device.reference)).map_err(|e| e.to_string())?;
         if matches!(p.memory,millivolt_shared::MemorySpec::OffsetMhz(n) if n>device.memory_limit.unwrap_or(0))
@@ -833,31 +1014,13 @@ impl AppCore {
         if !daily {
             return Ok(());
         }
-        let ctx = device.context.ok_or("Check the GPU and driver first.")?;
-        if !self.mock_mode && (ctx.gpu_hash.is_none() || ctx.driver.is_none()) {
-            return Err("Check the GPU and driver first.".into());
+        // Any driver: Millivolt keeps using its own profiles after a driver update too.
+        let ctx = device.context.ok_or("Check the GPU first.")?;
+        if !self.mock_mode && ctx.gpu_hash.is_none() {
+            return Err("Check the GPU first.".into());
         }
-        let passed = self
-            .stress_results()
-            .into_iter()
-            .filter(|r| {
-                same_settings(&r.profile, p)
-                    && r.context.as_ref() == Some(&ctx)
-                    && matches!(
-                        r.status,
-                        millivolt_shared::StressStatus::Passed
-                            | millivolt_shared::StressStatus::Failed { .. }
-                    )
-            })
-            .max_by_key(|r| r.created_unix_s)
-            .is_some_and(|r| {
-                r.status == millivolt_shared::StressStatus::Passed
-                    && matches!(r.minutes, 10 | 30 | 60)
-                    && r.elapsed_s == r.minutes * 60
-                    && r.checks_passed > 0
-            });
-        if !passed {
-            return Err("Pass a full local stress test on this card and driver before using imported settings every day.".into());
+        if !latest_is_full_pass(&self.stress_results(), p, |c| c.gpu_hash == ctx.gpu_hash) {
+            return Err(NEEDS_STRESS_PASS.into());
         }
         Ok(())
     }
@@ -1002,7 +1165,10 @@ impl AppCore {
             validate_profile(&profile, None).map_err(|e| e.to_string())?;
             profiles.push(profile);
         }
+        let (card_salt, passes) = self.card_passes(profiles.iter());
         let file = ProfileFile {
+            card_salt,
+            passes,
             format: FORMAT.into(),
             version: VERSION,
             runs: vec![portable(record.clone())],
@@ -1059,13 +1225,23 @@ impl AppCore {
     }
 
     fn write_backup(&self, path: &Path, with_preferences: bool) -> Result<String, String> {
+        let (profiles, revisions) = {
+            let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (
+                g.settings.custom_profiles.clone(),
+                g.settings.profile_revisions.clone(),
+            )
+        };
+        let (card_salt, passes) = self.card_passes(profiles.iter().chain(&revisions));
         let file = {
             let g = self.state.read().unwrap_or_else(|e| e.into_inner());
             ProfileFile {
+                card_salt,
+                passes,
                 format: FORMAT.into(),
                 version: VERSION,
                 gpu: gpu_name(&g),
-                revisions: g.settings.profile_revisions.clone(),
+                revisions,
                 runs: export_runs(
                     self.auto_tune_history(),
                     g.settings
@@ -1073,7 +1249,7 @@ impl AppCore {
                         .iter()
                         .filter_map(|v| serde_json::from_value(v.clone()).ok()),
                 ),
-                profiles: g.settings.custom_profiles.clone(),
+                profiles,
                 favorites: g.settings.favorite_profiles.to_vec(),
                 preferences: with_preferences
                     .then(|| Preferences::from_settings(&g.settings, &g.layouts)),
@@ -1124,6 +1300,7 @@ impl AppCore {
         let local: HashSet<String> = self.auto_tune_history().into_iter().map(|r| r.id).collect();
         file.runs.retain(|r| !local.contains(&r.id));
         let device = self.tune_device().ok();
+        let verified = self.passed_on_this_card(&file);
         let compatible = |p: &TuningProfile| {
             device.as_ref().is_none_or(|d| {
                 let limit = d.memory_limit.unwrap_or(0);
@@ -1150,7 +1327,7 @@ impl AppCore {
             .preferences
             .take()
             .map(|prefs| restore_preferences(&mut settings, &g.layouts, &prefs));
-        let mut report = merge(&mut settings, file, taken);
+        let mut report = merge(&mut settings, file, taken, &verified);
         report.out_of_bounds += skipped;
         let mut summary = report.preview(device.is_none());
         let mut notes = report.notes(device.is_none());
@@ -1327,6 +1504,15 @@ fn parse(bytes: &[u8]) -> Result<ProfileFile, String> {
         || file.profiles.len() > MAX_PROFILES
         || file.favorites.len() > MAX_FAVORITE_PROFILES
         || file.preferences.as_ref().is_some_and(|p| !p.valid())
+        || file
+            .card_salt
+            .as_deref()
+            .is_some_and(|s| !is_hex(s, SALT_HEX_LEN))
+        || file.passes.len() > 2 * MAX_PROFILES
+        || file
+            .passes
+            .iter()
+            .any(|p| !is_hex(&p.card, 64) || p.settings.len() > 4096)
     {
         return Err(NOT_A_PROFILE_FILE.into());
     }

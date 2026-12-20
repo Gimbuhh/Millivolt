@@ -33,8 +33,9 @@ How the parts fit together and the rules every change keeps: [docs/architecture.
      git config --local user.email "<your-github-email>"
      git config --local user.useConfigOnly true
      ```
-4. **Node.js 24 LTS (Stream Deck plugin and installer)**
+4. **Node.js 24 or later (Stream Deck plugin and installer)**
    * Required for `apps/streamdeck-plugin` and the installer. The desktop app (`apps/desktop`) is pure Rust (GPUI) and builds with `cargo` alone.
+   * Any Node.js from 24 on builds and tests the plugin (Node 26.15.1 passed `npm run check` on 2026-12-20). CI and the release workflow stay on Node 24, because Stream Deck runs the plugin on its own Node 24 (`"Nodejs": { "Version": "24" }` in the manifest; Stream Deck 8.0 ships Node 20 and 24). Keep the manifest and `@types/node` at 24 until Stream Deck ships a newer Node.
 
 ## 2. Build & Quality Gates (No GPU Required)
 
