@@ -257,6 +257,10 @@ pub struct ServiceState {
     /// again, without changing `auto_apply`.
     #[serde(default)]
     pub daily_paused: bool,
+    /// `daily_paused` is on because the display driver reset while the Daily profile was active,
+    /// not because the user chose Stock.
+    #[serde(default)]
+    pub daily_paused_by_reset: bool,
 }
 
 /// Running totals of what the safety system saw while one Daily profile was active.

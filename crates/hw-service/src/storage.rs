@@ -21,6 +21,9 @@ pub struct DailyStore {
     /// reboots until a Daily profile is explicitly applied again.
     #[serde(default)]
     pub paused: bool,
+    /// `paused` was set by a counted driver reset instead of by the user.
+    #[serde(default)]
+    pub paused_by_reset: bool,
 }
 
 impl Default for DailyStore {
@@ -30,6 +33,7 @@ impl Default for DailyStore {
             profile: None,
             auto_apply: AutoApplySettings::default(),
             paused: false,
+            paused_by_reset: false,
         }
     }
 }

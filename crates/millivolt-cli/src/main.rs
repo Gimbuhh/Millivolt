@@ -971,6 +971,7 @@ mod tests {
                 daily_incidents: None,
                 session_profile: None,
                 daily_paused: false,
+                daily_paused_by_reset: false,
             }),
         }));
 
@@ -1073,6 +1074,7 @@ mod tests {
             daily_incidents: None,
             session_profile: None,
             daily_paused: false,
+            daily_paused_by_reset: false,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

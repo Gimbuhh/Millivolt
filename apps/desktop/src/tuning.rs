@@ -142,7 +142,7 @@ impl MainView {
                 .custom_profiles
                 .iter()
                 .find(|old| Some(&old.id) == editing.as_ref())
-                && let CurveSpec::AdaptiveV1 { reference_hash, .. } = old.curve
+                && matches!(old.curve, CurveSpec::AdaptiveV1 { .. })
             {
                 let CurveSpec::Custom {
                     max_mv,
@@ -151,16 +151,13 @@ impl MainView {
                 else {
                     return Err("Adaptive profiles require an explicit clock.".into());
                 };
-                p.curve = CurveSpec::AdaptiveV1 {
-                    max_mv,
-                    mhz_at_max,
-                    reference_hash,
-                };
                 let r = self
                     .snapshot
                     .reference_curve
                     .as_ref()
                     .ok_or("Missing reference curve.")?;
+                p.curve = millivolt_shared::adaptive::request(r, max_mv, mhz_at_max)
+                    .map_err(|e| e.to_string())?;
                 millivolt_shared::adaptive::generate(r, &p).map_err(|e| e.to_string())?;
             }
             Ok(p)
@@ -599,6 +596,57 @@ impl MainView {
                         cx.listener(|this, _, _, cx| {
                             this.run_action("skip", Some("Skipped for this sign-in"), cx, |core| {
                                 core.skip_next_auto_apply()
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(daily) = svc
+            .filter(|v| {
+                v.daily_paused_by_reset
+                    && !matches!(v.safety, SafetyState::SafeMode { .. })
+                    // Not while another profile is being tried.
+                    && !matches!(v.active_tuning, ActiveTuningState::SessionActive { .. })
+            })
+            .and_then(|v| v.daily_profile.as_ref())
+        {
+            let at_stock = svc.is_some_and(|v| matches!(v.active_tuning, ActiveTuningState::Stock));
+            let title = resolve_profile_title(Some(&daily.id), s);
+            let profile = daily.clone();
+            let ready = self.busy.is_none() && s.service_connected && !s.bench.running;
+            out.push(
+                banner(AMBER)
+                    .mt(px(16.))
+                    .child(ico(icons::WARNING, 16.).text_color(c(AMBER)))
+                    .child(banner_text(
+                        "The graphics driver reset, so Undervolt is off",
+                        crash_banner_text(&title, at_stock),
+                        AMBER_TEXT,
+                    ))
+                    .child(button_sm(
+                        "crash-improve",
+                        "Improve stability",
+                        Btn::Secondary,
+                        ready,
+                        cx.listener(move |this, _, _, cx| {
+                            this.improve_stability(profile.clone(), cx)
+                        }),
+                    ))
+                    .child(button_sm(
+                        "crash-keep-stock",
+                        if at_stock {
+                            "Stay at Stock"
+                        } else {
+                            "Reset to Stock"
+                        },
+                        Btn::Warning,
+                        ready,
+                        cx.listener(|this, _, _, cx| {
+                            this.run_action("crash-keep-stock", None, cx, |core| {
+                                core.reset_to_stock(GpuSelector::Index(0))
                                     .map(|_| ())
                                     .map_err(|e| e.to_string())
                             });
@@ -1512,29 +1560,78 @@ impl MainView {
             (false, false) => "Not captured yet. Return to stock first, then capture it.".into(),
         };
         let capturing = self.busy == Some("capture-ref");
+        // Adaptive profiles fit only the curve they were made from, so say so before replacing it.
+        let tied = s.reference_curve.as_ref().map_or(0, |r| {
+            s.settings
+                .custom_profiles
+                .iter()
+                .filter(|p| {
+                    matches!(p.curve, CurveSpec::AdaptiveV1 { .. })
+                        && millivolt_shared::adaptive::made_from(r, p)
+                })
+                .count()
+        });
+        let can_capture = is_stock && s.service_connected && self.busy.is_none();
+        let confirming = self.confirm_capture && tied > 0 && can_capture;
+        let ref_sub = if confirming {
+            capture_warning(tied)
+        } else {
+            ref_sub
+        };
         grouped(vec![
             row("Card family", None, picker).into_any_element(),
             row(
                 "Stock reference",
                 Some(ref_sub.into()),
-                button_sm(
-                    "capture-ref",
-                    if capturing { "Capturing…" } else { "Capture" },
-                    Btn::Secondary,
-                    is_stock && s.service_connected && self.busy.is_none(),
-                    cx.listener(|this, _, _, cx| {
-                        this.run_action(
-                            "capture-ref",
-                            Some("Stock reference captured"),
-                            cx,
-                            |core| {
-                                core.capture_reference_curve(GpuSelector::Index(0))
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            },
-                        );
-                    }),
-                ),
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .when(confirming, |d| {
+                        d.child(button_sm(
+                            "capture-ref-cancel",
+                            "Cancel",
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.confirm_capture = false;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(button_sm(
+                        "capture-ref",
+                        if capturing {
+                            "Capturing…"
+                        } else if confirming {
+                            "Capture anyway"
+                        } else {
+                            "Capture"
+                        },
+                        if confirming {
+                            Btn::Warning
+                        } else {
+                            Btn::Secondary
+                        },
+                        can_capture,
+                        cx.listener(move |this, _, _, cx| {
+                            if tied > 0 && !confirming {
+                                this.confirm_capture = true;
+                                cx.notify();
+                                return;
+                            }
+                            this.confirm_capture = false;
+                            this.run_action(
+                                "capture-ref",
+                                Some("Stock reference captured"),
+                                cx,
+                                |core| {
+                                    core.capture_reference_curve(GpuSelector::Index(0))
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
+                        }),
+                    )),
             )
             .into_any_element(),
         ])
@@ -1615,7 +1712,27 @@ impl MainView {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(if is_active && active_daily {
+                .child(if self.needs_rebuild(profile) && !is_active {
+                    let id = profile.id.clone();
+                    button_sm(
+                        ("c-rebuild", idx),
+                        "Rebuild",
+                        Btn::Primary,
+                        self.busy.is_none() && s.service_connected && !s.bench.running,
+                        cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.run_action(
+                                "rebuild",
+                                Some(
+                                    "Profile rebuilt. Run a stress test before using it every day",
+                                ),
+                                cx,
+                                move |core| core.rebuild_profile(&id),
+                            );
+                        }),
+                    )
+                    .into_any_element()
+                } else if is_active && active_daily {
                     // Everyday profile is active: one click switches it to Try (until reboot).
                     div()
                         .flex()
@@ -1983,6 +2100,14 @@ impl MainView {
     /// What is known about a saved profile's stability on this PC.
     fn profile_evidence(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
         use millivolt_shared::StressStatus;
+        if self.needs_rebuild(profile) {
+            return Some(("Made from another Stock curve", AMBER));
+        }
+        let evidence = self.stress_evidence(profile);
+        // A pass that came with an imported file, unless a newer test here says otherwise.
+        if evidence.is_some_and(|e| e.imported && e.passed) {
+            return Some(("Stress test passed", mint()));
+        }
         let latest = self
             .stress
             .records
@@ -2009,7 +2134,7 @@ impl MainView {
             .settings
             .imported_settings
             .contains(&millivolt_shared::tuning_fingerprint(profile))
-            && !self.passed_on_this_card(profile)
+            && !evidence.is_some_and(|e| e.passed)
         {
             Some(("Imported \u{b7} run a stress test here", AMBER))
         } else if self.tune_history.iter().any(|r| {
@@ -2024,33 +2149,29 @@ impl MainView {
         }
     }
 
-    /// Whether the latest completed stress test of these settings on this card, with any
-    /// driver, was a full pass. That is what lets imported settings be used every day.
-    fn passed_on_this_card(&self, profile: &TuningProfile) -> bool {
-        use millivolt_shared::StressStatus;
-        let Some(card) = self
+    /// The newest completed stress test of these settings on this card, with any driver, also
+    /// one that came with an imported file.
+    fn stress_evidence(
+        &self,
+        profile: &TuningProfile,
+    ) -> Option<millivolt_desktop_core::core::StressEvidence> {
+        let card = self
             .snapshot
             .measurement_context
-            .as_ref()
-            .and_then(|c| c.gpu_hash.as_ref())
-        else {
-            return false;
-        };
-        self.stress
-            .records
-            .iter()
-            .filter(|r| {
-                r.context.as_ref().and_then(|c| c.gpu_hash.as_ref()) == Some(card)
-                    && millivolt_desktop_core::core::same_settings(&r.profile, profile)
-                    && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
-            })
-            .max_by_key(|r| r.created_unix_s)
-            .is_some_and(|r| {
-                r.status == StressStatus::Passed
-                    && matches!(r.minutes, 10 | 30 | 60)
-                    && r.elapsed_s == r.minutes * 60
-                    && r.checks_passed > 0
-            })
+            .as_ref()?
+            .gpu_hash
+            .as_ref()?;
+        millivolt_desktop_core::core::stress_evidence(
+            &self.stress.records,
+            &self.snapshot.settings.imported_passes,
+            profile,
+            card,
+        )
+    }
+
+    /// An adaptive profile made from another Stock curve than the one saved now.
+    fn needs_rebuild(&self, profile: &TuningProfile) -> bool {
+        needs_rebuild(self.snapshot.reference_curve.as_ref(), profile)
     }
 
     fn compatible(&self, context: Option<&millivolt_shared::MeasurementContext>) -> bool {
@@ -2499,6 +2620,40 @@ pub fn applied_profile(s: &DesktopStateSnapshot) -> (Option<ProfileId>, bool) {
         Some(ActiveTuningState::DailyActive { profile_id }) => (Some(profile_id.clone()), true),
         _ => (None, false),
     }
+}
+
+/// The banner after a driver reset under the everyday profile `title`.
+fn crash_banner_text(title: &str, at_stock: bool) -> String {
+    let card = if at_stock {
+        "Your card is back at Stock."
+    } else {
+        "Millivolt couldn't confirm that your card is back at Stock."
+    };
+    format!(
+        "{title} was in use when it happened. {card} The profile stays saved: turn Undervolt on \
+         to use it again, or make it more stable first."
+    )
+}
+
+/// Shown before a new capture replaces the Stock curve `tied` adaptive profiles were made from.
+fn capture_warning(tied: usize) -> String {
+    if tied == 1 {
+        "1 adaptive profile was made from the saved curve. After a new capture, rebuild it and \
+         run a stress test again."
+            .into()
+    } else {
+        format!(
+            "{tied} adaptive profiles were made from the saved curve. After a new capture, \
+             rebuild each one and run a stress test again."
+        )
+    }
+}
+
+fn needs_rebuild(
+    reference: Option<&millivolt_shared::ReferenceCurveDocument>,
+    profile: &TuningProfile,
+) -> bool {
+    reference.is_some_and(|r| !millivolt_shared::adaptive::made_from(r, profile))
 }
 
 /// How saving an edited custom profile must apply it: the way it is applied now, or as the
@@ -3122,6 +3277,37 @@ mod tests {
         for id in [&id, &next] {
             assert!(ProfileId::new(id.clone()).is_ok(), "{id}");
         }
+    }
+
+    #[test]
+    fn the_crash_banner_claims_stock_only_when_it_is_confirmed() {
+        assert!(crash_banner_text("Balanced", true).contains("back at Stock."));
+        assert!(crash_banner_text("Balanced", false).contains("couldn't confirm"));
+    }
+
+    #[test]
+    fn only_adaptive_profiles_from_another_capture_need_a_rebuild() {
+        let curve = |shift: u32| millivolt_shared::ReferenceCurveDocument {
+            doc_type: None,
+            format_version: None,
+            app_version: None,
+            saved_at: None,
+            gpu_name: Some("test".into()),
+            gpu_pci_ids: Some("ids".into()),
+            temp_c: None,
+            curve: (0..=100)
+                .map(|i| millivolt_shared::StockCurvePoint {
+                    mv: 500 + i * 6,
+                    mhz: 180 + i * 30 - u32::from(i == 60) * shift,
+                })
+                .collect(),
+        };
+        let mut p = millivolt_desktop_core::core::stock_profile();
+        assert!(!needs_rebuild(Some(&curve(0)), &p));
+        p.curve = millivolt_shared::adaptive::request(&curve(0), 950, 2700).unwrap();
+        assert!(!needs_rebuild(Some(&curve(0)), &p));
+        assert!(needs_rebuild(Some(&curve(15)), &p));
+        assert!(!needs_rebuild(None, &p), "nothing to compare with yet");
     }
 
     #[test]

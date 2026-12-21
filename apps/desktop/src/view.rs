@@ -72,6 +72,9 @@ pub struct MainView {
     /// Updates page: the PawnIO driver **Update**, **Repair** or **Roll back** waiting for
     /// confirmation (it replaces PawnIO for every app that uses it).
     pub confirm_pawnio: Option<crate::components::PawnIoChange>,
+    /// Tuning page: **Capture** is waiting for confirmation, because adaptive profiles were made
+    /// from the saved Stock curve.
+    pub confirm_capture: bool,
     /// Short confirmation shown at the bottom of the window for a few seconds.
     pub notice: Option<SharedString>,
     notice_generation: u64,
@@ -243,6 +246,7 @@ impl MainView {
             toast_error: None,
             confirm_remove: None,
             confirm_pawnio: None,
+            confirm_capture: false,
             notice: None,
             notice_generation: 0,
             focus: cx.focus_handle(),
@@ -460,6 +464,7 @@ impl MainView {
         self.strength_open = false;
         self.confirm_remove = None;
         self.confirm_pawnio = None;
+        self.confirm_capture = false;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }

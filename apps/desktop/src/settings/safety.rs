@@ -434,6 +434,7 @@ mod tests {
             daily_incidents: None,
             session_profile: None,
             daily_paused: false,
+            daily_paused_by_reset: false,
         }
     }
 

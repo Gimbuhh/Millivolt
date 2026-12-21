@@ -9,10 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
-    ActiveTuningState, AppSettings, AppTheme, CollectionView, HotkeyAction, HotkeyConfig,
-    MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, MeasurementContext, OverlayLayout,
-    OverlayShortcut, ProfileId, ServiceState, StressRecord, StressStatus, TuningProfile,
-    built_in_overlay_presets, list_presets, normalize_game_exe, validate_profile,
+    ActiveTuningState, AppSettings, AppTheme, CollectionView, CurveSpec, HotkeyAction,
+    HotkeyConfig, ImportedPass, MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES, OverlayLayout,
+    OverlayShortcut, ProfileId, ReferenceCurveDocument, ServiceState, StressRecord, StressStatus,
+    TuningProfile, built_in_overlay_presets, list_presets, normalize_game_exe, validate_profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,16 @@ const NEEDS_REFERENCE: &str = "Imported settings are checked against this card's
 
 /// Imported settings without a full stress-test pass on this card.
 const NEEDS_STRESS_PASS: &str = "Imported settings need a full stress test on this card before you use them every day. Run one on the Stress test page.";
+
+/// Adaptive (Focus) profiles need the Stock curve before anything can be applied.
+const ADAPTIVE_NEEDS_REFERENCE: &str = "This adaptive profile needs this card's Stock curve, which isn't saved yet. Choose Capture under Advanced > Stock reference while the card is idle and cool.";
+
+/// An adaptive (Focus) profile only fits the exact Stock curve it was made from.
+const NEEDS_REBUILD: &str = "This profile was made from another Stock curve than the one saved now. Choose Rebuild on it under Custom profiles, run a stress test, then choose Every day again.";
+
+fn is_adaptive(p: &TuningProfile) -> bool {
+    matches!(p.curve, CurveSpec::AdaptiveV1 { .. })
+}
 
 /// `millivolt-profiles.json`: the saved custom profiles and the favorite slots.
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,7 +78,14 @@ struct CardPass {
     settings: String,
     /// [`card_key`] of the card it passed on.
     card: String,
+    /// When the test ran, so a newer failure on the importing PC wins (v1.2.4; 0 before that).
+    #[serde(default)]
+    passed_unix_s: u64,
 }
+
+/// The passes in a file that count on this card, by settings: the pass to keep, or `None` when
+/// this PC already has as good a record of its own.
+type VerifiedPasses = HashMap<String, Option<ImportedPass>>;
 
 const SALT_HEX_LEN: usize = 64;
 
@@ -88,27 +105,61 @@ fn new_card_salt() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether the latest completed stress test of `p`'s settings in a context `in_context` accepts
-/// is a full pass. A failure after a pass overrides it; stopped tests are ignored.
-fn latest_is_full_pass(
+/// What the newest completed stress test of some settings on one card says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StressEvidence {
+    /// It was a full pass.
+    pub passed: bool,
+    /// When it ran; 0 when an older export didn't record it.
+    pub at_unix_s: u64,
+    /// It came with an imported file instead of from a test on this Windows installation.
+    pub imported: bool,
+}
+
+/// The newest completed stress test of `p`'s settings on the card with `gpu_hash`, with any
+/// driver: a local record or a pass from an imported file. The newest one counts, so a failure
+/// after a pass overrides it; stopped tests are ignored.
+pub fn stress_evidence(
     records: &[StressRecord],
+    imported: &[ImportedPass],
     p: &TuningProfile,
-    in_context: impl Fn(&MeasurementContext) -> bool,
-) -> bool {
-    records
+    gpu_hash: &str,
+) -> Option<StressEvidence> {
+    let local = records
         .iter()
         .filter(|r| {
             same_settings(&r.profile, p)
-                && r.context.as_ref().is_some_and(&in_context)
+                // Only mock mode has no hash; it uses an empty one.
+                && r.context
+                    .as_ref()
+                    .is_some_and(|c| c.gpu_hash.as_deref().unwrap_or_default() == gpu_hash)
                 && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
         })
         .max_by_key(|r| r.created_unix_s)
-        .is_some_and(|r| {
-            r.status == StressStatus::Passed
+        .map(|r| StressEvidence {
+            passed: r.status == StressStatus::Passed
                 && matches!(r.minutes, 10 | 30 | 60)
                 && r.elapsed_s == r.minutes * 60
-                && r.checks_passed > 0
-        })
+                && r.checks_passed > 0,
+            at_unix_s: r.created_unix_s,
+            imported: false,
+        });
+    let key = millivolt_shared::tuning_fingerprint(p);
+    let from_file = imported
+        .iter()
+        .filter(|pass| pass.settings == key && pass.gpu_hash == gpu_hash)
+        .max_by_key(|pass| pass.passed_unix_s)
+        .map(|pass| StressEvidence {
+            passed: true,
+            at_unix_s: pass.passed_unix_s,
+            imported: true,
+        });
+    match (local, from_file) {
+        // This PC's own record wins a tie.
+        (Some(l), Some(f)) if f.at_unix_s > l.at_unix_s => Some(f),
+        (Some(l), _) => Some(l),
+        (None, f) => f,
+    }
 }
 
 const MAX_BACKUP_LAYOUTS: usize = 64;
@@ -257,8 +308,12 @@ struct ImportReport {
     out_of_bounds: usize,
     starred: usize,
     favorites_full: usize,
-    /// Profiles whose full stress-test pass on this card and driver came with the file.
+    /// Profiles whose full stress-test pass on this card came with the file.
     verified: usize,
+    /// Added adaptive profiles made from another Stock curve than the saved one.
+    rebuild: usize,
+    /// Added adaptive profiles while no Stock curve is known.
+    adaptive_waiting: usize,
 }
 
 impl ImportReport {
@@ -376,6 +431,7 @@ impl ImportReport {
         if self.verified > 0 {
             parts.push((false, self.verified_sentence()));
         }
+        parts.extend(self.adaptive_sentences().into_iter().map(|s| (false, s)));
         if self.added > 0 {
             parts.push((true, "Your saved profiles stay as they are.".to_string()));
         }
@@ -430,6 +486,7 @@ impl ImportReport {
         if self.verified > 0 {
             parts.push(self.verified_sentence());
         }
+        parts.extend(self.adaptive_sentences());
         if let Some(gpu) = other_gpu.filter(|_| self.added > 0) {
             parts.push(format!(
                 "They were made on {gpu}. Run a stress test before you use one every day."
@@ -440,6 +497,29 @@ impl ImportReport {
 }
 
 impl ImportReport {
+    /// What added adaptive profiles still need before they can be applied.
+    fn adaptive_sentences(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.rebuild > 0 {
+            parts.push(format!(
+                "{} made from another Stock curve. Choose Rebuild on {} after the import, then run a stress test.",
+                count(self.rebuild, "adaptive profile was", "adaptive profiles were"),
+                if self.rebuild == 1 { "it" } else { "each" }
+            ));
+        }
+        if self.adaptive_waiting > 0 {
+            parts.push(format!(
+                "{} this card's Stock curve. Choose Capture under Advanced > Stock reference first.",
+                count(
+                    self.adaptive_waiting,
+                    "adaptive profile needs",
+                    "adaptive profiles need"
+                )
+            ));
+        }
+        parts
+    }
+
     fn verified_sentence(&self) -> String {
         format!(
             "{} passed a full stress test on this card, so {} ready to use every day.",
@@ -548,7 +628,6 @@ fn goal_label(result: &AutoTuneRecommendation) -> String {
     }
 }
 
-/// The custom profile for an Auto-tune result: the saved one with the same tuning, or a new
 fn signed_pct(pct: f64) -> String {
     if pct.abs() < 0.05 {
         "0.0%".into()
@@ -596,6 +675,7 @@ fn auto_tune_description(
     parts.join(" \u{b7} ")
 }
 
+/// The custom profile for an Auto-tune result: the saved one with the same tuning, or a new
 /// "Auto-tuned N (goals)" profile. `true` when it is new. `also_taken` is an ID the service
 /// reported a moment ago that the cached state may not show yet.
 pub(super) fn auto_tune_profile(
@@ -646,7 +726,8 @@ fn merge(
     settings: &mut AppSettings,
     file: ProfileFile,
     mut taken: HashSet<String>,
-    verified: &HashSet<String>,
+    verified: &VerifiedPasses,
+    reference: Option<&ReferenceCurveDocument>,
 ) -> ImportReport {
     let mut report = ImportReport::default();
     // Settings that passed on this card count as tested here, also for a saved profile that
@@ -654,16 +735,21 @@ fn merge(
     let unlocked: Vec<String> = settings
         .imported_settings
         .iter()
-        .filter(|key| verified.contains(*key))
+        .filter(|key| verified.contains_key(*key))
         .cloned()
         .collect();
     settings
         .imported_settings
-        .retain(|key| !verified.contains(key));
+        .retain(|key| !verified.contains_key(key));
     report.verified = settings
         .custom_profiles
         .iter()
-        .filter(|p| unlocked.contains(&millivolt_shared::tuning_fingerprint(p)))
+        .filter(|p| {
+            let key = millivolt_shared::tuning_fingerprint(p);
+            (unlocked.contains(&key) || matches!(verified.get(&key), Some(Some(_))))
+                && (!is_adaptive(p)
+                    || reference.is_some_and(|r| millivolt_shared::adaptive::made_from(r, p)))
+        })
         .count();
     // File ID -> local ID, for the favorites.
     let mut ids: HashMap<String, ProfileId> = HashMap::new();
@@ -699,8 +785,21 @@ fn merge(
         taken.insert(profile.id.as_str().to_string());
         ids.insert(file_id, profile.id.clone());
         let key = millivolt_shared::tuning_fingerprint(&profile);
-        if verified.contains(&key) {
-            report.verified += 1;
+        // A pass alone doesn't make an adaptive profile ready: it also needs its Stock curve.
+        let usable = !is_adaptive(&profile)
+            || match reference {
+                Some(r) if millivolt_shared::adaptive::made_from(r, &profile) => true,
+                Some(_) => {
+                    report.rebuild += 1;
+                    false
+                }
+                None => {
+                    report.adaptive_waiting += 1;
+                    false
+                }
+            };
+        if verified.contains_key(&key) {
+            report.verified += usize::from(usable);
         } else if !settings.imported_settings.contains(&key) {
             settings.imported_settings.push(key);
         }
@@ -712,7 +811,7 @@ fn merge(
             rev.id = id.clone();
             if !settings.profile_revisions.contains(&rev) {
                 let key = millivolt_shared::tuning_fingerprint(&rev);
-                if !verified.contains(&key)
+                if !verified.contains_key(&key)
                     && !settings.imported_settings.contains(&key)
                     && saved_with_settings(&settings.custom_profiles, &rev).is_none()
                 {
@@ -723,6 +822,28 @@ fn merge(
             }
         }
     }
+    // Keep the passes, so they still count at the next export.
+    let kept: Vec<ImportedPass> = verified
+        .values()
+        .flatten()
+        .filter(|pass| {
+            settings
+                .custom_profiles
+                .iter()
+                .chain(&settings.profile_revisions)
+                .any(|p| millivolt_shared::tuning_fingerprint(p) == pass.settings)
+        })
+        .cloned()
+        .collect();
+    for pass in kept {
+        settings
+            .imported_passes
+            .retain(|p| p.settings != pass.settings || p.gpu_hash != pass.gpu_hash);
+        settings.imported_passes.push(pass);
+    }
+    settings
+        .imported_passes
+        .sort_by(|a, b| (&a.settings, &a.gpu_hash).cmp(&(&b.settings, &b.gpu_hash)));
     for run in file.runs {
         if let Ok(value) = serde_json::to_value(run)
             && !settings.portable_runs.contains(&value)
@@ -932,15 +1053,16 @@ impl AppCore {
             return (None, vec![]);
         };
         let records = self.stress_results();
-        let on_this_card = |c: &MeasurementContext| {
-            c.gpu_hash.as_deref().or(self.mock_mode.then_some("")) == Some(hash.as_str())
-        };
+        let imported = self.imported_passes();
         let mut seen = HashSet::new();
-        let passed: Vec<String> = profiles
+        let passed: Vec<(String, u64)> = profiles
             .filter(|p| !p.is_stock())
             .filter(|p| seen.insert(millivolt_shared::tuning_fingerprint(p)))
-            .filter(|p| latest_is_full_pass(&records, p, on_this_card))
-            .map(millivolt_shared::tuning_fingerprint)
+            .filter_map(|p| {
+                stress_evidence(&records, &imported, p, &hash)
+                    .filter(|e| e.passed)
+                    .map(|e| (millivolt_shared::tuning_fingerprint(p), e.at_unix_s))
+            })
             .collect();
         let Some(salt) = (!passed.is_empty()).then(new_card_salt).flatten() else {
             return (None, vec![]);
@@ -948,40 +1070,129 @@ impl AppCore {
         let card = card_key(&salt, &hash);
         let passes = passed
             .into_iter()
-            .map(|settings| CardPass {
+            .map(|(settings, passed_unix_s)| CardPass {
                 settings,
                 card: card.clone(),
+                passed_unix_s,
             })
             .collect();
         (Some(salt), passes)
     }
 
-    /// Settings in `file` that passed a full stress test on this card.
-    fn passed_on_this_card(&self, file: &ProfileFile) -> HashSet<String> {
+    fn imported_passes(&self) -> Vec<ImportedPass> {
+        self.state
+            .read()
+            .map(|g| g.settings.imported_passes.clone())
+            .unwrap_or_default()
+    }
+
+    /// Settings in `file` that passed a full stress test on this card, unless a newer test here
+    /// failed.
+    fn passed_on_this_card(&self, file: &ProfileFile) -> VerifiedPasses {
         let (Some(salt), false) = (&file.card_salt, file.passes.is_empty()) else {
-            return HashSet::new();
+            return VerifiedPasses::new();
         };
         let Some(hash) = self.card_hash() else {
-            return HashSet::new();
+            return VerifiedPasses::new();
         };
         let card = card_key(salt, &hash);
-        let in_file: HashSet<String> = file
-            .profiles
-            .iter()
-            .chain(&file.revisions)
-            .map(millivolt_shared::tuning_fingerprint)
-            .collect();
-        file.passes
-            .iter()
-            .filter(|p| p.card == card && in_file.contains(&p.settings))
-            .map(|p| p.settings.clone())
-            .collect()
+        let records = self.stress_results();
+        let imported = self.imported_passes();
+        // A date in the future would outrank every later failure.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut verified = VerifiedPasses::new();
+        for p in file.profiles.iter().chain(&file.revisions) {
+            let settings = millivolt_shared::tuning_fingerprint(p);
+            let Some(at) = file
+                .passes
+                .iter()
+                .filter(|pass| pass.card == card && pass.settings == settings)
+                .map(|pass| pass.passed_unix_s.min(now))
+                .max()
+            else {
+                continue;
+            };
+            let known = stress_evidence(&records, &imported, p, &hash);
+            let keep = match known {
+                Some(e) if e.at_unix_s >= at && !e.passed => continue,
+                Some(e) if e.at_unix_s >= at => None,
+                _ => Some(ImportedPass {
+                    settings: settings.clone(),
+                    gpu_hash: hash.clone(),
+                    passed_unix_s: at,
+                }),
+            };
+            verified.insert(settings, keep);
+        }
+        verified
+    }
+
+    /// Whether an adaptive profile fits the saved Stock curve. Other profiles always do.
+    fn check_adaptive(&self, p: &TuningProfile) -> Result<(), String> {
+        if !is_adaptive(p) {
+            return Ok(());
+        }
+        let g = self.state.read().map_err(|_| "Settings unavailable")?;
+        match &g.reference_curve {
+            Some(r) if !millivolt_shared::adaptive::made_from(r, p) => Err(NEEDS_REBUILD.into()),
+            Some(_) => Ok(()),
+            None if g
+                .service_state
+                .as_ref()
+                .is_some_and(|s| !s.reference_curve_stored) =>
+            {
+                Err(ADAPTIVE_NEEDS_REFERENCE.into())
+            }
+            // Stored but not read yet: the service checks it.
+            None => Ok(()),
+        }
+    }
+
+    /// Make a saved adaptive profile again from the Stock curve saved now, keeping its voltage,
+    /// memory and (nearest) clock. The earlier version stays in **History**. Nothing is applied.
+    pub fn rebuild_profile(&self, id: &ProfileId) -> Result<(), String> {
+        let reference = self.tune_device()?.reference;
+        let mut g = self.state.write().map_err(|_| "Settings unavailable")?;
+        let mut settings = g.settings.clone();
+        let saved = settings
+            .custom_profiles
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or("That profile is no longer saved.")?;
+        if millivolt_shared::adaptive::made_from(&reference, saved) {
+            return Ok(());
+        }
+        let rebuilt = millivolt_shared::adaptive::rebuild(&reference, saved).map_err(|_| {
+            "This profile can't be rebuilt from the saved Stock curve. Make a new one with the Focus curve editor."
+        })?;
+        let before = std::mem::replace(saved, rebuilt.clone());
+        // Imported settings that weren't tested on this card stay held back.
+        let key = millivolt_shared::tuning_fingerprint(&rebuilt);
+        if settings
+            .imported_settings
+            .contains(&millivolt_shared::tuning_fingerprint(&before))
+            && !settings.imported_settings.contains(&key)
+        {
+            settings.imported_settings.push(key);
+        }
+        settings.profile_revisions.push(before);
+        bound_history(&mut settings);
+        self.paths
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        g.settings = settings;
+        drop(g);
+        self.emit_state_changed();
+        Ok(())
     }
 
     pub(super) fn check_imported(&self, p: &TuningProfile, daily: bool) -> Result<(), String> {
         if p.is_stock() {
             return Ok(());
         }
+        self.check_adaptive(p)?;
         let key = millivolt_shared::tuning_fingerprint(p);
         if !self
             .state
@@ -1019,7 +1230,14 @@ impl AppCore {
         if !self.mock_mode && ctx.gpu_hash.is_none() {
             return Err("Check the GPU first.".into());
         }
-        if !latest_is_full_pass(&self.stress_results(), p, |c| c.gpu_hash == ctx.gpu_hash) {
+        let passed = stress_evidence(
+            &self.stress_results(),
+            &self.imported_passes(),
+            p,
+            ctx.gpu_hash.as_deref().unwrap_or_default(),
+        )
+        .is_some_and(|e| e.passed);
+        if !passed {
             return Err(NEEDS_STRESS_PASS.into());
         }
         Ok(())
@@ -1366,8 +1584,14 @@ impl AppCore {
         let compatible = |p: &TuningProfile| {
             device.as_ref().is_none_or(|d| {
                 let limit = d.memory_limit.unwrap_or(0);
-                validate_profile(p, Some(&d.reference)).is_ok()
-                    && !matches!(p.memory,millivolt_shared::MemorySpec::OffsetMhz(n) if n>limit)
+                // An adaptive profile from another capture is kept when it can be rebuilt.
+                let fits = if millivolt_shared::adaptive::made_from(&d.reference, p) {
+                    validate_profile(p, Some(&d.reference)).is_ok()
+                } else {
+                    validate_profile(p, None).is_ok()
+                        && millivolt_shared::adaptive::rebuild(&d.reference, p).is_ok()
+                };
+                fits && !matches!(p.memory,millivolt_shared::MemorySpec::OffsetMhz(n) if n>limit)
             })
         };
         let before = file.profiles.len();
@@ -1389,7 +1613,13 @@ impl AppCore {
             .preferences
             .take()
             .map(|prefs| restore_preferences(&mut settings, &g.layouts, &prefs));
-        let mut report = merge(&mut settings, file, taken, &verified);
+        let mut report = merge(
+            &mut settings,
+            file,
+            taken,
+            &verified,
+            device.as_ref().map(|d| &d.reference),
+        );
         report.out_of_bounds += skipped;
         let mut summary = report.preview(device.is_none());
         let mut notes = report.notes(device.is_none());
