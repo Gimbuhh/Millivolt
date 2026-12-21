@@ -152,7 +152,6 @@ Published as v1.2.0 on 2026-12-20. The [M13 hardening plan](docs/planning/v1.2.0
 
 ### Later
 
-- Record the workload and driver version in benchmark results.
 - Deferred from v1.2.0, candidates for v1.3.0: passive validation of profiles in real games, and longer-term stability analytics. Later, not planned: community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
 - **Microsoft Store edition (not decided).** It would give a free Microsoft signature. A packaged SYSTEM service works when sideloaded, but Store policy blocks the PawnIO driver and PresentMon's service, and rarely approves SYSTEM services (see hardware-notes). Before any work:
