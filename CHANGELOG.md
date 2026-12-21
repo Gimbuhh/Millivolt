@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.3 - 2026-12-21
+
+### Fixes
+
+- **Cards and Table stay beside the results**: On the **Auto-tune** page, the **Cards** and **Table** switch now lines up with the right edge of the results, and the note next to it wraps onto more lines. Before, the note stayed on one line and pushed the switch past the result cards.
+
 ## v1.2.2 - 2026-12-21
 
 Millivolt v1.2.2 lets Auto-tune finish on its own instead of pausing for a measurement it can repeat.
