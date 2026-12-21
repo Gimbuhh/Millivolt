@@ -491,3 +491,8 @@ Reference card, driver 610.88, local test build of `fix/v1.2.4` with only the ve
 * **Banner:** **Tuning** showed "The graphics driver reset, so Undervolt is off" with the profile's name, **Improve stability** and **Stay at Stock**, and **Undervolt** was off in the sidebar. Applying the earlier everyday profile again removed it.
 * **State afterwards:** the maintainer's everyday profile (835 mV / 2722 MHz) active again, counters cleared, Safety normal.
 * **Not checked:** the buttons in the banner, the retry after an unconfirmed reset (mock tests only), a reset with nothing else drawing, and **Rebuild** and the **Capture** confirmation in the running app (no adaptive profile was saved on this PC).
+
+## v1.2.4 release validation (2026-12-21)
+
+* **Published installer:** the release workflow's installer (15,680,744 bytes, SHA-256 `4609619a608ebc7fe74155d6da84adc005d3ba5b0a5b6cc9e9c4149886b2e17b`) passed a fresh install and an upgrade from v1.2.3 in Windows Sandbox before publication: automatic service, five program versions (1.2.4), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. Component list v11 lists it and verifies with the compiled-in key.
+* **After publication:** `releases/latest/download/` served that installer and the signed list, both identical to the checked copies.
