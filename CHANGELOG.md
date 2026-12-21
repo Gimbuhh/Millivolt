@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.2.2 - 2026-12-21
+
+Millivolt v1.2.2 lets Auto-tune finish on its own instead of pausing for a measurement it can repeat.
+
+### Auto-tune
+
+- **Measures again before pausing**: When a measurement comes back incomplete, Auto-tune measures the same settings again right away. It pauses only if the second measurement is incomplete too. A failed check or a graphics driver reset still counts as a failure, as before.
+- **Longer warm-up for comparisons**: A comparison waits up to 2 minutes for the card's temperature to settle. Before, it waited 1 minute and then paused the run, which happened after **Efficiency** because its verification lets the card cool down.
+- **Clearer pause message**: When Auto-tune pauses, it says why, for example "The GPU temperature did not settle before the comparison."
+- **Paused runs continue**: A run that v1.2.1 paused continues with these changes when you choose **Resume**.
+
 ## v1.2.1 - 2026-12-21
 
 Millivolt v1.2.1 brings your tested profiles back after a Windows reinstall without another stress test, exports single profiles, lets you reorder cards, animates switches and shows errors where you can see them.
