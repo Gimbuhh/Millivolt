@@ -25,6 +25,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: gates # release.yml restores this cache too.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v6
