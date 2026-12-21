@@ -460,3 +460,4 @@ One supervised three-goal default search (`live_validation m13`, no automatic re
   * The error banner stayed in view.
   * Single-profile export, the card buttons, reordering in **Cards**, the edit form placement and scroll, and the switch animation all worked.
 * **Not checked on hardware:** a card match after a Windows reinstall with a file exported by v1.2.1.
+* **Published installer (2026-12-21):** the release workflow's installer (15,650,017 bytes, SHA-256 `2d847dd05f2026c7f1f31eb9a3e2136c7aaf914ca167d4770e23b05e3268375c`) also passed a fresh install and an upgrade from v1.2.0 in Windows Sandbox before publication. Component list v8 lists it and verifies with the compiled-in key.
