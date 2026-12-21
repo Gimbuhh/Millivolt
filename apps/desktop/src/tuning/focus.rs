@@ -261,6 +261,18 @@ impl MainView {
                         }
                     },
                     FocusSource::Copy(p) => {
+                        // A profile from another capture opens at its rebuilt target.
+                        let p = if adaptive::made_from(&reference, &p) {
+                            p
+                        } else {
+                            match adaptive::rebuild(&reference, &p) {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    this.toast_error = Some(err.to_string());
+                                    return;
+                                }
+                            }
+                        };
                         if let Err(err) = adaptive::generate(&reference, &p) {
                             this.toast_error = Some(err.to_string());
                             return;

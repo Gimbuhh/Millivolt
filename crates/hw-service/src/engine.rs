@@ -114,6 +114,8 @@ pub struct ServiceEngine<T, C, A, E> {
     display_reloads: Arc<dyn DisplayReloadSource>,
     /// Read-back scheduled by a display-driver reload.
     reload_check: Option<ReloadCheck>,
+    /// The reset to Stock after a counted driver reset, until the read-back confirms it.
+    crash_reset: Option<ReloadCheck>,
     storage: StateStorage,
     daily: DailyStore,
     journal: RunJournal,
@@ -231,6 +233,7 @@ where
             components: Arc::new(crate::components::NoComponentManager),
             display_reloads: Arc::new(NoDisplayReloads),
             reload_check: None,
+            crash_reset: None,
             storage,
             daily,
             journal,
@@ -326,6 +329,9 @@ where
             }),
             session_profile: self.session_profile.clone(),
             daily_paused: self.daily.paused && self.daily.profile.is_some(),
+            daily_paused_by_reset: self.daily.paused
+                && self.daily.paused_by_reset
+                && self.daily.profile.is_some(),
         }
     }
 
@@ -491,12 +497,63 @@ where
                 self.execute_scheduled_daily_apply(PendingApplyReason::DriverReload);
             } else {
                 info!(
-                    "driver reload reset the GPU to stock; auto-apply is off, so it stays at stock"
+                    auto_apply = self.daily.auto_apply.enabled,
+                    paused = self.daily.paused,
+                    safe_mode = self.journal.safe_mode.is_some(),
+                    "driver reload reset the GPU to stock; it stays at stock"
                 );
             }
         } else {
             info!("driver reload reset the GPU to stock; a Session profile is not applied again");
             self.set_active_tuning(ActiveTuningState::Stock, None);
+        }
+    }
+
+    /// Back to confirmed Stock after a counted driver reset. The driver may still be recovering,
+    /// so a failed reset is tried again; meanwhile the state says the card is unconfirmed.
+    fn reset_after_crash(&mut self, check: ReloadCheck) {
+        // Something else was applied since (the user turned Undervolt on, or chose Stock).
+        let retry = check.retries_left < DRIVER_RELOAD_RETRIES;
+        if !self.daily.paused
+            || (retry && !matches!(self.active_tuning, ActiveTuningState::ApplyMismatch { .. }))
+        {
+            return;
+        }
+        if let Err(e) = self.require_healthy_storage() {
+            error!(error = %e, "can't reset to stock after a driver reset (storage is not healthy)");
+            self.mark_reset_unconfirmed(
+                "storage is not secure, so the GPU could not be reset after a driver reset",
+                None,
+            );
+            return;
+        }
+        self.pending_lock_clear_at_unix_s = None;
+        let _ = self.storage.remove_applying_lock();
+        self.advance_daily_uptime();
+        let gpu = self
+            .daily
+            .profile
+            .as_ref()
+            .map(|p| p.gpu)
+            .unwrap_or_default();
+        match self.reset_to_confirmed_stock(gpu) {
+            Ok(_) => info!("driver reset under the everyday profile: the GPU is back at stock"),
+            Err(e) if check.retries_left > 0 => {
+                warn!(error = %e, retries_left = check.retries_left, "reset to stock after a driver reset failed; trying again");
+                self.crash_reset = Some(ReloadCheck {
+                    at_unix_s: self
+                        .clock
+                        .now_unix_s()
+                        .saturating_add(DRIVER_RELOAD_RETRY_S),
+                    retries_left: check.retries_left - 1,
+                });
+            }
+            Err(e) => {
+                error!(error = %e, "reset to stock after a driver reset failed after every retry")
+            }
+        }
+        if let Err(e) = self.close_daily_run_cleanly() {
+            warn!(error = %e, "failed to close the Daily run after a driver reset");
         }
     }
 
@@ -595,6 +652,7 @@ where
                     .as_ref()
                     .map(|run| run.active_since_unix_s);
                 let mut tripped = false;
+                let mut counted = false;
                 for ev in events {
                     let event_ts = if ev.timestamp_unix_s > 0 {
                         ev.timestamp_unix_s
@@ -618,8 +676,13 @@ where
                     }
                     self.last_tdr_counted_unix_s = Some(event_ts);
                     self.pending_auto_apply = None;
-                    if let Err(e) = self.update_daily(|next| next.paused = true) {
+                    counted = true;
+                    if let Err(e) = self.update_daily(|next| {
+                        next.paused = true;
+                        next.paused_by_reset = true;
+                    }) {
                         self.daily.paused = true;
+                        self.daily.paused_by_reset = true;
                         error!(error = %e, "could not persist reset suspension");
                     }
                     warn!(kind = ?ev.kind, profile = %active_profile_id, "counted display-driver reset while Daily profile active");
@@ -636,8 +699,18 @@ where
                 }
                 if tripped {
                     self.handle_safe_mode_trip();
-                } else if let Err(e) = self.storage.save_journal(&self.journal) {
-                    error!(error = %e, "failed to save journal after TDR event");
+                } else {
+                    if let Err(e) = self.storage.save_journal(&self.journal) {
+                        error!(error = %e, "failed to save journal after TDR event");
+                    }
+                    if counted {
+                        // The curve survives a driver reset, so the settings that crashed would
+                        // stay on the card.
+                        self.crash_reset = Some(ReloadCheck {
+                            at_unix_s: now,
+                            retries_left: DRIVER_RELOAD_RETRIES,
+                        });
+                    }
                 }
             } else {
                 info!(
@@ -646,6 +719,14 @@ where
                     "ignoring TDR event(s) because Daily profile is not active"
                 );
             }
+        }
+
+        // 3a. Take the settings that crashed off the card.
+        if let Some(check) = self.crash_reset
+            && now >= check.at_unix_s
+        {
+            self.crash_reset = None;
+            self.reset_after_crash(check);
         }
 
         // 3b. A display-driver reload resets the curve: read it back once the adapter settles.
@@ -832,8 +913,14 @@ where
                 let _ = self.storage.remove_applying_lock();
                 self.reset_to_confirmed_stock(gpu)?;
                 self.close_daily_run_cleanly()?;
-                if self.daily.profile.is_some() && !self.daily.paused {
-                    self.update_daily(|next| next.paused = true)?;
+                // Also when a driver reset paused it: Stock is now the user's own choice.
+                if self.daily.profile.is_some()
+                    && (!self.daily.paused || self.daily.paused_by_reset)
+                {
+                    self.update_daily(|next| {
+                        next.paused = true;
+                        next.paused_by_reset = false;
+                    })?;
                 }
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
@@ -853,6 +940,18 @@ where
                 self.storage.save_reference_curve(gpu, &curve)?;
                 if gpu == millivolt_shared::GpuSelector::Index(0) {
                     self.reference_curve_stored = true;
+                }
+                // An everyday profile made from the earlier curve can't be applied any more.
+                // Pause it, so sign-in stays at Stock instead of failing to apply it.
+                if !self.daily.paused
+                    && self.daily.profile.as_ref().is_some_and(|p| {
+                        p.gpu == gpu && !millivolt_shared::adaptive::made_from(&curve, p)
+                    })
+                {
+                    warn!(
+                        "the everyday profile was made from an earlier reference curve; pausing it"
+                    );
+                    self.update_daily(|next| next.paused = true)?;
                 }
                 Ok(ServiceResponse::ReferenceCurve {
                     curve: Box::new(curve),
@@ -1093,6 +1192,7 @@ where
     fn update_daily(&mut self, edit: impl FnOnce(&mut DailyStore)) -> Result<(), ServiceError> {
         let mut next = self.daily.clone();
         edit(&mut next);
+        next.paused_by_reset &= next.paused && next.profile.is_some();
         self.storage.save_daily(&next)?;
         self.daily = next;
         Ok(())
@@ -2261,10 +2361,17 @@ mod tests {
         h.engine.tick();
         assert_eq!(h.engine.state().driver_resets_24h, 1);
         assert!(h.engine.state().daily_paused);
+        assert!(h.engine.state().daily_paused_by_reset);
         assert_eq!(h.engine.state().safety, SafetyState::Normal);
+        // One reset is enough to take the settings off the card; the profile stays saved.
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert_eq!(h.engine.state().daily_profile, Some(daily_uv_profile()));
 
-        // Second separate TDR 60 s later -> trips Safe Mode and resets GPU to stock.
+        // The user turns Undervolt back on, and it crashes again -> Safe Mode.
         h.clock.advance_secs(60);
+        h.apply_daily_and_settle();
+        assert!(!h.engine.state().daily_paused_by_reset);
+        h.tuner.clear_calls();
         let t1 = h.clock.now_unix_s();
         h.tdr.push(TdrEvent {
             timestamp_unix_s: t1,
@@ -2291,6 +2398,88 @@ mod tests {
     }
 
     #[test]
+    fn two_resets_read_together_still_enter_safe_mode() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.clock.advance_secs(60);
+        let now = h.clock.now_unix_s();
+        for timestamp_unix_s in [now - 40, now] {
+            h.tdr.push(TdrEvent {
+                timestamp_unix_s,
+                kind: TdrEventKind::Display4101,
+            });
+        }
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::SafeMode { .. }
+        ));
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn a_failed_reset_after_a_crash_is_tried_again_until_stock_is_confirmed() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tuner.set_next_reset_leaves_tuned();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: h.clock.now_unix_s(),
+            kind: TdrEventKind::Nvlddmkm153,
+        });
+        h.engine.tick();
+        // Never claims Stock while the card still carries the curve.
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { .. }
+        ));
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.state().daily_paused_by_reset);
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+    }
+
+    #[test]
+    fn a_retry_after_a_crash_never_undoes_what_the_user_applied_since() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tuner.set_next_reset_leaves_tuned();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: h.clock.now_unix_s(),
+            kind: TdrEventKind::Nvlddmkm153,
+        });
+        h.engine.tick();
+        h.apply_daily_and_settle();
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
+    }
+
+    #[test]
+    fn choosing_stock_after_a_crash_clears_the_reason_and_survives_a_restart() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: h.clock.now_unix_s(),
+            kind: TdrEventKind::Nvlddmkm153,
+        });
+        h.engine.tick();
+        let saved = h.engine.storage.load_daily().unwrap();
+        assert!(saved.paused && saved.paused_by_reset);
+        h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        let state = h.engine.state();
+        assert!(state.daily_paused && !state.daily_paused_by_reset);
+        assert!(!h.engine.storage.load_daily().unwrap().paused_by_reset);
+    }
+
+    #[test]
     fn eight_hours_clean_daily_uptime_resets_incident_counters() {
         let mut h = TestHarness::new();
         h.engine.handle_request(
@@ -2306,6 +2495,9 @@ mod tests {
             kind: TdrEventKind::Nvlddmkm153,
         });
         h.engine.tick();
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+        // The reset put the card back to stock; the user turns Undervolt back on.
+        h.apply_daily_and_settle();
         assert_eq!(h.engine.state().driver_resets_24h, 1);
 
         // Advance 8 hours of crash-free Daily uptime -> counters reset to 0.
@@ -2340,6 +2532,7 @@ mod tests {
             kind: TdrEventKind::Nvlddmkm153,
         });
         h.engine.tick();
+        h.apply_daily_and_settle();
         // 8 crash-free hours clear the Safe Mode counters, not the track record.
         h.clock.advance_secs(CLEAN_RESET_DAILY_UPTIME_S);
         h.engine.tick();

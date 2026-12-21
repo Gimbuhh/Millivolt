@@ -156,6 +156,53 @@ pub fn generate(
     })
 }
 
+/// Whether `profile` can be applied with `r`: an adaptive profile only fits the exact Stock curve
+/// it was made from. Every other profile fits any.
+pub fn made_from(r: &ReferenceCurveDocument, profile: &TuningProfile) -> bool {
+    match profile.curve {
+        CurveSpec::AdaptiveV1 { reference_hash, .. } => reference_hash == fingerprint(r),
+        _ => true,
+    }
+}
+
+/// How far below its old clock a rebuilt profile may land. A new capture moves the clock bins by
+/// a step or two; anything further is another card or a bad capture.
+const MAX_REBUILD_DROP_MHZ: u32 = 45;
+
+/// `profile` made again from `r`: the same voltage and memory, and the same clock or the nearest
+/// captured one below it, never above. These are new settings, so earlier stress tests don't
+/// count for them.
+pub fn rebuild(
+    r: &ReferenceCurveDocument,
+    profile: &TuningProfile,
+) -> Result<TuningProfile, ValidationError> {
+    let CurveSpec::AdaptiveV1 {
+        max_mv, mhz_at_max, ..
+    } = profile.curve
+    else {
+        return Err(Adaptive("wrong profile type"));
+    };
+    let mut last = Adaptive("no captured clock near this target");
+    for bin in
+        r.curve.iter().rev().filter(|p| {
+            p.mhz <= mhz_at_max && p.mhz >= mhz_at_max.saturating_sub(MAX_REBUILD_DROP_MHZ)
+        })
+    {
+        let attempt = request(r, max_mv, bin.mhz).and_then(|curve| {
+            let rebuilt = TuningProfile {
+                curve,
+                ..profile.clone()
+            };
+            generate(r, &rebuilt).map(|_| rebuilt)
+        });
+        match attempt {
+            Ok(rebuilt) => return Ok(rebuilt),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 /// A new explicit target, independent of how the original preset is applied.
 /// Stay within one nominal voltage step of the catalog cap and round down to a
 /// captured clock bin. No extrapolation or automatic memory overclock.
@@ -253,6 +300,40 @@ mod tests {
         changed = r.clone();
         changed.gpu_pci_ids = None;
         assert!(generate(&changed, &p).is_err());
+    }
+    #[test]
+    fn a_new_capture_needs_a_rebuild_that_never_raises_the_clock() {
+        let (r, p) = fixture();
+        assert!(made_from(&r, &p));
+        // The bin the target used reads 15 MHz lower in the new capture.
+        let mut again = r.clone();
+        let at = again.curve.iter().position(|b| b.mhz == 2700).unwrap();
+        again.curve[at].mhz -= 15;
+        assert!(!made_from(&again, &p));
+        let rebuilt = rebuild(&again, &p).unwrap();
+        assert!(made_from(&again, &rebuilt));
+        assert!(generate(&again, &rebuilt).is_ok());
+        assert!(matches!(
+            rebuilt.curve,
+            CurveSpec::AdaptiveV1 {
+                max_mv: 950,
+                mhz_at_max: 2685,
+                ..
+            }
+        ));
+        assert_eq!((&rebuilt.id, rebuilt.memory), (&p.id, p.memory));
+        // A curve without a clock near the target is refused.
+        let mut far = r.clone();
+        for b in &mut far.curve {
+            b.mhz = b.mhz * 4 / 5;
+        }
+        assert!(rebuild(&far, &p).is_err());
+        // Profiles that aren't adaptive fit any curve and can't be rebuilt.
+        let plain = TuningProfile {
+            curve: CurveSpec::Stock,
+            ..p
+        };
+        assert!(made_from(&again, &plain) && rebuild(&again, &plain).is_err());
     }
     #[test]
     fn reject_untrusted_inputs_without_panics() {

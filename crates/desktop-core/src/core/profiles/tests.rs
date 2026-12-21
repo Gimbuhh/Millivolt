@@ -118,7 +118,8 @@ fn an_import_never_replaces_a_saved_profile() {
             vec![Some("uv-900"), None, Some("other")],
         ),
         taken,
-        &HashSet::new(),
+        &VerifiedPasses::new(),
+        None,
     );
     assert_eq!(
         report,
@@ -167,7 +168,8 @@ fn an_import_skips_settings_outside_the_limits_and_says_when_favorites_are_full(
             vec![Some("uv-900"), Some("wild"), Some("not-in-file")],
         ),
         HashSet::new(),
-        &HashSet::new(),
+        &VerifiedPasses::new(),
+        None,
     );
     assert_eq!(
         report,
@@ -757,7 +759,7 @@ fn imported_settings_on_a_fresh_install_ask_for_the_stock_reference() {
 }
 
 #[test]
-fn only_a_complete_local_pass_on_the_current_driver_unlocks_imported_settings() {
+fn only_a_complete_pass_on_this_card_unlocks_imported_settings() {
     let (core, dir) = temp_core("m9-pass");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
     let p = profile("imported", "Imported", 900, 2800);
@@ -1002,4 +1004,184 @@ fn restored_copy_name_preserves_normal_names_and_respects_utf8_limit() {
     let named = restored_copy_name(&long, "restored-2");
     assert!(named.len() <= 128);
     assert!(named.ends_with(" (restored-2)"));
+}
+
+fn failed_stress(core: &AppCore, p: &TuningProfile, id: &str, created_unix_s: u64) {
+    passed_stress(core, p, id, "a driver");
+    let mut record = core.bench.store.load_stress(id).unwrap();
+    record.created_unix_s = created_unix_s;
+    record.status = StressStatus::Failed {
+        reason: millivolt_shared::StressFailure::DriverReset,
+        detail: None,
+    };
+    core.bench.store.save_stress(&record).unwrap();
+}
+
+#[test]
+fn an_imported_pass_is_kept_for_the_next_export() {
+    let (first, dir) = temp_core("pass-kept-1");
+    let tested = profile("tested", "Tested", 900, 2800);
+    first.save_custom_profile(tested.clone()).unwrap();
+    passed_stress(&first, &tested, "stress-1", "a driver");
+    let one = dir.join("one.json");
+    first.export_profiles(&one).unwrap();
+    let written = parse(&fs::read(&one).unwrap()).unwrap();
+    assert_eq!(written.passes[0].passed_unix_s, 1);
+
+    // A reinstall, a new export without another test, and a second reinstall.
+    let (second, dir) = temp_core("pass-kept-2");
+    second.refresh_service_state(false);
+    second.import_profiles(&one).unwrap();
+    let evidence = |core: &AppCore| {
+        stress_evidence(
+            &core.stress_results(),
+            &core.snapshot().settings.imported_passes,
+            &tested,
+            "",
+        )
+    };
+    let imported = Some(StressEvidence {
+        passed: true,
+        at_unix_s: 1,
+        imported: true,
+    });
+    assert_eq!(evidence(&second), imported);
+    assert_eq!(
+        second.paths().load_settings().imported_passes.len(),
+        1,
+        "it survives a restart"
+    );
+    assert!(!second.preview_import(&one).unwrap().changes);
+    let two = dir.join("two.json");
+    second.export_profiles(&two).unwrap();
+    let raw = fs::read_to_string(&two).unwrap();
+    assert!(!raw.contains("gpu_hash") && !raw.contains("imported_passes"));
+
+    let (third, _) = temp_core("pass-kept-3");
+    third.refresh_service_state(false);
+    third.import_profiles(&two).unwrap();
+    assert_eq!(evidence(&third), imported);
+    third
+        .apply_profile(custom(&third).remove(0), millivolt_shared::ApplyMode::Daily)
+        .unwrap();
+}
+
+#[test]
+fn a_newer_failure_here_beats_an_older_exported_pass() {
+    let (core, dir) = temp_core("pass-then-failure");
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    let tested = profile("tested", "Tested", 900, 2800);
+    core.save_custom_profile(tested.clone()).unwrap();
+    passed_stress(&core, &tested, "stress-1", "a driver");
+    let path = dir.join("one.json");
+    core.export_profiles(&path).unwrap();
+    failed_stress(&core, &tested, "stress-2", 5000);
+    core.delete_custom_profile(&tested.id).unwrap();
+
+    let preview = core.preview_import(&path).unwrap();
+    assert!(!preview.summary.contains("ready"), "{}", preview.summary);
+    core.confirm_import(preview).unwrap();
+    let back = custom(&core).remove(0);
+    assert_eq!(
+        core.check_imported(&back, true).unwrap_err(),
+        NEEDS_STRESS_PASS
+    );
+
+    // The same file without dates (v1.2.1 to v1.2.3) loses to the failure too.
+    let mut undated = parse(&fs::read(&path).unwrap()).unwrap();
+    undated.passes[0].passed_unix_s = 0;
+    assert!(core.passed_on_this_card(&undated).is_empty());
+    // A date in the future can't outrank failures from now on.
+    undated.passes[0].passed_unix_s = u64::MAX;
+    let kept = core.passed_on_this_card(&undated);
+    let pass = kept.values().next().unwrap().as_ref().unwrap();
+    assert!(pass.passed_unix_s < u64::MAX);
+}
+
+#[test]
+fn adaptive_profiles_are_rebuilt_after_another_capture() {
+    use millivolt_shared::{ApplyMode, adaptive};
+    let gpu = GpuSelector::Index(0);
+    let (from, dir) = temp_core("adaptive-from");
+    from.capture_reference_curve(gpu).unwrap();
+    let (reference, _) = from.focus_device().unwrap();
+    let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
+    let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
+    // The curve the profile was made from: one unrelated bin read 1 MHz lower.
+    let mut earlier = reference.clone();
+    let last = earlier.curve.len() - 1;
+    earlier.curve[last].mhz -= 1;
+    let mut old = profile("focus", "Focus", mv, mhz);
+    old.curve = adaptive::request(&earlier, mv, mhz).unwrap();
+    from.save_custom_profile(old.clone()).unwrap();
+    passed_stress(&from, &old, "stress-1", "a driver");
+    let path = dir.join("focus.json");
+    from.export_profiles(&path).unwrap();
+
+    // No Stock curve yet: imported, but never called ready.
+    let (to, _) = temp_core("adaptive-to");
+    to.refresh_service_state(false);
+    let preview = to.preview_import(&path).unwrap();
+    assert!(!preview.summary.contains("ready"), "{}", preview.summary);
+    assert!(preview.summary.contains("Capture"), "{}", preview.summary);
+    to.confirm_import(preview).unwrap();
+    let saved = custom(&to).remove(0);
+    assert_eq!(
+        to.check_imported(&saved, true).unwrap_err(),
+        ADAPTIVE_NEEDS_REFERENCE
+    );
+
+    // After a capture that differs, it says what to do instead of failing in the service.
+    to.capture_reference_curve(gpu).unwrap();
+    let error = to
+        .apply_profile(saved.clone(), ApplyMode::Session)
+        .unwrap_err();
+    assert!(error.to_string().contains("Choose Rebuild"), "{error}");
+    to.rebuild_profile(&saved.id).unwrap();
+    let rebuilt = custom(&to).remove(0);
+    assert_eq!(rebuilt.id, saved.id);
+    assert!(adaptive::made_from(&reference, &rebuilt));
+    assert_eq!(to.profile_history(&saved.id), [saved, rebuilt.clone()]);
+    // The earlier pass doesn't count for the new settings.
+    let s = to.snapshot().settings;
+    assert_eq!(
+        stress_evidence(&to.stress_results(), &s.imported_passes, &rebuilt, ""),
+        None
+    );
+    to.apply_profile(rebuilt, ApplyMode::Session).unwrap();
+
+    // With a Stock curve already saved, the import keeps the profile and offers the rebuild.
+    let (other, _) = temp_core("adaptive-other");
+    other.capture_reference_curve(gpu).unwrap();
+    let preview = other.preview_import(&path).unwrap();
+    assert_eq!(preview.incoming.len(), 1);
+    assert!(preview.summary.contains("Rebuild"), "{}", preview.summary);
+    assert!(!preview.summary.contains("ready"), "{}", preview.summary);
+}
+
+#[test]
+fn rebuilding_an_untested_import_keeps_it_held_back() {
+    use millivolt_shared::adaptive;
+    let (core, _) = temp_core("adaptive-gated");
+    core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
+    let (reference, _) = core.focus_device().unwrap();
+    let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
+    let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
+    let mut earlier = reference.clone();
+    let last = earlier.curve.len() - 1;
+    earlier.curve[last].mhz -= 1;
+    let mut old = profile("focus", "Focus", mv, mhz);
+    old.curve = adaptive::request(&earlier, mv, mhz).unwrap();
+    core.save_custom_profile(old.clone()).unwrap();
+    core.state
+        .write()
+        .unwrap()
+        .settings
+        .imported_settings
+        .push(millivolt_shared::tuning_fingerprint(&old));
+    core.rebuild_profile(&old.id).unwrap();
+    assert_eq!(
+        core.check_imported(&custom(&core)[0], true).unwrap_err(),
+        NEEDS_STRESS_PASS
+    );
 }

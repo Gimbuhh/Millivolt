@@ -159,6 +159,7 @@ impl MockServiceBridge {
                     daily_incidents: None,
                     session_profile: None,
                     daily_paused: false,
+                    daily_paused_by_reset: false,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
@@ -336,6 +337,7 @@ impl ServiceBackend for MockServiceBridge {
                 g.state.session_profile = None;
                 g.state.active_tuning = ActiveTuningState::Stock;
                 g.state.daily_paused = g.state.daily_profile.is_some();
+                g.state.daily_paused_by_reset = false;
                 if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {
                     g.state.safety = SafetyState::Normal;
                 }

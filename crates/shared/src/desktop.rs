@@ -144,6 +144,19 @@ pub struct StabilityReport {
     pub proposal: Option<TuningProfile>,
 }
 
+/// A full stress-test pass that came with an imported file and was made on this card. Kept so it
+/// still counts after the next export, like a local stress test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedPass {
+    /// [`crate::tuning_fingerprint`] of the settings that passed.
+    pub settings: String,
+    /// The card's identity hash, as in [`crate::MeasurementContext`]. Never exported.
+    pub gpu_hash: String,
+    /// When the test ran; 0 for a file from v1.2.1 to v1.2.3, which didn't record it.
+    #[serde(default)]
+    pub passed_unix_s: u64,
+}
+
 /// Persisted user-session desktop settings stored at `%LOCALAPPDATA%\Millivolt\settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,6 +195,9 @@ pub struct AppSettings {
     pub profile_revisions: Vec<TuningProfile>,
     #[serde(default)]
     pub imported_settings: Vec<String>,
+    /// Stress-test passes from imported files that were made on this card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_passes: Vec<ImportedPass>,
     #[serde(default)]
     pub stability_reports: Vec<StabilityReport>,
     #[serde(default)]
@@ -291,6 +307,7 @@ impl Default for AppSettings {
             custom_profiles: Vec::new(),
             profile_revisions: vec![],
             imported_settings: vec![],
+            imported_passes: vec![],
             stability_reports: vec![],
             portable_runs: vec![],
             ignored_game_exes: Vec::new(),

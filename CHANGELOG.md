@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.2.4 - 2026-12-21
+
+Millivolt v1.2.4 puts your card back to Stock after a graphics driver reset, keeps imported stress-test passes and lets you rebuild adaptive profiles after a new Stock capture.
+
+### Safety
+
+- **Back to Stock after a driver reset**: If the graphics driver resets while your everyday profile is in use, Millivolt now returns the card to Stock right away. Before, the profile was paused for the next sign-in but stayed active on the card until a second reset turned on Safe Mode.
+- **Says what happened**: **Tuning** shows that the driver reset and that **Undervolt** is off, with **Improve stability** and **Stay at Stock**. Your profile stays saved. Turn **Undervolt** on to use it again.
+
+### Profiles
+
+- **Imported passes are kept**: A stress-test pass that comes with an imported file now stays with the profile. It shows as **Stress test passed** and is included when you export again. Before, the profile showed **Needs a stress test**, and the pass was missing from your next export.
+  - If you already imported a file with v1.2.1 to v1.2.3, import it again to add its passes.
+- **Newer failures count**: If a profile failed a stress test on this PC after the pass in the file, the import no longer calls it ready.
+- **Rebuild adaptive profiles**: A profile from the **Focus curve editor** fits only the Stock curve it was made from. After a new capture, for example after reinstalling Windows, choose **Rebuild** on the profile and run a stress test. Before, it failed with "reference changed" or was skipped by the import.
+- **Capture asks first**: **Capture** tells you when saved adaptive profiles need a rebuild afterwards.
+
 ## v1.2.3 - 2026-12-21
 
 ### Fixes
