@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "manifest_version": 11,
-  "published_at": "2026-12-21T21:35:19Z",
+  "manifest_version": 12,
+  "published_at": "2026-12-21T23:21:17Z",
   "min_millivolt_version": "0.1.0",
   "components": [
     {
       "id": "simple_nvidia_undervolt",
-      "version": "1.0.10",
+      "version": "1.0.11",
       "install_method": "tuner_executable",
       "artifacts": [
         {
           "file": "simple-nvidia-undervolt.exe",
-          "url": "https://github.com/vuplea/simple-nvidia-undervolt/releases/download/v1.0.10/simple-nvidia-undervolt.exe",
-          "sha256": "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40",
-          "size": 8091648
+          "url": "https://github.com/vuplea/simple-nvidia-undervolt/releases/download/v1.0.11/simple-nvidia-undervolt.exe",
+          "sha256": "f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f",
+          "size": 8104960
         }
       ]
     },
