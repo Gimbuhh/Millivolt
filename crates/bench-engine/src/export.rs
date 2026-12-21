@@ -1,6 +1,6 @@
 //! JSON / CSV export of a session .
 
-use millivolt_shared::{BenchSession, RunMetrics, RunSamples};
+use millivolt_shared::{BenchSession, RunMetrics, RunSamples, app_version_label};
 use serde::Serialize;
 
 use crate::time::format_unix_utc;
@@ -60,11 +60,12 @@ const COLUMNS: [&str; 33] = [
 ];
 
 /// One `summary` row per profile and one `run` row per committed run. Unavailable values are
-/// empty cells, never zeros.
+/// empty cells, never zeros. The first line names the session: workload, time, the Millivolt
+/// version that measured it and, when known, the graphics driver.
 pub fn session_to_csv(session: &BenchSession) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "# Millivolt benchmark {} ({}), {}\n",
+        "# Millivolt benchmark {} ({}), {}, {}{}\n",
         session.id,
         match session.definition.mode {
             millivolt_shared::BenchMode::GameCapture => "game capture",
@@ -73,7 +74,15 @@ pub fn session_to_csv(session: &BenchSession) -> String {
                 .scene
                 .version_label(session.context.as_ref().map(|c| c.workload_revision)),
         },
-        format_unix_utc(session.created_unix_s)
+        format_unix_utc(session.created_unix_s),
+        app_version_label(session.app_version.as_deref()),
+        session
+            .context
+            .as_ref()
+            .and_then(|c| c.driver.as_deref())
+            .filter(|d| !d.is_empty())
+            .map(|d| format!(", driver {d}"))
+            .unwrap_or_default(),
     ));
     out.push_str(&COLUMNS.join(","));
     out.push('\n');

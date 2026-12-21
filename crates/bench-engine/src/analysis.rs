@@ -394,6 +394,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn csv_names_the_version_and_driver_that_measured_it() {
+        let mut s = session(Vec::new());
+        let head = |s: &BenchSession| {
+            let csv = crate::session_to_csv(s);
+            let mut lines = csv.lines();
+            let first = lines.next().unwrap().to_owned();
+            assert!(lines.next().unwrap().starts_with("row,profile_id,"));
+            first
+        };
+        // A session from before versions were stored, with no context.
+        assert!(head(&s).ends_with("1970-01-01 00:00 UTC, Before v1.2.0"));
+
+        // The version that measured it, not the one exporting.
+        s.app_version = Some("1.2.0".into());
+        let identity = |driver: &str| Some(("gpu".to_owned(), driver.to_owned()));
+        s.context = Some(millivolt_shared::MeasurementContext::current(identity(
+            "610.88",
+        )));
+        assert!(head(&s).ends_with("UTC, v1.2.0, driver 610.88"));
+        // The card's identity hash stays out of the table.
+        assert!(!head(&s).contains("gpu"));
+
+        // An unreadable driver version is left out, never guessed.
+        for identity in [None, identity("")] {
+            s.context = Some(millivolt_shared::MeasurementContext::current(identity));
+            assert!(head(&s).ends_with("UTC, v1.2.0"));
+        }
+    }
+
     fn custom(mv: u32) -> CurveSpec {
         CurveSpec::Custom {
             max_mv: mv,
