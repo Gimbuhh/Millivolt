@@ -23,7 +23,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers **v1.2.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
+> This guide covers **v1.2.4**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
 
 ---
 
