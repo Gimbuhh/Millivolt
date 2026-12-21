@@ -496,3 +496,17 @@ Reference card, driver 610.88, local test build of `fix/v1.2.4` with only the ve
 
 * **Published installer:** the release workflow's installer (15,680,744 bytes, SHA-256 `4609619a608ebc7fe74155d6da84adc005d3ba5b0a5b6cc9e9c4149886b2e17b`) passed a fresh install and an upgrade from v1.2.3 in Windows Sandbox before publication: automatic service, five program versions (1.2.4), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. Component list v11 lists it and verifies with the compiled-in key.
 * **After publication:** `releases/latest/download/` served that installer and the signed list, both identical to the checked copies.
+
+## simple-nvidia-undervolt 1.0.11 comparison (2026-12-22)
+
+RTX 5070 Ti, driver 610.88, everyday profile 835 mV / 2722 MHz active throughout. Not elevated, and nothing was written to the card: only `status` and `--dry-run`, which upstream's source shows as read-only, and refused calls. Each call ran with v1.0.10, v1.0.11 and v1.0.10 again. Compared: the exit code and the exported tuning file without its time and version. The console text was the same too, apart from the `--help` text for `--gpu`.
+
+| Calls | Cases | Result |
+| :--- | :--- | :--- |
+| `status --gpu 0 --out-tuning-file` | 2 | Same, 90 points |
+| Dry run of every preset of the two RTX 50 families | 16 distinct | Same, 32 to 83 points |
+| Dry run of custom settings: 835 mV / 2722 MHz, 885 / 2782 and 960 / 2962 with +3000 MHz memory, 925 mV, 1000 / 2797, memory only at +1500 and -500 MHz | 7 | Same |
+| Dry-run replay of the exported tuning (`--in-tuning-file`) | 2 | Same, 90 points |
+| Refused: 5 mV, 99999 MHz, +90000 MHz memory, GPU 7, an unknown option, `status --no-persist` | 6 | Same, exit code 1 |
+
+`--help` also returned 0 from both. The v1.0.11 executable (8,104,960 bytes, SHA-256 `f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f`) matches GitHub's digest, isn't code-signed, like v1.0.10, and Windows Defender found nothing in it.

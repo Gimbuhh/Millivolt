@@ -1,4 +1,4 @@
-//! Vetted preset catalog derived from pinned `simple-nvidia-undervolt` v1.0.10
+//! Vetted preset catalog derived from pinned `simple-nvidia-undervolt` v1.0.10, unchanged in v1.0.11
 //! `profiles/profiles.json` (MIT License, Copyright (c) 2026 vuplea; see `THIRD_PARTY_NOTICES.md`).
 //!
 //! Presets are stored as typed numeric parameters — never raw CLI strings.

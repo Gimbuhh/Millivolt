@@ -12,12 +12,13 @@ pub use argv::*;
 pub use runner::*;
 pub use verify::*;
 
-/// Pinned upstream release version verified in M0.
-pub const PINNED_TUNER_VERSION: &str = "1.0.10";
+/// Pinned upstream release version, the one the installer bundles. It must match the
+/// `simple_nvidia_undervolt` entry in `components-manifest.json`.
+pub const PINNED_TUNER_VERSION: &str = "1.0.11";
 
-/// Verified SHA-256 of `simple-nvidia-undervolt.exe` v1.0.10.
+/// Verified SHA-256 of `simple-nvidia-undervolt.exe` v1.0.11.
 pub const PINNED_TUNER_SHA256: &str =
-    "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40";
+    "f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f";
 
 /// Upstream Task Scheduler logon task name for cleanup sweeps (upstream `Persistence.cs:16`).
 pub const UPSTREAM_LOGON_TASK_NAME: &str = "simple-nvidia-undervolt";

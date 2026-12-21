@@ -3,14 +3,14 @@
 This repository references or packages the following third-party software and data.
 All third-party licenses and attributions are tracked here.
 
-## simple-nvidia-undervolt (v1.0.10)
+## simple-nvidia-undervolt (v1.0.11)
 
 - **Repository:** https://github.com/vuplea/simple-nvidia-undervolt
 - **License:** MIT License
 - **Copyright:** Copyright (c) 2026 vuplea
 - **Usage in Millivolt:**
   - Invoked as a pinned, SHA-256-verified external sidecar binary (`simple-nvidia-undervolt.exe`, not committed to this repository).
-  - The built-in vetted preset catalog in `crates/shared/src/presets.rs` is derived from upstream `profiles/profiles.json` (`v1.0.10`).
+  - The built-in vetted preset catalog in `crates/shared/src/presets.rs` is derived from upstream `profiles/profiles.json` (`v1.0.10`, unchanged in `v1.0.11`).
   - Sanity bounds in `crates/shared/src/bounds.rs` cite upstream plausibility limits in `src/TuneRequest.cs` and `src/NvApi.cs`.
 
 ```text

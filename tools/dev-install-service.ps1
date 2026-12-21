@@ -3,7 +3,7 @@
 .SYNOPSIS
     Developer installation of the service only (the full installer is installer\build-installer.ps1).
     Creates %ProgramData%\Millivolt with protected DACLs, stages the pinned
-    simple-nvidia-undervolt v1.0.10 binary with SHA-256 verification, and registers/starts
+    simple-nvidia-undervolt v1.0.11 binary with SHA-256 verification, and registers/starts
     MillivoltHwService as LocalSystem.
 #>
 [CmdletBinding()]
@@ -24,8 +24,8 @@ if (-not $StorageRoot) { $StorageRoot = Join-Path $env:ProgramData "Millivolt" }
 
 $ServiceName = "MillivoltHwService"
 $ServiceDisplayName = "Millivolt Hardware Service"
-$PinnedVersion = "1.0.10"
-$PinnedSha256 = "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40"
+$PinnedVersion = "1.0.11"
+$PinnedSha256 = "f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f"
 
 $ServiceExe = (Resolve-Path $ServiceExe).Path
 if (-not $TunerExe) {
