@@ -244,8 +244,22 @@ impl BenchEngine {
                 });
                 self.env.tuning_trial(None, limit, &[]);
                 self.progress.profile_name = Some("Stock".into());
-                let measurement = self.tune_benchmark(gpu, false);
+                let reset = before.last_driver_reset_unix_s;
+                let at_stock = |s: &ServiceState| {
+                    recovery::normal(s)
+                        && s.active_tuning == ActiveTuningState::Stock
+                        && s.last_driver_reset_unix_s == reset
+                };
+                // Like a trial, an incomplete Stock measurement is measured again once.
+                let mut measurement = self.tune_benchmark(gpu);
                 self.end_measurement()?;
+                if matches!(measurement, Ok((Evidence::Inconclusive, _)))
+                    && at_stock(&recovery::confirmed_stock(&*self.service)?)
+                {
+                    info!("auto-tune Stock measurement incomplete: measuring again");
+                    measurement = self.tune_benchmark(gpu);
+                    self.end_measurement()?;
+                }
                 let incomplete = || {
                     TuneError::Paused(
                         "Stock did not pass with complete clock and power readings.".into(),
@@ -257,21 +271,22 @@ impl BenchEngine {
                 // Screening points are ranked against a Stock screening measured the same
                 // way. The benchmark reads differently (605 against 663 FPS for one profile).
                 // Both mixes start with the same scored sustained part.
-                let reset = before.last_driver_reset_unix_s;
-                let at_stock = |s: &ServiceState| {
-                    recovery::normal(s)
-                        && s.active_tuning == ActiveTuningState::Stock
-                        && s.last_driver_reset_unix_s == reset
-                };
-                self.progress.run_number += 1;
                 let plan = Screen {
                     cycles: 1,
                     cycle: StressCycle::Screening,
                     settle_early: false,
                     bandwidth: false,
                 };
-                let screening = self.tune_screen(gpu, plan, &at_stock);
+                self.progress.run_number += 1;
+                let mut screening = self.tune_screen(gpu, plan, &at_stock);
                 self.end_measurement()?;
+                if matches!(screening, Ok(Evidence::Inconclusive))
+                    && at_stock(&recovery::confirmed_stock(&*self.service)?)
+                {
+                    info!("auto-tune Stock screening incomplete: measuring again");
+                    screening = self.tune_screen(gpu, plan, &at_stock);
+                    self.end_measurement()?;
+                }
                 let after = recovery::confirmed_stock(&*self.service)?;
                 if after.last_driver_reset_unix_s != reset {
                     return Err(TuneError::Paused(
@@ -310,37 +325,57 @@ impl BenchEngine {
             self.progress.profile_name = Some(trial.profile.name.clone());
             self.progress.fps = None;
             self.progress.run_number += 1;
-            let measurement = match trial.stress() {
-                Some((cycles, cycle)) => {
-                    let owns = |s: &ServiceState| job.still_running(s);
-                    let plan = Screen {
-                        cycles,
-                        cycle,
-                        settle_early: trial.settle_early,
-                        bandwidth: trial.measures_bandwidth(),
-                    };
-                    self.tune_screen(gpu, plan, &owns)
-                }
-                None => self.tune_benchmark(gpu, true).map(|(e, _)| e),
-            };
-            let settle = self.end_measurement();
-            // A cancellation during settling cannot erase an observed failure.
-            if matches!(measurement, Ok(Evidence::Unstable))
-                && let Err(stop) = settle
-            {
-                job.finish(&*self.service, &trial, Evidence::Unstable)?;
-                return Err(stop.into());
-            }
-            let evidence = match settle.and(measurement) {
-                Ok(e) => e,
-                Err(Stop::Abort) => {
-                    job.stop(&*self.service)?;
-                    return Err(TuneError::Stopped);
-                }
-                Err(stop) => {
-                    job.pause(&*self.service)?;
+            // An incomplete measurement says nothing about the settings. Measure again once
+            // while the trial is still applied, so an unattended run pauses only when the
+            // problem repeats.
+            let mut measured_again = false;
+            let evidence = loop {
+                self.incomplete = None;
+                let measurement = match trial.stress() {
+                    Some((cycles, cycle)) => {
+                        let owns = |s: &ServiceState| job.still_running(s);
+                        let plan = Screen {
+                            cycles,
+                            cycle,
+                            settle_early: trial.settle_early,
+                            bandwidth: trial.measures_bandwidth(),
+                        };
+                        self.tune_screen(gpu, plan, &owns)
+                    }
+                    None => self.tune_benchmark(gpu).map(|(e, _)| e),
+                };
+                let settle = self.end_measurement();
+                // A cancellation during settling cannot erase an observed failure.
+                if matches!(measurement, Ok(Evidence::Unstable))
+                    && let Err(stop) = settle
+                {
+                    job.finish(&*self.service, &trial, Evidence::Unstable)?;
                     return Err(stop.into());
                 }
+                let evidence = match settle.and(measurement) {
+                    Ok(e) => e,
+                    Err(Stop::Abort) => {
+                        job.stop(&*self.service)?;
+                        return Err(TuneError::Stopped);
+                    }
+                    Err(stop) => {
+                        job.pause(&*self.service)?;
+                        return Err(stop.into());
+                    }
+                };
+                if matches!(evidence, Evidence::Inconclusive)
+                    && !measured_again
+                    && !self.driver_reset_since(began_s).unwrap_or(true)
+                    && self
+                        .service
+                        .state()
+                        .is_ok_and(|state| job.still_running(&state))
+                {
+                    info!("auto-tune trial measurement incomplete: measuring again");
+                    measured_again = true;
+                    continue;
+                }
+                break evidence;
             };
             // A failed setting usually resets the driver, which the service may report only
             // after the workload ended.
@@ -353,9 +388,10 @@ impl BenchEngine {
                 return Err(error.into());
             }
             if job.paused() {
-                return Err(TuneError::Paused(
-                    "Cold Current did not return a complete measurement.".into(),
-                ));
+                return Err(TuneError::Paused(incomplete_reason(
+                    self.incomplete,
+                    measured_again,
+                )));
             }
             self.progress.completed_runs += 1;
             // Let the driver recover before the next start.
@@ -377,17 +413,11 @@ impl BenchEngine {
         self.wait_quietly(POST_RUN_SETTLE_MS)
     }
 
-    fn tune_benchmark(
-        &mut self,
-        gpu: &str,
-        already_warm: bool,
-    ) -> Result<(Evidence, Option<u32>), Stop> {
+    /// The full warm-up limit even after a verification: the warm-up ends once the
+    /// temperature settles, and an unsettled comparison would only pause the search.
+    fn tune_benchmark(&mut self, gpu: &str) -> Result<(Evidence, Option<u32>), Stop> {
         let preset = WorkloadPreset::Standard;
-        let warmup_max_ms = if already_warm {
-            self.config.warmup_max_ms.min(AUTO_TUNE_WARMUP_MAX_MS)
-        } else {
-            self.config.warmup_max_ms
-        };
+        let warmup_max_ms = self.config.warmup_max_ms;
         let measurement = self.measure_workload(
             crate::auto_tune::SCENE,
             preset,
@@ -420,15 +450,24 @@ impl BenchEngine {
                             ..Score::new(metrics.avg_fps, w)
                         })
                     }
-                    (w, low, clock) => inconclusive(&format!(
-                        "comparison: settled={} interference={} sections={} power={} one_pct_low={} clock={}",
-                        m.settled,
-                        metrics.interference,
-                        sections.is_some(),
-                        w.is_some(),
-                        low.is_some(),
-                        clock.is_some()
-                    )),
+                    (w, low, clock) => {
+                        self.incomplete = Some(if !m.settled {
+                            "The GPU temperature did not settle before the comparison."
+                        } else if metrics.interference {
+                            "Another program used the graphics card during the comparison."
+                        } else {
+                            "Cold Current did not return complete readings."
+                        });
+                        inconclusive(&format!(
+                            "comparison: settled={} interference={} sections={} power={} one_pct_low={} clock={}",
+                            m.settled,
+                            metrics.interference,
+                            sections.is_some(),
+                            w.is_some(),
+                            low.is_some(),
+                            clock.is_some()
+                        ))
+                    }
                 };
                 (evidence, clock)
             }
@@ -669,6 +708,7 @@ impl BenchEngine {
 
 /// How a trial is stressed: `cycles` repetitions of `cycle`, optionally ending early once the
 /// readings settle, with the bandwidth load afterwards.
+#[derive(Clone, Copy)]
 struct Screen {
     cycles: u32,
     cycle: StressCycle,
@@ -774,6 +814,16 @@ impl Sustained {
                 self.watts / f64::from(self.readings),
             )
         })
+    }
+}
+
+/// The pause message for a trial without a complete measurement.
+fn incomplete_reason(reason: Option<&str>, measured_again: bool) -> String {
+    let reason = reason.unwrap_or("Cold Current did not return a complete measurement.");
+    if measured_again {
+        format!("{reason} It happened again when Auto-tune measured a second time.")
+    } else {
+        reason.to_owned()
     }
 }
 

@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-bench-engine"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "millivolt-shared",
  "serde",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-bench-workload"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "flate2",
  "millivolt-build-support",
@@ -2897,14 +2897,14 @@ dependencies = [
 
 [[package]]
 name = "millivolt-build-support"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "embed-resource",
 ]
 
 [[package]]
 name = "millivolt-cli"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2917,7 +2917,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-desktop"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "futures",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-desktop-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-hw-service"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-manifest-tool"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-overlay"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "millivolt-build-support",
  "millivolt-shared",
@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-shared"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "minisign",
  "minisign-verify",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-telemetry"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "millivolt-shared",
  "millivolt-win32",
@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-tuner"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "millivolt-shared",
  "millivolt-win32",
@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "millivolt-win32"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "millivolt-shared",
  "raw-window-handle",

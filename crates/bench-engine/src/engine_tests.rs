@@ -55,6 +55,9 @@ struct World {
     published: Vec<BenchProgress>,
     workload_running: bool,
     legacy_workload: bool,
+    /// The card warms 0.1 °C a second for this long after each workload start, reaching 60 °C.
+    warm_up_ms: Option<u64>,
+    workload_started_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +125,16 @@ impl World {
             published: Vec::new(),
             workload_running: false,
             legacy_workload: false,
+            warm_up_ms: None,
+            workload_started_ms: 0,
+        }
+    }
+
+    fn temp_c(&self) -> f32 {
+        let since = self.now_ms.saturating_sub(self.workload_started_ms);
+        match self.warm_up_ms {
+            Some(ms) if self.workload_running => 60.0 - ms.saturating_sub(since) as f32 / 10_000.0,
+            _ => 60.0,
         }
     }
 
@@ -140,7 +153,7 @@ impl World {
             timestamp_ms: self.now_ms,
             gpu: GpuStats {
                 name: "Mock RTX".into(),
-                temp_c: Some(60.0),
+                temp_c: Some(self.temp_c()),
                 usage_pct: Some(if busy { 97.0 } else { self.gpu_usage_idle }),
                 clock_mhz: Some(2_700),
                 effective_clock_mhz: None,
@@ -447,6 +460,7 @@ impl WorkloadHost for MockWorkload {
     fn start(&mut self, scene: millivolt_shared::WorkloadScene) -> Result<(), String> {
         let mut w = self.0.lock().unwrap();
         w.workload_running = true;
+        w.workload_started_ms = w.now_ms;
         let scene = if w.legacy_workload {
             Default::default()
         } else {
