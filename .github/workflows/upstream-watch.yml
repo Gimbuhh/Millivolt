@@ -49,8 +49,13 @@ jobs:
           # Already proposed (same component versions on the open branch)? Then leave it alone
           # instead of pushing a new timestamp every day.
           function Get-Versions($json) { ($json | ConvertFrom-Json).components | ForEach-Object { "$($_.id)=$($_.version)" } | Sort-Object }
-          git fetch --depth 1 origin $env:BRANCH 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          # Ask first: a missing branch makes git fetch write to stderr, and with stderr redirected
+          # Windows PowerShell stops the script on it.
+          $open = git ls-remote --heads origin "refs/heads/$env:BRANCH"
+          if ($LASTEXITCODE -ne 0) { throw "could not list the branches on origin" }
+          if ($open) {
+            git fetch -q --depth 1 origin $env:BRANCH
+            if ($LASTEXITCODE -ne 0) { throw "could not fetch $env:BRANCH" }
             $proposed = Get-Versions ((git show "FETCH_HEAD:components-manifest.json") -join "`n")
             $now = Get-Versions (Get-Content components-manifest.json -Raw)
             if (-not (Compare-Object $proposed $now)) { Write-Host "Already proposed on $env:BRANCH."; exit 0 }

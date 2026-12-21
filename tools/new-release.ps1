@@ -14,7 +14,8 @@
          the release branch are new.
       2. Replaces "Unreleased" in the version's CHANGELOG.md heading with today's date, then
          checks the release notes (tools\check-release-notes.ps1).
-      3. Sets [workspace.package] version in Cargo.toml and updates Cargo.lock.
+      3. Sets [workspace.package] version in Cargo.toml, updates Cargo.lock and sets the version in
+         README.md's "This guide covers" line.
       4. Commits "chore(release): v<version>" with the notes and the version change on a new
          branch, release/v<version>.
 
@@ -24,7 +25,7 @@
 
       1. Checks the branch (main, equal to origin/main), a clean working tree and that the tag is
          new.
-      2. Checks that Cargo.toml carries the version and the notes are dated and match.
+      2. Checks that Cargo.toml and README.md carry the version and the notes are dated and match.
       3. Creates the annotated tag v<version> on main.
 
     It does not push. Pushing the tag starts .github/workflows/release.yml, which builds the
@@ -80,6 +81,13 @@ function Get-CargoVersion {
     return $found.Groups[2].Value
 }
 
+function Get-GuideVersion([string]$Readme) {
+    $found = [regex]::Matches($Readme, $script:guidePattern)
+    if ($found.Count -ne 1) { throw "README.md must have one 'This guide covers **vX.Y.Z**' line, found $($found.Count)" }
+    return $found[0].Groups[2].Value
+}
+
+$guidePattern = '(This guide covers \*\*v)(\d+\.\d+\.\d+)(\*\*)'
 $versionPattern = '(?ms)(\[workspace\.package\].*?^version\s*=\s*")([^"]+)(")'
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "version must look like X.Y.Z (e.g. 1.0.0), got '$Version'" }
@@ -103,6 +111,8 @@ try {
         Write-Host "[2/3] Checking the version and release notes"
         $cargo = Get-CargoVersion
         if ($cargo -ne $Version) { throw "Cargo.toml says $cargo, not $Version; merge the release pull request first" }
+        $guide = Get-GuideVersion ([IO.File]::ReadAllText((Join-Path $Root "README.md")))
+        if ($guide -ne $Version) { throw "README.md says the guide covers v$guide, not v$Version" }
         $changelog = [IO.File]::ReadAllText((Join-Path $Root "CHANGELOG.md"))
         if ($changelog -match ('(?m)^## v' + [regex]::Escape($Version) + ' - Unreleased')) {
             throw "the $Version changelog entry still says Unreleased"
@@ -140,6 +150,10 @@ try {
         if ($previous) { throw "$Version is already released; pick a higher version" }
     }
 
+    $readmePath = Join-Path $Root "README.md"
+    $readme = [IO.File]::ReadAllText($readmePath)
+    $guideVersion = Get-GuideVersion $readme
+
     Write-Host "[2/4] Checking the release notes"
     $changelogPath = Join-Path $Root "CHANGELOG.md"
     if (Test-Path $changelogPath) {
@@ -164,10 +178,15 @@ try {
     } else {
         Write-Host "[3/4] Version is already $Version"
     }
+    if ($guideVersion -ne $Version) {
+        $readme = [regex]::new($guidePattern).Replace($readme, "`${1}$Version`${3}", 1)
+        [IO.File]::WriteAllText($readmePath, $readme, (New-Object Text.UTF8Encoding $false))
+        Write-Host "      README.md: the guide covers v$Version (was v$guideVersion)"
+    }
 
     Write-Host "[4/4] Committing on $Branch"
     Invoke-Git switch -q -c $Branch
-    Invoke-Git add -- Cargo.toml Cargo.lock CHANGELOG.md $NotesFile
+    Invoke-Git add -- Cargo.toml Cargo.lock CHANGELOG.md README.md $NotesFile
     git diff --cached --quiet
     if ($LASTEXITCODE -eq 0) {
         Invoke-Git switch -q main
