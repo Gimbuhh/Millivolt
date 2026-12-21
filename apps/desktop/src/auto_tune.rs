@@ -1684,6 +1684,7 @@ impl MainView {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .when(s.mock_mode, |d| {
                                         d.child(note("Demo mode uses simulated readings."))
                                     })
@@ -1753,7 +1754,7 @@ impl MainView {
                 page = page.child(
                     line_up()
                         .mt(px(5.))
-                        .child(note(info).flex_1())
+                        .child(note(info).flex_1().min_w_0())
                         .child(self.results_view_toggle(cx)),
                 );
                 let mut table_rows: Vec<(usize, Div)> = Vec::new();
