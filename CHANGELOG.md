@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.4 - Unreleased
+## v1.2.4 - 2026-12-21
 
 Millivolt v1.2.4 puts your card back to Stock after a graphics driver reset, keeps imported stress-test passes and lets you rebuild adaptive profiles after a new Stock capture.
 

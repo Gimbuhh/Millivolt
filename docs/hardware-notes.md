@@ -50,6 +50,7 @@ Checked 2026-12-10 (Fast Startup off):
 * Every undervolt failure seen on the reference card logged **one `nvlddmkm` 153 and no `Display` 4101**, so listening to `nvlddmkm` is essential.
 * `Display` 4127 (an informational "turn on Auto HDR" notice logged when a game starts) is not a reset and is not counted.
 * The track record was checked live: 5 minutes of Hades II with the Balanced preset as the everyday profile were saved as 5 min of gaming; making 840 mV / 2850 MHz the everyday profile with the game open reset the driver about 3 s later (`nvlddmkm` 153), which that profile's record showed as "1 driver reset" with the date, and the service counted 1 of the 2 resets that turn on Safe Mode.
+* **Back to Stock after one reset (2026-12-21, v1.2.4 test build):** one deliberate failure of an 810 mV / 2722 MHz everyday profile logged one `nvlddmkm` 153, and the service had the card at confirmed Stock 2.8 s later, without a second failure or Safe Mode. One sample, with the app window and the keepalive drawing. See [hardware-records.md](hardware-records.md#v124-development-checks-2026-12-21).
 
 ### Driver recovery after a failed trial
 
