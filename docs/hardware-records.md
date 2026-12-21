@@ -461,3 +461,14 @@ One supervised three-goal default search (`live_validation m13`, no automatic re
   * Single-profile export, the card buttons, reordering in **Cards**, the edit form placement and scroll, and the switch animation all worked.
 * **Not checked on hardware:** a card match after a Windows reinstall with a file exported by v1.2.1.
 * **Published installer (2026-12-21):** the release workflow's installer (15,650,017 bytes, SHA-256 `2d847dd05f2026c7f1f31eb9a3e2136c7aaf914ca167d4770e23b05e3268375c`) also passed a fresh install and an upgrade from v1.2.0 in Windows Sandbox before publication. Component list v8 lists it and verifies with the compiled-in key.
+
+## v1.2.2: unsettled Efficiency comparison (2026-12-21)
+
+An unattended v1.2.1 Auto-tune run with all three goals on the reference card (driver 610.88, after the maintainer's factory reset) paused at 03:15 local time with "Cold Current did not return a complete measurement." and waited about two hours for **Resume**. Times below are UTC, from `millivolt-desktop.log`.
+
+* **Before the pause:** the search started at 01:43, Balanced 885 mV / 2782 MHz with +3000 MHz memory passed its five-minute verification (171 to 174 W on the stress mix, 63 to 64 °C) and its comparison (500.8 FPS, 241.2 W, 67 °C). Driver resets during the search were logged at 01:49:13, 01:49:39 and 01:51:03 (`nvlddmkm` event 153), all during screening.
+* **Efficiency verification:** 835 mV / 2722 MHz (2737 MHz sustained) passed all five minutes at 155 to 156 W. The card cooled from 63 °C in minute 1 to 59 °C in minutes 4 and 5.
+* **Efficiency comparison:** the benchmark started at 02:13:05. Its warm-up hit the 60 s cap for comparisons before the temperature settled, and at 02:15:11 the trial was logged as `comparison: settled=false interference=false sections=true power=true one_pct_low=true clock=true`. Every other reading was complete. No driver reset occurred after 01:51:03.
+* **State afterwards:** the card was at Stock, the checkpoint kept the Efficiency comparison queued, and the Balanced result stayed available.
+* **Change in v1.2.2:** comparisons use the full 120 s warm-up limit, and an incomplete measurement is measured again once before Auto-tune pauses. Mock tests cover both; the fix was not yet run on hardware when this entry was written.
+* **v1.2.2 candidate checks:** formatting, Clippy and `cargo test --workspace` pass. The unsigned installer (15,654,504 bytes, SHA-256 `d1b34664a14ead5c7a286385ee2f61536a3b8fe5ee71963642e08efba34e1d81`) passed a fresh install and an upgrade from v1.2.1 in Windows Sandbox: automatic service, five program versions (1.2.2), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected.

@@ -81,7 +81,10 @@ fn bad_stock_stops_before_any_trial() {
         WorkloadFault::Exit,
     ] {
         let (h, device) = ready();
-        h.w().workload_script.insert(("stock".into(), 1), fault);
+        // An exit is incomplete, not unstable: Stock is measured again once.
+        for n in [1, 2] {
+            h.w().workload_script.insert(("stock".into(), n), fault);
+        }
         assert!(start(&h, &device).is_err());
         assert!(!h.dir.join("auto-tune.json").exists());
         assert!(!h.w().workload_running);
@@ -105,16 +108,66 @@ fn mismatch_or_missing_stock_power_never_starts_search() {
     }
 }
 
+/// The workload exits during the second trial and again when it is measured a second time.
+fn exit_twice(h: &Harness) {
+    for n in [2, 3] {
+        h.w()
+            .workload_script
+            .insert(("auto-tune".into(), n), WorkloadFault::Exit);
+    }
+}
+
 #[test]
-fn child_exit_pauses_and_explicit_resume_does_not_repeat_stock() {
+fn one_child_exit_is_measured_again_without_pausing() {
     let (h, device) = ready();
     h.w()
         .workload_script
         .insert(("auto-tune".into(), 2), WorkloadFault::Exit);
+    assert!(matches!(start(&h, &device), Ok(Decision::Recommend { .. })));
+    assert!(h.w().applied.is_stock());
+    assert!(session_applies_only(&h.w().calls));
+}
+
+#[test]
+fn one_incomplete_stock_benchmark_is_measured_again() {
+    let (h, device) = ready();
+    h.w()
+        .workload_script
+        .insert(("stock".into(), 1), WorkloadFault::Exit);
+    assert!(matches!(start(&h, &device), Ok(Decision::Recommend { .. })));
+    // Two Stock benchmarks and one Stock screening.
+    assert_eq!(h.w().workload_measures["stock"], 3);
+}
+
+#[test]
+fn a_comparison_after_a_cooler_verification_waits_for_the_card_to_warm_up() {
+    let (h, device) = ready();
+    // Each workload start finds the card 8 °C cooler, and it warms 0.1 °C a second: the
+    // temperature settles about 90 s in, past the old 60 s limit for comparisons.
+    h.w().warm_up_ms = Some(80_000);
+    let result = start(&h, &device);
+    assert!(
+        matches!(result, Ok(Decision::Recommend { .. })),
+        "{result:?}"
+    );
+    // Every trial, comparisons included, was measured once.
+    let w = h.w();
+    let trials = w
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("apply:auto-tune:"))
+        .count();
+    assert_eq!(w.workload_measures["auto-tune"] as usize, trials);
+}
+
+#[test]
+fn child_exit_twice_pauses_and_explicit_resume_does_not_repeat_stock() {
+    let (h, device) = ready();
+    exit_twice(&h);
     assert!(matches!(start(&h, &device), Err(TuneError::Paused(_))));
     assert!(h.w().applied.is_stock());
     assert!(!h.w().workload_running);
-    assert_eq!(h.w().workload_measures["auto-tune"], 2);
+    assert_eq!(h.w().workload_measures["auto-tune"], 3);
     assert!(matches!(
         h.engine().auto_tune(&device, TuneRequest::Resume),
         Ok(Decision::Recommend { .. })
@@ -125,9 +178,7 @@ fn child_exit_pauses_and_explicit_resume_does_not_repeat_stock() {
 #[test]
 fn resume_sets_the_everyday_profile_aside_and_puts_it_back() {
     let (h, device) = ready();
-    h.w()
-        .workload_script
-        .insert(("auto-tune".into(), 2), WorkloadFault::Exit);
+    exit_twice(&h);
     assert!(matches!(start(&h, &device), Err(TuneError::Paused(_))));
     // After a restart the service applies the everyday profile again at sign-in.
     daily_prior(&h);
@@ -340,8 +391,12 @@ fn incomplete_load_cycle_cannot_advance_as_a_pass() {
             });
         }
     }));
-    assert!(matches!(start(&h, &device), Err(TuneError::Paused(_))));
-    assert_eq!(h.w().workload_measures["auto-tune"], 1);
+    let Err(TuneError::Paused(reason)) = start(&h, &device) else {
+        panic!("a repeated incomplete cycle pauses the search");
+    };
+    assert!(reason.contains("second time"), "{reason}");
+    // Measured again once before pausing.
+    assert_eq!(h.w().workload_measures["auto-tune"], 2);
     assert!(h.w().applied.is_stock());
 }
 

@@ -34,11 +34,10 @@ pub const SETTLE_WINDOW_MS: u64 = 30_000;
 /// Minimum warm-up time before a benchmark can declare temperature settled.
 pub const SETTLE_MIN_MS: u64 = 30_000;
 pub const SETTLE_RANGE_C: f32 = 2.0;
-/// Mode B warm-up limit; a run that hits it is flagged "not settled".
+/// Mode B warm-up limit; a run that hits it is flagged "not settled". Auto-tune uses it for
+/// every comparison: a warm card settles within the 30 s minimum anyway, and a card that cooled
+/// during a low-power verification needs longer (Efficiency on the reference card: 63 to 59 °C).
 pub const WARMUP_MAX_MS: u64 = 120_000;
-/// Auto-tune comparisons start seconds after 5-minute verification of the same profile,
-/// so the card is already warm and needs at most 60 s to re-equalize.
-pub const AUTO_TUNE_WARMUP_MAX_MS: u64 = 60_000;
 /// Reference curve (captured only at stock, idle and cool): the card counts as idle when its median GPU
 /// usage over the last 10 s is at most 15 % (a desktop with a few open windows, not a game)…
 pub const REFERENCE_IDLE_WINDOW_MS: u64 = 10_000;
@@ -249,6 +248,8 @@ pub struct BenchEngine {
     progress: BenchProgress,
     last: Option<TelemetrySnapshot>,
     temps: VecDeque<(u64, f32)>,
+    /// Why the last Auto-tune measurement was incomplete, in words for the pause message.
+    incomplete: Option<&'static str>,
 }
 
 impl BenchEngine {
@@ -268,6 +269,7 @@ impl BenchEngine {
             progress: BenchProgress::default(),
             last: None,
             temps: VecDeque::new(),
+            incomplete: None,
         }
     }
 
