@@ -552,3 +552,18 @@ Not checked: a real monitor on this build, other virtual displays, USB display a
 | 60 FPS | every 30 ms | 130 / 182 / 199 ms | 110 ms |
 
 Without flushing the rows matched the windows' own rates (61.0 and 240.1 per second). The flush runs leave out rows read in the first 2.5 s, and all 306 flush calls succeeded. The program used at most 0.52 % of one core and 12 MB. The cost of flushing itself wasn't measured. Killing the program left its trace session running every time, and `--terminate_existing_session` removed it. Not measured: 240 FPS with a 30 ms flush, a real game, and the program started by the service.
+
+**FPS through the service, live (same day at 03:48, installed branch build, 15,863,270 bytes, SHA-256 `81abc385c8cc5a05f2b17b242e20de8fef11b1c5858cfe271c5753225be5e7e9`).** The service detected Wuthering Waves for the app, copied the console program to protected storage with the pinned hash and started it for the game's process ID. Read for 20 s over the service pipe, without elevation, while the app and the CLI read the same game:
+
+| Check | Result |
+| :--- | :--- |
+| Frames | 1,199 in 19,967 ms: 60.0 FPS, the same from the count and from the frame times. The frame times add up to the elapsed time, so none are missing. |
+| Frame time p50 / p95 / p99 / max | 16.6 / 17.1 / 17.1 / 17.3 ms |
+| Delay p50 / p95 / max | 143 / 198 / 226 ms |
+| Time between deliveries p50 / p95 / max | 105 / 116 / 116 ms |
+| `telemetry --pid` | 60.0 FPS, 1 % low 57.7 to 58.6 FPS, DXGI, present mode unknown |
+| Programs running for the three readers | One |
+| CPU, share of one core | Service 0.34 %, console program below 0.01 %. Windows' System process 6.2 % and 9.9 % in two runs with the app running and 6.0 % without, so the app's share there, the flushing included, is somewhere between 0 and 4 %. |
+| Quitting the app | The console program was gone within 10 ms, its trace session was gone when checked a second later, and the undervolt stayed on. After the app was started again, the capture started again by itself. |
+
+Not checked: a game above 60 FPS through the service, a move between a virtual and a real monitor, closing the game, a service that is killed, and Windows Sandbox.

@@ -111,6 +111,7 @@ pub struct ServiceEngine<T, C, A, E> {
     tdr: Arc<E>,
     cpu_reader: Arc<dyn PrivilegedCpuSensorReader>,
     components: Arc<dyn ComponentManager>,
+    frame_captures: Option<Arc<crate::frame_capture::FrameCaptures>>,
     display_reloads: Arc<dyn DisplayReloadSource>,
     /// Read-back scheduled by a display-driver reload.
     reload_check: Option<ReloadCheck>,
@@ -231,6 +232,7 @@ where
                 "PawnIO CPU sensor reader not attached",
             )),
             components: Arc::new(crate::components::NoComponentManager),
+            frame_captures: None,
             display_reloads: Arc::new(NoDisplayReloads),
             reload_check: None,
             crash_reset: None,
@@ -268,6 +270,21 @@ where
     pub fn with_cpu_reader(mut self, cpu_reader: Arc<dyn PrivilegedCpuSensorReader>) -> Self {
         self.cpu_reader = cpu_reader;
         self
+    }
+
+    /// Attach the frame capture for games on a virtual display.
+    pub fn with_frame_captures(
+        mut self,
+        captures: Arc<crate::frame_capture::FrameCaptures>,
+    ) -> Self {
+        self.frame_captures = Some(captures);
+        self
+    }
+
+    /// Shared handle to the frame capture. Pipe handlers serve `ReadGameFrames` from it without
+    /// waiting for tuner operations.
+    pub fn frame_captures(&self) -> Option<Arc<crate::frame_capture::FrameCaptures>> {
+        self.frame_captures.clone()
     }
 
     /// Attach the vetted [`ComponentManager`].
@@ -1035,6 +1052,10 @@ where
                 let reading = self.cpu_reader.read_sensors();
                 Ok(ServiceResponse::CpuSensors { reading })
             }
+            // Served by the pipe connection that owns the capture; here there is none.
+            ServiceRequest::ReadGameFrames { .. } => Ok(ServiceResponse::GameFrames {
+                frames: Default::default(),
+            }),
             ServiceRequest::GetComponentStatuses => Ok(ServiceResponse::ComponentStatuses {
                 overview: Box::new(self.components.overview()),
             }),

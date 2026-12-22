@@ -354,6 +354,7 @@ impl MainView {
             Some(exe) if pm.frames_unavailable => {
                 format!("{exe} · FPS isn’t available on a virtual display")
             }
+            Some(exe) if pm.virtual_display => format!("{exe} · on a virtual display"),
             Some(exe) => format!("{exe} · checking how Windows shows it…"),
             None => "No game running".into(),
         };

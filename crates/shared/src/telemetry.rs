@@ -220,9 +220,10 @@ pub struct GameInfo {
     pub exe_name: String,
     pub graphics_api: GraphicsApi,
     pub present_mode: PresentMode,
-    /// The game fills a virtual display, where PresentMon can't measure frames, and none arrive.
+    /// The game is on a virtual display, where the PresentMon Service has no frames. Its frames
+    /// come from the service's own capture ([`GameFrames`]) or not at all.
     #[serde(default)]
-    pub frames_unavailable: bool,
+    pub virtual_display: bool,
 }
 
 /// Windowed frame pacing summary from PresentMon dynamic query.
@@ -273,6 +274,13 @@ pub struct TelemetrySnapshot {
     pub capture: Option<crate::bench::CaptureIndicator>,
 }
 
+impl TelemetrySnapshot {
+    /// The tracked game has no frame data because it is on a virtual display.
+    pub fn frames_unavailable(&self) -> bool {
+        self.frames.is_none() && self.game.as_ref().is_some_and(|g| g.virtual_display)
+    }
+}
+
 /// Single per-frame frametime sample from PresentMon frame query.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameSample {
@@ -284,6 +292,29 @@ pub struct FrameSample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameBatch {
     pub pid: u32,
+    pub samples: Vec<FrameSample>,
+}
+
+/// Most samples in one [`GameFrames`], so a response stays below the pipe's 64 KiB limit.
+pub const MAX_GAME_FRAMES: usize = 512;
+
+/// State of the service's frame capture for a game on a virtual display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameCaptureState {
+    Starting,
+    Running,
+    /// PresentMon's console program is missing, not the vetted one, or ended.
+    #[default]
+    Unavailable,
+}
+
+/// Frames `hw-service` captured for `ServiceRequest::ReadGameFrames`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GameFrames {
+    pub state: FrameCaptureState,
+    pub graphics_api: GraphicsApi,
+    /// At most [`MAX_GAME_FRAMES`]; the next request returns the rest.
     pub samples: Vec<FrameSample>,
 }
 

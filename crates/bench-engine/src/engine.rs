@@ -1619,18 +1619,22 @@ impl BenchEngine {
         max - min <= range_c
     }
 
-    /// Tracked game with frame data, from the latest telemetry.
+    /// Tracked game with frame data, from the latest telemetry. Not one on a virtual display:
+    /// its frames come from another source, whose results haven't been checked yet.
     fn tracked_game(&self) -> Option<(u32, String)> {
         let snap = self.last.as_ref()?;
         snap.frames.as_ref()?;
-        snap.game.as_ref().map(|g| (g.pid, g.exe_name.clone()))
+        snap.game
+            .as_ref()
+            .filter(|g| !g.virtual_display)
+            .map(|g| (g.pid, g.exe_name.clone()))
     }
 
     /// Why nothing can be captured: `otherwise`, or the virtual display the game runs on.
     fn no_game_reason(&self, otherwise: &str) -> String {
         match self.last.as_ref().and_then(|s| s.game.as_ref()) {
-            Some(g) if g.frames_unavailable => format!(
-                "{} runs on a virtual display, where FPS isn’t available, so it can’t be captured.",
+            Some(g) if g.virtual_display => format!(
+                "{} runs on a virtual display. In-game benchmarks need a real monitor.",
                 g.exe_name
             ),
             _ => otherwise.into(),

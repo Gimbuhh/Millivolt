@@ -554,7 +554,7 @@ impl Default for MockTelemetry {
                     exe_name: "MockGame.exe".into(),
                     graphics_api: GraphicsApi::D3d12,
                     present_mode: PresentMode::HardwareComposedIndependentFlip,
-                    frames_unavailable: false,
+                    virtual_display: false,
                 }),
                 frames: Some(FrameStats {
                     fps: 180.0,

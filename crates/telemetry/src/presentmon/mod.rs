@@ -16,7 +16,7 @@ const RECONNECT_BACKOFF_MS: &[u64] = &[2_000, 5_000, 10_000, 30_000];
 /// PresentMon's dynamic query keeps reporting the last window's FPS when a game stops
 /// presenting (seen live 2026-12-11: Hades II hung after a driver reset and the overlay kept
 /// showing 240 FPS), so stats are dropped once the per-frame stream has been silent this long.
-const FRAME_STALL_MS: u64 = 2_000;
+pub(crate) const FRAME_STALL_MS: u64 = 2_000;
 
 /// Errors returned by [`PresentMonBackend`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

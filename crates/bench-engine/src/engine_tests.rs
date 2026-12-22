@@ -31,7 +31,7 @@ struct World {
     game_running: bool,
     /// The game is still running but sends no frames (a hung graphics device).
     game_hung: bool,
-    /// The game fills a virtual display, so no frames can be measured.
+    /// The game is on a virtual display, with frames from the service's own capture.
     virtual_display: bool,
     gpu_usage_idle: f32,
     state: ServiceState,
@@ -174,9 +174,9 @@ impl World {
                 exe_name: "Game.exe".into(),
                 graphics_api: GraphicsApi::D3d12,
                 present_mode: PresentMode::HardwareIndependentFlip,
-                frames_unavailable: self.virtual_display,
+                virtual_display: self.virtual_display,
             }),
-            frames: (self.game_running && !self.virtual_display).then(|| FrameStats {
+            frames: self.game_running.then(|| FrameStats {
                 fps: self.fps_of(id) as f32,
                 frametime_ms: (1_000.0 / self.fps_of(id)) as f32,
                 one_pct_low_fps: None,
@@ -1359,7 +1359,7 @@ fn a_game_on_a_virtual_display_says_why_it_cannot_be_captured() {
     for (virtual_display, expected) in [
         (
             true,
-            "Game.exe runs on a virtual display, where FPS isn’t available, so it can’t be captured.",
+            "Game.exe runs on a virtual display. In-game benchmarks need a real monitor.",
         ),
         (false, "otherwise"),
     ] {

@@ -44,6 +44,7 @@ SOFTWARE.
 - **Copyright:** Copyright (C) 2017-2026 Intel Corporation
 - **Usage in Millivolt:**
   - `crates/telemetry` dynamically loads the `PresentMonAPI2.dll` deployed by the Intel PresentMon Service (`PresentMonSharedService`, >= `2.6.1`) and matches C ABI types/constants documented in `PresentMonAPI.h`.
+  - `hw-service` runs the package's console program (`PresentMon-2.6.1-x64.exe`, hash-checked) for a game on a virtual display. Millivolt doesn't ship it.
 
 ```text
 MIT License

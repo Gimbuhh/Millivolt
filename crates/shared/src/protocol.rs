@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 use crate::components::ComponentsOverview;
-use crate::telemetry::CpuSensorReading;
+use crate::telemetry::{CpuSensorReading, GameFrames};
 use crate::types::{
     ApplyMode, ClientKind, ComponentId, GpuSelector, ReferenceCurveDocument, ServiceState,
     TunerApplyResult, TunerStatus, TuningProfile,
@@ -22,7 +22,8 @@ use crate::types::{
 /// `ComponentsOverview::cpu_sensors_after_restart`.
 /// v6 (1.1.0): GetReferenceCurve reads the stored curve without recapturing it.
 /// v7 (1.2.0): typed AdaptiveV1 requests and active profiles.
-pub const PROTOCOL_VERSION: u32 = 7;
+/// v8 (after 1.2.4): `ReadGameFrames` for games on a virtual display.
+pub const PROTOCOL_VERSION: u32 = 8;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -98,6 +99,12 @@ pub enum ServiceRequest {
     VerifyActiveTuning {
         gpu: GpuSelector,
     },
+    /// Frames of the game `pid` since the last request on this connection (→ `GameFrames`), for a
+    /// game on a virtual display, where the PresentMon Service has none. The first request starts
+    /// the service's frame capture. It ends when the connection closes or asks for another game.
+    ReadGameFrames {
+        pid: u32,
+    },
 }
 
 impl ServiceRequest {
@@ -120,6 +127,7 @@ impl ServiceRequest {
                 | Self::RefreshComponentManifest
                 | Self::SetAutoUpdate { .. }
                 | Self::VerifyActiveTuning { .. }
+                | Self::ReadGameFrames { .. }
         )
     }
 }
@@ -147,6 +155,9 @@ pub enum ServiceResponse {
     },
     CpuSensors {
         reading: CpuSensorReading,
+    },
+    GameFrames {
+        frames: GameFrames,
     },
     ComponentStatuses {
         overview: Box<ComponentsOverview>,
@@ -368,6 +379,30 @@ mod tests {
 
         // Installing CPU sensors takes no arguments at all.
         let bad = br#"{"op":"install_cpu_sensors","component":"pawn_io_driver"}"#;
+        let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(bad);
+        assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());
+    }
+
+    #[test]
+    fn a_full_frame_response_fits_and_the_request_carries_only_a_process_id() {
+        use crate::telemetry::{FrameCaptureState, FrameSample, GraphicsApi, MAX_GAME_FRAMES};
+        let sample = FrameSample {
+            t_ms: 1.0 / 3.0 * 1e10,
+            frametime_ms: 1.0 / 3.0,
+        };
+        let full = ServiceResponse::GameFrames {
+            frames: GameFrames {
+                state: FrameCaptureState::Running,
+                graphics_api: GraphicsApi::Dxgi,
+                samples: vec![sample; MAX_GAME_FRAMES],
+            },
+        };
+        assert!(encode_frame(&full).is_ok());
+
+        // It starts a process, so it needs the console session like every other change.
+        assert!(ServiceRequest::ReadGameFrames { pid: 1 }.is_mutating());
+        let bad = br#"{"op":"read_game_frames","pid":1,"args":"--output_file x"}"#;
         let mut frame = (bad.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(bad);
         assert!(read_frame::<_, ServiceRequest>(&mut Cursor::new(frame)).is_err());
