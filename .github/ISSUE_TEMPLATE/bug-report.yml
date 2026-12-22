@@ -1,0 +1,79 @@
+name: Bug report
+description: Something in Millivolt doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping to make Millivolt better. **Everyone can read this report**, so leave out anything private.
+
+        Found a security problem? Please [report it privately](https://github.com/Gimbuhh/Millivolt/security/advisories/new) instead.
+
+  - type: input
+    id: millivolt-version
+    attributes:
+      label: Millivolt version
+      description: Open **Updates** in Millivolt and look at the **Millivolt** row. If Millivolt doesn't open, look in the list of installed apps in Windows Settings.
+      placeholder: v1.2.4
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Press **Windows key + R**, type `winver` and press **Enter**.
+      placeholder: Windows 11, version 25H2 (OS Build 26200.7462)
+    validations:
+      required: true
+
+  - type: input
+    id: graphics-card
+    attributes:
+      label: Graphics card
+      description: Its name is at the bottom left of the Millivolt window.
+      placeholder: GeForce RTX 5070 Ti
+    validations:
+      required: true
+
+  - type: input
+    id: driver-version
+    attributes:
+      label: NVIDIA driver version
+      description: Open **Terminal** or **Command Prompt** and run `nvidia-smi --query-gpu=driver_version --format=csv,noheader`. It only reads the version.
+      placeholder: "610.88"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Tell us what you did, what you expected and what happened instead. Add roughly when it happened, so it can be found in the logs. You can paste screenshots here.
+    validations:
+      required: true
+
+  - type: upload
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Optional, but they often show the cause.
+
+        1. Open these folders by pasting each path into File Explorer's address bar:
+           - App and overlay: `%LOCALAPPDATA%\Millivolt\logs`
+           - Service: `C:\ProgramData\Millivolt\logs`
+        2. Copy the files from the day it happened to a new folder. Dates and times in the logs are in UTC.
+        3. **Open the copies in Notepad and remove anything private**, such as your Windows user name in `C:\Users\...`.
+        4. Put the copies in one ZIP file and add it here. GitHub doesn't accept the log files on their own, because their names end in a date.
+    validations:
+      required: false
+      accept: ".zip"
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you send
+      options:
+        - label: I looked through everything I added, including logs and screenshots, and removed anything private.
+          required: true
