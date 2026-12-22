@@ -10,7 +10,7 @@ use millivolt_shared::{
     PROTOCOL_VERSION, SERVICE_NAME, ServiceRequest, ServiceResponse, read_frame, write_frame,
 };
 use millivolt_win32::pipe::VerifiedPipeStream;
-use tracing::debug;
+use tracing::warn;
 
 use crate::presentmon::FRAME_STALL_MS;
 
@@ -22,6 +22,10 @@ const READ_PERIOD_MS: u64 = 50;
 
 /// Wait before asking again for a game the service couldn't capture.
 const RETRY_MS: u64 = 30_000;
+
+/// The same after a capture that had been giving frames, at most once per [`RETRY_MS`] so a
+/// program that keeps ending isn't restarted every second.
+const QUICK_RETRY_MS: u64 = 1_000;
 
 /// Source of a game's frames other than the PresentMon Service.
 pub trait GameFrameClient: Send {
@@ -48,17 +52,17 @@ impl PipeGameFrameClient {
         }
     }
 
-    fn connect(&self) -> Option<VerifiedPipeStream> {
-        let mut stream =
-            VerifiedPipeStream::connect_verified(&self.pipe_name, SERVICE_NAME).ok()?;
+    fn connect(&self) -> Result<VerifiedPipeStream, String> {
+        let mut stream = VerifiedPipeStream::connect_verified(&self.pipe_name, SERVICE_NAME)
+            .map_err(|e| e.to_string())?;
         let hello = ServiceRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
             client: self.client_kind,
         };
-        write_frame(&mut stream, &hello).ok()?;
-        match read_frame(&mut stream).ok()? {
-            ServiceResponse::HelloAck { .. } => Some(stream),
-            _ => None,
+        write_frame(&mut stream, &hello).map_err(|e| e.to_string())?;
+        match read_frame(&mut stream).map_err(|e| e.to_string())? {
+            ServiceResponse::HelloAck { .. } => Ok(stream),
+            other => Err(format!("{other:?}")),
         }
     }
 }
@@ -66,7 +70,10 @@ impl PipeGameFrameClient {
 impl GameFrameClient for PipeGameFrameClient {
     fn read(&mut self, pid: u32) -> Option<GameFrames> {
         if self.stream.is_none() {
-            self.stream = self.connect();
+            match self.connect() {
+                Ok(stream) => self.stream = Some(stream),
+                Err(error) => warn!(error, "cannot ask hw-service for the game's frames"),
+            }
         }
         let stream = self.stream.as_mut()?;
         let response = write_frame(stream, &ServiceRequest::ReadGameFrames { pid })
@@ -74,7 +81,7 @@ impl GameFrameClient for PipeGameFrameClient {
         match response {
             Ok(ServiceResponse::GameFrames { frames }) => Some(frames),
             other => {
-                debug!(?other, "no game frames from hw-service");
+                warn!(?other, "no game frames from hw-service");
                 self.stream = None;
                 None
             }
@@ -94,6 +101,10 @@ pub struct VirtualDisplayFrames {
     graphics_api: GraphicsApi,
     last_frame_ms: u64,
     next_read_ms: u64,
+    /// The capture gave frames since it was last asked for.
+    working: bool,
+    /// No quick retry before this.
+    next_quick_retry_ms: u64,
 }
 
 impl VirtualDisplayFrames {
@@ -105,6 +116,8 @@ impl VirtualDisplayFrames {
             graphics_api: GraphicsApi::Unknown,
             last_frame_ms: 0,
             next_read_ms: 0,
+            working: false,
+            next_quick_retry_ms: 0,
         }
     }
 
@@ -114,6 +127,8 @@ impl VirtualDisplayFrames {
             self.window.clear();
             self.graphics_api = GraphicsApi::Unknown;
             self.next_read_ms = 0;
+            self.working = false;
+            self.next_quick_retry_ms = 0;
         }
     }
 
@@ -129,11 +144,20 @@ impl VirtualDisplayFrames {
         let frames = self.client.read(pid).unwrap_or_default();
         if frames.state == FrameCaptureState::Unavailable {
             self.client.stop();
-            self.next_read_ms = now_ms + RETRY_MS;
+            let quick = self.working && now_ms >= self.next_quick_retry_ms;
+            self.working = false;
+            self.next_read_ms = now_ms
+                + if quick {
+                    self.next_quick_retry_ms = now_ms + RETRY_MS;
+                    QUICK_RETRY_MS
+                } else {
+                    RETRY_MS
+                };
         } else {
             self.next_read_ms = now_ms + READ_PERIOD_MS;
         }
         let newest = frames.samples.last()?.t_ms;
+        self.working = frames.state == FrameCaptureState::Running;
         self.last_frame_ms = now_ms;
         self.graphics_api = frames.graphics_api;
         self.window.extend(&frames.samples);
@@ -271,5 +295,37 @@ pub(crate) mod tests {
         // Another game is asked for at once.
         v.poll(8, RETRY_MS);
         assert_eq!(client.0.lock().unwrap().reads.last(), Some(&8));
+    }
+
+    #[test]
+    fn a_capture_that_worked_is_asked_for_again_after_a_second_but_not_over_and_over() {
+        let (mut v, client) = setup();
+        let answer = |frames| client.0.lock().unwrap().frames = frames;
+        let reads = || client.0.lock().unwrap().reads.len();
+        answer(running(frames(0.0, 60, 16.0)));
+        v.poll(7, 1_000);
+
+        // It ends: one second later it is asked for again, before the old frames expire.
+        answer(None);
+        v.poll(7, 1_050);
+        v.poll(7, 2_049);
+        assert_eq!(reads(), 2);
+        assert!(v.stats(2_050).is_some());
+        answer(running(frames(1_050.0, 60, 16.0)));
+        assert!(v.poll(7, 2_050).is_some());
+
+        // It ends again soon after: this time the wait is long.
+        answer(None);
+        v.poll(7, 2_100);
+        v.poll(7, 2_099 + RETRY_MS);
+        assert_eq!(reads(), 4);
+        answer(running(frames(40_000.0, 60, 16.0)));
+        assert!(v.poll(7, 2_100 + RETRY_MS).is_some());
+
+        // Much later, a single drop is quick again.
+        answer(None);
+        v.poll(7, 90_000);
+        v.poll(7, 91_000);
+        assert_eq!(reads(), 7);
     }
 }

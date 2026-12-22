@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use millivolt_shared::{
     FrameCaptureState, FrameSample, GameFrames, GraphicsApi, MAX_GAME_FRAMES, StorageHealth,
@@ -47,6 +47,8 @@ const MAX_ROWS: usize = 2_048;
 const SWAPCHAIN_WINDOW_MS: f64 = 1_000.0;
 
 const STOP_WAIT: Duration = Duration::from_secs(2);
+/// How long a program that closed its output gets to exit before its exit code is given up.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -64,6 +66,8 @@ pub trait RunningFrameTool: Send {
     fn output(&mut self) -> Option<Box<dyn Read + Send>>;
     /// Ask for the frames buffered so far.
     fn flush(&self);
+    /// The exit code of a program that ended by itself, for the log.
+    fn exit_code(&mut self) -> Option<i32>;
     /// End the program and everything it left running.
     fn stop(&mut self);
 }
@@ -206,6 +210,13 @@ impl RunningFrameTool for RunningConsole {
         if let Err(e) = flush_trace_session(SESSION_NAME) {
             debug!(error = %e, "could not flush the frame capture session");
         }
+    }
+
+    fn exit_code(&mut self) -> Option<i32> {
+        if !wait_for_exit(&self.child, EXIT_WAIT) {
+            return None;
+        }
+        self.child.try_wait().ok().flatten()?.code()
     }
 
     fn stop(&mut self) {
@@ -460,6 +471,8 @@ fn run_capture(tool: &dyn FrameTool, pid: u32, rows: &Arc<Mutex<Rows>>, stopped:
         pid,
         "started the frame capture for a game on a virtual display"
     );
+    let started = Instant::now();
+    let mut ended_by_itself = false;
     if let Some(output) = run.output() {
         let thread_rows = Arc::clone(rows);
         std::thread::spawn(move || {
@@ -472,13 +485,34 @@ fn run_capture(tool: &dyn FrameTool, pid: u32, rows: &Arc<Mutex<Rows>>, stopped:
             Err(RecvTimeoutError::Timeout)
         ) {
             if lock(rows).ended {
+                ended_by_itself = true;
                 break;
             }
             run.flush();
         }
     }
+    let exit_code = if ended_by_itself {
+        run.exit_code()
+    } else {
+        None
+    };
     run.stop();
-    info!(pid, "ended the frame capture");
+    let frames = lock(rows).received;
+    let ran_s = started.elapsed().as_secs();
+    if ended_by_itself {
+        info!(
+            pid,
+            ran_s,
+            frames,
+            ?exit_code,
+            "ended the frame capture: its program ended by itself"
+        );
+    } else {
+        info!(
+            pid,
+            ran_s, frames, "ended the frame capture: no one reads it any more"
+        );
+    }
 }
 
 fn read_rows(output: Box<dyn Read + Send>, rows: &Mutex<Rows>) {
@@ -505,7 +539,6 @@ fn read_rows(output: Box<dyn Read + Send>, rows: &Mutex<Rows>) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
 
     /// Header and first row of a real run (hardware-records, "Games on Parsec's virtual display").
     const HEADER: &str = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,TimeInSeconds,MsBetweenSimulationStart,MsBetweenPresents,MsInPresentAPI,MsRenderPresentLatency,CPUStartQPCTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait";
@@ -613,6 +646,9 @@ mod tests {
         }
         fn flush(&self) {
             self.flushes.fetch_add(1, Ordering::SeqCst);
+        }
+        fn exit_code(&mut self) -> Option<i32> {
+            Some(0)
         }
         fn stop(&mut self) {
             self.writer = None;

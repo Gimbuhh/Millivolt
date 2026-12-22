@@ -567,3 +567,9 @@ Without flushing the rows matched the windows' own rates (61.0 and 240.1 per sec
 | Quitting the app | The console program was gone within 10 ms, its trace session was gone when checked a second later, and the undervolt stayed on. After the app was started again, the capture started again by itself. |
 
 Not checked: a game above 60 FPS through the service, a move between a virtual and a real monitor, closing the game, a service that is killed, and Windows Sandbox.
+
+**The same build over a longer session (03:50 to 06:18, same game).** From the service's log:
+
+* **Closing the game:** the capture ended at 06:18:31 and didn't start again. The console program and its trace session were gone when checked 16 minutes later, and the undervolt was still on.
+* **One drop:** after 2 h 23 min the capture ended at 06:14:06 while the game ran, and started again at 06:14:36, after the hub's 30 s wait. The cause is unknown: neither side logged a reason. A compile and an off-screen render of the overlay ran in the same second, but the same work at 06:11 caused no drop.
+* **Change:** a capture that had been giving frames is asked for again after 1 s, at most once per 30 s, and the service logs why each capture ended, how long it ran, its frame count and the program's exit code. Mock tests only so far.
