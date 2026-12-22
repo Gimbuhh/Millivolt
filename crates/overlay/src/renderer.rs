@@ -1139,8 +1139,38 @@ impl HudPainter {
         let band_top = if draw_divider { top + 8.0 } else { top };
         let band_h = 14.0;
         let cy = band_top + band_h * 0.5;
-        self.draw_mark(left, cy - 5.0, spine_brush);
         let width = (right - left - 26.) * 0.5;
+        if badge.mark_is_unit {
+            // A voltage reads like the rows above: name on the left, value and unit on the right.
+            self.draw_text(
+                &badge.sublabel,
+                &self.font_label,
+                left,
+                band_top,
+                width,
+                band_h,
+                brushes.secondary,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            let mark_x = right - MARK_W;
+            self.draw_mark(mark_x, cy - 5.0, spine_brush);
+            self.draw_text(
+                &badge.label,
+                &self.font_value_semi,
+                mark_x - MARK_UNIT_GAP - width,
+                band_top,
+                width,
+                band_h,
+                text_brush,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?;
+            return Ok(());
+        }
+        self.draw_mark(left, cy - 5.0, spine_brush);
         self.draw_text(
             &badge.label,
             &self.font_value_semi,
@@ -1754,8 +1784,10 @@ impl HudPainter {
                             }
                             BadgeTone::CaptureReady => (brushes.amber, brushes.amber),
                         };
-                        self.draw_mark(x, cy - 5., pip_brush);
-                        x += MARK_SLOT;
+                        if !badge.mark_is_unit {
+                            self.draw_mark(x, cy - 5., pip_brush);
+                            x += MARK_SLOT;
+                        }
                         self.draw_text(
                             &badge.label,
                             &self.font_value_semi,
@@ -1769,6 +1801,10 @@ impl HudPainter {
                             true,
                         )?;
                         x += badge_label_w;
+                        if badge.mark_is_unit {
+                            self.draw_mark(x + MARK_UNIT_GAP, cy - 5., pip_brush);
+                            x += MARK_UNIT_GAP + MARK_W;
+                        }
                         need_sep = true;
                     }
                 }
@@ -1806,7 +1842,7 @@ impl HudPainter {
         if vm.badge.is_some() {
             for label in [
                 "SAFE MODE",
-                "9999 mV",
+                "9999",
                 "Stock",
                 "120s",
                 "REC 99:59/99:59",
@@ -2333,7 +2369,12 @@ struct BarSlots {
     gpu_tag: f32,
 }
 
+/// Width of the drawn `mV` mark.
+const MARK_W: f32 = 18.;
+/// The mark before a label, with the gap after it.
 const MARK_SLOT: f32 = 25.;
+/// Gap between a voltage and the mark when the mark is its unit.
+const MARK_UNIT_GAP: f32 = 4.;
 
 /// Width of the Top Bar's content (without the outer padding); `draw_horizontal` advances `x`
 /// by exactly these amounts.
@@ -2399,10 +2440,10 @@ fn bar_content_width(
         }
         mem_w += s.ram_tag + 4.5 + s.mem_val;
     }
-    let badge_w = if vm.badge.is_some() {
-        MARK_SLOT + badge_label_w
-    } else {
-        0.0
+    let badge_w = match &vm.badge {
+        Some(badge) if badge.mark_is_unit => badge_label_w + MARK_UNIT_GAP + MARK_W,
+        Some(_) => MARK_SLOT + badge_label_w,
+        None => 0.0,
     };
 
     let groups = [frame_group_w, cpu_w, gpu_w, mem_w, badge_w];
