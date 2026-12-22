@@ -148,6 +148,30 @@ jobs:
           path: target/installer/Millivolt-Setup-*.exe
           if-no-files-found: error
 
+      # Here instead of in `draft`, so that nothing is compiled in a job that can write.
+      - name: Point the manifest at the installer
+        shell: powershell
+        env:
+          TAG: v${{ needs.check.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $file = "Millivolt-Setup-v$env:VERSION.exe"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
+          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+          # The draft gets the current signed list, so keep the new one apart until then.
+          Copy-Item components-manifest.json target\components-manifest.json
+          cargo run -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
+          if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
+          cargo run -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
+          if ($LASTEXITCODE -ne 0) { throw "bump failed" }
+
+      - name: Upload the new manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: components-manifest
+          path: target/components-manifest.json
+          if-no-files-found: error
+
   # Each scenario needs a clean PC, so each gets its own runner.
   installer-test:
     needs: [check, installer]
@@ -209,7 +233,8 @@ jobs:
         with:
           subject-path: ${{ env.INSTALLER }}
 
-  # The only job that can write to the repository.
+  # The only job that can write to the repository. It compiles nothing and runs only GitHub's own
+  # actions.
   draft:
     needs: [check, gates, installer, installer-test, attest]
     runs-on: windows-latest
@@ -222,12 +247,6 @@ jobs:
       TAG: v${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Saved by upstream-watch.yml on main.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: manifest-tool
-          save-if: false
 
       - name: Download installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -244,18 +263,17 @@ jobs:
           $hash = (Get-FileHash "target\installer\Millivolt-Setup-v$env:VERSION.exe" -Algorithm SHA256).Hash
           if (-not $env:SHA256 -or $hash -ne $env:SHA256) { throw "the installer is not the one that was built: $hash, expected '$env:SHA256'" }
 
-      - name: Point the manifest at the installer
+      - name: Download the new manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: components-manifest
+          path: target
+          digest-mismatch: error
+
+      - name: Show the manifest change
         shell: powershell
         run: |
-          $file = "Millivolt-Setup-v$env:VERSION.exe"
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
-          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          # The draft gets the current signed list, so keep the new one apart until then.
-          Copy-Item components-manifest.json target\components-manifest.json
-          cargo run -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
-          if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
-          cargo run -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
-          if ($LASTEXITCODE -ne 0) { throw "bump failed" }
+          if (-not (Test-Path target\components-manifest.json)) { throw "no manifest" }
           git --no-pager diff --no-index components-manifest.json target\components-manifest.json
           exit 0
 
