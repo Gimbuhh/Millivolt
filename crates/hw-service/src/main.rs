@@ -319,7 +319,7 @@ fn init_logging(
 
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
-        .with_writer(non_blocking);
+        .with_writer(move || millivolt_shared::log_privacy::LogWriter(non_blocking.clone()));
 
     if echo_stderr {
         let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);

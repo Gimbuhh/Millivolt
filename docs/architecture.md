@@ -23,7 +23,7 @@ Code conventions:
 * Rust stable, pinned in `rust-toolchain.toml`, edition 2024; Windows APIs through the `windows` crate.
 * `unsafe` only in `crates/win32` (Win32 APIs, PawnIO IOCTLs), `crates/overlay` (DirectComposition/DXGI/D2D) and the PresentMon FFI in `crates/telemetry`, each block with a `// SAFETY:` comment.
 * `thiserror` in libraries, `anyhow` in binaries. No `unwrap()`/`expect()` on runtime data in the service or the overlay.
-* `tracing` with daily files: the service logs to `%ProgramData%\Millivolt\logs`, user processes to `%LOCALAPPDATA%\Millivolt\logs`. Each log keeps its 14 newest daily files and deletes older ones at start and at each rollover. Never log the WebSocket token.
+* `tracing` with daily files: the service logs to `%ProgramData%\Millivolt\logs`, user processes to `%LOCALAPPDATA%\Millivolt\logs`. Each log keeps its 14 newest daily files and deletes older ones at start and at each rollover. Every log is written through `LogWriter` (`crates/shared/src/log_privacy.rs`), which replaces the folder name after `\Users\` with `<user>`, so a log doesn't give away the Windows user name in a path. Never log the WebSocket token.
 * Config and state files carry `schema_version` and have tested migrations.
 * Time-dependent logic takes the `Clock` trait. Every hardware-facing trait (`GpuTuner`, `TelemetrySource`, `CpuSensorProvider`, `ComponentManager`, `ServiceClient`) has a deterministic mock, so `cargo test --workspace` needs no GPU, driver or service. Hardware tests are `#[ignore]` and run by hand.
 
