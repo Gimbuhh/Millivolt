@@ -150,9 +150,16 @@ Published as v1.1.0 on 2026-12-16. Status at release (branch `release/1.1.0`, st
 
 Published as v1.2.0 on 2026-12-20. The [M13 hardening plan](docs/planning/v1.2.0-m13.md) and [archived plan](docs/planning/v1.2.0/README.md) keep the specification, milestones, concepts, hardening checks and acceptance criteria as a frozen record. Adaptive search stays development-only (see the decision log). Every live Auto-tune run still requires explicit approval.
 
+### 1.3.0: FPS on virtual displays (in preparation)
+
+On `feat/virtual-display-games`. Started because the maintainer played through Parsec and Millivolt didn't detect the game. Release notes: [release-notes/1.3.0.md](release-notes/1.3.0.md).
+
+- **Done:** detection and FPS on a virtual display (checked live with one game on Parsec's display), quick recovery after a dropped capture (mock tests), one mV in the overlay, simple-nvidia-undervolt 1.0.11 and the CSV export's version line.
+- **Before the release:** a game on a real monitor (still detected, FPS as before, the virtual display bit clear), a game above 60 FPS, a longer session with the recovery fix, and the full Windows Sandbox suite on the release candidate.
+
 ### Later
 
-- Deferred from v1.2.0, candidates for v1.3.0: passive validation of profiles in real games, and longer-term stability analytics. Later, not planned: community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
+- Deferred from v1.2.0, candidates for a later release: passive validation of profiles in real games, and longer-term stability analytics. Later, not planned: community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
 - **Microsoft Store edition (not decided).** It would give a free Microsoft signature. A packaged SYSTEM service works when sideloaded, but Store policy blocks the PawnIO driver and PresentMon's service, and rarely approves SYSTEM services (see hardware-notes). Before any work:
   - ask Partner Center for pre-approval of `packagedServices` and `localSystemServices`;
@@ -162,6 +169,8 @@ Published as v1.2.0 on 2026-12-20. The [M13 hardening plan](docs/planning/v1.2.0
 
 Why things are the way they are. Add a line when the maintainer decides something that isn't obvious from the code.
 
+- **FPS on a virtual display comes from PresentMon's console program** (2026-12-22, v1.3.0). PresentMon's service follows frames to the screen and counts none there. The service runs the pinned console program for that one game only, and real displays keep PresentMon's service. In-game benchmarks refuse a virtual display until the numbers have been compared with a real monitor. The overlay shows no virtual display label; the Overlay page does.
+- **The mV logo is the overlay's unit** (2026-12-22, v1.3.0). It follows the voltage, like any unit, instead of standing before "835 mV". Stock and the other states keep the logo first.
 - **One driver reset puts the card back to Stock** (2026-12-21, v1.2.4). Since v1.2.0 a counted reset only paused the everyday profile, but the curve survives a driver reset, so the settings that crashed stayed on the card until a second reset turned on Safe Mode. Now the first one resets to confirmed Stock and **Tuning** says why **Undervolt** is off. Two resets still turn on Safe Mode.
 - **Adaptive profiles are rebuilt, not restored with their Stock curve** (2026-12-21, v1.2.4). A new capture, also after a Windows reinstall, makes them unusable. **Rebuild** makes them again from the saved curve and asks for a new stress test. Rejected: carrying the Stock curve in exports, because the SYSTEM service would then generate curves from a file.
 - **Auto-tune must run unattended** (2026-12-21, v1.2.2). An unattended run paused after Efficiency's verification because the comparison's warm-up hit the 60 s cap for comparisons: the low-power verification had cooled the card from 63 to 59 °C. It waited about two hours for **Resume**. Comparisons now use the full 120 s warm-up limit (the warm-up still ends once the temperature settles), and an incomplete measurement, Stock's included, is measured again once while the trial stays applied. Only a second incomplete measurement pauses, and the pause message names the reason. This supersedes the 60 s cap in "Faster, more accurate Auto-tune and warm-up" below. A driver reset or failed check is still a failure, never retried.

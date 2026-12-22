@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.3.0 - Unreleased
+
+Millivolt v1.3.0 detects games and shows their FPS on a virtual display, for example when you play from another place through Parsec.
+
+### Overlay and monitoring
+
+- **Games on a virtual display**: Millivolt now detects a game that fills a virtual display, such as the one Parsec adds, and the overlay shows its FPS, 1% low, frame time and graph. Before, the game wasn't detected there, so an overlay set to **In games** stayed hidden.
+  - It can take a few seconds after you switch to the game. **Overlay** then shows the game with "on a virtual display".
+  - The FPS is what your PC renders. Stutter or lost frames in the stream itself don't show in it.
+  - It needs **Intel PresentMon**, like FPS on a real monitor, and adds nothing to the game: no injection, hooks or memory reads.
+  - In-game benchmarks still need a real monitor, and Millivolt says so when you start one on a virtual display.
+- **Voltage with one mV**: The overlay shows your undervolt as the voltage followed by the mV logo. Before, it showed the logo and then "835 mV". In **Classic Compact**, **UNDERVOLT** is on the left and the voltage on the right, like the other rows.
+
+### Benchmark
+
+- **CSV exports name their source**: The first line of a CSV export ends with the Millivolt version that measured the session and, when known, the graphics driver version. The columns are unchanged.
+
+### Components
+
+- **simple-nvidia-undervolt 1.0.11**: Millivolt includes the newest version of the tool that applies your undervolt. It writes the same settings to the card as 1.0.10.
+
 ## v1.2.4 - 2026-12-21
 
 Millivolt v1.2.4 puts your card back to Stock after a graphics driver reset, keeps imported stress-test passes and lets you rebuild adaptive profiles after a new Stock capture.

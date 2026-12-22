@@ -22,7 +22,7 @@ use crate::types::{
 /// `ComponentsOverview::cpu_sensors_after_restart`.
 /// v6 (1.1.0): GetReferenceCurve reads the stored curve without recapturing it.
 /// v7 (1.2.0): typed AdaptiveV1 requests and active profiles.
-/// v8 (after 1.2.4): `ReadGameFrames` for games on a virtual display.
+/// v8 (1.3.0): `ReadGameFrames` for games on a virtual display.
 pub const PROTOCOL_VERSION: u32 = 8;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
