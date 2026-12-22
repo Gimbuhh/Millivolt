@@ -301,15 +301,18 @@ where
     }
 
     /// Note whether the tracked game is on a virtual display. Once it was seen filling one, it
-    /// counts as being there until the PresentMon Service has frames for it, so minimising it
-    /// doesn't restart the capture.
+    /// counts as being there until it no longer does and the PresentMon Service has frames for
+    /// it. So neither minimising it nor a stray frame, which PresentMon does see now and then on
+    /// a virtual display, restarts the capture.
     fn update_virtual_display(&mut self, target_pid: Option<u32>, presentmon_has_frames: bool) {
         let connected = matches!(self.presentmon.status(), PresentMonStatus::Connected { .. });
         let there = target_pid.filter(|&pid| {
             connected
-                && !presentmon_has_frames
-                && (self.virtual_display_pid == Some(pid)
-                    || self.watcher.fills_indirect_display(pid))
+                && if self.virtual_display_pid == Some(pid) {
+                    !presentmon_has_frames || self.watcher.fills_indirect_display(pid)
+                } else {
+                    !presentmon_has_frames && self.watcher.fills_indirect_display(pid)
+                }
         });
         if there != self.virtual_display_pid {
             self.leave_virtual_display();
@@ -1028,18 +1031,18 @@ mod tests {
         }
 
         /// A hub that tracks a game on a virtual display, with a scripted service.
-        fn with_service() -> (Hub, ScriptedClient, Arc<MockClock>) {
-            let (mut hub, _desktop, clock) = setup(true);
+        fn with_service() -> (Hub, ScriptedClient, Arc<Desktop>, Arc<MockClock>) {
+            let (mut hub, desktop, clock) = setup(true);
             let client = ScriptedClient::default();
             client.0.lock().unwrap().frames = running(frames(0.0, 60, 16.0));
             hub.virtual_frames = Some(VirtualDisplayFrames::new(Box::new(client.clone())));
             hub.set_override_pid(Some(19920));
-            (hub, client, clock)
+            (hub, client, desktop, clock)
         }
 
         #[test]
         fn the_service_supplies_the_frames_presentmon_lacks() {
-            let (mut hub, client, clock) = with_service();
+            let (mut hub, client, _desktop, clock) = with_service();
             let snap = hub.poll_snapshot();
             assert_eq!(snap.frames.unwrap().fps, 62.5);
             let game = snap.game.unwrap();
@@ -1059,23 +1062,36 @@ mod tests {
 
         #[test]
         fn the_capture_ends_when_presentmon_has_frames_or_tracking_stops() {
-            type Leave = fn(&mut Hub);
+            type Leave = fn(&mut Hub, &Desktop);
             let ways: [(&str, Leave); 4] = [
-                ("moved to a real monitor", |h| {
+                ("moved to a real monitor", |h, d| {
+                    *d.fills_virtual_display.lock().unwrap() = false;
                     h.update_virtual_display(Some(19920), true);
                 }),
-                ("game closed", |h| h.update_virtual_display(None, false)),
-                ("Tuning only", |h| h.set_tuning_only(true)),
-                ("PresentMon update", |h| h.set_presentmon_paused(true)),
+                ("game closed", |h, _| h.update_virtual_display(None, false)),
+                ("Tuning only", |h, _| h.set_tuning_only(true)),
+                ("PresentMon update", |h, _| h.set_presentmon_paused(true)),
             ];
             for (why, leave) in ways {
-                let (mut hub, client, _clock) = with_service();
+                let (mut hub, client, desktop, _clock) = with_service();
                 hub.poll_snapshot();
                 assert_eq!(client.0.lock().unwrap().stops, 0, "{why}");
-                leave(&mut hub);
+                leave(&mut hub, &desktop);
                 assert_eq!(client.0.lock().unwrap().stops, 1, "{why}");
                 assert!(!hub.on_virtual_display() && hub.ring_buffer().is_empty());
             }
+        }
+
+        #[test]
+        fn a_stray_presentmon_frame_or_a_minimised_game_keeps_the_capture() {
+            let (mut hub, client, desktop, _clock) = with_service();
+            hub.poll_snapshot();
+            hub.update_virtual_display(Some(19920), true);
+            assert!(hub.on_virtual_display());
+            *desktop.fills_virtual_display.lock().unwrap() = false;
+            hub.update_virtual_display(Some(19920), false);
+            assert!(hub.on_virtual_display());
+            assert_eq!(client.0.lock().unwrap().stops, 0);
         }
 
         #[test]

@@ -591,3 +591,17 @@ Local build of `feat/virtual-display-games` at `5e7add3` (`Millivolt-Setup-v1.3.
 * **Closing the game:** the capture ended while the game was still shutting down, logged as "no one reads it any more" with its run time and frame count. The console program was gone. No driver reset or program crash was logged in the session.
 * **Windows Sandbox:** a fresh install and an upgrade from the published v1.2.4 passed: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0), kept settings and default removal. PresentMon could not be downloaded in the offline guests, as expected.
 * **Not checked:** the quick recovery on hardware, because no capture dropped; a session as long as the one with the drop; a real monitor; a game above 60 FPS; frame capture in Sandbox, which has no GPU or PresentMon.
+
+## Frozen 9.8 FPS on Parsec's display (2026-12-22)
+
+Installed v1.3.0 build of `5e7add3`, Wuthering Waves on Parsec's display (3440 x 1440, 60 Hz, the only active one). Parsec's display was created at 19:01:05 and the game started at 19:02:29. The maintainer reported 10 FPS on the overlay.
+
+| Source, between 19:04 and 19:09 | Reading |
+| :--- | :--- |
+| Millivolt's local API, 10 s | The same 9.817304 FPS, 101.86 ms and 4.69 FPS 1 % low in every message; `composed_flip`; `virtual_display` false |
+| A new PresentMon session for the game (CLI, `--no-service`), 9 s | No stats and no frames; `virtual_display` true |
+| The service's capture, 20 s | 60.0 FPS, 1,186 frames, longest frame 17.2 ms, delay p50 138 ms, max 209 ms |
+
+* **Cause:** PresentMon had completed a few of the game's frames while Millivolt was still checking whether it was a game, and none after tracking began. The 2-second limit for stale stats started only at the first frame after that, so the old stats stayed, counted as PresentMon having frames, and kept the service's capture from starting.
+* **Fix:** the limit starts when tracking starts, and a stray PresentMon frame no longer ends a running capture. Both cases are covered by mock tests.
+* **Installed build with the fix** (SHA-256 `562d19669c083aaaebe1e40e46a713d79b9ad53710b943cd765f60a8b0d8468d`, same game process): the capture started about 7 s after Millivolt restarted, and the local API gave 59.9 to 60.0 FPS with 1 % lows of 55 to 58 FPS for 25 s. The restart alone would probably have cleared the old stats, so this doesn't prove the fix on hardware.
