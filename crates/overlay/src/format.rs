@@ -149,7 +149,8 @@ pub fn format_badge(
             tone: BadgeTone::Neutral,
         }),
         Some(UndervoltIndicator::CappedMv { mv }) => Some(HeaderBadge {
-            label: format!("{mv} mV"),
+            // The `mV` mark drawn before the label is the unit.
+            label: mv.to_string(),
             sublabel: "UNDERVOLT".into(),
             tone: BadgeTone::Undervolt,
         }),
@@ -596,7 +597,7 @@ mod tests {
         let layout = OverlayLayout::top_bar();
         let snap = mock.poll_snapshot();
         let b = format_badge(&layout, Some(&snap)).unwrap();
-        assert_eq!(b.label, "950 mV");
+        assert_eq!(b.label, "950");
         assert_eq!(b.sublabel, "UNDERVOLT");
         assert_eq!(b.tone, BadgeTone::Undervolt);
 
@@ -647,7 +648,7 @@ mod tests {
 
         mock.snapshot.capture = None;
         let uv = format_badge(&layout, Some(&mock.poll_snapshot())).unwrap();
-        assert_eq!(uv.label, "900 mV");
+        assert_eq!(uv.label, "900");
     }
 
     #[test]

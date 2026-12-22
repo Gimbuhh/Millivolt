@@ -385,7 +385,7 @@ pub struct OverlayLayout {
     /// default: the shift is invisible in practice and protects OLED panels.
     #[serde(default = "default_true")]
     pub oled_pixel_shift: bool,
-    /// Show the active undervolt indicator (e.g. `950 mV` / `Stock` / `Safe Mode`).
+    /// Show the active undervolt indicator (the `mV` mark with e.g. `950` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
     /// Visual colour palette applied to the overlay surface and metrics.

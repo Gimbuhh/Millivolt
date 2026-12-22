@@ -1806,7 +1806,7 @@ impl HudPainter {
         if vm.badge.is_some() {
             for label in [
                 "SAFE MODE",
-                "9999 mV",
+                "9999",
                 "Stock",
                 "120s",
                 "REC 99:59/99:59",
