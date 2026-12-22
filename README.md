@@ -11,7 +11,8 @@
 <p align="center">
   <a href="https://github.com/Gimbuhh/Millivolt/releases/latest">Download</a> ·
   <a href="#anti-cheat">Anti-cheat</a> ·
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/Gimbuhh/Millivolt/issues/new?template=bug-report.yml">Report a bug</a>
 </p>
 
 ![Millivolt’s Tuning page in Glacial with an Auto-tuned Balanced profile active and its Stock vs. active voltage/clock curve](docs/images/tuning.webp)
