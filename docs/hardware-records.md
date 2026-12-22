@@ -510,3 +510,10 @@ RTX 5070 Ti, driver 610.88, everyday profile 835 mV / 2722 MHz active throughout
 | Refused: 5 mV, 99999 MHz, +90000 MHz memory, GPU 7, an unknown option, `status --no-persist` | 6 | Same, exit code 1 |
 
 `--help` also returned 0 from both. The v1.0.11 executable (8,104,960 bytes, SHA-256 `f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f`) matches GitHub's digest, isn't code-signed, like v1.0.10, and Windows Defender found nothing in it.
+
+**Live calls with v1.0.11** (approved by the maintainer, same day at 01:37 local time, elevated, card idle at 37 °C, about 3 s in total). The saved reference curve was backed up first and restored byte for byte.
+
+* **Apply** `--mv 835 --mhz 2722 --no-persist --no-elevate`: exit 0. The exported tuning, the read-back and the tuning v1.0.10 had written for the same settings hold the same 90 offsets.
+* **`clear`:** exit 0, and `status` exported no offsets.
+* **`set-reference-curve`:** exit 0, 127 points with the same fields and voltages as the saved v1.0.10 capture. Clocks differ by -15 to +22 MHz, at 37 °C against 50 °C.
+* **Side effects:** no logon task, no other file in `Program Files\simple-nvidia-undervolt`, no driver event. The everyday profile was applied again through the service (v1.0.10) with a matching read-back.
