@@ -159,6 +159,7 @@ if ($changes.Count -gt 0) {
     $summary += ""
     $summary += "- [ ] Read each project's release notes and diff since the vetted version."
     $summary += "- [ ] simple-nvidia-undervolt: CLI flags, ``status --out-tuning-file`` JSON and the profile matrix are unchanged."
+    $summary += "- [ ] simple-nvidia-undervolt: the version and hash built into the service change in the same pull request (DEVELOPMENT.md section 6)."
     $summary += "- [ ] PawnIO setup: same silent switches and exit codes."
     $summary += "- [ ] PresentMon: API major is still 3 with minor >= 4, and the MSI still installs silently."
     $summary += "- [ ] PawnIO modules: the listed ``.bin`` files still cover the supported CPUs."

@@ -304,7 +304,7 @@ fn payloads() -> Payloads {
         w.finish().unwrap();
     }
     Payloads {
-        tuner: b"MZ-simple-nvidia-undervolt-1.0.11".to_vec(),
+        tuner: b"MZ-simple-nvidia-undervolt-9.0.11".to_vec(),
         modules_zip: zip_buf.into_inner(),
         module_bin,
         pawnio_setup: b"MZ-PawnIO_setup-2.3.0".to_vec(),
@@ -320,8 +320,8 @@ fn manifest_json(version: u64, p: &Payloads) -> String {
   "schema_version": 1, "manifest_version": {version}, "published_at": "2026-12-10T00:00:00Z",
   "min_millivolt_version": "0.1.0",
   "components": [
-    {{ "id": "simple_nvidia_undervolt", "version": "1.0.11", "install_method": "tuner_executable",
-       "artifacts": [{{ "file": "simple-nvidia-undervolt.exe", "url": "{gh}/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe", "sha256": "{}", "size": {} }}] }},
+    {{ "id": "simple_nvidia_undervolt", "version": "9.0.11", "install_method": "tuner_executable",
+       "artifacts": [{{ "file": "simple-nvidia-undervolt.exe", "url": "{gh}/vuplea/snu/releases/download/v9.0.11/simple-nvidia-undervolt.exe", "sha256": "{}", "size": {} }}] }},
     {{ "id": "pawn_io_modules", "version": "0.2.13", "install_method": "pawn_io_modules_archive",
        "artifacts": [{{ "file": "release_0_2_13.zip", "url": "{gh}/namazso/PawnIO.Modules/releases/download/0.2.13/release_0_2_13.zip", "sha256": "{}", "size": {},
          "extract": [{{ "file": "AMDFamily17.bin", "sha256": "{}", "size": {} }}] }}] }},
@@ -441,7 +441,7 @@ impl H {
         };
         let routes: [(&str, &str, &Vec<u8>); 5] = [
             (
-                "https://github.com/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe",
+                "https://github.com/vuplea/snu/releases/download/v9.0.11/simple-nvidia-undervolt.exe",
                 "tuner",
                 &p.tuner,
             ),
@@ -531,8 +531,8 @@ fn tampered_manifest_is_rejected() {
     let body = manifest_json(2, &p).into_bytes();
     let sig = h.key.sign(&body);
     let mut tampered = body;
-    let pos = tampered.windows(6).position(|w| w == b"1.0.11").unwrap();
-    tampered[pos + 5] = b'2'; // 1.0.12
+    let pos = tampered.windows(6).position(|w| w == b"9.0.11").unwrap();
+    tampered[pos + 5] = b'2'; // 9.0.12
     h.publish_raw(&tampered, &sig);
     let m = h.manager();
     m.start_refresh_manifest().unwrap();
@@ -689,7 +689,7 @@ fn bad_sha256_download_is_discarded_and_nothing_is_installed() {
     m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
     let msg = assert_outcome(&m, false);
     assert!(msg.contains("SHA-256 mismatch"), "{msg}");
-    let staging = h.root.join("downloads/simple-nvidia-undervolt/1.0.11");
+    let staging = h.root.join("downloads/simple-nvidia-undervolt/9.0.11");
     assert!(!staging.join("simple-nvidia-undervolt.exe").exists());
     assert!(!staging.join("simple-nvidia-undervolt.exe.part").exists());
     assert!(!millivolt_tuner::active_record_path(&h.root).exists());
@@ -718,7 +718,7 @@ fn redirect_to_disallowed_host_is_refused() {
     let p = payloads();
     let m = h.refreshed(1, &p);
     h.http.route(
-        "https://github.com/vuplea/snu/releases/download/v1.0.11/simple-nvidia-undervolt.exe",
+        "https://github.com/vuplea/snu/releases/download/v9.0.11/simple-nvidia-undervolt.exe",
         Route::Redirect("https://evil.example/simple-nvidia-undervolt.exe".into()),
     );
     h.http.route(
@@ -783,7 +783,7 @@ fn tuner_install_swaps_active_record_and_keeps_previous() {
     m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
     assert_outcome(&m, true);
     let resolved = millivolt_tuner::resolve_active_tuner(&h.root);
-    assert_eq!(resolved.version, "1.0.11");
+    assert_eq!(resolved.version, "9.0.11");
     assert_eq!(resolved.sha256, sha(&p.tuner));
     let row = m.overview();
     let row = row.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
@@ -816,7 +816,7 @@ fn tuner_smoke_failure_keeps_previous_version_active() {
         millivolt_tuner::resolve_active_tuner(&h.root).version,
         millivolt_tuner::PINNED_TUNER_VERSION
     );
-    assert!(!h.root.join("tuner/1.0.11").exists());
+    assert!(!h.root.join("tuner/9.0.11").exists());
 }
 
 #[test]
@@ -1664,7 +1664,7 @@ fn auto_update_installs_tuner_and_modules_and_stages_app_after_a_check() {
 
     assert_eq!(
         millivolt_tuner::resolve_active_tuner(&h.root).version,
-        "1.0.11"
+        "9.0.11"
     );
     assert_eq!(
         records::vetted_module_sha256(&h.root, "AMDFamily17.bin"),
@@ -1699,7 +1699,7 @@ fn auto_update_leaves_a_rolled_back_version_alone_until_installed_by_hand() {
     assert!(m.check_if_due());
     assert_eq!(
         millivolt_tuner::resolve_active_tuner(&h.root).version,
-        "1.0.11"
+        "9.0.11"
     );
 
     m.start_rollback(ComponentId::SimpleNvidiaUndervolt)
@@ -1750,7 +1750,7 @@ fn auto_update_skips_components_that_are_not_installed() {
     let m = h.manager();
     assert!(m.check_if_due());
     assert!(!h.root.join("pawnio-modules/AMDFamily17.bin").exists());
-    assert!(!h.root.join("tuner/1.0.11").exists());
+    assert!(!h.root.join("tuner/9.0.11").exists());
 }
 
 #[test]
@@ -1759,7 +1759,7 @@ fn auto_update_uses_the_accepted_list_when_the_check_fails() {
     let p = payloads();
     h.stage_pinned_tuner();
     // v1 accepted earlier (auto-update off then); GitHub now has nothing (404), but v1 still
-    // vets 1.0.11 and the user has since turned auto-update on.
+    // vets 9.0.11 and the user has since turned auto-update on.
     let m = h.refreshed(1, &p);
     h.http.route(MANIFEST_URL, Route::Status(404));
     h.http.route(SIG_URL, Route::Status(404));
@@ -1767,7 +1767,7 @@ fn auto_update_uses_the_accepted_list_when_the_check_fails() {
     m.start_refresh_manifest().unwrap();
     assert_eq!(
         millivolt_tuner::resolve_active_tuner(&h.root).version,
-        "1.0.11"
+        "9.0.11"
     );
     let ov = m.overview();
     assert!(

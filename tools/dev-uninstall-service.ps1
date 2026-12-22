@@ -19,7 +19,7 @@ $ErrorActionPreference = "Stop"
 if (-not $StorageRoot) { $StorageRoot = Join-Path $env:ProgramData "Millivolt" }
 
 $ServiceName = "MillivoltHwService"
-$PinnedVersion = "1.0.10"
+$PinnedVersion = "1.0.11"
 $StagedTuner = Join-Path $StorageRoot "tuner\$PinnedVersion\simple-nvidia-undervolt.exe"
 
 Write-Host "[1/4] Resetting GPU to stock..."

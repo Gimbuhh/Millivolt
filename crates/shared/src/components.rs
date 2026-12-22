@@ -1380,10 +1380,12 @@ mod signature_tests {
             );
         }
         let tuner = m.entry(ComponentId::SimpleNvidiaUndervolt).unwrap();
+        // The installer bundles this file and `setup storage` accepts only the pinned hash, so
+        // both change together (DEVELOPMENT.md section 6).
         assert_eq!(tuner.artifacts[0].sha256, PINNED_TUNER_SHA256_FOR_TEST);
     }
 
     /// Mirrors `millivolt_tuner::PINNED_TUNER_SHA256` (shared cannot depend on tuner).
     const PINNED_TUNER_SHA256_FOR_TEST: &str =
-        "9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40";
+        "f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f";
 }

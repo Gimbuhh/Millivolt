@@ -81,7 +81,7 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 
 ## 3. Local Hardware Service Testing
 
-1. Build the service (`cargo build --release --workspace`). The install script downloads the pinned `simple-nvidia-undervolt.exe` (`v1.0.10`, SHA-256 `9af50e576732e2ad21b3bdf52dcaf0245bfded56c0ac49eb199eb747bf62bb40`) into `target\installer\cache\` (shared with the installer build) and refuses it if the hash differs; `-TunerExe <path>` uses a copy you already have.
+1. Build the service (`cargo build --release --workspace`). The install script downloads the pinned `simple-nvidia-undervolt.exe` (`v1.0.11`, SHA-256 `f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f`) into `target\installer\cache\` (shared with the installer build) and refuses it if the hash differs; `-TunerExe <path>` uses a copy you already have.
 2. **Install & start the service (elevated PowerShell):**
    ```powershell
    .\tools\dev-install-service.ps1
@@ -164,7 +164,7 @@ Everything except signing is automated. The signing key stays on your PC; no wor
 **Upstream updates** (simple-nvidia-undervolt, PresentMon, PawnIO setup, PawnIO modules):
 
 1. `.github/workflows/upstream-watch.yml` runs daily (and on demand). [`tools/update-manifest.ps1`](tools/update-manifest.ps1) asks the GitHub API for each project's latest release, downloads the asset, checks its size and SHA-256 against GitHub's digest and its Authenticode signer against the current entry, then edits the manifest through `millivolt-manifest-tool` and bumps `manifest_version`. It opens (or updates) one pull request on `bot/upstream-manifest` with a review checklist. Run it locally with `.\tools\update-manifest.ps1` (report only) or `-Write`.
-2. Review the upstream changes, merge, and pull.
+2. Review the upstream changes, merge, and pull. **A new simple-nvidia-undervolt can't go in alone:** the installer bundles the listed version, but the service accepts only the one built into it. Change `PINNED_TUNER_VERSION` and `PINNED_TUNER_SHA256` (`crates/tuner/src/lib.rs`), the copy in the `crates/shared/src/components.rs` test and both `tools/dev-*-service.ps1` scripts in the same pull request. CI doesn't run on the bot's pull request until you approve it there, so it doesn't show this.
 3. `.\tools\publish-manifest.ps1 -KeyPath <your key>`: validates, makes sure `manifest_version` is newer than the published one (if two merged pull requests used the same number, it raises it, as long as your checkout is not behind `origin/main`), signs (asks for the passphrase), verifies with the compiled-in key, uploads the pair to the newest release and reads it back. `-TestLocally` (elevated) first checks that the installed service adopts it. Commit the new `.minisig` through a pull request (the script prints the commands).
 4. Users' services pick it up on their next check (after start, logon or resume, at most hourly). With auto-update on, tuner and module updates install by themselves; PresentMon and the PawnIO driver get a badge and wait for a click.
 
