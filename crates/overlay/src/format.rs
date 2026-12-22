@@ -29,6 +29,8 @@ pub struct HeaderBadge {
     pub label: String,
     pub sublabel: String,
     pub tone: BadgeTone,
+    /// The label is a voltage: draw the `mV` mark after it, as its unit.
+    pub mark_is_unit: bool,
 }
 
 /// Structured hardware telemetry row (GPU or CPU) with micro load-bar progress.
@@ -117,6 +119,7 @@ pub fn format_badge(
             label: "n/a".into(),
             sublabel: "UNDERVOLT".into(),
             tone: BadgeTone::Neutral,
+            mark_is_unit: false,
         });
     };
     match &snap.safety {
@@ -125,6 +128,7 @@ pub fn format_badge(
                 label: "SAFE MODE".into(),
                 sublabel: "UV REVERTED".into(),
                 tone: BadgeTone::SafeMode,
+                mark_is_unit: false,
             });
         }
         SafetyState::AutoApplyPending { seconds_left } => {
@@ -132,6 +136,7 @@ pub fn format_badge(
                 label: format!("{seconds_left}s"),
                 sublabel: "UV PENDING".into(),
                 tone: BadgeTone::Pending,
+                mark_is_unit: false,
             });
         }
         SafetyState::Normal => {}
@@ -147,17 +152,19 @@ pub fn format_badge(
             label: "Stock".into(),
             sublabel: "Factory settings".into(),
             tone: BadgeTone::Neutral,
+            mark_is_unit: false,
         }),
         Some(UndervoltIndicator::CappedMv { mv }) => Some(HeaderBadge {
-            // The `mV` mark drawn before the label is the unit.
             label: mv.to_string(),
             sublabel: "UNDERVOLT".into(),
             tone: BadgeTone::Undervolt,
+            mark_is_unit: true,
         }),
         Some(UndervoltIndicator::Profile { profile_id }) => Some(HeaderBadge {
             label: truncate_label(profile_id.as_str(), 12),
             sublabel: "UNDERVOLT".into(),
             tone: BadgeTone::Undervolt,
+            mark_is_unit: false,
         }),
         None => {
             if let Some(ref pid) = snap.active_profile {
@@ -165,12 +172,14 @@ pub fn format_badge(
                     label: truncate_label(pid.as_str(), 12),
                     sublabel: "UNDERVOLT".into(),
                     tone: BadgeTone::Undervolt,
+                    mark_is_unit: false,
                 })
             } else {
                 Some(HeaderBadge {
                     label: "n/a".into(),
                     sublabel: "UNDERVOLT".into(),
                     tone: BadgeTone::Neutral,
+                    mark_is_unit: false,
                 })
             }
         }
@@ -192,12 +201,14 @@ fn capture_badge(capture: &millivolt_shared::CaptureIndicator) -> HeaderBadge {
             },
             sublabel,
             tone: BadgeTone::Recording,
+            mark_is_unit: false,
         }
     } else {
         HeaderBadge {
             label: "READY".into(),
             sublabel,
             tone: BadgeTone::CaptureReady,
+            mark_is_unit: false,
         }
     }
 }
@@ -598,6 +609,7 @@ mod tests {
         let snap = mock.poll_snapshot();
         let b = format_badge(&layout, Some(&snap)).unwrap();
         assert_eq!(b.label, "950");
+        assert!(b.mark_is_unit);
         assert_eq!(b.sublabel, "UNDERVOLT");
         assert_eq!(b.tone, BadgeTone::Undervolt);
 
@@ -605,6 +617,7 @@ mod tests {
         let snap_stock = mock.poll_snapshot();
         let b_stock = format_badge(&layout, Some(&snap_stock)).unwrap();
         assert_eq!(b_stock.label, "Stock");
+        assert!(!b_stock.mark_is_unit);
         assert_eq!(b_stock.sublabel, "Factory settings");
         assert_eq!(b_stock.tone, BadgeTone::Neutral);
 
