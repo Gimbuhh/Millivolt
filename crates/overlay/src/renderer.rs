@@ -1136,7 +1136,8 @@ impl HudPainter {
             }
         }
         // Centre the mark, value and sublabel on one midline between the divider and bottom edge.
-        let band_top = if draw_divider { top + 8.0 } else { top };
+        // Glyphs sit low in their line box, so the band starts 1 DIP above the geometric middle.
+        let band_top = if draw_divider { top + 7.0 } else { top };
         let band_h = 14.0;
         let cy = band_top + band_h * 0.5;
         let width = (right - left - 26.) * 0.5;
