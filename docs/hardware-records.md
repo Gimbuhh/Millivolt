@@ -573,3 +573,21 @@ Not checked: a game above 60 FPS through the service, a move between a virtual a
 * **Closing the game:** the capture ended at 06:18:31 and didn't start again. The console program and its trace session were gone when checked 16 minutes later, and the undervolt was still on.
 * **One drop:** after 2 h 23 min the capture ended at 06:14:06 while the game ran, and started again at 06:14:36, after the hub's 30 s wait. The cause is unknown: neither side logged a reason. A compile and an off-screen render of the overlay ran in the same second, but the same work at 06:11 caused no drop.
 * **Change:** a capture that had been giving frames is asked for again after 1 s, at most once per 30 s, and the service logs why each capture ended, how long it ran, its frame count and the program's exit code. Mock tests only so far.
+
+## v1.3.0 development checks (2026-12-22)
+
+Local build of `feat/virtual-display-games` at `5e7add3` (`Millivolt-Setup-v1.3.0.exe`, 15,870,161 bytes, SHA-256 `ec94b460900da14277aada06cf183d40fe2fb0b9c3669a24d75ab718c836b8ba`).
+
+* **Automated checks:** formatting, Clippy and `cargo test --workspace` pass (613 passed, 14 ignored). The import check passes on the five staged programs.
+* **Host upgrade:** the maintainer installed it over an earlier test build. All five programs match the build, and the service restored the everyday profile.
+* **Wuthering Waves on Parsec's display:** the capture started 36 s after the game process, while the game was loading, and ran without a break for 915 s with 53,950 frames. Measured over the service pipe:
+
+| When | FPS | Longest frame | Delay p50 / p95 / max |
+| :--- | :--- | :--- | :--- |
+| Loading, 20 s | 38.1 | 439 ms | 149 / 212 / 561 ms |
+| About 1 min after the detection, 20 s | 59.8 | 82 ms | 144 / 197 / 230 ms |
+| Just before closing, 7 s | 60.0 | 38 ms | 140 / 194 / 218 ms |
+
+* **Closing the game:** the capture ended while the game was still shutting down, logged as "no one reads it any more" with its run time and frame count. The console program was gone. No driver reset or program crash was logged in the session.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.2.4 passed: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0), kept settings and default removal. PresentMon could not be downloaded in the offline guests, as expected.
+* **Not checked:** the quick recovery on hardware, because no capture dropped; a session as long as the one with the drop; a real monitor; a game above 60 FPS; frame capture in Sandbox, which has no GPU or PresentMon.
