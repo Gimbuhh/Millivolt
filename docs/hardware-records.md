@@ -605,3 +605,15 @@ Installed v1.3.0 build of `5e7add3`, Wuthering Waves on Parsec's display (3440 x
 * **Cause:** PresentMon had completed a few of the game's frames while Millivolt was still checking whether it was a game, and none after tracking began. The 2-second limit for stale stats started only at the first frame after that, so the old stats stayed, counted as PresentMon having frames, and kept the service's capture from starting.
 * **Fix:** the limit starts when tracking starts, and a stray PresentMon frame no longer ends a running capture. Both cases are covered by mock tests.
 * **Installed build with the fix** (SHA-256 `562d19669c083aaaebe1e40e46a713d79b9ad53710b943cd765f60a8b0d8468d`, same game process): the capture started about 7 s after Millivolt restarted, and the local API gave 59.9 to 60.0 FPS with 1 % lows of 55 to 58 FPS for 25 s. The restart alone would probably have cleared the old stats, so this doesn't prove the fix on hardware.
+
+## v1.3.0 long session at 120 FPS (2026-12-22)
+
+The installed build with the fix above (SHA-256 `562d1966...`), Wuthering Waves capped at 120 FPS on Parsec's display, the everyday profile at 835 mV, 19:27 to 22:03 local time.
+
+* **No dropped capture.** One capture of the game ran from 19:27:33 to the last check at 22:03, 2 h 35 min. The session that dropped earlier had run for 2 h 23 min. So the quick recovery had nothing to recover from and is still covered by mock tests only.
+* **Delay at the end of the session, 20 s through the service:** 120.1 FPS, 2,398 frames, none out of order, frame time p50 8.3 ms, p99 9.1 ms, longest 10.5 ms. Delay p50 134 ms, p95 187 ms, max 218 ms, the same as at 60 FPS.
+* **Local API:** 118 to 121 FPS in the samples taken (6 to 45 s each), with 1 % lows of 104 to 112 FPS in calm scenes and dips to 45 FPS in busier play.
+* **Interruptions:** the maintainer turned off V-Sync in Parsec at about 20:54 and Parsec reconnected at about 21:30. The overlay logged waits for the screen of 0.2 to 0.4 s at 20:53:56, 21:30:57 and 21:46:18 and carried on; the capture was not affected. The cause of the last one is unknown.
+* **Resources:** private memory of the app (43 MB), the overlay (64 to 66 MB) and the service (8 MB) and their handle counts stayed level from 20:39 to 22:03.
+* **No driver event, crash or Safe Mode trigger** in the Windows and Millivolt logs.
+* **User name in logs** (next installed build, SHA-256 `7c9e5155ae72bcd2f4b23687a7896fd7a0a2698ceafc09305fe1bb2654bf9393`): the service logged a client under the user's profile folder as `C:\\Users\\<user>\\...`, and none of the 49 log lines written since the install held the user name.

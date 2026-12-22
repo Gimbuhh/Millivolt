@@ -154,11 +154,17 @@ Published as v1.2.0 on 2026-12-20. The [M13 hardening plan](docs/planning/v1.2.0
 
 On `feat/virtual-display-games`. Started because the maintainer played through Parsec and Millivolt didn't detect the game. Release notes: [release-notes/1.3.0.md](release-notes/1.3.0.md).
 
-- **Done:** detection and FPS on a virtual display (checked live with one game on Parsec's display), quick recovery after a dropped capture (mock tests), one mV in the overlay, simple-nvidia-undervolt 1.0.11 and the CSV export's version line.
-- **Before the release:** a game on a real monitor (still detected, FPS as before, the virtual display bit clear), a game above 60 FPS, a longer session with the recovery fix (15 minutes had no drop), and Windows Sandbox on the draft release's installer. The local v1.3.0 build passed a fresh install and an upgrade from v1.2.4. See hardware-records under "v1.3.0 development checks".
+- **Done:** detection and FPS on a virtual display (checked live with one game on Parsec's display, at 60 and 120 FPS and for 2 h 35 min without a drop), quick recovery after a dropped capture (mock tests), one mV in the overlay, simple-nvidia-undervolt 1.0.11 and the CSV export's version line.
+- **Before the release:** a game on a real monitor (still detected, FPS as before, the virtual display bit clear) and Windows Sandbox on the draft release's installer. The local v1.3.0 build passed a fresh install and an upgrade from v1.2.4. See hardware-records under "v1.3.0 development checks" and "v1.3.0 long session at 120 FPS".
 
 ### Later
 
+- **v1.3.1: safer files.** A patch, so that protecting saved profiles doesn't wait for the overlay work. See the [plan](docs/planning/v1.3.1.md).
+- **v1.4.0: a calmer overlay.** A slimmer **Classic Compact**, steadier numbers and **Open logs folder**, with every overlay option tested. See the [plan](docs/planning/v1.4.0.md).
+- **Bug report form on GitHub**, not tied to a release: Millivolt and Windows versions, graphics card, driver, what happened and the logs. It asks people to look through the logs before they attach them, because an issue is public. Link to it from the README.
+- **Release pipeline** (its own pull request, no app changes): run install, upgrade and uninstall tests on GitHub for each release (Windows Sandbox stays, for Windows 11); publish build provenance attestations for the installer; pin third-party actions to a commit, because `Swatinem/rust-cache` also runs in the release job that can write to the repository.
+- **Layout tests for the app**, after v1.3.1: check pages at several window sizes and 100 to 200 % scaling, because layout bugs have reached releases (v1.2.3 fixed one).
+- Smaller, not scheduled: move the README's details to a separate guide, and list Millivolt on winget.
 - Deferred from v1.2.0, candidates for a later release: passive validation of profiles in real games, and longer-term stability analytics. Later, not planned: community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
 - Re-check `minisign-verify` for upstream fixes (its SLH-DSA code was new when adopted).
 - **Microsoft Store edition (not decided).** It would give a free Microsoft signature. A packaged SYSTEM service works when sideloaded, but Store policy blocks the PawnIO driver and PresentMon's service, and rarely approves SYSTEM services (see hardware-notes). Before any work:

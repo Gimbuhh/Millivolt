@@ -218,6 +218,7 @@ Millivolt collects **no personal data, usage statistics or crash reports**, and 
 - Downloads of vetted components (`simple-nvidia-undervolt`, PawnIO, Intel PresentMon and Millivolt’s installer) come from GitHub and carry only standard request metadata (IP address and Millivolt version), subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - Turning off **Install vetted updates automatically** stops both automatic checks and automatic installs.
 - Settings, profiles and test results stay local on your PC. **Export** and **Back up** write your profiles, favorites, GPU name and (for a backup) app preferences only to the file you pick. For profiles that passed a stress test, the file also holds a check value made from your card's identifier and a random value new to each file: only the same card can match it, and two files can't be linked to each other. Millivolt reads the NVIDIA driver version locally to notice driver updates; it never leaves your PC. The local Stream Deck API accepts connections only from your PC.
+- Logs stay on your PC in `%LOCALAPPDATA%\Millivolt\logs` and `C:\ProgramData\Millivolt\logs`, at most 14 daily files per program. They record what Millivolt does, such as applied profiles, updates and errors, and which programs connect to its service. They leave out your Windows user name.
 - PawnIO and Intel PresentMon are separate programs installed with your consent; their own terms apply.
 
 ---
