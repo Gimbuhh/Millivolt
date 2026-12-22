@@ -220,6 +220,9 @@ pub struct GameInfo {
     pub exe_name: String,
     pub graphics_api: GraphicsApi,
     pub present_mode: PresentMode,
+    /// The game fills a virtual display, where PresentMon can't measure frames, and none arrive.
+    #[serde(default)]
+    pub frames_unavailable: bool,
 }
 
 /// Windowed frame pacing summary from PresentMon dynamic query.

@@ -351,6 +351,9 @@ impl MainView {
             Some(exe) if pm.present_mode != PresentMode::Unknown => {
                 format!("{exe} · {}", pm.present_mode)
             }
+            Some(exe) if pm.frames_unavailable => {
+                format!("{exe} · FPS isn’t available on a virtual display")
+            }
             Some(exe) => format!("{exe} · checking how Windows shows it…"),
             None => "No game running".into(),
         };

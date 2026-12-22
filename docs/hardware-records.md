@@ -517,3 +517,38 @@ RTX 5070 Ti, driver 610.88, everyday profile 835 mV / 2722 MHz active throughout
 * **`clear`:** exit 0, and `status` exported no offsets.
 * **`set-reference-curve`:** exit 0, 127 points with the same fields and voltages as the saved v1.0.10 capture. Clocks differ by -15 to +22 MHz, at 37 °C against 50 °C.
 * **Side effects:** no logon task, no other file in `Program Files\simple-nvidia-undervolt`, no driver event. The everyday profile was applied again through the service (v1.0.10) with a matching read-back.
+
+## Games on Parsec's virtual display (2026-12-22)
+
+RTX 5070 Ti, driver 610.88, Windows 11 26300, Millivolt v1.2.4, PresentMon 2.6.1. The PC was used through Parsec. No real monitor was active, and Parsec's virtual display (119 Hz) was the only one. Wuthering Waves (`Client-Win64-Shipping.exe`) ran in front but Millivolt showed no game.
+
+| Check | Result |
+| :--- | :--- |
+| Process name with limited query access | Read normally. The game isn't on an exclusion list. |
+| Installed v1.2.4 CLI, `telemetry --pid` on the game | Connected, no frames |
+| Same, on a D3D11 test window presenting at 60 FPS | Connected, no frames |
+| Events in PresentMon's trace session | 8,900 to 10,600 per second, none lost |
+| Same two checks after restarting `PresentMonSharedService` | No frames |
+| PresentMon console, elevated, frames tracked to the display | 0 frames in 4 s |
+| PresentMon console, elevated, `--no_track_display --no_track_gpu --no_track_input` | 238 frames in 4 s |
+| Raw `Microsoft-Windows-DXGI` events from the test window | 727 in 3 s |
+| `MonitorFromWindow` of the game, new display query | Virtual |
+| GPU usage | 18 to 34 % in total. Per process: the game 32 %, every other process below 2 % |
+
+`--no_track_display` alone is ignored with a warning while GPU tracking is on, so a first elevated run measured the same thing twice. The game's anti-cheat driver (`ACE-BASE`) was running throughout and isn't the cause, because frames arrive as soon as display tracking is off. **Track a specific game** with the game's process ID worked, without FPS.
+
+**The fix, live (same day at 03:10, branch build of `feat/virtual-display-games` installed over v1.2.4, no process ID set).** The maintainer switched to the game, which kept the graphics card 32 to 41 % busy. The installed app started its overlay about 4 s later. The same build's `telemetry` command, without `--pid`, went from no target to `Client-Win64-Shipping.exe` with "not available on a virtual display" for its frames. For the 2 min 20 s before that, with other windows in front and the game running behind them, neither detected a game. Installer: 15,682,779 bytes, SHA-256 `c42ba5ed155f20e56f6f5302a83027d4d27ef08acf66540820faf8f8feeba71a`.
+
+Not checked: a real monitor on this build, other virtual displays, USB display adapters, and the text on the Overlay page and in an in-game benchmark in the running app.
+
+**Live frames from PresentMon's console program (same day, elevated, test windows only, nothing in Millivolt uses this yet).** `PresentMon-2.6.1-x64.exe` streamed one process to standard output with `--no_track_display --no_track_gpu --no_track_input --output_stdout --qpc_time_ms`. The delay runs from the frame's start to its row being read. "Flush" is a separate elevated process calling `ControlTraceW` with `EVENT_TRACE_CONTROL_FLUSH` on the program's trace session.
+
+| Window | Flush | Delay p50 / p95 / max | Longest gap between rows |
+| :--- | :--- | :--- | :--- |
+| 60 FPS | none | 1,645 / 2,183 / 2,383 ms | 1,093 ms |
+| 240 FPS | none | 1,001 / 1,542 / 1,679 ms | 1,090 ms |
+| 60 FPS | every 100 ms | 324 / 401 / 439 ms | 110 ms |
+| 240 FPS | every 100 ms | 288 / 371 / 409 ms | 110 ms |
+| 60 FPS | every 30 ms | 130 / 182 / 199 ms | 110 ms |
+
+Without flushing the rows matched the windows' own rates (61.0 and 240.1 per second). The flush runs leave out rows read in the first 2.5 s, and all 306 flush calls succeeded. The program used at most 0.52 % of one core and 12 MB. The cost of flushing itself wasn't measured. Killing the program left its trace session running every time, and `--terminate_existing_session` removed it. Not measured: 240 FPS with a 30 ms flush, a real game, and the program started by the service.

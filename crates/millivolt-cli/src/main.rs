@@ -826,6 +826,9 @@ fn format_telemetry_block(
                 f.frametime_ms
             ));
         }
+        None if snap.game.as_ref().is_some_and(|g| g.frames_unavailable) => {
+            out.push_str("  Frames      : n/a (not available on a virtual display)\n");
+        }
         None => {
             out.push_str("  Frames      : n/a\n");
         }

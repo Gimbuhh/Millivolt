@@ -1893,6 +1893,8 @@ impl AppCore {
                 *seen = Some(game.pid);
                 false
             }
+            // Moved to a virtual display: the game still runs, only its frames can't be measured.
+            Some(game) if game.frames_unavailable => false,
             Some(game) => *seen == Some(game.pid),
         }
     }
@@ -2894,6 +2896,18 @@ mod tests {
         let st = core.clear_everyday_profile().unwrap();
         assert!(st.daily_profile.is_none());
         assert_eq!(st.active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn a_game_moved_to_a_virtual_display_is_not_stalled() {
+        let (core, _mock_svc, dir) = temp_core("virtual-display");
+        let mut snap = millivolt_shared::MockTelemetry::default().snapshot;
+        assert!(!core.frames_stalled(&snap));
+        snap.frames = None;
+        assert!(core.frames_stalled(&snap), "frames stopped: hung");
+        snap.game.as_mut().unwrap().frames_unavailable = true;
+        assert!(!core.frames_stalled(&snap));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
