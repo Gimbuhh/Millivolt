@@ -132,34 +132,6 @@ jobs:
           python tools/check_game_interaction.py target/installer/stage
           if ($LASTEXITCODE -ne 0) { throw "Policy check failed" }
 
-      - name: TEMPORARY Build broken installers
-        shell: powershell
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          $nsi = Get-Content installer\millivolt.nsi -Raw -Encoding UTF8
-          $makensis = "$env:LOCALAPPDATA\Millivolt-dev\nsis-3.10\makensis.exe"
-          $breaks = [ordered]@{
-            'missing-program' = '  File "${STAGE_DIR}\millivolt-overlay.exe"', ''
-            'manual-service' = 'start= auto obj=', 'start= demand obj='
-            'leftover' = '  Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"', ''
-            'lost-settings' = '  SetOutPath "$INSTDIR"', ('  SetShellVarContext current' + "`n" + '  Delete "$LOCALAPPDATA\Millivolt\settings.json"' + "`n" + '  SetShellVarContext all' + "`n" + '  SetOutPath "$INSTDIR"')
-            'no-presentmon' = 'components install presentmon-service', 'components install no-such-component'
-          }
-          foreach ($name in $breaks.Keys) {
-            $from, $to = $breaks[$name]
-            if (!$nsi.Contains($from)) { throw "no match: $name" }
-            [IO.File]::WriteAllText("$PWD\installer\broken.nsi", $nsi.Replace($from, $to), [Text.UTF8Encoding]::new($false))
-            $dir = (New-Item -ItemType Directory "target\broken\$name" -Force).FullName
-            & $makensis /V2 /INPUTCHARSET UTF8 /DPRESENTMON_KB=1 /DPRESENTMON_MB=1 /DPAWNIO_KB=1 /DPAWNIO_MB=1 "/DVERSION=$env:VERSION" "/DSTAGE_DIR=$PWD\target\installer\stage" "/DOUT_FILE=$dir\setup.exe" installer\broken.nsi
-            if ($LASTEXITCODE -ne 0) { throw "makensis $name" }
-          }
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: broken
-          path: target/broken
-
       - name: Hash installer
         id: hash
         shell: powershell
@@ -184,21 +156,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { broken: missing-program, scenario: fresh }
-          - { broken: manual-service, scenario: fresh }
-          - { broken: leftover, scenario: fresh }
-          - { broken: lost-settings, scenario: upgrade }
-          - { broken: no-presentmon, scenario: fresh }
-          - { broken: v1.0.1, scenario: fresh }
+        scenario: [fresh, upgrade]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: broken
-          path: target/broken
+          name: Millivolt-Setup-v${{ needs.check.outputs.version }}
+          path: target/installer
           digest-mismatch: error
 
       - name: Install, check and remove
@@ -206,12 +172,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # Reads the previous release. Not passed to the installer.
           SCENARIO: ${{ matrix.scenario }}
-          BROKEN: ${{ matrix.broken }}
           SHA256: ${{ needs.installer.outputs.sha256 }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          if ($env:BROKEN -eq 'v1.0.1') { gh release download v1.0.1 -p '*.exe' -O target\broken\v1.0.1.exe; $installer = 'target\broken\v1.0.1.exe' }
-          else { $installer = "target\broken\$env:BROKEN\setup.exe" }
+          $installer = "target\installer\Millivolt-Setup-v$env:VERSION.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if (-not $env:SHA256 -or $hash -ne $env:SHA256) { throw "the installer is not the one that was built: $hash, expected '$env:SHA256'" }
           ./tools/sandbox/Test-Installer.ps1 -Installer $installer -OnRunner $env:SCENARIO -UpgradeFrom previous
 
   # Separate from the build, so that no build script or package can sign an attestation, and from
