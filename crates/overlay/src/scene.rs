@@ -178,7 +178,7 @@ pub const MARK_W: f32 = 18.0;
 pub const MARK_H: f32 = 10.0;
 /// Gap between a voltage and the logo that is its unit.
 pub const MARK_UNIT_GAP: f32 = 4.0;
-/// Gap between the logo and a state's name after it.
+/// Gap between a state's name and the logo after it: wider, as the logo is no unit there.
 pub const MARK_LABEL_GAP: f32 = 6.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]

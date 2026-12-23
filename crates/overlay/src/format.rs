@@ -6,6 +6,8 @@ use millivolt_shared::{
     OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator, short_hardware_name,
 };
 
+use crate::scene::{MARK_LABEL_GAP, MARK_UNIT_GAP};
+
 /// Accent state for the undervolt / safety vertical spine indicator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeTone {
@@ -29,7 +31,8 @@ pub struct HeaderBadge {
     pub label: String,
     pub sublabel: String,
     pub tone: BadgeTone,
-    /// The label is a voltage: draw the `mV` mark after it, as its unit.
+    /// The label is a voltage and the `mV` mark after it is its unit: it stands closer and is
+    /// never left out.
     pub mark_is_unit: bool,
 }
 
@@ -37,6 +40,15 @@ impl HeaderBadge {
     /// A benchmark capture is running or waiting for its start.
     pub fn is_capture(&self) -> bool {
         matches!(self.tone, BadgeTone::Recording | BadgeTone::CaptureReady)
+    }
+
+    /// Space between the label and the logo after it.
+    pub fn mark_gap(&self) -> f32 {
+        if self.mark_is_unit {
+            MARK_UNIT_GAP
+        } else {
+            MARK_LABEL_GAP
+        }
     }
 }
 

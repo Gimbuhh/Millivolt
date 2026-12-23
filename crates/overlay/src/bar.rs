@@ -3,9 +3,7 @@
 use millivolt_shared::{OverlayBlockId, OverlayLayout};
 
 use crate::format::{HeaderBadge, HorizontalHwChip, HorizontalViewModel, MemoryStat};
-use crate::scene::{
-    Font, Fonts, Ink, Item, MARK_LABEL_GAP, MARK_UNIT_GAP, MARK_W, Rect, Scene, badge_inks,
-};
+use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 
 pub const HEIGHT: f32 = 32.0;
 /// Space before the first and after the last reading.
@@ -252,26 +250,16 @@ impl Bar<'_> {
 
     fn badge(&mut self, badge: &HeaderBadge) {
         let (ink, mark_ink) = badge_inks(badge.tone);
-        let mark = |x: f32, items: &mut Vec<Item>| {
-            items.push(Item::Mark {
-                x,
-                cy: HEIGHT * 0.5,
-                ink: mark_ink,
-            });
-        };
-        if !badge.mark_is_unit {
-            mark(self.x, &mut self.items);
-            self.x += MARK_W + MARK_LABEL_GAP;
-        }
         let item = self
             .fonts
             .left(&badge.label, Font::Strong, ink, self.x, Self::baseline());
-        self.x = item.bounds().right;
+        self.x = item.bounds().right + badge.mark_gap();
         self.items.push(item);
-        if badge.mark_is_unit {
-            self.x += MARK_UNIT_GAP;
-            mark(self.x, &mut self.items);
-            self.x += MARK_W;
-        }
+        self.items.push(Item::Mark {
+            x: self.x,
+            cy: HEIGHT * 0.5,
+            ink: mark_ink,
+        });
+        self.x += MARK_W;
     }
 }

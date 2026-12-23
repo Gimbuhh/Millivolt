@@ -7,9 +7,7 @@
 use millivolt_shared::{OverlayBlockId, OverlayLayout};
 
 use crate::format::{HardwareRowModel, HeaderBadge, MemoryStat, VerticalViewModel};
-use crate::scene::{
-    Font, Fonts, Ink, Item, MARK_LABEL_GAP, MARK_UNIT_GAP, MARK_W, Rect, Scene, badge_inks,
-};
+use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 
 /// Space around the content.
 pub const PAD: f32 = 10.0;
@@ -525,37 +523,25 @@ impl Card<'_> {
 
     fn badge_width(&self, badge: &HeaderBadge, label: &str, mark: bool) -> f32 {
         let text = self.width(label, Font::Strong);
-        match (badge.mark_is_unit, mark) {
-            (true, _) => text + MARK_UNIT_GAP + MARK_W,
-            (false, true) => MARK_W + MARK_LABEL_GAP + text,
-            (false, false) => text,
+        if mark || badge.mark_is_unit {
+            text + badge.mark_gap() + MARK_W
+        } else {
+            text
         }
     }
 
-    /// The undervolt state from `x`, with the logo as its unit or in front of it.
+    /// The undervolt state from `x`, with the logo after it.
     fn badge(&mut self, badge: &HeaderBadge, label: &str, mark: bool, x: f32) {
         let (ink, mark_ink) = badge_inks(badge.tone);
         let base = self.baseline();
-        let cy = self.y + ROW * 0.5;
-        if badge.mark_is_unit {
-            let end = self.text(label, Font::Strong, ink, x, base);
+        let end = self.text(label, Font::Strong, ink, x, base);
+        if mark || badge.mark_is_unit {
             self.items.push(Item::Mark {
-                x: end + MARK_UNIT_GAP,
-                cy,
+                x: end + badge.mark_gap(),
+                cy: self.y + ROW * 0.5,
                 ink: mark_ink,
             });
-            return;
         }
-        let mut x = x;
-        if mark {
-            self.items.push(Item::Mark {
-                x,
-                cy,
-                ink: mark_ink,
-            });
-            x += MARK_W + MARK_LABEL_GAP;
-        }
-        self.text(label, Font::Strong, ink, x, base);
     }
 
     /// The undervolt state on a line of its own: what it is on the left, its value on the right.

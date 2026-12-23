@@ -321,6 +321,42 @@ fn every_choice_of_hardware_readings_fits() {
     });
 }
 
+/// The logo ends the line in every state, so it stays in place when the state changes.
+#[test]
+fn the_logo_stands_last_in_every_state() {
+    let mut card = OverlayLayout::classic_compact();
+    card.sections.ram = false;
+    let bar = OverlayLayout::top_bar();
+    let graph = bar.sections.frametime_graph.width_dip as f32;
+    for fonts in both_fonts() {
+        for (name, snap) in states() {
+            let snap = snap.as_ref();
+            for scene in [
+                card::build(&card, &build_vertical_view(&card, snap, None), &fonts),
+                bar::build(
+                    &bar,
+                    &build_horizontal_view(&bar, snap, None),
+                    graph,
+                    &fonts,
+                ),
+            ] {
+                let mark = scene
+                    .items
+                    .iter()
+                    .find(|i| matches!(i, Item::Mark { .. }))
+                    .unwrap_or_else(|| panic!("{name}: no logo"))
+                    .bounds();
+                let after = scene
+                    .items
+                    .iter()
+                    .map(Item::bounds)
+                    .find(|b| b.left > mark.left && b.top < mark.bottom && mark.top < b.bottom);
+                assert_eq!(after, None, "{name}: something after the logo");
+            }
+        }
+    }
+}
+
 /// Everything that shares lines and columns with the memory readings, in every combination.
 #[test]
 fn every_choice_next_to_memory_fits() {
