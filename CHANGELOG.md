@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.3.1 - Unreleased
+## v1.3.1 - 2026-12-23
 
 Millivolt v1.3.1 protects your profiles, settings and crash protection from files that a freeze or power loss can damage.
 
