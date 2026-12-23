@@ -118,10 +118,7 @@ What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardwa
 - **1.2.3** (2026-12-21): a layout fix on the Auto-tune results.
 - **1.2.4** (2026-12-21): the first driver reset under the everyday profile puts the card back to Stock; **Rebuild** for adaptive profiles.
 - **1.3.0** (2026-12-23): detection and FPS for games on a virtual display such as Parsec's; one mV in the overlay; simple-nvidia-undervolt 1.0.11.
-
-### 1.3.1: safer files (in preparation)
-
-Saved profiles, settings and service state survive a damaged file. See the [plan](docs/planning/v1.3.1.md) and the [release notes](release-notes/1.3.1.md). **Before the release:** Windows Sandbox on the draft release's installer.
+- **1.3.1** (2026-12-23): saved profiles, settings and service state survive a damaged file; the first release with a build attestation.
 
 ### Later
 
