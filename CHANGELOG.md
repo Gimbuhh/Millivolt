@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.3.0 - Unreleased
+## v1.3.0 - 2026-12-23
 
 Millivolt v1.3.0 detects games and shows their FPS on a virtual display, for example when you play from another place through Parsec.
 
@@ -18,7 +18,7 @@ Millivolt v1.3.0 detects games and shows their FPS on a virtual display, for exa
 
 - **CSV exports name their source**: The first line of a CSV export ends with the Millivolt version that measured the session and, when known, the graphics driver version. The columns are unchanged.
 
-## Privacy
+### Privacy
 
 - **Logs leave out your Windows user name**: File paths in Millivolt's log files now show `<user>` instead of your name, so a log is safer to share in a bug report. The logs stay on your PC, as before. Older log files keep their paths until Millivolt deletes them; it keeps the 14 newest files of each log.
 
