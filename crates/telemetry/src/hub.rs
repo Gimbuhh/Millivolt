@@ -18,6 +18,15 @@ use crate::nvml::{GpuTelemetryReader, NvmlGpuReader};
 use crate::presentmon::ffi::NativePresentMonBackend;
 use crate::presentmon::{PresentMonBackend, PresentMonClient};
 use crate::ring_buffer::{DEFAULT_RING_CAPACITY, FrameRingBuffer};
+use crate::virtual_frames::{PipeGameFrameClient, VirtualDisplayFrames};
+
+/// How long a fullscreen app on a virtual display must keep the graphics card busy before it
+/// counts as a game without frame data.
+const UNSEEN_GAME_DWELL_MS: u64 = 3_000;
+
+/// Graphics card usage that counts as busy for [`UNSEEN_GAME_DWELL_MS`]. Wuthering Waves read
+/// 18 to 34 % on the reference card; everything else on that desktop stayed below 2 % each.
+const UNSEEN_GAME_MIN_GPU_PCT: f32 = 10.0;
 
 /// Optional read-only module-based Graphics API enrichment (no injection, no hooks).
 pub trait GraphicsApiEnricher: Send + Sync {
@@ -43,6 +52,8 @@ pub struct LiveTelemetryConfig {
     pub pipe_name: String,
     pub client_kind: ClientKind,
     pub use_service_cpu_sensors: bool,
+    /// Get the frames of a game on a virtual display from the service.
+    pub use_service_frames: bool,
     pub override_pid: Option<u32>,
     /// Lowercase executable names the user marked "Not a game".
     pub ignored_exes: Vec<String>,
@@ -57,6 +68,7 @@ impl Default for LiveTelemetryConfig {
             pipe_name: PIPE_NAME.to_string(),
             client_kind: ClientKind::Cli,
             use_service_cpu_sensors: true,
+            use_service_frames: true,
             override_pid: None,
             ignored_exes: Vec::new(),
             presentmon_dll_override: None,
@@ -93,10 +105,16 @@ where
     clock: Arc<Clk>,
     ring_buffer: FrameRingBuffer,
     pending_batches: Vec<FrameBatch>,
+    virtual_frames: Option<VirtualDisplayFrames>,
+    /// The tracked game, while it is on a virtual display (see [`Self::update_virtual_display`]).
+    virtual_display_pid: Option<u32>,
     tuning_only: bool,
     service_paused: bool,
     active_game: Option<WatchedGame>,
     probe_candidate: Option<(WatchedGame, u32)>,
+    /// Fullscreen app on a virtual display without frame data, and since when (PID, ms).
+    unseen_candidate: Option<(u32, u64)>,
+    last_gpu_usage_pct: Option<f32>,
     last_pid: Option<u32>,
     cached_enriched_api: Option<(u32, Option<GraphicsApi>)>,
     active_profile: Option<ProfileId>,
@@ -108,6 +126,10 @@ impl LiveTelemetryHub {
     /// Construct a production Windows telemetry hub (NVML + Tiered PawnIO/PDH + PresentMon + Watcher).
     pub fn new_live(config: LiveTelemetryConfig) -> Self {
         let clock = Arc::new(SystemClock);
+        let virtual_frames = config.use_service_frames.then(|| {
+            let client = PipeGameFrameClient::new(config.pipe_name.clone(), config.client_kind);
+            VirtualDisplayFrames::new(Box::new(client))
+        });
         let gpu = NvmlGpuReader::open(config.gpu_index);
         let pdh = PdhCpuSensorProvider::new();
         let svc_client = Some(PipeServiceCpuClient::new(
@@ -131,7 +153,7 @@ impl LiveTelemetryHub {
         let pm_backend = NativePresentMonBackend::new(config.presentmon_dll_override);
         let presentmon = PresentMonClient::new(pm_backend, Arc::clone(&clock));
 
-        TelemetryHub::new(
+        let mut hub = TelemetryHub::new(
             gpu,
             cpu,
             watcher,
@@ -139,7 +161,9 @@ impl LiveTelemetryHub {
             Win32GraphicsApiEnricher,
             clock,
             config.ring_capacity,
-        )
+        );
+        hub.virtual_frames = virtual_frames;
+        hub
     }
 
     /// Toggle Tier 1 (`hw-service` PawnIO) CPU sensor queries at runtime (Settings -> CPU backend).
@@ -175,10 +199,14 @@ where
             clock,
             ring_buffer: FrameRingBuffer::new(ring_capacity),
             pending_batches: Vec::new(),
+            virtual_frames: None,
+            virtual_display_pid: None,
             tuning_only: false,
             service_paused: false,
             active_game: None,
             probe_candidate: None,
+            unseen_candidate: None,
+            last_gpu_usage_pct: None,
             last_pid: None,
             cached_enriched_api: None,
             active_profile: None,
@@ -243,6 +271,7 @@ where
             self.last_pid = None;
             self.ring_buffer.clear();
             self.pending_batches.clear();
+            self.leave_virtual_display();
         }
     }
 
@@ -252,14 +281,53 @@ where
         self.presentmon.set_paused(paused || self.tuning_only);
         if paused {
             self.probe_candidate = None;
+            self.leave_virtual_display();
         }
     }
 
     /// Fast-path frame drain for up-to-60 Hz frametime graph streaming without polling NVML/CPU.
     pub fn poll_frames_only(&mut self) -> Option<FrameBatch> {
-        let batch = self.presentmon.consume_frames_only()?;
+        let batch = match (self.virtual_display_pid, &mut self.virtual_frames) {
+            (Some(pid), Some(frames)) => frames.poll(pid, self.clock.now_unix_ms())?,
+            _ => self.presentmon.consume_frames_only()?,
+        };
         self.ring_buffer.push_slice(&batch.samples);
         Some(batch)
+    }
+
+    /// Whether the tracked game's frames come from the service's own capture, if from anywhere.
+    pub fn on_virtual_display(&self) -> bool {
+        self.virtual_display_pid.is_some()
+    }
+
+    /// Note whether the tracked game is on a virtual display. Once it was seen filling one, it
+    /// counts as being there until it no longer does and the PresentMon Service has frames for
+    /// it. So neither minimising it nor a stray frame, which PresentMon does see now and then on
+    /// a virtual display, restarts the capture.
+    fn update_virtual_display(&mut self, target_pid: Option<u32>, presentmon_has_frames: bool) {
+        let connected = matches!(self.presentmon.status(), PresentMonStatus::Connected { .. });
+        let there = target_pid.filter(|&pid| {
+            connected
+                && if self.virtual_display_pid == Some(pid) {
+                    !presentmon_has_frames || self.watcher.fills_indirect_display(pid)
+                } else {
+                    !presentmon_has_frames && self.watcher.fills_indirect_display(pid)
+                }
+        });
+        if there != self.virtual_display_pid {
+            self.leave_virtual_display();
+            self.virtual_display_pid = there;
+        }
+    }
+
+    fn leave_virtual_display(&mut self) {
+        if self.virtual_display_pid.take().is_some() {
+            // The two sources count time differently, so their frames never share a graph.
+            self.ring_buffer.clear();
+            if let Some(frames) = &mut self.virtual_frames {
+                frames.stop();
+            }
+        }
     }
 
     pub fn ring_buffer(&self) -> &FrameRingBuffer {
@@ -285,6 +353,32 @@ where
         };
         detected.unwrap_or(pm_api)
     }
+
+    /// Whether `pid`, for which PresentMon has no frames, is a game on a virtual display.
+    ///
+    /// PresentMon follows each frame to the screen, and on an indirect display (Parsec's, for
+    /// example) it never completes one, so the normal frame check can't pass there. The app must
+    /// cover the display and keep the graphics card busy for [`UNSEEN_GAME_DWELL_MS`] instead.
+    fn is_unseen_game(&mut self, pid: u32) -> bool {
+        let busy = self
+            .last_gpu_usage_pct
+            .is_some_and(|pct| pct >= UNSEEN_GAME_MIN_GPU_PCT);
+        if !busy || !self.watcher.fills_indirect_display(pid) {
+            self.unseen_candidate = None;
+            return false;
+        }
+        let now_ms = self.clock.now_unix_ms();
+        match self.unseen_candidate {
+            Some((seen, since_ms)) if seen == pid => {
+                now_ms.saturating_sub(since_ms) >= UNSEEN_GAME_DWELL_MS
+            }
+            _ => {
+                self.unseen_candidate = Some((pid, now_ms));
+                false
+            }
+        }
+    }
+
     fn resolve_target_game(&mut self) -> Option<WatchedGame> {
         // 1. Manual `--pid` override always wins directly.
         if self.watcher.override_pid().is_some() {
@@ -313,11 +407,15 @@ where
         //      frames in PresentMon and therefore NEVER become active or steal focus from a game.
         //    - Switching away from an already-alive game requires sustained presentation (>= 10 FPS
         //      across 2 consecutive polls) from the new candidate.
+        //    - On a virtual display PresentMon has no frames for any app; see `is_unseen_game`.
+        //      That weaker check never replaces a game that is already tracked, because the
+        //      tracked game itself may be what keeps the graphics card busy.
         match self.watcher.query_eligible_foreground() {
             Some(fg) => {
                 if self.active_game.as_ref().is_some_and(|a| a.pid == fg.pid) {
                     self.probe_candidate = None;
                     self.presentmon.clear_probe();
+                    self.unseen_candidate = None;
                     return self.active_game.clone();
                 }
 
@@ -340,6 +438,7 @@ where
                     .is_some_and(|d| d.frames.fps >= min_fps);
 
                 if is_presenting {
+                    self.unseen_candidate = None;
                     let hits = match &self.probe_candidate {
                         Some((prev, count)) if prev.pid == fg.pid => count.saturating_add(1),
                         _ => 1,
@@ -350,6 +449,10 @@ where
                     } else {
                         self.probe_candidate = Some((fg, hits));
                     }
+                } else if self.active_game.is_none() && self.is_unseen_game(fg.pid) {
+                    self.active_game = Some(fg);
+                    self.probe_candidate = None;
+                    self.unseen_candidate = None;
                 } else {
                     self.probe_candidate = Some((fg, 0));
                 }
@@ -357,6 +460,7 @@ where
             None => {
                 // Focus moved to an excluded shell/browser/IDE window: keep alive game sticky.
                 self.probe_candidate = None;
+                self.unseen_candidate = None;
                 self.presentmon.clear_probe();
             }
         }
@@ -379,6 +483,7 @@ where
         let timestamp_ms = self.clock.now_unix_ms();
         HUB_STAGE.enter(Stage::GpuSensors);
         let gpu = self.gpu.read_gpu();
+        self.last_gpu_usage_pct = gpu.usage_pct;
         HUB_STAGE.enter(Stage::CpuSensors);
         let cpu = self.cpu.read_cpu_stats();
         HUB_STAGE.enter(Stage::Memory);
@@ -399,7 +504,14 @@ where
         }
 
         HUB_STAGE.enter(Stage::PresentMon);
-        let pm_out = self.presentmon.poll(target_pid);
+        let mut pm_out = self.presentmon.poll(target_pid);
+        self.update_virtual_display(target_pid, pm_out.frames.is_some());
+        if let (Some(pid), Some(frames)) = (self.virtual_display_pid, &mut self.virtual_frames) {
+            let now_ms = self.clock.now_unix_ms();
+            pm_out.batch = frames.poll(pid, now_ms);
+            pm_out.frames = frames.stats(now_ms);
+            pm_out.graphics_api = frames.graphics_api();
+        }
         if let Some(batch) = pm_out.batch {
             self.ring_buffer.push_slice(&batch.samples);
             self.pending_batches.push(batch);
@@ -413,6 +525,7 @@ where
                 exe_name: w.exe_name,
                 graphics_api,
                 present_mode: pm_out.present_mode,
+                virtual_display: self.virtual_display_pid == Some(w.pid),
             }
         });
 
@@ -751,5 +864,245 @@ mod tests {
         assert_eq!(s_probe.game.as_ref().unwrap().pid, 6360); // 1st hit: still probing
         let s_promoted = hub.poll_snapshot();
         assert_eq!(s_promoted.game.as_ref().unwrap().pid, 8000); // 2nd hit: promoted!
+    }
+
+    /// A desktop on which PresentMon connects but has no frames for any app, as on Parsec's
+    /// virtual display.
+    mod without_frames {
+        use super::*;
+        use crate::virtual_frames::tests::{ScriptedClient, frames, running};
+        use std::sync::Mutex;
+
+        struct NoFrames;
+        impl PresentMonBackend for NoFrames {
+            fn connect(&mut self) -> Result<String, PresentMonError> {
+                Ok("3.4.0".into())
+            }
+            fn disconnect(&mut self) {}
+            fn start_tracking(&mut self, _pid: u32) -> Result<(), PresentMonError> {
+                Ok(())
+            }
+            fn stop_tracking(&mut self, _pid: u32) -> Result<(), PresentMonError> {
+                Ok(())
+            }
+            fn poll_dynamic(
+                &mut self,
+                _pid: u32,
+            ) -> Result<Option<DynamicPollSample>, PresentMonError> {
+                Ok(None)
+            }
+            fn consume_frames(
+                &mut self,
+                _pid: u32,
+                _pref: Option<u64>,
+            ) -> Result<Vec<FrameSample>, PresentMonError> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct Desktop {
+            focused: Mutex<(u32, &'static str)>,
+            fills_virtual_display: Mutex<bool>,
+        }
+        impl ForegroundWindowProvider for Arc<Desktop> {
+            fn query_foreground(&self) -> Option<ForegroundWindowInfo> {
+                let (pid, exe) = *self.focused.lock().unwrap();
+                Some(ForegroundWindowInfo {
+                    pid,
+                    exe_name: exe.into(),
+                    class_name: "UnrealWindow".into(),
+                    is_tool_window: false,
+                    is_minimized: false,
+                })
+            }
+            fn query_process_name(&self, _pid: u32) -> Option<String> {
+                Some("Client-Win64-Shipping.exe".into())
+            }
+            fn is_process_alive(&self, _pid: u32) -> bool {
+                true
+            }
+            fn fills_indirect_display(&self, _pid: u32) -> bool {
+                *self.fills_virtual_display.lock().unwrap()
+            }
+        }
+
+        type Hub = TelemetryHub<
+            MockGpuReader,
+            MockCpuSensors,
+            Arc<Desktop>,
+            NoFrames,
+            StubEnricher,
+            MockClock,
+        >;
+
+        fn setup(virtual_display: bool) -> (Hub, Arc<Desktop>, Arc<MockClock>) {
+            let desktop = Arc::new(Desktop {
+                focused: Mutex::new((19920, "Client-Win64-Shipping.exe")),
+                fills_virtual_display: Mutex::new(virtual_display),
+            });
+            let clock = Arc::new(MockClock::new(100));
+            let hub = TelemetryHub::new(
+                MockGpuReader::default(),
+                MockCpuSensors::default(),
+                GameWatcher::new(
+                    Arc::clone(&desktop),
+                    Arc::clone(&clock),
+                    GameWatcherConfig::default(),
+                ),
+                PresentMonClient::new(NoFrames, Arc::clone(&clock)),
+                StubEnricher(None),
+                Arc::clone(&clock),
+                300,
+            );
+            (hub, desktop, clock)
+        }
+
+        /// The tracked PID after `polls` snapshots 500 ms apart.
+        fn after(hub: &mut Hub, clock: &MockClock, polls: u32) -> Option<u32> {
+            let mut pid = None;
+            for _ in 0..polls {
+                pid = hub.poll_snapshot().game.map(|g| g.pid);
+                clock.advance_ms(500);
+            }
+            pid
+        }
+
+        #[test]
+        fn busy_fullscreen_app_on_a_virtual_display_is_a_game_without_fps() {
+            let (mut hub, _desktop, clock) = setup(true);
+            assert_eq!(after(&mut hub, &clock, 6), None, "less than 3 s");
+            let snap = hub.poll_snapshot();
+            let game = snap.game.expect("detected after 3 s");
+            assert_eq!(game.exe_name, "Client-Win64-Shipping.exe");
+            assert!(game.virtual_display);
+            assert!(snap.frames.is_none(), "FPS is never invented");
+        }
+
+        #[test]
+        fn missing_frames_on_a_normal_display_are_never_a_game() {
+            let (mut hub, _desktop, clock) = setup(false);
+            assert_eq!(after(&mut hub, &clock, 40), None);
+        }
+
+        #[test]
+        fn an_idle_or_unreadable_card_never_makes_a_game() {
+            for usage in [Some(3.0), None] {
+                let (mut hub, _desktop, clock) = setup(true);
+                hub.gpu.stats.usage_pct = usage;
+                assert_eq!(after(&mut hub, &clock, 40), None, "{usage:?}");
+            }
+        }
+
+        #[test]
+        fn the_three_seconds_start_again_when_the_card_goes_idle_or_focus_moves() {
+            let (mut hub, desktop, clock) = setup(true);
+            assert_eq!(after(&mut hub, &clock, 5), None);
+            hub.gpu.stats.usage_pct = Some(2.0);
+            assert_eq!(after(&mut hub, &clock, 1), None);
+            hub.gpu.stats.usage_pct = Some(40.0);
+            assert_eq!(after(&mut hub, &clock, 5), None);
+            *desktop.focused.lock().unwrap() = (7, "explorer.exe");
+            assert_eq!(after(&mut hub, &clock, 1), None);
+            *desktop.focused.lock().unwrap() = (19920, "Client-Win64-Shipping.exe");
+            assert_eq!(after(&mut hub, &clock, 6), None);
+            assert_eq!(after(&mut hub, &clock, 1), Some(19920));
+        }
+
+        #[test]
+        fn another_fullscreen_app_never_replaces_the_tracked_game() {
+            let (mut hub, desktop, clock) = setup(true);
+            assert_eq!(after(&mut hub, &clock, 7), Some(19920));
+            *desktop.focused.lock().unwrap() = (7000, "PhotoViewer.exe");
+            assert_eq!(after(&mut hub, &clock, 40), Some(19920));
+        }
+
+        #[test]
+        fn a_game_set_by_hand_says_why_fps_is_missing() {
+            let (mut hub, desktop, _clock) = setup(true);
+            hub.set_override_pid(Some(16912));
+            assert!(hub.poll_snapshot().frames_unavailable());
+            // Minimised, it is still the same game on the same display.
+            *desktop.fills_virtual_display.lock().unwrap() = false;
+            assert!(hub.poll_snapshot().frames_unavailable());
+
+            let (mut hub, _desktop, _clock) = setup(false);
+            hub.set_override_pid(Some(16912));
+            assert!(!hub.poll_snapshot().frames_unavailable());
+        }
+
+        /// A hub that tracks a game on a virtual display, with a scripted service.
+        fn with_service() -> (Hub, ScriptedClient, Arc<Desktop>, Arc<MockClock>) {
+            let (mut hub, desktop, clock) = setup(true);
+            let client = ScriptedClient::default();
+            client.0.lock().unwrap().frames = running(frames(0.0, 60, 16.0));
+            hub.virtual_frames = Some(VirtualDisplayFrames::new(Box::new(client.clone())));
+            hub.set_override_pid(Some(19920));
+            (hub, client, desktop, clock)
+        }
+
+        #[test]
+        fn the_service_supplies_the_frames_presentmon_lacks() {
+            let (mut hub, client, _desktop, clock) = with_service();
+            let snap = hub.poll_snapshot();
+            assert_eq!(snap.frames.unwrap().fps, 62.5);
+            let game = snap.game.unwrap();
+            assert!(game.virtual_display);
+            assert_eq!(game.graphics_api, GraphicsApi::Dxgi);
+            assert_eq!(hub.drain_frame_batches()[0].samples.len(), 60);
+            clock.advance_ms(100);
+            assert_eq!(hub.poll_frames_only().unwrap().samples.len(), 60);
+            assert_eq!(hub.ring_buffer().len(), 120);
+
+            // The service loses its capture: FPS goes away, the game stays.
+            client.0.lock().unwrap().frames = None;
+            clock.advance_ms(3_000);
+            let snap = hub.poll_snapshot();
+            assert!(snap.game.is_some() && snap.frames_unavailable());
+        }
+
+        #[test]
+        fn the_capture_ends_when_presentmon_has_frames_or_tracking_stops() {
+            type Leave = fn(&mut Hub, &Desktop);
+            let ways: [(&str, Leave); 4] = [
+                ("moved to a real monitor", |h, d| {
+                    *d.fills_virtual_display.lock().unwrap() = false;
+                    h.update_virtual_display(Some(19920), true);
+                }),
+                ("game closed", |h, _| h.update_virtual_display(None, false)),
+                ("Tuning only", |h, _| h.set_tuning_only(true)),
+                ("PresentMon update", |h, _| h.set_presentmon_paused(true)),
+            ];
+            for (why, leave) in ways {
+                let (mut hub, client, desktop, _clock) = with_service();
+                hub.poll_snapshot();
+                assert_eq!(client.0.lock().unwrap().stops, 0, "{why}");
+                leave(&mut hub, &desktop);
+                assert_eq!(client.0.lock().unwrap().stops, 1, "{why}");
+                assert!(!hub.on_virtual_display() && hub.ring_buffer().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_stray_presentmon_frame_or_a_minimised_game_keeps_the_capture() {
+            let (mut hub, client, desktop, _clock) = with_service();
+            hub.poll_snapshot();
+            hub.update_virtual_display(Some(19920), true);
+            assert!(hub.on_virtual_display());
+            *desktop.fills_virtual_display.lock().unwrap() = false;
+            hub.update_virtual_display(Some(19920), false);
+            assert!(hub.on_virtual_display());
+            assert_eq!(client.0.lock().unwrap().stops, 0);
+        }
+
+        #[test]
+        fn a_game_on_a_normal_display_never_asks_the_service() {
+            let (mut hub, _desktop, _clock) = setup(false);
+            let client = ScriptedClient::default();
+            hub.virtual_frames = Some(VirtualDisplayFrames::new(Box::new(client.clone())));
+            hub.set_override_pid(Some(19920));
+            hub.poll_snapshot();
+            hub.poll_frames_only();
+            assert!(client.0.lock().unwrap().reads.is_empty());
+        }
     }
 }

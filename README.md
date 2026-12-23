@@ -24,7 +24,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers **v1.2.4**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
+> This guide covers **v1.3.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
 
 ---
 
@@ -137,6 +137,7 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 - **Layouts:** Pick **Classic Compact** for detailed GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
 - **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
 - **Themes:** Under **Settings** → **General** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
+- **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.
 
 ---
 
@@ -218,6 +219,7 @@ Millivolt collects **no personal data, usage statistics or crash reports**, and 
 - Downloads of vetted components (`simple-nvidia-undervolt`, PawnIO, Intel PresentMon and Millivolt’s installer) come from GitHub and carry only standard request metadata (IP address and Millivolt version), subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - Turning off **Install vetted updates automatically** stops both automatic checks and automatic installs.
 - Settings, profiles and test results stay local on your PC. **Export** and **Back up** write your profiles, favorites, GPU name and (for a backup) app preferences only to the file you pick. For profiles that passed a stress test, the file also holds a check value made from your card's identifier and a random value new to each file: only the same card can match it, and two files can't be linked to each other. Millivolt reads the NVIDIA driver version locally to notice driver updates; it never leaves your PC. The local Stream Deck API accepts connections only from your PC.
+- Logs stay on your PC in `%LOCALAPPDATA%\Millivolt\logs` and `C:\ProgramData\Millivolt\logs`, at most 14 daily files per program. They record what Millivolt does, such as applied profiles, updates and errors, and which programs connect to its service. They leave out your Windows user name.
 - PawnIO and Intel PresentMon are separate programs installed with your consent; their own terms apply.
 
 ---
@@ -241,7 +243,7 @@ Millivolt splits its work into four small programs so only one runs with adminis
 - **`millivolt.exe`:** Desktop window and tray icon (normal user). Reads sensors and frame times and launches the overlay and benchmark.
 - **`millivolt-overlay.exe`:** Click-through overlay window (normal user). Draws only what the app sends it.
 - **`millivolt-bench.exe`:** Built-in graphics workload for benchmarks, stress tests and Auto-tune (normal user). Runs in its own Cold Current window by default, or headless in background / Auto-tune mode. During Auto-tune a second copy (`--keepalive`) draws a tiny offscreen picture, which keeps the graphics driver's recovery from a failed trial light.
-- **`MillivoltHwService`:** Windows service (the only elevated part). Applies and resets undervolts, restores your everyday profile at sign-in, runs Safe Mode crash protection, reads CPU sensors and installs vetted updates. It accepts only a fixed set of validated requests.
+- **`MillivoltHwService`:** Windows service (the only elevated part). Applies and resets undervolts, restores your everyday profile at sign-in, runs Safe Mode crash protection, reads CPU sensors and installs vetted updates. For a game on a virtual display, it also runs PresentMon’s own console program to count that game’s frames. It accepts only a fixed set of validated requests.
 
 | Component | Used for | How it gets installed |
 | :--- | :--- | :--- |

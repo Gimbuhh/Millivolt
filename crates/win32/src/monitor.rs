@@ -1,9 +1,14 @@
 //! Safe Win32 display monitor enumeration, DPI query, and Dock Mode target selection.
 
 use millivolt_shared::MonitorSelection;
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME, D3DKMT_QUERYADAPTERINFO,
+    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromGdiDisplayName, D3DKMTQueryAdapterInfo,
+    KMTQAITYPE_ADAPTERTYPE,
+};
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
@@ -109,6 +114,60 @@ pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
         m.index = idx as u32;
     }
     monitors
+}
+
+/// `IndirectDisplayDevice` in `D3DKMT_ADAPTERTYPE` (`d3dkmthk.h`).
+const ADAPTER_TYPE_INDIRECT_DISPLAY: u32 = 1 << 6;
+
+/// Whether `monitor` (an `HMONITOR` value from [`crate::window`]) is driven by an indirect
+/// display driver: a virtual display such as Parsec's, or a USB display adapter. `None` when
+/// Windows doesn't say.
+///
+/// The output technology in `QueryDisplayConfig` can't answer this: Parsec's virtual display
+/// reports an external DisplayPort connection.
+pub fn is_indirect_display(monitor: isize) -> Option<bool> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info.cbSize` names the extended structure, which starts with `MONITORINFO`; an
+    // invalid monitor handle makes the call fail.
+    let ok = unsafe {
+        GetMonitorInfoW(
+            HMONITOR(monitor as *mut core::ffi::c_void),
+            (&raw mut info).cast::<MONITORINFO>(),
+        )
+    };
+    if !ok.as_bool() {
+        return None;
+    }
+
+    let mut open = D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME {
+        DeviceName: info.szDevice,
+        ..Default::default()
+    };
+    // SAFETY: `open` is a valid in/out structure with a NUL-terminated device name.
+    if unsafe { D3DKMTOpenAdapterFromGdiDisplayName(&mut open) }.is_err() {
+        return None;
+    }
+    let mut adapter_type = 0u32;
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: open.hAdapter,
+        Type: KMTQAITYPE_ADAPTERTYPE,
+        pPrivateDriverData: (&raw mut adapter_type).cast(),
+        PrivateDriverDataSize: std::mem::size_of::<u32>() as u32,
+    };
+    // SAFETY: `hAdapter` was opened above, and the output buffer is the 4-byte
+    // `D3DKMT_ADAPTERTYPE` bit field this query type writes.
+    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
+    let close = D3DKMT_CLOSEADAPTER {
+        hAdapter: open.hAdapter,
+    };
+    // SAFETY: `hAdapter` was opened above and is closed once.
+    unsafe {
+        let _ = D3DKMTCloseAdapter(&close);
+    }
+    status
+        .is_ok()
+        .then_some(adapter_type & ADAPTER_TYPE_INDIRECT_DISPLAY != 0)
 }
 
 /// Pure monitor resolution helper (unit-testable without hardware).
@@ -235,5 +294,34 @@ mod tests {
         .unwrap();
         assert_eq!(m.index, 0);
         assert_eq!(rect, mons[0].work_rect);
+    }
+
+    #[test]
+    fn an_invalid_monitor_is_neither_virtual_nor_real() {
+        assert_eq!(is_indirect_display(0), None);
+    }
+
+    /// Prints what Windows says about the attached displays: `cargo test -p millivolt-win32
+    /// attached_displays -- --ignored --nocapture`, with `MV_TEST_PID` for a game's displays.
+    #[test]
+    #[ignore = "reads the attached displays"]
+    fn attached_displays() {
+        let origin = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        // SAFETY: `MonitorFromPoint` has no preconditions.
+        let primary = unsafe {
+            windows::Win32::Graphics::Gdi::MonitorFromPoint(
+                origin,
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY,
+            )
+        };
+        println!("primary: {:?}", is_indirect_display(primary.0 as isize));
+        if let Some(pid) = std::env::var("MV_TEST_PID")
+            .ok()
+            .and_then(|p| p.parse().ok())
+        {
+            for m in crate::window::fullscreen_monitors_of_process(pid) {
+                println!("{pid} fills {m:#x}: {:?}", is_indirect_display(m));
+            }
+        }
     }
 }

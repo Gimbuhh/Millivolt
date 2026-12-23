@@ -19,6 +19,9 @@ use millivolt_hw_service::components::download::sha256_file;
 use millivolt_hw_service::components::{ComponentManagerConfig, RealComponentManager};
 use millivolt_hw_service::cpu_sensors::PawnIoCpuSensorReader;
 use millivolt_hw_service::engine::ServiceEngine;
+use millivolt_hw_service::frame_capture::{
+    FrameCaptures, PresentMonConsole, stop_leftover_session,
+};
 use millivolt_hw_service::server::run_pipe_server;
 use millivolt_hw_service::storage::StateStorage;
 use millivolt_shared::{
@@ -146,6 +149,15 @@ fn build_component_manager(
     };
     let cfg = ComponentManagerConfig::production(storage_root.to_path_buf(), exe_dir());
     Arc::new(RealComponentManager::new(cfg, deps))
+}
+
+/// Frame capture for games on a virtual display. Also clears a trace session that a service
+/// which didn't stop cleanly left running.
+fn build_frame_captures(storage_root: &Path) -> Arc<FrameCaptures> {
+    stop_leftover_session();
+    Arc::new(FrameCaptures::new(Arc::new(PresentMonConsole::new(
+        storage_root.to_path_buf(),
+    ))))
 }
 
 fn build_tuner_config(storage_root: &Path, force_retargeted: bool) -> SidecarTunerConfig {
@@ -307,7 +319,7 @@ fn init_logging(
 
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
-        .with_writer(non_blocking);
+        .with_writer(move || millivolt_shared::log_privacy::LogWriter(non_blocking.clone()));
 
     if echo_stderr {
         let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
@@ -498,6 +510,7 @@ fn main() -> Result<()> {
             ));
             let components =
                 build_component_manager(&storage_root, Arc::clone(&clock), Arc::clone(&cpu_reader));
+            let frames = build_frame_captures(&storage_root);
             let engine = Arc::new(Mutex::new(with_display_reloads(
                 ServiceEngine::new(
                     Arc::new(SidecarTuner::new(tuner_cfg)),
@@ -507,9 +520,10 @@ fn main() -> Result<()> {
                     state_storage,
                 )?
                 .with_cpu_reader(cpu_reader)
-                .with_component_manager(components),
+                .with_component_manager(components)
+                .with_frame_captures(Arc::clone(&frames)),
             )));
-            run_engine_loop(engine, args.pipe, rx, || {});
+            run_engine_loop(engine, args.pipe, rx, || frames.shutdown());
         }
         return Ok(());
     }
@@ -531,6 +545,8 @@ fn main() -> Result<()> {
         let components =
             build_component_manager(&storage_root, Arc::clone(&clock), Arc::clone(&cpu_reader));
 
+        let frames = build_frame_captures(&storage_root);
+
         match ServiceEngine::new(
             Arc::new(SidecarTuner::new(tuner_cfg)),
             clock,
@@ -542,7 +558,8 @@ fn main() -> Result<()> {
                 let mut engine = with_display_reloads(
                     engine
                         .with_cpu_reader(cpu_reader)
-                        .with_component_manager(components),
+                        .with_component_manager(components)
+                        .with_frame_captures(Arc::clone(&frames)),
                 );
                 // Marked at every start; only the first start since boot may stand in for a
                 // missed logon. If the marker fails, skip it: a missed auto-apply is the safe side.
@@ -577,6 +594,7 @@ fn main() -> Result<()> {
                 status_handle.set_running();
                 run_engine_loop(Arc::new(Mutex::new(engine)), pipe_name, ctrl_rx, || {
                     status_handle.set_stop_pending(5_000);
+                    frames.shutdown();
                 });
             }
             Err(e) => {

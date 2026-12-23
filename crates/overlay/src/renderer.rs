@@ -1136,7 +1136,8 @@ impl HudPainter {
             }
         }
         // Centre the mark, value and sublabel on one midline between the divider and bottom edge.
-        let band_top = if draw_divider { top + 8.0 } else { top };
+        // Glyphs sit low in their line box, so the band starts 1 DIP above the geometric middle.
+        let band_top = if draw_divider { top + 7.0 } else { top };
         let band_h = 14.0;
         let cy = band_top + band_h * 0.5;
         let width = (right - left - 26.) * 0.5;
@@ -1275,12 +1276,12 @@ impl HudPainter {
         if let Some(ref clk) = row.clock_text {
             self.draw_text(
                 clk,
-                &self.font_clock,
+                &self.font_sub,
                 right_col_x,
                 top + 13.0,
                 right_col_w,
                 13.0,
-                brushes.muted,
+                brushes.secondary,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
                 true,
@@ -1319,38 +1320,34 @@ impl HudPainter {
             mid_limit = fan_x;
         }
 
-        // Middle column: Temp (left) + Usage % (right) above slim 2.5 DIP load track
+        // Middle column: Usage % (left, where its load track starts) + Temp (right) above the slim
+        // 2.5 DIP track
         let mid_left = left + 42.0;
         let mid_right = (mid_limit - 10.0).max(mid_left + 44.0);
         let mid_w = mid_right - mid_left;
 
-        if let Some(ref temp) = row.temp_text {
-            self.draw_text(
-                temp,
-                &self.font_value,
-                mid_left,
-                top - 1.0,
-                mid_w * 0.6,
-                15.0,
-                brushes.text,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                true,
-            )?;
-        }
-        if let Some(ref usage) = row.usage_text {
-            self.draw_text(
-                usage,
-                &self.font_sub,
+        for (value, x, align) in [
+            (&row.usage_text, mid_left, DWRITE_TEXT_ALIGNMENT_LEADING),
+            (
+                &row.temp_text,
                 mid_left + mid_w * 0.4,
-                top,
-                mid_w * 0.6,
-                14.0,
-                brushes.secondary,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                true,
-            )?;
+            ),
+        ] {
+            if let Some(value) = value {
+                self.draw_text(
+                    value,
+                    &self.font_value,
+                    x,
+                    top - 1.0,
+                    mid_w * 0.6,
+                    15.0,
+                    brushes.text,
+                    align,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                    true,
+                )?;
+            }
         }
 
         let track_y = top + 18.0;

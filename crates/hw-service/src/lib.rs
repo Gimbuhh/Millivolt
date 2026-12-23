@@ -8,5 +8,6 @@
 pub mod components;
 pub mod cpu_sensors;
 pub mod engine;
+pub mod frame_capture;
 pub mod server;
 pub mod storage;

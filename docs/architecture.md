@@ -11,7 +11,7 @@ These hold for every change. If a change seems to need breaking one, discuss it 
 * **No unsafe kernel access.** No `WinRing0`, `inpoutx64` or any unsigned, test-signed or known-vulnerable driver. The only kernel component is the official signed PawnIO driver with its signed modules, and it is optional.
 * **Least privilege.** `millivolt.exe`, `millivolt-overlay.exe`, `millivolt-bench.exe`, the Stream Deck plugin and the CLI's non-admin commands run as the standard user, never elevated. Only `millivolt-hw-service` runs as `SYSTEM`.
 * **Typed trust boundaries.** Nothing that crosses into the service (named pipe) or the desktop app (WebSocket) carries file paths, URLs, shell strings, command-line arguments or free-form identifiers that end up in a command line. Requests use typed enums and IDs checked against hardcoded allowlists; the service bounds-checks every number.
-* **SYSTEM runs only vetted binaries.** The service launches or installs only binaries that live in protected storage **and** whose SHA-256 matches the signed components manifest, re-checked immediately before every launch or install.
+* **SYSTEM runs only vetted binaries.** The service launches or installs only binaries that live in protected storage **and** whose SHA-256 matches the signed components manifest, re-checked immediately before every launch or install. One program is pinned in the service instead of listed by itself: PresentMon's console program, which is part of the listed PresentMon package (see "Games on a virtual display").
 * **Verify upstream behaviour, don't guess.** CLI flags, output formats, curve schemas, installer switches and SDK semantics are checked in the upstream source, official docs or on hardware before code depends on them, and recorded in [hardware-notes.md](hardware-notes.md).
 * **The GPU can always go back to stock** from every surface: the app, the tray, the CLI, the Stream Deck plugin and the "Reset GPU to Stock" jump list task, which works while the app is closed. Only an explicit everyday apply persists, and only the service re-applies it.
 * **Never fake sensor data.** A reading that isn't available is `None` and is hidden or shown as "n/a", never as a zero or a placeholder.
@@ -23,7 +23,7 @@ Code conventions:
 * Rust stable, pinned in `rust-toolchain.toml`, edition 2024; Windows APIs through the `windows` crate.
 * `unsafe` only in `crates/win32` (Win32 APIs, PawnIO IOCTLs), `crates/overlay` (DirectComposition/DXGI/D2D) and the PresentMon FFI in `crates/telemetry`, each block with a `// SAFETY:` comment.
 * `thiserror` in libraries, `anyhow` in binaries. No `unwrap()`/`expect()` on runtime data in the service or the overlay.
-* `tracing` with daily files: the service logs to `%ProgramData%\Millivolt\logs`, user processes to `%LOCALAPPDATA%\Millivolt\logs`. Each log keeps its 14 newest daily files and deletes older ones at start and at each rollover. Never log the WebSocket token.
+* `tracing` with daily files: the service logs to `%ProgramData%\Millivolt\logs`, user processes to `%LOCALAPPDATA%\Millivolt\logs`. Each log keeps its 14 newest daily files and deletes older ones at start and at each rollover. Every log is written through `LogWriter` (`crates/shared/src/log_privacy.rs`), which replaces the folder name after `\Users\` with `<user>`, so a log doesn't give away the Windows user name in a path. Never log the WebSocket token.
 * Config and state files carry `schema_version` and have tested migrations.
 * Time-dependent logic takes the `Clock` trait. Every hardware-facing trait (`GpuTuner`, `TelemetrySource`, `CpuSensorProvider`, `ComponentManager`, `ServiceClient`) has a deterministic mock, so `cargo test --workspace` needs no GPU, driver or service. Hardware tests are `#[ignore]` and run by hand.
 
@@ -48,7 +48,8 @@ Code conventions:
 ┌──────────────────────────── Session 0 (SYSTEM) ──────────────▼───────────────────────────────────┐
 │  millivolt-hw-service: tuner execution · everyday profile & safety · PawnIO CPU sensors ·        │
 │  component install · sole writer of %ProgramData%\Millivolt\                                     │
-│        └─► simple-nvidia-undervolt.exe (Session 0)                                               │
+│        ├─► simple-nvidia-undervolt.exe (Session 0)                                               │
+│        └─► PresentMon console program (only for a game on a virtual display)                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -74,6 +75,7 @@ Code conventions:
 | Everyday profile, Safe Mode state | Service | Read it with `GetState` |
 | Writing `%ProgramData%\Millivolt\` | Service (and the installer) | Read only |
 | PresentMon and NVML sessions | Desktop backend (or the CLI in test mode) | The overlay receives frames |
+| Frame capture on a virtual display | Service | The desktop backend (or the CLI) reads it over the pipe |
 | Global hotkeys | Desktop backend (or the CLI in test mode) | The overlay registers none |
 | WebSocket API | Desktop backend | The Stream Deck plugin is a client |
 | User settings, overlay layouts, benchmark results | Desktop backend (`%LOCALAPPDATA%\Millivolt\`) | The overlay gets its layout over its pipe |
@@ -82,7 +84,13 @@ Code conventions:
 
 * **Telemetry hub = desktop backend.** `desktop-core` runs the telemetry crate (PresentMon, NVML, CPU sensors from the service or PDH, foreground-game watcher). It keeps running while the window is closed to the tray; telemetry is not forwarded to the UI thread while no window exists.
 * **Two telemetry streams.** `TelemetrySnapshot` holds the slow stats (2–4 Hz). `FrameBatch` holds per-frame frame times since the last batch. Never put a growing sample `Vec` in the snapshot.
-* **Frame stats go stale with the frame stream.** Once a tracked game has delivered frames, its FPS, frame time and 1 % lows are reported as unavailable while no new frame has arrived for 2 s (a hung or stalled game), because PresentMon keeps returning its last window's stats.
+* **Frame stats go stale with the frame stream.** A tracked game's FPS, frame time and 1 % lows are reported as unavailable while no new frame has arrived for 2 s, counted from the start of tracking (a hung or stalled game, or one whose frames stopped before it was tracked), because PresentMon keeps returning its last window's stats.
+* **Games on a virtual display.** PresentMon has no frames for any app on an indirect display such as Parsec's (see hardware-notes), so the frame check that normally confirms a game can't pass there. When PresentMon is connected but has no frames for the focused app, the hub counts it as a game if it covers a whole indirect display while the graphics card reads at least 10 % busy for 3 s, and only while no other game is tracked. The exclusion lists still apply. `GameInfo.virtual_display` marks such a game, and gaming time counts. Other displays keep the frame check alone, so an app without frames never becomes a game there.
+  * **Staying there.** Once a game was seen filling a virtual display, it counts as being there until it no longer fills one and PresentMon has frames for it, so a stray PresentMon frame or minimising the game doesn't end the capture.
+  * **Frames.** The hub asks the service with `ReadGameFrames { pid }` (protocol v8) on a connection of its own. The service runs PresentMon's console program for that process only, with display tracking off, and returns typed frame times. It copies the program from the installed PresentMon package to `presentmon\<version>\` in protected storage and checks the copy's pinned SHA-256 before every start, so updating or removing PresentMon never meets an open file.
+  * **Delay.** The program delivers about once a second unless its trace session is flushed, so the service flushes it every 30 ms. This is the one timer Windows offers no event for, and it runs only while such a game is tracked.
+  * **End.** The capture ends when the connection closes, another game is asked for, the game exits, PresentMon has frames for it (it moved to a real monitor), **Tuning only** is on or PresentMon is being updated. The program is in a kill-on-close job. The service removes a trace session left by a killed program when it ends a capture and when it starts.
+  * **Limits.** One game at a time; clients asking for the same one share it. The present mode is unknown. If the program is missing, isn't the pinned one or ends, FPS is unavailable and the Overlay page says so; the hub asks again after 30 s, or after 1 s if the capture had been giving frames (at most once per 30 s). The service logs why each capture ended, how long it ran and the program's exit code. In-game benchmarks refuse such a game until its numbers have been checked against a real monitor.
 * **Overlay and workload are children on inherited anonymous pipes** (length-prefixed JSON frames on stdin/stdout, which avoids pipe-name squatting), both in a kill-on-close job. Overlay messages: `Layout` (on change), `Snapshot` (2–4 Hz), `FrameBatch` (at most graph cadence), `Visibility`, `Shutdown`. Workload messages: `WorkloadCommand` in, `WorkloadEvent` out. Neither child talks to the service, the network or PresentMon, and the workload applies nothing.
 * **UI ↔ service** is request/response over the pipe; the desktop polls `GetState` about once a second (no server push).
 
@@ -99,7 +107,7 @@ Code conventions:
 | Path | Permissions | Contents |
 | :--- | :--- | :--- |
 | `%ProgramFiles%\Millivolt\` | Installer; Administrators/SYSTEM write, Users read | App, service, overlay, workload, CLI, bundled tuner fallback, signed manifest |
-| `%ProgramData%\Millivolt\` | **Protected DACL, inheritance off:** SYSTEM + Administrators full control, Users read & execute (the default `%ProgramData%` ACL lets Users create files, so inheriting it is not safe) | `tuner\`, `pawnio-modules\`, `downloads\` (staging), `state\`, `logs\` |
+| `%ProgramData%\Millivolt\` | **Protected DACL, inheritance off:** SYSTEM + Administrators full control, Users read & execute (the default `%ProgramData%` ACL lets Users create files, so inheriting it is not safe) | `tuner\`, `pawnio-modules\`, `presentmon\` (once a game ran on a virtual display), `downloads\` (staging), `state\`, `logs\` |
 | `%LOCALAPPDATA%\Millivolt\` | User | `settings.json`, `layouts\`, `api.json`, logs, `benchmarks\` (`queue.json` while a queue is unfinished, `sessions\<id>\`, `stress\<id>.json`), `track-record.json`; `mock\` for mock mode |
 
 Stored history stays bounded. Each custom profile keeps its 20 newest earlier versions for **History** (500 in all), and settings keep the 500 newest imported Auto-tune runs. Imported-settings fingerprints are kept, because they hold back an imported profile until it is tested on this PC. Benchmark run files (per-frame samples) are written as compact JSON, a third smaller than indented JSON. Other result files stay indented. Saved results stay until the user deletes them. Benchmark sessions, stress tests and Auto-tune runs record the Millivolt version that made them (`app_version`, absent before v1.2.0). It is shown in history and never decides whether results can be compared; the measurement context does that.

@@ -16,7 +16,7 @@ const RECONNECT_BACKOFF_MS: &[u64] = &[2_000, 5_000, 10_000, 30_000];
 /// PresentMon's dynamic query keeps reporting the last window's FPS when a game stops
 /// presenting (seen live 2026-12-11: Hades II hung after a driver reset and the overlay kept
 /// showing 240 FPS), so stats are dropped once the per-frame stream has been silent this long.
-const FRAME_STALL_MS: u64 = 2_000;
+pub(crate) const FRAME_STALL_MS: u64 = 2_000;
 
 /// Errors returned by [`PresentMonBackend`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -81,8 +81,8 @@ pub struct PresentMonClient<B: PresentMonBackend, C: Clock> {
     next_connect_attempt_ms: u64,
     /// Set while a PresentMon Service update runs: no session, DLL unloaded.
     paused: bool,
-    /// When the per-frame stream last delivered a frame for `tracked_pid`; `None` until the
-    /// first one (so a backend without per-frame data keeps its dynamic stats).
+    /// When the per-frame stream last delivered a frame for `tracked_pid`, or when tracking
+    /// began if it hasn't yet: the stats can already be stale by then.
     last_frame_ms: Option<u64>,
 }
 
@@ -112,7 +112,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         }
     }
 
-    /// True once the tracked game has delivered frames before but none for [`FRAME_STALL_MS`].
+    /// True once the tracked game has delivered no frame for [`FRAME_STALL_MS`].
     fn frames_stalled(&self) -> bool {
         self.last_frame_ms
             .is_some_and(|t| self.clock.now_unix_ms().saturating_sub(t) > FRAME_STALL_MS)
@@ -236,14 +236,14 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 self.probed_pid = None;
                 self.tracked_pid = Some(new_pid);
                 self.active_swapchain = None;
-                self.last_frame_ms = None;
+                self.last_frame_ms = Some(self.clock.now_unix_ms());
                 return true;
             }
             match self.backend.start_tracking(new_pid) {
                 Ok(()) => {
                     self.tracked_pid = Some(new_pid);
                     self.active_swapchain = None;
-                    self.last_frame_ms = None;
+                    self.last_frame_ms = Some(self.clock.now_unix_ms());
                 }
                 Err(PresentMonError::SessionDropped(reason)) => {
                     self.handle_session_drop(reason);
@@ -617,16 +617,21 @@ mod tests {
         assert_eq!(client.poll(Some(9)).frames.unwrap().fps, 240.0);
     }
 
+    /// Seen live on Parsec's display (2026-12-22): PresentMon had a few frames of the game while
+    /// it was only a candidate and none afterwards, and the overlay stayed at 9.8 FPS.
     #[test]
-    fn backend_without_per_frame_data_keeps_dynamic_stats() {
+    fn stats_from_before_tracking_began_go_stale_too() {
         let clock = Arc::new(MockClock::new(10));
         let mut backend = MockPmBackend::default();
-        backend.poll_results.push_back(Ok(Some(sample_240())));
-        backend.poll_results.push_back(Ok(Some(sample_240())));
+        for _ in 0..3 {
+            backend.poll_results.push_back(Ok(Some(sample_240())));
+        }
 
         let mut client = PresentMonClient::new(backend, Arc::clone(&clock));
-        assert!(client.poll(Some(9)).frames.is_some());
+        assert!(client.probe_candidate(9).is_some());
         clock.advance_ms(60_000);
         assert!(client.poll(Some(9)).frames.is_some());
+        clock.advance_ms(FRAME_STALL_MS + 1);
+        assert!(client.poll(Some(9)).frames.is_none());
     }
 }

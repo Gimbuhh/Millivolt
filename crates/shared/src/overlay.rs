@@ -862,6 +862,12 @@ pub struct OverlayPresentModeStatus {
     pub present_mode: PresentMode,
     #[serde(default)]
     pub game_window: GameWindowState,
+    /// See [`crate::GameInfo::virtual_display`].
+    #[serde(default)]
+    pub virtual_display: bool,
+    /// See [`crate::TelemetrySnapshot::frames_unavailable`].
+    #[serde(default)]
+    pub frames_unavailable: bool,
     pub overlay_visible: bool,
     pub mpo_active: bool,
     pub fallback_detected: bool,
@@ -876,6 +882,8 @@ impl Default for OverlayPresentModeStatus {
             game_pid: None,
             present_mode: PresentMode::Unknown,
             game_window: GameWindowState::Unknown,
+            virtual_display: false,
+            frames_unavailable: false,
             overlay_visible: false,
             mpo_active: false,
             fallback_detected: false,
@@ -920,8 +928,8 @@ impl PresentModeMonitor {
     }
 
     /// Observe the latest snapshot, current overlay visibility, the game's window state, and the
-    /// active layout. Returns `true` if the reported present mode, window state, or fallback
-    /// state changed.
+    /// active layout. Returns `true` if the reported present mode, window state, frame
+    /// availability, or fallback state changed.
     pub fn observe(
         &mut self,
         snapshot: &TelemetrySnapshot,
@@ -933,6 +941,12 @@ impl PresentModeMonitor {
         let prev_fallback = self.current.fallback_detected;
         let prev_pid = self.current.game_pid;
         let prev_window = self.current.game_window;
+        let prev_virtual = (
+            self.current.virtual_display,
+            self.current.frames_unavailable,
+        );
+        let virtual_display = snapshot.game.as_ref().is_some_and(|g| g.virtual_display);
+        let frames_unavailable = snapshot.frames_unavailable();
 
         let (game_pid, game_exe, present_mode, game_window) = match &snapshot.game {
             Some(g) => (
@@ -990,6 +1004,8 @@ impl PresentModeMonitor {
             game_pid,
             present_mode,
             game_window,
+            virtual_display,
+            frames_unavailable,
             overlay_visible,
             mpo_active,
             fallback_detected,
@@ -1001,6 +1017,10 @@ impl PresentModeMonitor {
             || self.current.fallback_detected != prev_fallback
             || self.current.game_pid != prev_pid
             || self.current.game_window != prev_window
+            || (
+                self.current.virtual_display,
+                self.current.frames_unavailable,
+            ) != prev_virtual
     }
 }
 
@@ -1444,6 +1464,25 @@ mod tests {
         monitor.observe(&snap, true, GameWindowState::Windowed, &layout);
         assert!(monitor.observe(&snap, true, GameWindowState::FullscreenInFront, &layout));
         assert!(monitor.current().fallback_detected);
+
+        // So is a game on a virtual display, and whether its frames can be measured there.
+        let mut on_virtual = snap.clone();
+        on_virtual.game.as_mut().unwrap().virtual_display = true;
+        assert!(monitor.observe(
+            &on_virtual,
+            true,
+            GameWindowState::FullscreenInFront,
+            &layout
+        ));
+        assert!(monitor.current().virtual_display && !monitor.current().frames_unavailable);
+        on_virtual.frames = None;
+        assert!(monitor.observe(
+            &on_virtual,
+            true,
+            GameWindowState::FullscreenInFront,
+            &layout
+        ));
+        assert!(monitor.current().frames_unavailable);
     }
 
     #[test]

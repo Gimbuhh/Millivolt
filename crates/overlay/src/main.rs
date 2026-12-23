@@ -74,7 +74,7 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .ok()?;
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
     let _ = tracing_subscriber::fmt()
-        .with_writer(non_blocking)
+        .with_writer(move || millivolt_shared::log_privacy::LogWriter(non_blocking.clone()))
         .with_ansi(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
