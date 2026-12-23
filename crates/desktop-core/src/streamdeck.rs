@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use millivolt_shared::{compare_versions, display_version};
 use serde::{Deserialize, Serialize};
 
-/// The plugin's permanent ID (AGENTS.md decision log).
+/// The plugin's permanent ID (docs/decisions.md).
 pub const PLUGIN_UUID: &str = "io.github.gimbuhh.millivolt";
 /// The package the installer puts next to `millivolt.exe`.
 pub const PLUGIN_PACKAGE_FILE: &str = "io.github.gimbuhh.millivolt.streamDeckPlugin";

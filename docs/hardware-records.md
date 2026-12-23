@@ -62,6 +62,46 @@ The v1.1 live Auto-tune runs on the reference card, each approved by the maintai
 * **Sandbox installer checks for v1.1.2 (2026-12-18).** `tools/sandbox/Test-Installer.ps1` on the `release/1.1.2` build at 00f721c. The branch installer still carries 1.1.1 (SHA-256 `2495e811d3ba67e4362907d5aab9997bd68d6546b6039abd06fab317a10bfaae`) and passed a fresh install and an upgrade from v1.1.0. The runner refuses an upgrade to the same version, so a local build with the workspace version set to 1.1.2 (SHA-256 `97fc95748cfd2c8b79fc91346f986d00ff2483fb0f29b6e888f5329d5938f351`, not committed) passed a fresh install and an upgrade from v1.1.1. Every run reported the five programs at the candidate version, a running automatic service, both 1.0.1.0 plugins, the seeded settings kept across upgrade and default uninstall, and the programs, service and uninstall entry removed. PresentMon was unavailable offline, as expected. Shared components were not tested (see the next note).
 * **Sandbox installer checks for v1.2.0 (2026-12-19).** `tools/sandbox/Test-Installer.ps1` on the `release/1.2.0` installer at 6a9da23 (SHA-256 `0598e4560a5c2b6eec09b81fb01ad93cb7dc6299b7f12a71a71eb5a594a75d55`): a fresh install and upgrades from the published v1.1.0, v1.1.1 and v1.1.2 installers all passed. Each showed the service running with automatic start, all five programs at 1.2.0 and both Stream Deck items at 1.0.1.0, kept the synthetic settings file across the upgrade and the default uninstall, and removed the programs, service and uninstall entry. PresentMon was unavailable offline, as expected. Settings migration inside the app, shared components and GPU behaviour are not covered (see the reference PC note in release-validation).
 
+## Release status notes (v1.0.1 to v1.2.4)
+
+Moved from the `AGENTS.md` roadmap on 2026-12-23. Only what the other entries here and hardware-notes don't cover. None of these releases is code-signed.
+
+### v1.0.1 (2026-12-12)
+
+* Windows Defender flagged its installer as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning false positive; the installed programs scan clean. It hasn't been reported to Microsoft, because the next release follows soon.
+
+### v1.1.0 (2026-12-16)
+
+Status at release (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12).
+
+* **Done and confirmed by the maintainer on hardware:**
+  * Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback, sensor history, upright gauge, Full graph and per-key colors.
+  * Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
+  * **Install PawnIO CPU sensors.**
+  * Trace Glacial desktop redesign (including Tuning real V/F curve hero, measured vs-Stock delta pills, and Custom profiles drag-to-reorder).
+* **Install, upgrade and uninstall checked in Windows Sandbox** (2026-12-16, no GPU access): a fresh install without the Visual C++ Redistributable (after the static runtime fix); upgrades from the published v1.0.0 and v1.0.1 keep custom profiles, favorites, shortcuts, overlay layout and visibility, ignored games and sensor settings; PresentMon stays unticked on an upgrade when it isn't installed; the default uninstall keeps settings and logs, and **Select all** leaves nothing behind. Codex Computer Use checked the setup and uninstall pages. Defender found nothing in the installer.
+* **Software coverage only:**
+  * Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
+  * Installing the PawnIO modules after a restart.
+  * The light frame's cost since the post-pass change.
+  * Improve stability and recovery paths outside the completed live searches.
+  * Auto-tune checkpoint replay, interrupted trial cleanup, explicit resume and Safe Mode isolation with mock services.
+  * Auto-tune workload orchestration with simulated Cold Current events, including the Stock baseline, screening, verification, two comparisons, cancellation and prior-profile restoration.
+  * Desktop Auto-tune jobs, GPU 0 identity checks, interrupted trial recovery, explicit resume, dismissal and everyday adoption with a mock service.
+  * Auto-tune single-goal estimates and **Favorite** with simulated data.
+  * Profile **Export** and **Import** (unit tests only).
+* Trace Glacial was also checked on hardware in the live overlay.
+
+### v1.1.2 (2026-12-18)
+
+* Started because a maintainer's friend couldn't update Fan Control's PawnIO 2.0.1.
+* The update from PawnIO 2.0.1 to 2.2.0 was confirmed on the reference PC, with a restart (see hardware-notes). **Repair** and rollback use the same path and have mock tests only.
+* Windows Sandbox passed a fresh install and upgrades from v1.1.0 and v1.1.1 on the published installer.
+
+### v1.2.4 (2026-12-21)
+
+* Started after an audit of v1.2.0 to v1.2.3.
+
 ## v1.2.0 milestones
 
 Checks made while building v1.2.0, by milestone. The plan and milestones are in [planning/v1.2.0](planning/v1.2.0/README.md).
