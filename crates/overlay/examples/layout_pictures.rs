@@ -257,6 +257,42 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(())
     };
     let (steady, spiky, empty) = (frames(false), frames(true), FrameRingBuffer::default());
+    // The memory line under every choice of columns, in the states that change it.
+    for bits in 0..16u32 {
+        let names = ["usage", "temp", "power", "clock"];
+        let columns: Vec<&str> = (0..4)
+            .filter(|b| bits >> b & 1 != 0)
+            .map(|b| names[b])
+            .collect();
+        for (memory, vram, ram) in [
+            ("", true, true),
+            ("vram-", true, false),
+            ("ram-", false, true),
+        ] {
+            for state in ["", "stock", "safe-mode", "profile", "hidden"] {
+                let mut layout = OverlayLayout::classic_compact();
+                let s = &mut layout.sections;
+                let on = |b: u32| bits >> b & 1 != 0;
+                (s.gpu.show_usage, s.cpu.show_usage) = (on(0), on(0));
+                (s.gpu.show_temp, s.cpu.show_temp) = (on(1), on(1));
+                (s.gpu.show_power, s.cpu.show_power) = (on(2), on(2));
+                (s.gpu.show_clock, s.cpu.show_clock) = (on(3), on(3));
+                (s.gpu.show_vram, s.ram) = (vram, ram);
+                s.frametime_graph.enabled = false;
+                layout.show_undervolt_indicator = state != "hidden";
+                let mut snapshot = usual();
+                if let Some((_, change)) = STATES.iter().find(|(name, _)| *name == state) {
+                    change(&mut snapshot);
+                }
+                save(
+                    format!("columns_{memory}{}_{state}", columns.join("-")),
+                    &layout,
+                    &snapshot,
+                    &empty,
+                )?;
+            }
+        }
+    }
     for (shape, base) in &shapes {
         for (name, change) in COMMON {
             let mut layout = base.clone();

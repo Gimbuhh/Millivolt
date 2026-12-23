@@ -25,6 +25,15 @@ const USAGE_BAR: f32 = 2.5;
 /// Smallest space between two readings on a line.
 const MIN_GAP: f32 = 6.0;
 
+/// Between a memory label and its value.
+const STAT_GAP: f32 = 4.0;
+/// Furthest a memory value may stand from its label to line up with the columns above.
+const MAX_STAT_GAP: f32 = 40.0;
+/// Between two memory readings that follow each other.
+const STATS_GAP: f32 = 12.0;
+/// The widest usual memory value.
+const WIDEST_STAT: &str = "99.9G";
+
 /// The readings of one hardware row in display order, with the widest text each normally shows.
 type Columns<'a> = [(Option<&'a str>, &'static str, Font, Ink); 5];
 
@@ -48,6 +57,9 @@ fn columns(row: &HardwareRowModel) -> Columns<'_> {
     ]
 }
 
+const USAGE: usize = 0;
+const TEMP: usize = 1;
+const POWER: usize = 2;
 const FAN: usize = 4;
 
 /// Right edges of the reading columns, shared by both hardware rows so they line up.
@@ -55,6 +67,17 @@ struct HardwareGrid {
     right: [f32; 5],
     /// The fan speed doesn't fit next to the other readings and gets a line of its own.
     fan_below: bool,
+}
+
+/// Where a memory reading goes.
+#[derive(Clone, Copy)]
+enum StatPlace {
+    /// Label and value in columns of their own: the label's left edge, the value's right edge.
+    Columns { label: f32, value: f32 },
+    /// Close together, from this left edge.
+    From(f32),
+    /// Close together, up to this right edge.
+    To(f32),
 }
 
 struct Card<'a> {
@@ -81,7 +104,7 @@ pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> S
         items: Vec::new(),
     };
     let rows: Vec<&HardwareRowModel> = [&vm.gpu, &vm.cpu].into_iter().flatten().collect();
-    let grid = card.hardware_grid(&rows);
+    let grid = card.hardware_grid(&rows, vm.vram.as_ref().or(vm.ram.as_ref()));
 
     let has_memory = vm.vram.is_some() || vm.ram.is_some();
     let order: Vec<OverlayBlockId> = layout
@@ -160,7 +183,7 @@ pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> S
                         i += 1;
                     }
                     (Some(badge), false, OverlayBlockId::UndervoltBadge) => card.badge_row(badge),
-                    _ => card.memory_row(&memory),
+                    _ => card.memory_row(&memory, &grid),
                 }
                 card.y += ROW;
             }
@@ -261,7 +284,11 @@ impl Card<'_> {
         self.y += HEADER;
     }
 
-    fn hardware_grid(&self, rows: &[&HardwareRowModel]) -> HardwareGrid {
+    fn hardware_grid(
+        &self,
+        rows: &[&HardwareRowModel],
+        memory: Option<&MemoryStat>,
+    ) -> HardwareGrid {
         // Every column is as wide as its widest normal text, or wider if a reading is.
         let mut slots = [0.0f32; 5];
         let mut tag = 0.0f32;
@@ -284,8 +311,26 @@ impl Card<'_> {
         if fan_below {
             slots[FAN] = 0.0;
         }
-        let gap = room(&slots);
+        let mut gap = room(&slots);
         let mut x = self.left + tag;
+        // The first memory value stands under the usage. If that is a hair too tight, the usage
+        // moves a little and the other columns share the rest.
+        if let Some(memory) = memory
+            && slots[USAGE] > 0.0
+            && shown(&slots) > 1.0
+        {
+            let wanted = self.width(memory.label, Font::Label)
+                + STAT_GAP
+                + self.width(WIDEST_STAT, Font::Value)
+                - tag
+                - slots[USAGE];
+            let extra = wanted - gap;
+            let rest = gap - extra / (shown(&slots) - 1.0);
+            if extra > 0.0 && rest >= MIN_GAP {
+                x += extra + gap - rest;
+                gap = rest;
+            }
+        }
         let mut right = [0.0; 5];
         for (right, slot) in right.iter_mut().zip(slots) {
             if slot > 0.0 {
@@ -360,29 +405,104 @@ impl Card<'_> {
         }
     }
 
+    fn stat_label_width(&self, stat: &MemoryStat) -> f32 {
+        self.width(stat.label, Font::Label)
+    }
+
+    /// Room for the value of `stat`, so its label stays put while it changes.
+    fn stat_value_width(&self, stat: &MemoryStat) -> f32 {
+        self.width(WIDEST_STAT, Font::Value)
+            .max(self.width(&stat.used, Font::Value))
+    }
+
     fn stat_width(&self, stat: &MemoryStat) -> f32 {
-        let value = self
-            .width("99.9G", Font::Value)
-            .max(self.width(&stat.used, Font::Value));
-        self.width(stat.label, Font::Label) + 4.0 + value
+        self.stat_label_width(stat) + STAT_GAP + self.stat_value_width(stat)
     }
 
-    /// `VRAM 7.2G` from `x`; returns where its slot ends.
-    fn stat(&mut self, stat: &MemoryStat, x: f32) -> f32 {
+    fn stat(&mut self, stat: &MemoryStat, place: StatPlace) {
         let base = self.baseline();
-        let end = self.text(stat.label, Font::Label, Ink::Label, x, base);
-        self.text(&stat.used, Font::Value, Ink::Text, end + 4.0, base);
-        x + self.stat_width(stat)
+        match place {
+            StatPlace::Columns { label, value } => {
+                self.text(stat.label, Font::Label, Ink::Label, label, base);
+                self.text_right(&stat.used, Font::Value, Ink::Text, value, base);
+            }
+            StatPlace::From(x) => {
+                let end = self.text(stat.label, Font::Label, Ink::Label, x, base);
+                self.text(&stat.used, Font::Value, Ink::Text, end + STAT_GAP, base);
+            }
+            StatPlace::To(right) => {
+                let value = self.text_right(&stat.used, Font::Value, Ink::Text, right, base);
+                self.text_right(stat.label, Font::Label, Ink::Label, value - STAT_GAP, base);
+            }
+        }
     }
 
-    fn stat_right(&mut self, stat: &MemoryStat, right: f32) -> f32 {
-        let base = self.baseline();
-        let value = self.text_right(&stat.used, Font::Value, Ink::Text, right, base);
-        self.text_right(stat.label, Font::Label, Ink::Label, value - 4.0, base)
+    /// The left and right edge of the space `stat` takes, whatever its value is.
+    fn stat_edges(&self, stat: &MemoryStat, place: StatPlace) -> (f32, f32) {
+        match place {
+            StatPlace::Columns { label, value } => (label, value),
+            StatPlace::From(x) => (x, x + self.stat_width(stat)),
+            StatPlace::To(right) => (right - self.stat_width(stat), right),
+        }
+    }
+
+    /// `label` and `value` as columns, if they stand well next to each other: not too close, not
+    /// too far apart.
+    fn in_columns(&self, stat: &MemoryStat, label: f32, value: f32) -> Option<StatPlace> {
+        let gap = value - self.stat_value_width(stat) - label - self.stat_label_width(stat);
+        // Rounding aside.
+        (STAT_GAP - 0.01..=MAX_STAT_GAP)
+            .contains(&gap)
+            .then_some(StatPlace::Columns { label, value })
+    }
+
+    /// The first memory reading from the left edge, with its value under the usage.
+    fn under_usage(&self, stat: &MemoryStat, grid: &HardwareGrid) -> Option<StatPlace> {
+        self.in_columns(stat, self.left, grid.right[USAGE])
+    }
+
+    /// The second memory reading between `from` and `to`: its label under the temperature and
+    /// its value under the power, or else both together with the value under any column.
+    fn second_place(
+        &self,
+        stat: &MemoryStat,
+        grid: &HardwareGrid,
+        from: f32,
+        to: f32,
+    ) -> Option<StatPlace> {
+        let label = grid.right[TEMP] - self.stat_label_width(stat);
+        self.in_columns(stat, label, grid.right[POWER])
+            .into_iter()
+            .chain(grid.right.iter().rev().map(|&right| StatPlace::To(right)))
+            .find(|place| {
+                let (left, right) = self.stat_edges(stat, *place);
+                left >= from && right <= to
+            })
+    }
+
+    /// Memory from the left edge, in the columns above where that fits, ending before `to`.
+    fn stats_in_columns(
+        &self,
+        stats: &[&MemoryStat],
+        grid: &HardwareGrid,
+        to: f32,
+    ) -> Option<Vec<StatPlace>> {
+        let (first, rest) = stats.split_first()?;
+        self.under_usage(first, grid)
+            .into_iter()
+            .chain([StatPlace::From(self.left)])
+            .find_map(|place| {
+                let (_, end) = self.stat_edges(first, place);
+                let mut places = vec![place];
+                if let Some(second) = rest.first() {
+                    places.push(self.second_place(second, grid, end + STATS_GAP, to)?);
+                }
+                (end <= to).then_some(places)
+            })
     }
 
     /// Memory on a line of its own.
-    fn memory_row(&mut self, stats: &[&MemoryStat]) {
+    fn memory_row(&mut self, stats: &[&MemoryStat], grid: &HardwareGrid) {
         match stats {
             [only] => {
                 let base = self.baseline();
@@ -390,8 +510,14 @@ impl Card<'_> {
                 self.text_right(&only.used, Font::Value, Ink::Text, self.right, base);
             }
             [first, second] => {
-                self.stat(first, self.left);
-                self.stat_right(second, self.right);
+                if let Some(places) = self.stats_in_columns(stats, grid, self.right + 0.01) {
+                    for (stat, place) in stats.iter().zip(places) {
+                        self.stat(stat, place);
+                    }
+                } else {
+                    self.stat(first, StatPlace::From(self.left));
+                    self.stat(second, StatPlace::To(self.right));
+                }
             }
             _ => {}
         }
@@ -456,11 +582,21 @@ impl Card<'_> {
             self.badge_row(badge);
             return;
         }
-        const STAT_GAP: f32 = 12.0;
+        if !badge_first {
+            let left = self.right - self.badge_width(badge, &badge.label, true);
+            if let Some(places) = self.stats_in_columns(stats, grid, left - MIN_GAP) {
+                for (stat, place) in stats.iter().zip(places) {
+                    self.stat(stat, place);
+                }
+                self.badge(badge, &badge.label, true, left);
+                return;
+            }
+        }
+        // A long state needs the space: everything moves together.
         let memory: f32 = stats.iter().map(|s| self.stat_width(s)).sum::<f32>()
-            + STAT_GAP * stats.len().saturating_sub(1) as f32;
-        let room = self.right - self.left - memory - MIN_GAP;
-        // A long state drops the logo first, then its last letters.
+            + STATS_GAP * stats.len().saturating_sub(1) as f32;
+        let room = self.right - self.left - memory - STATS_GAP;
+        // It drops the logo first, then its last letters.
         let mark = self.badge_width(badge, &badge.label, true) <= room;
         let label = if self.badge_width(badge, &badge.label, mark) <= room {
             badge.label.clone()
@@ -471,25 +607,22 @@ impl Card<'_> {
             self.badge(badge, &label, mark, self.left);
             let mut right = self.right;
             for stat in stats.iter().rev() {
-                self.stat_right(stat, right);
-                right -= self.stat_width(stat) + STAT_GAP;
+                self.stat(stat, StatPlace::To(right));
+                right -= self.stat_width(stat) + STATS_GAP;
             }
         } else {
-            let badge_left = self.right - self.badge_width(badge, &label, mark);
             let mut x = self.left;
-            for (i, stat) in stats.iter().enumerate() {
-                // The second value ends under a column of the rows above, normally the power,
-                // unless a long state needs the space.
-                let column = grid.right.iter().rev().copied().find(|right| {
-                    i > 0 && right - self.stat_width(stat) >= x && right + MIN_GAP <= badge_left
-                });
-                if let Some(right) = column {
-                    self.stat_right(stat, right);
-                } else {
-                    x = self.stat(stat, x) + STAT_GAP;
-                }
+            for stat in stats {
+                let end = x + self.stat_width(stat);
+                // The first value stays under the usage if that takes no more space.
+                let place = self
+                    .under_usage(stat, grid)
+                    .filter(|p| x == self.left && self.stat_edges(stat, *p).1 <= end + 1.0);
+                self.stat(stat, place.unwrap_or(StatPlace::From(x)));
+                x = end + STATS_GAP;
             }
-            self.badge(badge, &label, mark, badge_left);
+            let width = self.badge_width(badge, &label, mark);
+            self.badge(badge, &label, mark, self.right - width);
         }
     }
 }

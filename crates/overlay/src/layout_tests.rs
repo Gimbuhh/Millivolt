@@ -138,7 +138,8 @@ fn states() -> Vec<(&'static str, Option<TelemetrySnapshot>)> {
     ]
 }
 
-fn check(scene: &Scene, pad: (f32, f32), what: &dyn Fn() -> String) {
+/// `apart` is the least space before a memory reading: smaller in the bar, which has separators.
+fn check(scene: &Scene, pad: (f32, f32), apart: f32, what: &dyn Fn() -> String) {
     let boxes: Vec<_> = scene.items.iter().map(|i| (i, i.bounds())).collect();
     for (item, b) in &boxes {
         assert!(
@@ -156,6 +157,28 @@ fn check(scene: &Scene, pad: (f32, f32), what: &dyn Fn() -> String) {
         if let Item::Text { text, .. } = item {
             assert!(!text.is_empty() && text != "…", "{}: empty text", what());
         }
+    }
+    // On the memory line, a reading keeps more space to what comes before it than to its value.
+    for (item, b) in &boxes {
+        if !matches!(item, Item::Text { text, .. } if text == "RAM" || text == "VRAM") {
+            continue;
+        }
+        let before = boxes
+            .iter()
+            .filter(|(_, o)| o.right <= b.left && o.top < b.bottom && b.top < o.bottom)
+            .map(|(_, o)| o.right)
+            .fold(f32::MIN, f32::max);
+        let after = boxes
+            .iter()
+            .filter(|(_, o)| o.left >= b.right && o.top < b.bottom && b.top < o.bottom)
+            .map(|(_, o)| o.left)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            b.left - before >= apart - 0.01,
+            "{}: {item:?} too close",
+            what()
+        );
+        assert!(after - b.right >= 3.99, "{}: value too close", what());
     }
     for (i, (a, ra)) in boxes.iter().enumerate() {
         for (b, rb) in &boxes[i + 1..] {
@@ -206,7 +229,7 @@ fn check_card(layout: &OverlayLayout, snaps: &[(&str, Option<TelemetrySnapshot>)
         if scene.items.is_empty() {
             continue;
         }
-        check(&scene, (card::PAD, card::PAD), &what);
+        check(&scene, (card::PAD, card::PAD), 11.0, &what);
         let top = scene
             .items
             .iter()
@@ -244,7 +267,7 @@ fn check_bar(layout: &OverlayLayout, snaps: &[(&str, Option<TelemetrySnapshot>)]
             scene.width
         );
         if !scene.items.is_empty() {
-            check(&scene, (bar::PAD_X, 6.0), &what);
+            check(&scene, (bar::PAD_X, 6.0), 6.0, &what);
         }
     }
 }
@@ -290,6 +313,40 @@ fn every_choice_of_hardware_readings_fits() {
                             card.sections.usage_bars = true;
                             check_card(&card, snaps, &fonts);
                             check_bar(&bar, snaps, &fonts);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Everything that shares lines and columns with the memory readings, in every combination.
+#[test]
+fn every_choice_next_to_memory_fits() {
+    // Without a row, its readings make no difference.
+    let gpus: Vec<u32> = (0..128).filter(|g| g & 1 != 0 || *g == 0).collect();
+    let mut snaps = states();
+    let mut short = usual();
+    short.undervolt_indicator = Some(UndervoltIndicator::Stock);
+    snaps.push(("short", Some(short)));
+    std::thread::scope(|threads| {
+        for part in gpus.chunks(gpus.len().div_ceil(8)) {
+            let snaps = &snaps;
+            threads.spawn(move || {
+                for fonts in both_fonts() {
+                    for &gpu in part {
+                        for cpu in (0..64).filter(|c| c & 1 != 0 || *c == 0) {
+                            for bits in 0..16u32 {
+                                let mut card = OverlayLayout::classic_compact();
+                                set_gpu(&mut card, gpu);
+                                set_cpu(&mut card, cpu);
+                                card.sections.gpu.show_vram = bits & 1 != 0;
+                                card.sections.ram = bits & 2 != 0;
+                                card.sections.usage_bars = bits & 4 != 0;
+                                card.show_undervolt_indicator = bits & 8 != 0;
+                                check_card(&card, snaps, &fonts);
+                            }
                         }
                     }
                 }
@@ -420,7 +477,7 @@ fn hardware_columns_line_up() {
 }
 
 #[test]
-fn ram_ends_under_the_power_column() {
+fn memory_stands_in_the_columns_above() {
     let right = |scene: &Scene, wanted: &str| {
         scene
             .items
@@ -429,14 +486,21 @@ fn ram_ends_under_the_power_column() {
             .map(|i| i.bounds().right)
             .unwrap_or_else(|| panic!("{wanted} is missing"))
     };
-    let layout = OverlayLayout::classic_compact();
-    for fonts in both_fonts() {
+    let mut layout = OverlayLayout::classic_compact();
+    for (fonts, undervolt) in both_fonts()
+        .into_iter()
+        .zip([true, false])
+        .chain(both_fonts().into_iter().zip([false, true]))
+    {
+        layout.show_undervolt_indicator = undervolt;
         for (vram_gb, ram_gb) in [(7, 9), (12, 21), (30, 188)] {
             for (state, snap) in states() {
                 if !["voltage", "stock", "unknown", "pending"].contains(&state) {
                     continue;
                 }
                 let mut snap = snap.unwrap();
+                snap.gpu.usage_pct = Some(90.0);
+                snap.gpu.temp_c = Some(55.0);
                 snap.gpu.power_w = Some(225.0);
                 snap.gpu.vram_used_mb = Some(vram_gb * 1_024);
                 snap.mem.ram_used_mb = ram_gb * 1_024;
@@ -445,11 +509,17 @@ fn ram_ends_under_the_power_column() {
                     &build_vertical_view(&layout, Some(&snap), None),
                     &fonts,
                 );
-                let (ram, power) = (
-                    right(&scene, &format!("{ram_gb}.0G")),
-                    right(&scene, "225W"),
-                );
-                assert!((ram - power).abs() < 0.01, "{state}: {ram} and {power}");
+                for (below, above) in [
+                    (&*format!("{vram_gb}.0G"), "90%"),
+                    ("RAM", "55°C"),
+                    (&*format!("{ram_gb}.0G"), "225W"),
+                ] {
+                    let (b, a) = (right(&scene, below), right(&scene, above));
+                    assert!(
+                        (a - b).abs() < 0.01,
+                        "{state}: {below} at {b}, {above} at {a}"
+                    );
+                }
             }
         }
     }
