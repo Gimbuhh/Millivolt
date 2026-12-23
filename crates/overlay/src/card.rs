@@ -207,15 +207,16 @@ impl Card<'_> {
         left
     }
 
-    /// Baseline that centres `font` on a line of `height` starting at the current position.
-    fn baseline(&self, font: Font, height: f32) -> f32 {
-        self.y + (height + font.cap_height()) * 0.5
+    /// What every text on the current line of readings stands on, whatever its size: centring
+    /// each size by itself puts neighbours a pixel apart.
+    fn baseline(&self) -> f32 {
+        self.y + (ROW + Font::Value.cap_height()) * 0.5
     }
 
     fn header(&mut self, vm: &VerticalViewModel) {
         let Some(fps) = &vm.fps_value else {
             // Without the big number, this is a line like the others.
-            let base = self.baseline(Font::Strong, ROW);
+            let base = self.baseline();
             match (&vm.one_pct_low, &vm.frametime_text) {
                 (Some(low), Some(time)) => {
                     let x = self.text("1% low", Font::Quiet, Ink::Label, self.left, base);
@@ -235,7 +236,7 @@ impl Card<'_> {
             self.y += ROW;
             return;
         };
-        let base = self.baseline(Font::Hero, HEADER);
+        let base = self.y + (HEADER + Font::Hero.cap_height()) * 0.5;
         let x = self.text(fps, Font::Hero, Ink::Text, self.left, base);
         self.text("FPS", Font::Label, Ink::Gpu, x + 4.0, base);
 
@@ -295,7 +296,7 @@ impl Card<'_> {
     }
 
     fn hardware(&mut self, row: &HardwareRowModel, ink: Ink, grid: &HardwareGrid, bars: bool) {
-        let label = self.baseline(Font::Label, ROW);
+        let label = self.baseline();
         let readings = columns(row);
         let has_readings = readings.iter().any(|c| c.0.is_some());
         if let Some(name) = &row.name_text {
@@ -314,13 +315,12 @@ impl Card<'_> {
 
         let only_fan = grid.fan_below && readings[..FAN].iter().all(|c| c.0.is_none());
         if !only_fan {
-            let base = self.baseline(Font::Label, ROW);
+            let base = self.baseline();
             self.text(row.tag, Font::Label, ink, self.left, base);
             for (i, (text, _, font, ink)) in readings.into_iter().enumerate() {
                 if let Some(text) = text
                     && !(i == FAN && grid.fan_below)
                 {
-                    let base = self.baseline(font, ROW);
                     self.text_right(text, font, ink, grid.right[i], base);
                 }
             }
@@ -346,7 +346,7 @@ impl Card<'_> {
             if !only_fan {
                 self.y += INNER_GAP + 1.0;
             }
-            let base = self.baseline(Font::Quiet, ROW);
+            let base = self.baseline();
             let caption = if only_fan { row.tag } else { "Fan" };
             let (font, tint) = if only_fan {
                 (Font::Label, ink)
@@ -368,22 +368,15 @@ impl Card<'_> {
 
     /// `VRAM 7.2G` from `x`; returns where its slot ends.
     fn stat(&mut self, stat: &MemoryStat, x: f32) -> f32 {
-        let end = self.text(
-            stat.label,
-            Font::Label,
-            Ink::Label,
-            x,
-            self.baseline(Font::Label, ROW),
-        );
-        let base = self.baseline(Font::Value, ROW);
+        let base = self.baseline();
+        let end = self.text(stat.label, Font::Label, Ink::Label, x, base);
         self.text(&stat.used, Font::Value, Ink::Text, end + 4.0, base);
         x + self.stat_width(stat)
     }
 
     fn stat_right(&mut self, stat: &MemoryStat, right: f32) -> f32 {
-        let base = self.baseline(Font::Value, ROW);
+        let base = self.baseline();
         let value = self.text_right(&stat.used, Font::Value, Ink::Text, right, base);
-        let base = self.baseline(Font::Label, ROW);
         self.text_right(stat.label, Font::Label, Ink::Label, value - 4.0, base)
     }
 
@@ -391,9 +384,8 @@ impl Card<'_> {
     fn memory_row(&mut self, stats: &[&MemoryStat]) {
         match stats {
             [only] => {
-                let label = self.baseline(Font::Label, ROW);
-                self.text(only.label, Font::Label, Ink::Label, self.left, label);
-                let base = self.baseline(Font::Value, ROW);
+                let base = self.baseline();
+                self.text(only.label, Font::Label, Ink::Label, self.left, base);
                 self.text_right(&only.used, Font::Value, Ink::Text, self.right, base);
             }
             [first, second] => {
@@ -416,7 +408,7 @@ impl Card<'_> {
     /// The undervolt state from `x`, with the logo as its unit or in front of it.
     fn badge(&mut self, badge: &HeaderBadge, label: &str, mark: bool, x: f32) {
         let (ink, mark_ink) = badge_inks(badge.tone);
-        let base = self.baseline(Font::Strong, ROW);
+        let base = self.baseline();
         let cy = self.y + ROW * 0.5;
         if badge.mark_is_unit {
             let end = self.text(label, Font::Strong, ink, x, base);
@@ -446,7 +438,7 @@ impl Card<'_> {
         let caption = self
             .fonts
             .fit(&badge.sublabel, Font::Label, x - MIN_GAP - self.left);
-        let base = self.baseline(Font::Label, ROW);
+        let base = self.baseline();
         self.text(&caption, Font::Label, Ink::Label, self.left, base);
         self.badge(badge, &badge.label, true, x);
     }

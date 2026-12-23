@@ -134,7 +134,9 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 
 *Two layouts shown together for comparison. Choose one at a time on the Overlay page.*
 
-- **Layouts:** Pick **Classic Compact** for detailed GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
+- **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
 - **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
 - **Themes:** Under **Settings** → **General** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
 - **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.

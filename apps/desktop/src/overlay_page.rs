@@ -58,10 +58,17 @@ pub fn effective_order(layout: &OverlayLayout) -> Vec<OverlayBlockId> {
     out
 }
 
+/// Only the corner card has room for the 1% low.
+fn shows_one_pct_low(layout: &OverlayLayout) -> bool {
+    layout.orientation == OverlayOrientation::Vertical
+}
+
 pub fn is_block_enabled(layout: &OverlayLayout, id: OverlayBlockId) -> bool {
     let s = &layout.sections;
     match id {
-        OverlayBlockId::FpsHeader => s.fps || s.one_pct_low || s.frametime_ms,
+        OverlayBlockId::FpsHeader => {
+            s.fps || s.frametime_ms || (s.one_pct_low && shows_one_pct_low(layout))
+        }
         OverlayBlockId::FrametimeGraph => s.frametime_graph.enabled,
         OverlayBlockId::Cpu => s.cpu.enabled,
         OverlayBlockId::Gpu => s.gpu.enabled,
@@ -71,13 +78,14 @@ pub fn is_block_enabled(layout: &OverlayLayout, id: OverlayBlockId) -> bool {
 }
 
 pub fn set_block_enabled(layout: &mut OverlayLayout, id: OverlayBlockId, enabled: bool) {
+    let one_pct_low = shows_one_pct_low(layout);
     let s = &mut layout.sections;
     match id {
         OverlayBlockId::FpsHeader => {
             s.fps = enabled;
             s.frametime_ms = enabled;
-            if !enabled {
-                s.one_pct_low = false;
+            if one_pct_low {
+                s.one_pct_low = enabled;
             }
         }
         OverlayBlockId::FrametimeGraph => s.frametime_graph.enabled = enabled,
@@ -1597,12 +1605,15 @@ mod tests {
 
     #[test]
     fn block_toggle_round_trips() {
-        let mut layout = OverlayLayout::classic_compact();
-        for block in default_section_order() {
-            set_block_enabled(&mut layout, block, false);
-            assert!(!is_block_enabled(&layout, block), "{block:?}");
-            set_block_enabled(&mut layout, block, true);
-            assert!(is_block_enabled(&layout, block), "{block:?}");
+        for start in [OverlayLayout::classic_compact(), OverlayLayout::top_bar()] {
+            let mut layout = start.clone();
+            for block in default_section_order() {
+                set_block_enabled(&mut layout, block, false);
+                assert!(!is_block_enabled(&layout, block), "{block:?}");
+                set_block_enabled(&mut layout, block, true);
+                assert!(is_block_enabled(&layout, block), "{block:?}");
+                assert_eq!(layout, start, "{block:?} forgot a reading");
+            }
         }
     }
 

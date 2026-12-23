@@ -166,6 +166,20 @@ fn check(scene: &Scene, pad: (f32, f32), what: &dyn Fn() -> String) {
                 "{}: too close: {a:?} and {b:?}",
                 what()
             );
+            if let (
+                Item::Text { baseline: base, .. },
+                Item::Text {
+                    baseline: other, ..
+                },
+            ) = (a, b)
+                && gap_y < 0.0
+            {
+                assert!(
+                    (base - other).abs() < 0.01,
+                    "{}: not on one line: {a:?} and {b:?}",
+                    what()
+                );
+            }
         }
     }
 }

@@ -136,8 +136,10 @@ pub fn widest(layout: &OverlayLayout, graph_width: f32, fonts: &Fonts) -> f32 {
 }
 
 impl Bar<'_> {
-    fn baseline(font: Font) -> f32 {
-        (HEIGHT + font.cap_height()) * 0.5
+    /// What every text stands on, whatever its size: centring each size by itself puts
+    /// neighbours a pixel apart.
+    fn baseline() -> f32 {
+        (HEIGHT + Font::Value.cap_height()) * 0.5
     }
 
     fn separate(&mut self) {
@@ -159,7 +161,7 @@ impl Bar<'_> {
     fn label(&mut self, text: &str, ink: Ink) {
         let item = self
             .fonts
-            .left(text, Font::Label, ink, self.x, Self::baseline(Font::Label));
+            .left(text, Font::Label, ink, self.x, Self::baseline());
         self.x = item.bounds().right;
         self.items.push(item);
     }
@@ -172,9 +174,7 @@ impl Bar<'_> {
             .width(widest, font)
             .max(self.fonts.width(text, font));
         self.x += slot;
-        let item = self
-            .fonts
-            .right(text, font, ink, self.x, Self::baseline(font));
+        let item = self.fonts.right(text, font, ink, self.x, Self::baseline());
         self.items.push(item);
     }
 
@@ -263,13 +263,9 @@ impl Bar<'_> {
             mark(self.x, &mut self.items);
             self.x += MARK_W + MARK_LABEL_GAP;
         }
-        let item = self.fonts.left(
-            &badge.label,
-            Font::Strong,
-            ink,
-            self.x,
-            Self::baseline(Font::Strong),
-        );
+        let item = self
+            .fonts
+            .left(&badge.label, Font::Strong, ink, self.x, Self::baseline());
         self.x = item.bounds().right;
         self.items.push(item);
         if badge.mark_is_unit {

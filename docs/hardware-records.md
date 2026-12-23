@@ -692,3 +692,19 @@ Local release build, installer of 15,964,959 bytes, SHA-256 `322d044b0384e20525c
 * **First attestation:** `gh attestation verify` with the command in DEVELOPMENT.md section 6 returned 0 on the draft's installer. The certificate names `release.yml`, tag v1.3.1 and commit `70091da`.
 * **After publication:** `releases/latest/download/` served that installer and component list v14. The list verifies with the compiled-in key.
 * **Not tested:** a real freeze or power loss, and v1.3.1 on a PC with a working card.
+
+## v1.4.0 overlay checks (2026-12-23)
+
+Before release, on the reference PC (2560x1440, 125 % scaling, used through Parsec). The app ran in demo mode with copies of the maintainer's three real layouts; the installed service and the real settings were not touched (same hashes before and after).
+
+* **Layout tests** (DirectWrite only, both Windows fonts): every choice of hardware and frame readings, every order of the groups, every undervolt state, and usual, longest and missing readings. Nothing is cut off, nothing overlaps, texts on a line share a baseline, and the card's size never depends on its readings.
+* **Pictures:** 162 from the real renderer over a dark, a bright and a busy background. Fixed from them: thin texts that were weak on bright backgrounds, uneven gaps, and labels one pixel higher than their values (the maintainer noticed the last one).
+* **Saved layouts:** Classic Compact (0.88, never changed) got the new card and 42 %. Top Bar (0.9, attached) and Minimal (0.9) got 80 % and kept everything else. The files stayed version 1 until the first change.
+* **Every option, clicked:** all 23 switches and readings of the card and 19 of the top bar, one at a time, with the saved file and the real overlay window compared each time. Also Size, Opacity, Distance from edge, all positions, Shape, Bar style, Graph updates, scale and range, burn-in protection, two themes, order, save a copy, Delete and Reset. A restart brought the same overlay and preview back.
+* **Found this way:**
+  * **Sliders on the Overlay page didn't save on release, also in v1.3.1.** Every slider hears the mouse button go up, and the first one cleared the drag of another. The value was saved only with the next change. Fixed, with a test.
+  * Turning **Frame rate** off and on left **1% lows** off. Fixed, with a test.
+* **Open logs folder** opened both folders without administrator rights.
+* **Time to paint and read back one picture** (three alternating runs, v1.3.1 against v1.4.0): card with unchanged readings 1,106 to 1,229 µs against 349 to 441; card when a reading changes 1,082 to 1,216 against 1,176 to 1,312; top bar with unchanged readings 700 to 820 against 390 to 432. Readings change twice a second, the graph up to 60 times.
+* **Windows Sandbox:** the installer of this state (still numbered 1.3.1; 15,965,980 bytes, SHA-256 `63af49115a89b99dff0e200a62d6222ad67970c42c5879f77fb0c07093d3072d`) passed a fresh install and an upgrade from v1.3.0: automatic service, five programs, both Stream Deck packages (1.0.1.0), unchanged settings file and default removal.
+* **Not tested:** a real game, a real monitor, the steadier numbers with real frames, other displays and scalings on screen (100, 200 and 300 % only as pictures), Independent Flip and GPU load in a game, and the **Report a bug** button in a browser (its address was checked).

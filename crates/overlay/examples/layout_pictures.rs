@@ -155,6 +155,24 @@ const COMMON: &[(&str, Change)] = &[
 ];
 
 const STATES: &[(&str, State)] = &[
+    // The readings of the README's picture.
+    ("readme", |s| {
+        s.frames = Some(FrameStats {
+            fps: 187.0,
+            frametime_ms: 5.3,
+            one_pct_low_fps: Some(154.0),
+        });
+        s.gpu.usage_pct = Some(97.0);
+        s.gpu.temp_c = Some(58.0);
+        s.gpu.power_w = Some(225.0);
+        s.gpu.clock_mhz = Some(2_700);
+        s.gpu.vram_used_mb = Some(9 * 1_024);
+        s.cpu.usage_pct = Some(38.0);
+        s.cpu.temp_c = Some(60.0);
+        s.cpu.package_w = Some(70.0);
+        s.cpu.clock_mhz = Some(5_270);
+        s.mem.ram_used_mb = 16 * 1_024;
+    }),
     ("stock", |s| {
         s.undervolt_indicator = Some(UndervoltIndicator::Stock)
     }),

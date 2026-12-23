@@ -104,7 +104,7 @@ impl MainView {
             return track.opacity(0.4);
         }
         let release = move |this: &mut MainView, cx: &mut Context<MainView>| {
-            if this.dragging_slider.take() == Some(key)
+            if end_drag(&mut this.dragging_slider, key)
                 && let Some(f) = on_release
             {
                 f(this, cx);
@@ -141,6 +141,16 @@ impl MainView {
     }
 }
 
+/// Whether letting go of the mouse ends the drag of `key`. Every slider on the page hears it, so
+/// another slider's drag must be left for that slider to end.
+fn end_drag(dragging: &mut Option<SliderKey>, key: SliderKey) -> bool {
+    let mine = *dragging == Some(key);
+    if mine {
+        *dragging = None;
+    }
+    mine
+}
+
 /// Slider plus a right-aligned value label, ready to drop into a row.
 pub fn with_value(track: Div, value: String) -> Div {
     div().flex().items_center().gap(px(10.)).child(track).child(
@@ -157,7 +167,15 @@ pub fn with_value(track: Div, value: String) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::Range;
+    use super::{Range, SliderKey, end_drag};
+
+    #[test]
+    fn only_the_dragged_slider_ends_its_drag() {
+        let mut dragging = Some(SliderKey::OverlaySize);
+        assert!(!end_drag(&mut dragging, SliderKey::OverlayOpacity));
+        assert!(end_drag(&mut dragging, SliderKey::OverlaySize));
+        assert!(!end_drag(&mut dragging, SliderKey::OverlaySize));
+    }
 
     #[test]
     fn values_snap_to_step_and_clamp() {
