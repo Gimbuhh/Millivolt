@@ -9,11 +9,16 @@
 #    release-notes/<version>.md and its CHANGELOG.md entry exist and match
 #    (tools/check-release-notes.ps1), before anything slow runs.
 # 2. Runs the quality gates and, side by side, builds the installer (tools/dev-install-nsis.ps1 +
-#    installer/build-installer.ps1). Both must pass before anything is drafted.
-# 3. Creates a DRAFT release with the installer and the repository's current signed manifest pair
+#    installer/build-installer.ps1).
+# 3. Installs, upgrades and removes that installer on two clean runners, side by side
+#    (tools/sandbox/Test-Installer.ps1 -OnRunner). They are Windows Server without an NVIDIA card,
+#    so Windows Sandbox on Windows 11 is still needed. Nothing is drafted unless the gates and
+#    both tests pass.
+# 4. Attests the installer: a signed, public record that this workflow built it from this commit.
+# 5. Creates a DRAFT release with the installer and the repository's current signed manifest pair
 #    (so releases/latest/download/ never lacks a list once the draft is published), and
 #    release-notes/<version>.md as its text.
-# 4. Opens a pull request that points the manifest's `millivolt_app` entry at this installer.
+# 6. Opens a pull request that points the manifest's `millivolt_app` entry at this installer.
 #
 # Then, on the PC with the signing key: review + merge the PR, pull, and run
 #   tools\publish-manifest.ps1 -KeyPath <release key> -Tag vX.Y.Z -PublishRelease
@@ -28,13 +33,20 @@
 #
 # Releases are not code-signed. The `millivolt_app` entry has no authenticode_publisher: the
 # service accepts the installer by the SHA-256 in the signed component list.
+#
+# Permissions: every job can only read the repository unless it says otherwise. The jobs that run
+# build scripts, packages or the installer never get more. `attest` can sign attestations but not
+# write to the repository, and `draft` the other way round.
+#
+# Actions are pinned to a full commit SHA, because a tag can be moved to other code. Dependabot
+# updates the SHA and the version comment together (.github/dependabot.yml).
 name: Release
 
 on:
   push:
     tags: ["v*.*.*"]
-  # Dry run: everything except the release, the branch and the pull request. The installer stays a
-  # workflow artifact.
+  # Dry run: everything except the attestation, the release, the branch and the pull request. The
+  # installer stays a workflow artifact.
   workflow_dispatch:
 
 permissions:
@@ -48,7 +60,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check tag matches the workspace version
         id: version
@@ -76,9 +88,9 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: gates
           save-if: false
@@ -96,14 +108,14 @@ jobs:
     outputs:
       sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: gates
           save-if: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
 
@@ -130,15 +142,101 @@ jobs:
           "sha256=$hash" | Add-Content $env:GITHUB_OUTPUT
 
       - name: Upload installer
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Millivolt-Setup-v${{ needs.check.outputs.version }}
           path: target/installer/Millivolt-Setup-*.exe
           if-no-files-found: error
 
-  # The only job that can write to the repository.
+      # Here instead of in `draft`, so that nothing is compiled in a job that can write.
+      - name: Point the manifest at the installer
+        shell: powershell
+        env:
+          TAG: v${{ needs.check.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $file = "Millivolt-Setup-v$env:VERSION.exe"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
+          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+          # The draft gets the current signed list, so keep the new one apart until then.
+          Copy-Item components-manifest.json target\components-manifest.json
+          cargo run -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
+          if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
+          cargo run -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
+          if ($LASTEXITCODE -ne 0) { throw "bump failed" }
+
+      - name: Upload the new manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: components-manifest
+          path: target/components-manifest.json
+          if-no-files-found: error
+
+  # Each scenario needs a clean PC, so each gets its own runner.
+  installer-test:
+    needs: [check, installer]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Millivolt-Setup-v${{ needs.check.outputs.version }}
+          path: target/installer
+          digest-mismatch: error
+
+      - name: Install, check and remove
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }} # Reads the previous release. Not passed to the installer.
+          SCENARIO: ${{ matrix.scenario }}
+          SHA256: ${{ needs.installer.outputs.sha256 }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $installer = "target\installer\Millivolt-Setup-v$env:VERSION.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if (-not $env:SHA256 -or $hash -ne $env:SHA256) { throw "the installer is not the one that was built: $hash, expected '$env:SHA256'" }
+          ./tools/sandbox/Test-Installer.ps1 -Installer $installer -OnRunner $env:SCENARIO -UpgradeFrom previous
+
+  # Separate from the build, so that no build script or package can sign an attestation, and from
+  # `draft`, so that nothing here can write to the repository. It runs after the tests because an
+  # attestation is a permanent public record. A dry run checks the installer and stops there.
+  attest:
+    needs: [check, gates, installer, installer-test]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Proves to Sigstore which workflow is signing.
+      attestations: write # Stores the attestation with the repository.
+    env:
+      INSTALLER: Millivolt-Setup-v${{ needs.check.outputs.version }}.exe
+    steps:
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Millivolt-Setup-v${{ needs.check.outputs.version }}
+          digest-mismatch: error
+
+      - name: Check installer
+        env:
+          SHA256: ${{ needs.installer.outputs.sha256 }}
+        run: echo "$SHA256  $INSTALLER" | sha256sum --check --strict
+
+      - name: Attest installer
+        if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.INSTALLER }}
+
+  # The only job that can write to the repository. It compiles nothing and runs only GitHub's own
+  # actions.
   draft:
-    needs: [check, gates, installer]
+    needs: [check, gates, installer, installer-test, attest]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -148,16 +246,10 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       TAG: v${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-
-      # Saved by upstream-watch.yml on main.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: manifest-tool
-          save-if: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download installer
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Millivolt-Setup-v${{ needs.check.outputs.version }}
           path: target/installer
@@ -171,18 +263,17 @@ jobs:
           $hash = (Get-FileHash "target\installer\Millivolt-Setup-v$env:VERSION.exe" -Algorithm SHA256).Hash
           if (-not $env:SHA256 -or $hash -ne $env:SHA256) { throw "the installer is not the one that was built: $hash, expected '$env:SHA256'" }
 
-      - name: Point the manifest at the installer
+      - name: Download the new manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: components-manifest
+          path: target
+          digest-mismatch: error
+
+      - name: Show the manifest change
         shell: powershell
         run: |
-          $file = "Millivolt-Setup-v$env:VERSION.exe"
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$file"
-          $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          # The draft gets the current signed list, so keep the new one apart until then.
-          Copy-Item components-manifest.json target\components-manifest.json
-          cargo run -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
-          if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
-          cargo run -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
-          if ($LASTEXITCODE -ne 0) { throw "bump failed" }
+          if (-not (Test-Path target\components-manifest.json)) { throw "no manifest" }
           git --no-pager diff --no-index components-manifest.json target\components-manifest.json
           exit 0
 

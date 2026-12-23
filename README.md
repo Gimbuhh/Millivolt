@@ -207,6 +207,7 @@ Millivolt isn't code-signed. When you run the installer, Windows shows **Unknown
 
 - **Verify your download:** Compare the release page’s SHA-256 hash with `Get-FileHash Millivolt-Setup-v<version>.exe` in PowerShell.
 - **Public builds:** Every release is built from tagged source by the [release workflow](.github/workflows/release.yml) on GitHub Actions.
+- **Build attestation:** Releases after v1.3.0 come with a signed public record that this repository’s release workflow built that exact file. To check it, sign in to the [GitHub CLI](https://cli.github.com) and run `gh attestation verify Millivolt-Setup-v<version>.exe --repo Gimbuhh/Millivolt`. v1.3.0 and older have no attestation, so the command fails for them: compare the SHA-256 hash instead. An attestation isn't a code signature, and Windows still shows **Unknown publisher**.
 - **Verified updates:** Millivolt only installs updates whose SHA-256 matches its signed list of vetted components. PawnIO (namazso) and Intel PresentMon (Intel) are also checked against their publishers’ own signatures. `simple-nvidia-undervolt` is unsigned upstream; Millivolt runs only the exact SHA-256-verified copy named in the signed list.
 
 ---

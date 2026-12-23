@@ -1,7 +1,8 @@
 param([Parameter(Mandatory)][string]$Scenario)
 $ErrorActionPreference = 'Stop'
-if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne 'C:\Millivolt-test\input') {
-    throw 'Only run this inside the generated Windows Sandbox.'
+$onRunner = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+if (($env:USERNAME -ne 'WDAGUtilityAccount' -and !$onRunner) -or $PSScriptRoot -ne 'C:\Millivolt-test\input') {
+    throw 'Only run this inside the generated Windows Sandbox or on a GitHub-hosted runner.'
 }
 $out = 'C:\Millivolt-test\results'
 $dir = "$env:ProgramFiles\Millivolt"
@@ -15,7 +16,9 @@ function Install-Setup($file) {
     Report "Installing $file ($version)"
     $p = Start-Process $file -ArgumentList '/S' -PassThru
     while (!$p.WaitForExit(500)) {
-        if ([SetupDialog]::DismissPresentMon($p.Id)) { Report 'PresentMon unavailable offline (expected)' }
+        if (!$onRunner -and [SetupDialog]::DismissPresentMon($p.Id)) { Report 'PresentMon unavailable offline (expected)' }
+        $message = [SetupDialog]::Message($p.Id)
+        if ($message -and ($onRunner -or !$message.StartsWith('PresentMon could not'))) { throw "Setup stopped: $message" }
     }
     if ($p.ExitCode) { throw "Setup failed ($($p.ExitCode))" }
     if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw 'Incorrect installed version' }
@@ -27,13 +30,19 @@ function Install-Setup($file) {
         Report "$exe $product"
         if ($version -ne '1.0.0' -and $product -ne $version) { throw "Version mismatch: $exe" }
     }
+    # A runner is online, so setup's PresentMon download has to work there.
+    if ($onRunner) {
+        $presentMon = Get-Service PresentMonSharedService -ErrorAction SilentlyContinue
+        Report "PresentMon service: $($presentMon.Status)"
+        if ($presentMon.Status -ne 'Running') { throw 'PresentMon is not running' }
+    }
 }
 
 try {
     Report "Scenario: $Scenario"
     if ((Test-Path $dir) -or (Test-Path $key) -or (Test-Path $data)) { throw 'Expected a clean guest' }
-    # NSIS shows a warning even with /S. Accept only the known offline warning
-    # from this setup process. Leave all other dialogs to fail the timeout.
+    # NSIS shows messages even with /S. Accept only the known offline warning
+    # from this setup process. Any other message fails the test.
     Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -64,6 +73,27 @@ public static class SetupDialog {
             return !clicked;
         }, IntPtr.Zero);
         return clicked;
+    }
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int length);
+    // The text of a message box this process shows, or null.
+    public static string Message(int pid) {
+        string message = null;
+        EnumWindows((window, param) => {
+            int owner;
+            GetWindowThreadProcessId(window, out owner);
+            var name = new StringBuilder(32);
+            GetClassName(window, name, name.Capacity);
+            if (owner != pid || !IsWindowVisible(window) || name.ToString() != "#32770") return true;
+            EnumChildWindows(window, (child, data) => {
+                var text = new StringBuilder(1024);
+                GetWindowText(child, text, text.Capacity);
+                if (message == null || text.Length > message.Length) message = text.ToString();
+                return true;
+            }, IntPtr.Zero);
+            return false;
+        }, IntPtr.Zero);
+        return message;
     }
 }
 "@
