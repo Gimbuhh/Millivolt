@@ -206,7 +206,9 @@ fn init_logging(paths: &DesktopPaths) -> Option<tracing_appender::non_blocking::
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
-                .with_writer(non_blocking),
+                .with_writer(move || {
+                    millivolt_shared::log_privacy::LogWriter(non_blocking.clone())
+                }),
         )
         .try_init();
     Some(guard)

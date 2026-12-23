@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use millivolt_shared::{
-    Clock, FramingError, GpuTuner, PROTOCOL_VERSION, PrivilegedCpuSensorReader, ServiceError,
-    ServiceRequest, ServiceResponse, StorageAclVerifier, TdrEventSource, read_frame, write_frame,
+    Clock, FrameCaptureState, FramingError, GameFrames, GpuTuner, PROTOCOL_VERSION,
+    PrivilegedCpuSensorReader, ServiceError, ServiceRequest, ServiceResponse, StorageAclVerifier,
+    TdrEventSource, read_frame, write_frame,
 };
 use millivolt_win32::pipe::{NamedPipeListener, PipeClientIdentity};
 use tracing::{info, warn};
 
 use crate::engine::ServiceEngine;
+use crate::frame_capture::{FrameCaptures, FrameReader};
 
 /// Handle a single connected pipe stream (also reusable in unit tests over in-memory streams).
 pub fn serve_connection<S, T, C, A, E>(
@@ -25,7 +27,7 @@ pub fn serve_connection<S, T, C, A, E>(
     A: StorageAclVerifier,
     E: TdrEventSource,
 {
-    serve_connection_inner(stream, identity, engine, None, false);
+    serve_connection_inner(stream, identity, engine, None, None, false);
 }
 
 fn serve_connection_inner<S, T, C, A, E>(
@@ -33,6 +35,7 @@ fn serve_connection_inner<S, T, C, A, E>(
     identity: &PipeClientIdentity,
     engine: &Arc<Mutex<ServiceEngine<T, C, A, E>>>,
     cpu_reader: Option<&Arc<dyn PrivilegedCpuSensorReader>>,
+    frame_captures: Option<&FrameCaptures>,
     live_console_check: bool,
 ) where
     S: Read + Write,
@@ -113,6 +116,9 @@ fn serve_connection_inner<S, T, C, A, E>(
         }
     }
 
+    // Frame capture this connection asked for. It ends with the connection.
+    let mut frames: Option<FrameReader> = None;
+
     // Request/response loop until client closes the pipe or sends a malformed frame.
     loop {
         let req: ServiceRequest = match read_frame(stream) {
@@ -150,13 +156,22 @@ fn serve_connection_inner<S, T, C, A, E>(
             } else {
                 identity.is_active_console_session
             };
-            match engine.lock() {
-                Ok(mut guard) => guard.handle_request(req, is_console),
-                Err(_) => ServiceResponse::Error {
-                    error: ServiceError::Internal {
-                        message: "service engine lock poisoned".into(),
+            if let ServiceRequest::ReadGameFrames { pid } = req
+                && let Some(captures) = frame_captures
+                && is_console
+            {
+                ServiceResponse::GameFrames {
+                    frames: read_game_frames(captures, &mut frames, pid),
+                }
+            } else {
+                match engine.lock() {
+                    Ok(mut guard) => guard.handle_request(req, is_console),
+                    Err(_) => ServiceResponse::Error {
+                        error: ServiceError::Internal {
+                            message: "service engine lock poisoned".into(),
+                        },
                     },
-                },
+                }
             }
         };
 
@@ -165,6 +180,24 @@ fn serve_connection_inner<S, T, C, A, E>(
             break;
         }
     }
+}
+
+/// Frames for `pid` from this connection's reader, which is opened (or replaced) when needed.
+fn read_game_frames(
+    captures: &FrameCaptures,
+    reader: &mut Option<FrameReader>,
+    pid: u32,
+) -> GameFrames {
+    if reader.as_ref().is_none_or(|r| r.pid() != pid) {
+        // Let go of the last game first, or its capture blocks the new one.
+        *reader = None;
+        *reader = captures.open(pid);
+    }
+    let frames = reader.as_mut().map(FrameReader::read).unwrap_or_default();
+    if frames.state == FrameCaptureState::Unavailable {
+        *reader = None;
+    }
+    frames
 }
 
 /// Accept connections on `pipe_name` until `shutdown` is set.
@@ -186,7 +219,10 @@ pub fn run_pipe_server<T, C, A, E>(
         }
     };
 
-    let cpu_reader = engine.lock().ok().map(|g| g.cpu_reader());
+    let (cpu_reader, frame_captures) = match engine.lock() {
+        Ok(g) => (Some(g.cpu_reader()), g.frame_captures()),
+        Err(_) => (None, None),
+    };
     info!(pipe = pipe_name, "named-pipe server listening");
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -197,6 +233,7 @@ pub fn run_pipe_server<T, C, A, E>(
                 let identity = conn.identity().clone();
                 let engine_ref = Arc::clone(&engine);
                 let cpu_ref = cpu_reader.clone();
+                let frames_ref = frame_captures.clone();
                 // Handle each client on a short-lived worker thread so one slow client
                 // cannot stall the accept loop.
                 std::thread::spawn(move || {
@@ -205,6 +242,7 @@ pub fn run_pipe_server<T, C, A, E>(
                         &identity,
                         &engine_ref,
                         cpu_ref.as_ref(),
+                        frames_ref.as_deref(),
                         true,
                     );
                 });
@@ -253,6 +291,70 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn only_the_console_session_can_start_a_frame_capture() {
+        use crate::frame_capture::{FrameTool, RunningFrameTool};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        struct CountingTool(AtomicUsize);
+        impl FrameTool for CountingTool {
+            fn start(&self, _pid: u32) -> Result<Box<dyn RunningFrameTool>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err("not installed".into())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("mv_srv_frames_{}", std::process::id()));
+        let engine = Arc::new(Mutex::new(
+            ServiceEngine::new(
+                Arc::new(MockTuner::new()),
+                Arc::new(MockClock::new(1000)),
+                Arc::new(MockAclVerifier::healthy()),
+                Arc::new(MockTdrEvents::new()),
+                crate::storage::StateStorage::new(&dir),
+            )
+            .unwrap(),
+        ));
+        for console in [false, true] {
+            let tool = Arc::new(CountingTool::default());
+            let captures = FrameCaptures::new(tool.clone());
+            let mut input = encode_frame(&ServiceRequest::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client: ClientKind::Cli,
+            })
+            .unwrap();
+            input.extend(encode_frame(&ServiceRequest::ReadGameFrames { pid: 7 }).unwrap());
+            let mut buf = DuplexBuf {
+                input: Cursor::new(input),
+                output: Vec::new(),
+            };
+            let ident = PipeClientIdentity {
+                pid: 42,
+                session_id: 1,
+                image_path: None,
+                is_active_console_session: console,
+            };
+            serve_connection_inner(&mut buf, &ident, &engine, None, Some(&captures), false);
+            let mut output = Cursor::new(&buf.output);
+            let _hello: ServiceResponse = read_frame(&mut output).unwrap();
+            let response: ServiceResponse = read_frame(&mut output).unwrap();
+            if console {
+                assert!(matches!(response, ServiceResponse::GameFrames { .. }));
+            } else {
+                assert!(matches!(
+                    response,
+                    ServiceResponse::Error {
+                        error: ServiceError::UnauthorizedSession
+                    }
+                ));
+                captures.shutdown();
+                assert_eq!(tool.0.load(Ordering::SeqCst), 0);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

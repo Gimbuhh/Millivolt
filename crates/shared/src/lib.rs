@@ -9,6 +9,7 @@ pub mod bench;
 pub mod bounds;
 pub mod components;
 pub mod desktop;
+pub mod log_privacy;
 pub mod manifest_key;
 pub mod mocks;
 pub mod overlay;

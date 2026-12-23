@@ -1170,10 +1170,9 @@ impl BenchEngine {
                         if self.tracked_game().is_some() {
                             break;
                         }
-                        self.notice(
-                            "Start a game first: no game with frame data is being tracked yet."
-                                .into(),
-                        );
+                        self.notice(self.no_game_reason(
+                            "Start a game first: no game with frame data is being tracked yet.",
+                        ));
                     }
                     Some(BenchEvent::Telemetry(_)) => {
                         self.progress.temperature_settled = self.settled(now, wait_since);
@@ -1189,9 +1188,9 @@ impl BenchEngine {
             while self.tracked_game().is_none() && self.next(until)?.is_some() {}
         }
         let Some((pid, exe)) = self.tracked_game() else {
-            return Ok(Measure::Discard(
-                "No game with frame data is being tracked, so nothing was captured.".into(),
-            ));
+            return Ok(Measure::Discard(self.no_game_reason(
+                "No game with frame data is being tracked, so nothing was captured.",
+            )));
         };
         let settled = self.settled(self.env.now_ms(), wait_since);
         let start_temp_c = self.last.as_ref().and_then(|s| s.gpu.temp_c);
@@ -1620,11 +1619,26 @@ impl BenchEngine {
         max - min <= range_c
     }
 
-    /// Tracked game with frame data, from the latest telemetry.
+    /// Tracked game with frame data, from the latest telemetry. Not one on a virtual display:
+    /// its frames come from another source, whose results haven't been checked yet.
     fn tracked_game(&self) -> Option<(u32, String)> {
         let snap = self.last.as_ref()?;
         snap.frames.as_ref()?;
-        snap.game.as_ref().map(|g| (g.pid, g.exe_name.clone()))
+        snap.game
+            .as_ref()
+            .filter(|g| !g.virtual_display)
+            .map(|g| (g.pid, g.exe_name.clone()))
+    }
+
+    /// Why nothing can be captured: `otherwise`, or the virtual display the game runs on.
+    fn no_game_reason(&self, otherwise: &str) -> String {
+        match self.last.as_ref().and_then(|s| s.game.as_ref()) {
+            Some(g) if g.virtual_display => format!(
+                "{} runs on a virtual display. In-game benchmarks need a real monitor.",
+                g.exe_name
+            ),
+            _ => otherwise.into(),
+        }
     }
 
     /// Handles everything already queued without waiting (telemetry is kept, the rest dropped).

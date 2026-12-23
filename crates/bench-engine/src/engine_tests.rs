@@ -31,6 +31,8 @@ struct World {
     game_running: bool,
     /// The game is still running but sends no frames (a hung graphics device).
     game_hung: bool,
+    /// The game is on a virtual display, with frames from the service's own capture.
+    virtual_display: bool,
     gpu_usage_idle: f32,
     state: ServiceState,
     applied: TuningProfile,
@@ -93,6 +95,7 @@ impl World {
             next_telemetry_ms: 0,
             game_running: false,
             game_hung: false,
+            virtual_display: false,
             gpu_usage_idle: 2.0,
             state: ServiceState {
                 active_tuning: ActiveTuningState::Stock,
@@ -171,6 +174,7 @@ impl World {
                 exe_name: "Game.exe".into(),
                 graphics_api: GraphicsApi::D3d12,
                 present_mode: PresentMode::HardwareIndependentFlip,
+                virtual_display: self.virtual_display,
             }),
             frames: self.game_running.then(|| FrameStats {
                 fps: self.fps_of(id) as f32,
@@ -1348,6 +1352,26 @@ fn a_driver_reset_that_hangs_the_game_marks_the_profile_unstable() {
         .count();
     assert_eq!(b_applies, 1);
     assert_eq!(h.result(&s, "uv-a").runs.len(), 2);
+}
+
+#[test]
+fn a_game_on_a_virtual_display_says_why_it_cannot_be_captured() {
+    for (virtual_display, expected) in [
+        (
+            true,
+            "Game.exe runs on a virtual display. In-game benchmarks need a real monitor.",
+        ),
+        (false, "otherwise"),
+    ] {
+        let h = Harness::new("virtual-display");
+        h.w().game_running = true;
+        h.w().virtual_display = virtual_display;
+        let mut engine = h.engine();
+        let first_tick = h.w().now_ms + 300;
+        let _ = engine.next(first_tick);
+        assert_eq!(engine.tracked_game().is_none(), virtual_display);
+        assert_eq!(engine.no_game_reason("otherwise"), expected);
+    }
 }
 
 #[test]

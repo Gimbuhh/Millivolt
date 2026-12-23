@@ -1893,6 +1893,9 @@ impl AppCore {
                 *seen = Some(game.pid);
                 false
             }
+            // On a virtual display missing frames say nothing about the game: the capture may
+            // have ended while the game runs on.
+            Some(game) if game.virtual_display => false,
             Some(game) => *seen == Some(game.pid),
         }
     }
@@ -2568,7 +2571,11 @@ fn run_hub_loop(
                 hub.set_service_state(active_profile, indicator, safety);
                 let s = hub.poll_snapshot();
                 for batch in hub.drain_frame_batches() {
-                    if let Some(ref tx) = bench_tx {
+                    // A capture that runs while its game moves to a virtual display must not
+                    // mix both sources' frames.
+                    if let Some(ref tx) = bench_tx
+                        && !hub.on_virtual_display()
+                    {
                         let _ = tx.send(BenchEvent::Frames(batch.clone()));
                     }
                     if graph_streaming {
@@ -2704,7 +2711,10 @@ fn run_hub_loop(
             if let Some(batch) = batch_opt
                 && !batch.samples.is_empty()
             {
-                if let Some(ref tx) = bench_tx {
+                let virtual_display = live_hub.as_ref().is_some_and(|h| h.on_virtual_display());
+                if let Some(ref tx) = bench_tx
+                    && !virtual_display
+                {
                     let _ = tx.send(BenchEvent::Frames(batch.clone()));
                 }
                 if graph_streaming {
@@ -2894,6 +2904,18 @@ mod tests {
         let st = core.clear_everyday_profile().unwrap();
         assert!(st.daily_profile.is_none());
         assert_eq!(st.active_tuning, ActiveTuningState::Stock);
+    }
+
+    #[test]
+    fn a_game_moved_to_a_virtual_display_is_not_stalled() {
+        let (core, _mock_svc, dir) = temp_core("virtual-display");
+        let mut snap = millivolt_shared::MockTelemetry::default().snapshot;
+        assert!(!core.frames_stalled(&snap));
+        snap.frames = None;
+        assert!(core.frames_stalled(&snap), "frames stopped: hung");
+        snap.game.as_mut().unwrap().virtual_display = true;
+        assert!(!core.frames_stalled(&snap));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

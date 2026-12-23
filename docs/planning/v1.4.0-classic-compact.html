@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Classic Compact: now and proposed (concept, drawn background)</title><meta name="color-scheme" content="dark"><style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-sans,"Segoe UI",sans-serif);color:var(--foreground,#ddd)}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.lab{font-size:13px;margin:0 0 6px}.lab b{font-weight:600}.lab span{color:var(--muted-foreground,#999)}
+.s{position:relative;height:262px;border-radius:var(--radius,8px);overflow:hidden}
+.s svg.bg{position:absolute;inset:0;width:100%;height:100%}
+.h{position:absolute;left:8px;top:8px;border-radius:10px;font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;color:#e7edf5;font-variant-numeric:tabular-nums;line-height:1}
+.h div,.h i{position:absolute;white-space:nowrap;font-style:normal}
+.r{text-align:right}
+.a{width:268px;height:225px;background:rgba(12,16,23,.774);border:1px solid rgba(219,235,250,.12)}
+.a{--logo-shadow:none}.b{--logo-shadow:drop-shadow(0 0 1px rgba(0,0,0,.9));width:232px;height:122px;background:rgba(12,16,23,.42)}
+.b div{text-shadow:0 0 2px rgba(0,0,0,.95),0 0 4px rgba(0,0,0,.65),0 1px 1px rgba(0,0,0,.8)}
+.l{color:#a9b2c1}.q{color:#adb9ca}.gp{color:#8ec5ee}.cp{color:#b5a8e8}.uv{color:#acd8ff}
+.b .l,.b .q{color:#d0d7e2}
+</style></head><body><div class="g" id="g"></div><script>
+const spark=(w,h)=>{let p='';for(let x=0;x<=w;x+=3){let y=h*.68+Math.sin(x*1.7)*.8+Math.sin(x*.61)*.7;if(x%57==27)y-=h*.22;if(x==126||x==210)y-=h*.35;p+=(x?'L':'M')+x+' '+y.toFixed(1)}return p};
+const mv='<svg width="18.4" height="11" viewBox="38.5 83 184 110" style="vertical-align:-2px;overflow:hidden;filter:var(--logo-shadow)"><g fill="none" stroke="#acd8ff" stroke-width="15.5" stroke-linecap="butt" stroke-linejoin="round"><path d="M48 176L48 117A25.5 25.5 0 0 1 99 117L99 176M99 117A25.5 25.5 0 0 1 148 106L155.5 124.5"/><path d="M159.5 134L175.5 171L214 78"/></g></svg>';
+const T=(x,y,s,t,c='',w=400)=>`<div class="${c}" style="left:${x}px;top:${y}px;font-size:${s}px;font-weight:${w}">${t}</div>`;
+const R=(x,y,s,t,c='',w=400)=>`<div class="r ${c}" style="right:${x}px;top:${y}px;font-size:${s}px;font-weight:${w}">${t}</div>`;
+const B=(x,y,w,h,c)=>`<i style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:${c};border-radius:2px"></i>`;
+const hw=(y,n,c,k,u,t,p,f)=>B(12,y+1,2.5,22,k)+T(21,y+6,11,n,c,600)+T(54,y,12.5,u,'',500)+R(86,y,12.5,t,'',500)+B(54,y+18,127,2.5,'rgba(219,235,250,.11)')+B(54,y+18,127*parseInt(u)/100,2.5,k)+R(12,y,12.5,p,'',500)+R(12,y+14,11,f,'q');
+const A=`<div class="h a">${T(12,12,30,'120','',600)}${T(68,30,11,'FPS','gp',600)}${R(12,12,12.5,'8.4 ms','',600)}${R(12,29,11,'Frame time','l')}${R(90,12,12.5,'82','',600)}${R(90,29,11,'1% low','l')}
+<svg style="position:absolute;left:12px;top:54px" width="244" height="34"><rect width="244" height="34" rx="4" fill="rgba(235,240,250,.05)"/><path d="${spark(244,34)}" fill="none" stroke="#add9fa"/></svg>
+${hw(98,'GPU','gp','#8ec5ee','53%','45°C','120W','2722 MHz')}${hw(132,'CPU','cp','#b5a8e8','26%','61°C','62W','5.22 GHz')}
+${B(12,165,244,1,'rgba(219,235,250,.09)')}${T(12,174,11.5,'<span class=l>VRAM</span> 7.2 <span class=l>/ 16G</span>')}${R(12,174,11.5,'<span class=l>RAM</span> 21.5 <span class=l>/ 31G</span>')}
+${B(12,195,244,1,'rgba(219,235,250,.09)')}${T(12,203,11,'UNDERVOLT','l')}${R(12,202,12.5,'835 '+mv,'uv',600)}</div>`;
+const row=(y,n,c,u,t,p,f)=>T(10,y,12,n,c,600)+R(158,y,12.5,u,'',500)+R(116,y,12.5,t,'',500)+R(74,y,12.5,p,'',500)+R(10,y,11.5,f,'q');
+const N=`<div class="h b">${T(10,8,23,'120','',600)}${T(54,18,11,'FPS','gp',600)}${R(82,16,12.5,'<span class=l style="font-size:11px;font-weight:400">1% low</span> 82','',600)}${R(10,16,12.5,'8.4 ms','',600)}
+<svg style="position:absolute;left:10px;top:35px" width="212" height="22"><path d="${spark(212,22)}" fill="none" stroke="rgba(0,0,0,.6)" stroke-width="3"/><path d="${spark(212,22)}" fill="none" stroke="#add9fa" stroke-width="1.2"/></svg>
+${row(62,'GPU','gp','53%','45°C','120W','2722 MHz')}${row(80,'CPU','cp','26%','61°C','62W','5.22 GHz')}
+${T(10,101,11.5,'<span class=l>VRAM</span> 7.2G')}${T(87,101,11.5,'<span class=l>RAM</span> 21.5G')}${R(10,100,12.5,'835 '+mv,'uv',600)}</div>`;
+const scene=(d,i)=>`<svg class="bg" viewBox="0 0 360 262" preserveAspectRatio="xMinYMin slice"><defs><linearGradient id="k${i}" x2=".3" y2="1"><stop stop-color="${d?'#182448':'#a9cdf2'}"/><stop offset="1" stop-color="${d?'#4b2f7c':'#fbeed2'}"/></linearGradient></defs><rect width="360" height="262" fill="url(#k${i})"/>
+<path d="M0 190L60 90L105 150L170 50L235 160L290 100L360 180V262H0Z" fill="${d?'#26316a':'#7f9bc0'}"/><path d="M0 215Q80 165 160 205T360 195V262H0Z" fill="${d?'#141b3c':'#6f9a62'}"/>
+<g fill="none" stroke="${d?'#e8d9a0':'#fff'}" stroke-width="3"><circle cx="85" cy="112" r="62"/><circle cx="85" cy="112" r="30" opacity=".6"/></g><path d="M85 92L97 126L85 118L73 126Z" fill="${d?'#ffd75e':'#e2562f'}"/><circle cx="120" cy="75" r="7" fill="${d?'#6fe0ff':'#2d6fe0'}"/><circle cx="48" cy="140" r="6" fill="${d?'#ff8a8a':'#d0332f'}"/>
+<g fill="${d?'#ffd75e':'#e8a21c'}"><rect x="190" y="168" width="16" height="16" rx="3" transform="rotate(45 198 176)"/></g></svg>`;
+g.innerHTML=[['Now','268 × 225',A,1],['Proposed','232 × 122',N,1],['Now','bright scene',A,0],['Proposed','bright scene',N,0]].map(([a,b,h,d],i)=>`<div><p class="lab"><b>${a}</b> <span>${b}</span></p><div class="s">${scene(d,i)}${h}</div></div>`).join('');
+</script></body></html>

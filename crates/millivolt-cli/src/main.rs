@@ -169,7 +169,7 @@ struct TelemetryArgs {
     #[arg(long)]
     count: Option<usize>,
 
-    /// Disable hw-service PawnIO CPU sensor queries and force unprivileged PDH fallback.
+    /// Don't ask hw-service for PawnIO CPU sensors (PDH only) or for a virtual display's frames.
     #[arg(long)]
     no_service: bool,
 
@@ -587,6 +587,13 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 println!("Detail        : {detail}");
             }
         }
+        ServiceResponse::GameFrames { frames } => {
+            println!(
+                "Frame capture : {:?}, {} frames",
+                frames.state,
+                frames.samples.len()
+            );
+        }
         ServiceResponse::ComponentStatuses { overview } => print_overview(overview),
         ServiceResponse::ComponentOperationStarted { overview } => {
             if let Some(a) = &overview.activity {
@@ -826,6 +833,9 @@ fn format_telemetry_block(
                 f.frametime_ms
             ));
         }
+        None if snap.frames_unavailable() => {
+            out.push_str("  Frames      : n/a (not available on a virtual display)\n");
+        }
         None => {
             out.push_str("  Frames      : n/a\n");
         }
@@ -849,6 +859,7 @@ fn run_telemetry(args: &TelemetryArgs, pipe_name: &str, json_out: bool) -> Resul
         pipe_name: pipe_name.to_string(),
         client_kind: ClientKind::Cli,
         use_service_cpu_sensors: !args.no_service,
+        use_service_frames: !args.no_service,
         override_pid: args.pid,
         ..Default::default()
     });

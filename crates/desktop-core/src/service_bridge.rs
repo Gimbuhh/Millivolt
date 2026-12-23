@@ -445,6 +445,9 @@ impl ServiceBackend for MockServiceBridge {
                     clock_mhz: Some(5225),
                 },
             }),
+            ServiceRequest::ReadGameFrames { .. } => Ok(ServiceResponse::GameFrames {
+                frames: Default::default(),
+            }),
             ServiceRequest::GetComponentStatuses => Ok(ServiceResponse::ComponentStatuses {
                 overview: Box::new(self.components.overview()),
             }),

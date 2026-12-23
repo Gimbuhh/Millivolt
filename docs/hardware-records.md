@@ -62,6 +62,46 @@ The v1.1 live Auto-tune runs on the reference card, each approved by the maintai
 * **Sandbox installer checks for v1.1.2 (2026-12-18).** `tools/sandbox/Test-Installer.ps1` on the `release/1.1.2` build at 00f721c. The branch installer still carries 1.1.1 (SHA-256 `2495e811d3ba67e4362907d5aab9997bd68d6546b6039abd06fab317a10bfaae`) and passed a fresh install and an upgrade from v1.1.0. The runner refuses an upgrade to the same version, so a local build with the workspace version set to 1.1.2 (SHA-256 `97fc95748cfd2c8b79fc91346f986d00ff2483fb0f29b6e888f5329d5938f351`, not committed) passed a fresh install and an upgrade from v1.1.1. Every run reported the five programs at the candidate version, a running automatic service, both 1.0.1.0 plugins, the seeded settings kept across upgrade and default uninstall, and the programs, service and uninstall entry removed. PresentMon was unavailable offline, as expected. Shared components were not tested (see the next note).
 * **Sandbox installer checks for v1.2.0 (2026-12-19).** `tools/sandbox/Test-Installer.ps1` on the `release/1.2.0` installer at 6a9da23 (SHA-256 `0598e4560a5c2b6eec09b81fb01ad93cb7dc6299b7f12a71a71eb5a594a75d55`): a fresh install and upgrades from the published v1.1.0, v1.1.1 and v1.1.2 installers all passed. Each showed the service running with automatic start, all five programs at 1.2.0 and both Stream Deck items at 1.0.1.0, kept the synthetic settings file across the upgrade and the default uninstall, and removed the programs, service and uninstall entry. PresentMon was unavailable offline, as expected. Settings migration inside the app, shared components and GPU behaviour are not covered (see the reference PC note in release-validation).
 
+## Release status notes (v1.0.1 to v1.2.4)
+
+Moved from the `AGENTS.md` roadmap on 2026-12-23. Only what the other entries here and hardware-notes don't cover. None of these releases is code-signed.
+
+### v1.0.1 (2026-12-12)
+
+* Windows Defender flagged its installer as `Trojan:Win32/Bearfoos.B!ml`, a machine-learning false positive; the installed programs scan clean. It hasn't been reported to Microsoft, because the next release follows soon.
+
+### v1.1.0 (2026-12-16)
+
+Status at release (branch `release/1.1.0`, started from `release/1.0.1` on 2026-12-12).
+
+* **Done and confirmed by the maintainer on hardware:**
+  * Stream Deck: both install paths, later import, reconnection, unavailable sensors, inline selectors, profile cycling and switching feedback, sensor history, upright gauge, Full graph and per-key colors.
+  * Cold Current: the 60 Hz bake, its own window, and every load (heavy, light, game-like) through a full benchmark and stress test, after the load calibration on the reference card.
+  * **Install PawnIO CPU sensors.**
+  * Trace Glacial desktop redesign (including Tuning real V/F curve hero, measured vs-Stock delta pills, and Custom profiles drag-to-reorder).
+* **Install, upgrade and uninstall checked in Windows Sandbox** (2026-12-16, no GPU access): a fresh install without the Visual C++ Redistributable (after the static runtime fix); upgrades from the published v1.0.0 and v1.0.1 keep custom profiles, favorites, shortcuts, overlay layout and visibility, ignored games and sensor settings; PresentMon stays unticked on an upgrade when it isn't installed; the default uninstall keeps settings and logs, and **Select all** leaves nothing behind. Codex Computer Use checked the setup and uninstall pages. Defender found nothing in the installer.
+* **Software coverage only:**
+  * Tuning only, overlay shutdown and restoration, and game interaction checks. See docs/anti-cheat.md for scope and remaining checks.
+  * Installing the PawnIO modules after a restart.
+  * The light frame's cost since the post-pass change.
+  * Improve stability and recovery paths outside the completed live searches.
+  * Auto-tune checkpoint replay, interrupted trial cleanup, explicit resume and Safe Mode isolation with mock services.
+  * Auto-tune workload orchestration with simulated Cold Current events, including the Stock baseline, screening, verification, two comparisons, cancellation and prior-profile restoration.
+  * Desktop Auto-tune jobs, GPU 0 identity checks, interrupted trial recovery, explicit resume, dismissal and everyday adoption with a mock service.
+  * Auto-tune single-goal estimates and **Favorite** with simulated data.
+  * Profile **Export** and **Import** (unit tests only).
+* Trace Glacial was also checked on hardware in the live overlay.
+
+### v1.1.2 (2026-12-18)
+
+* Started because a maintainer's friend couldn't update Fan Control's PawnIO 2.0.1.
+* The update from PawnIO 2.0.1 to 2.2.0 was confirmed on the reference PC, with a restart (see hardware-notes). **Repair** and rollback use the same path and have mock tests only.
+* Windows Sandbox passed a fresh install and upgrades from v1.1.0 and v1.1.1 on the published installer.
+
+### v1.2.4 (2026-12-21)
+
+* Started after an audit of v1.2.0 to v1.2.3.
+
 ## v1.2.0 milestones
 
 Checks made while building v1.2.0, by milestone. The plan and milestones are in [planning/v1.2.0](planning/v1.2.0/README.md).
@@ -517,3 +557,118 @@ RTX 5070 Ti, driver 610.88, everyday profile 835 mV / 2722 MHz active throughout
 * **`clear`:** exit 0, and `status` exported no offsets.
 * **`set-reference-curve`:** exit 0, 127 points with the same fields and voltages as the saved v1.0.10 capture. Clocks differ by -15 to +22 MHz, at 37 °C against 50 °C.
 * **Side effects:** no logon task, no other file in `Program Files\simple-nvidia-undervolt`, no driver event. The everyday profile was applied again through the service (v1.0.10) with a matching read-back.
+
+## Games on Parsec's virtual display (2026-12-22)
+
+RTX 5070 Ti, driver 610.88, Windows 11 26300, Millivolt v1.2.4, PresentMon 2.6.1. The PC was used through Parsec. No real monitor was active, and Parsec's virtual display (119 Hz) was the only one. Wuthering Waves (`Client-Win64-Shipping.exe`) ran in front but Millivolt showed no game.
+
+| Check | Result |
+| :--- | :--- |
+| Process name with limited query access | Read normally. The game isn't on an exclusion list. |
+| Installed v1.2.4 CLI, `telemetry --pid` on the game | Connected, no frames |
+| Same, on a D3D11 test window presenting at 60 FPS | Connected, no frames |
+| Events in PresentMon's trace session | 8,900 to 10,600 per second, none lost |
+| Same two checks after restarting `PresentMonSharedService` | No frames |
+| PresentMon console, elevated, frames tracked to the display | 0 frames in 4 s |
+| PresentMon console, elevated, `--no_track_display --no_track_gpu --no_track_input` | 238 frames in 4 s |
+| Raw `Microsoft-Windows-DXGI` events from the test window | 727 in 3 s |
+| `MonitorFromWindow` of the game, new display query | Virtual |
+| GPU usage | 18 to 34 % in total. Per process: the game 32 %, every other process below 2 % |
+
+`--no_track_display` alone is ignored with a warning while GPU tracking is on, so a first elevated run measured the same thing twice. The game's anti-cheat driver (`ACE-BASE`) was running throughout and isn't the cause, because frames arrive as soon as display tracking is off. **Track a specific game** with the game's process ID worked, without FPS.
+
+**The fix, live (same day at 03:10, branch build of `feat/virtual-display-games` installed over v1.2.4, no process ID set).** The maintainer switched to the game, which kept the graphics card 32 to 41 % busy. The installed app started its overlay about 4 s later. The same build's `telemetry` command, without `--pid`, went from no target to `Client-Win64-Shipping.exe` with "not available on a virtual display" for its frames. For the 2 min 20 s before that, with other windows in front and the game running behind them, neither detected a game. Installer: 15,682,779 bytes, SHA-256 `c42ba5ed155f20e56f6f5302a83027d4d27ef08acf66540820faf8f8feeba71a`.
+
+Not checked: a real monitor on this build, other virtual displays, USB display adapters, and the text on the Overlay page and in an in-game benchmark in the running app.
+
+**Live frames from PresentMon's console program (same day, elevated, test windows only, nothing in Millivolt uses this yet).** `PresentMon-2.6.1-x64.exe` streamed one process to standard output with `--no_track_display --no_track_gpu --no_track_input --output_stdout --qpc_time_ms`. The delay runs from the frame's start to its row being read. "Flush" is a separate elevated process calling `ControlTraceW` with `EVENT_TRACE_CONTROL_FLUSH` on the program's trace session.
+
+| Window | Flush | Delay p50 / p95 / max | Longest gap between rows |
+| :--- | :--- | :--- | :--- |
+| 60 FPS | none | 1,645 / 2,183 / 2,383 ms | 1,093 ms |
+| 240 FPS | none | 1,001 / 1,542 / 1,679 ms | 1,090 ms |
+| 60 FPS | every 100 ms | 324 / 401 / 439 ms | 110 ms |
+| 240 FPS | every 100 ms | 288 / 371 / 409 ms | 110 ms |
+| 60 FPS | every 30 ms | 130 / 182 / 199 ms | 110 ms |
+
+Without flushing the rows matched the windows' own rates (61.0 and 240.1 per second). The flush runs leave out rows read in the first 2.5 s, and all 306 flush calls succeeded. The program used at most 0.52 % of one core and 12 MB. The cost of flushing itself wasn't measured. Killing the program left its trace session running every time, and `--terminate_existing_session` removed it. Not measured: 240 FPS with a 30 ms flush, a real game, and the program started by the service.
+
+**FPS through the service, live (same day at 03:48, installed branch build, 15,863,270 bytes, SHA-256 `81abc385c8cc5a05f2b17b242e20de8fef11b1c5858cfe271c5753225be5e7e9`).** The service detected Wuthering Waves for the app, copied the console program to protected storage with the pinned hash and started it for the game's process ID. Read for 20 s over the service pipe, without elevation, while the app and the CLI read the same game:
+
+| Check | Result |
+| :--- | :--- |
+| Frames | 1,199 in 19,967 ms: 60.0 FPS, the same from the count and from the frame times. The frame times add up to the elapsed time, so none are missing. |
+| Frame time p50 / p95 / p99 / max | 16.6 / 17.1 / 17.1 / 17.3 ms |
+| Delay p50 / p95 / max | 143 / 198 / 226 ms |
+| Time between deliveries p50 / p95 / max | 105 / 116 / 116 ms |
+| `telemetry --pid` | 60.0 FPS, 1 % low 57.7 to 58.6 FPS, DXGI, present mode unknown |
+| Programs running for the three readers | One |
+| CPU, share of one core | Service 0.34 %, console program below 0.01 %. Windows' System process 6.2 % and 9.9 % in two runs with the app running and 6.0 % without, so the app's share there, the flushing included, is somewhere between 0 and 4 %. |
+| Quitting the app | The console program was gone within 10 ms, its trace session was gone when checked a second later, and the undervolt stayed on. After the app was started again, the capture started again by itself. |
+
+Not checked: a game above 60 FPS through the service, a move between a virtual and a real monitor, closing the game, a service that is killed, and Windows Sandbox.
+
+**The same build over a longer session (03:50 to 06:18, same game).** From the service's log:
+
+* **Closing the game:** the capture ended at 06:18:31 and didn't start again. The console program and its trace session were gone when checked 16 minutes later, and the undervolt was still on.
+* **One drop:** after 2 h 23 min the capture ended at 06:14:06 while the game ran, and started again at 06:14:36, after the hub's 30 s wait. The cause is unknown: neither side logged a reason. A compile and an off-screen render of the overlay ran in the same second, but the same work at 06:11 caused no drop.
+* **Change:** a capture that had been giving frames is asked for again after 1 s, at most once per 30 s, and the service logs why each capture ended, how long it ran, its frame count and the program's exit code. Mock tests only so far.
+
+## v1.3.0 development checks (2026-12-22)
+
+Local build of `feat/virtual-display-games` at `5e7add3` (`Millivolt-Setup-v1.3.0.exe`, 15,870,161 bytes, SHA-256 `ec94b460900da14277aada06cf183d40fe2fb0b9c3669a24d75ab718c836b8ba`).
+
+* **Automated checks:** formatting, Clippy and `cargo test --workspace` pass (613 passed, 14 ignored). The import check passes on the five staged programs.
+* **Host upgrade:** the maintainer installed it over an earlier test build. All five programs match the build, and the service restored the everyday profile.
+* **Wuthering Waves on Parsec's display:** the capture started 36 s after the game process, while the game was loading, and ran without a break for 915 s with 53,950 frames. Measured over the service pipe:
+
+| When | FPS | Longest frame | Delay p50 / p95 / max |
+| :--- | :--- | :--- | :--- |
+| Loading, 20 s | 38.1 | 439 ms | 149 / 212 / 561 ms |
+| About 1 min after the detection, 20 s | 59.8 | 82 ms | 144 / 197 / 230 ms |
+| Just before closing, 7 s | 60.0 | 38 ms | 140 / 194 / 218 ms |
+
+* **Closing the game:** the capture ended while the game was still shutting down, logged as "no one reads it any more" with its run time and frame count. The console program was gone. No driver reset or program crash was logged in the session.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.2.4 passed: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0), kept settings and default removal. PresentMon could not be downloaded in the offline guests, as expected.
+* **Not checked:** the quick recovery on hardware, because no capture dropped; a session as long as the one with the drop; a real monitor; a game above 60 FPS; frame capture in Sandbox, which has no GPU or PresentMon.
+
+## Frozen 9.8 FPS on Parsec's display (2026-12-22)
+
+Installed v1.3.0 build of `5e7add3`, Wuthering Waves on Parsec's display (3440 x 1440, 60 Hz, the only active one). Parsec's display was created at 19:01:05 and the game started at 19:02:29. The maintainer reported 10 FPS on the overlay.
+
+| Source, between 19:04 and 19:09 | Reading |
+| :--- | :--- |
+| Millivolt's local API, 10 s | The same 9.817304 FPS, 101.86 ms and 4.69 FPS 1 % low in every message; `composed_flip`; `virtual_display` false |
+| A new PresentMon session for the game (CLI, `--no-service`), 9 s | No stats and no frames; `virtual_display` true |
+| The service's capture, 20 s | 60.0 FPS, 1,186 frames, longest frame 17.2 ms, delay p50 138 ms, max 209 ms |
+
+* **Cause:** PresentMon had completed a few of the game's frames while Millivolt was still checking whether it was a game, and none after tracking began. The 2-second limit for stale stats started only at the first frame after that, so the old stats stayed, counted as PresentMon having frames, and kept the service's capture from starting.
+* **Fix:** the limit starts when tracking starts, and a stray PresentMon frame no longer ends a running capture. Both cases are covered by mock tests.
+* **Installed build with the fix** (SHA-256 `562d19669c083aaaebe1e40e46a713d79b9ad53710b943cd765f60a8b0d8468d`, same game process): the capture started about 7 s after Millivolt restarted, and the local API gave 59.9 to 60.0 FPS with 1 % lows of 55 to 58 FPS for 25 s. The restart alone would probably have cleared the old stats, so this doesn't prove the fix on hardware.
+
+## v1.3.0 long session at 120 FPS (2026-12-22)
+
+The installed build with the fix above (SHA-256 `562d1966...`), Wuthering Waves capped at 120 FPS on Parsec's display, the everyday profile at 835 mV, 19:27 to 22:03 local time.
+
+* **No dropped capture.** One capture of the game ran from 19:27:33 to the last check at 22:03, 2 h 35 min. The session that dropped earlier had run for 2 h 23 min. So the quick recovery had nothing to recover from and is still covered by mock tests only.
+* **Delay at the end of the session, 20 s through the service:** 120.1 FPS, 2,398 frames, none out of order, frame time p50 8.3 ms, p99 9.1 ms, longest 10.5 ms. Delay p50 134 ms, p95 187 ms, max 218 ms, the same as at 60 FPS.
+* **Local API:** 118 to 121 FPS in the samples taken (6 to 45 s each), with 1 % lows of 104 to 112 FPS in calm scenes and dips to 45 FPS in busier play.
+* **Interruptions:** the maintainer turned off V-Sync in Parsec at about 20:54 and Parsec reconnected at about 21:30. The overlay logged waits for the screen of 0.2 to 0.4 s at 20:53:56, 21:30:57 and 21:46:18 and carried on; the capture was not affected. The cause of the last one is unknown.
+* **Resources:** private memory of the app (43 MB), the overlay (64 to 66 MB) and the service (8 MB) and their handle counts stayed level from 20:39 to 22:03.
+* **No driver event, crash or Safe Mode trigger** in the Windows and Millivolt logs.
+* **User name in logs** (next installed build, SHA-256 `7c9e5155ae72bcd2f4b23687a7896fd7a0a2698ceafc09305fe1bb2654bf9393`): the service logged a client under the user's profile folder as `C:\\Users\\<user>\\...`, and none of the 49 log lines written since the install held the user name.
+
+## v1.3.0 on a real monitor (2026-12-23)
+
+The installed build that leaves the user name out of logs (SHA-256 `7c9e5155...`, all five programs identical to the staged build), after a restart of the PC. Wuthering Waves on a 2560x1440 DisplayPort monitor, capped at 120 FPS, the everyday profile at 835 mV. Parsec was disconnected.
+
+* **Detected as before:** the local API reports the game with `virtual_display: false` and the present mode `hardware_composed_independent_flip`.
+* **FPS from PresentMon's service:** 119.7 to 120.1 FPS in 39 samples over 40 s, about 7 minutes after the game started, with 1 % lows of 101 to 114 FPS. The overlay was shown.
+* **No virtual display capture:** the service log has no capture start since the restart.
+* **Everyday profile** applied at sign-in. No driver event or Millivolt error, apart from the refused older component list that this development build expects.
+
+## v1.3.0 release validation (2026-12-23)
+
+* **Published installer:** the release workflow's installer (15,869,041 bytes, SHA-256 `f97a935a2c8bc378146c43eb4dd75dcb0fd64ae8253e6e3cc438e6367f050b46`) passed a fresh install and an upgrade from v1.2.4 in Windows Sandbox before publication: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. Component list v13 lists it and verifies with the compiled-in key.
+* **After publication:** `releases/latest/download/` served that installer and the signed list, both identical to the checked copies.
+* **Not tested:** quick recovery after a dropped capture on hardware (mock tests only), Vulkan and OpenGL games on a virtual display, and virtual displays other than Parsec's.
