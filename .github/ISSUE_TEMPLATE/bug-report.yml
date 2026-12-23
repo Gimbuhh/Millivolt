@@ -60,7 +60,7 @@ body:
       description: |
         Optional, but they often show the cause.
 
-        1. Open these folders by pasting each path into File Explorer's address bar:
+        1. In Millivolt v1.4.0 or newer, choose **Settings** → **General** → **Open logs folder**. It opens a folder for the app and overlay and one for the service. In older versions, or if Millivolt doesn't open, paste each path into File Explorer's address bar:
            - App and overlay: `%LOCALAPPDATA%\Millivolt\logs`
            - Service: `C:\ProgramData\Millivolt\logs`
         2. Copy the files from the day it happened to a new folder. Dates and times in the logs are in UTC.

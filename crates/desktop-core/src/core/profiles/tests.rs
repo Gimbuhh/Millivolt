@@ -907,6 +907,33 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
 }
 
 #[test]
+fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
+    let (core, _) = temp_core("backup-old-layouts");
+    let mut mine = core.snapshot().active_layout;
+    mine.preset_id = "mine".into();
+    mine.margin_x = 40;
+    let prefs = Preferences::from_settings(&core.snapshot().settings, std::slice::from_ref(&mine));
+    let mut old = serde_json::to_value(&prefs).unwrap();
+    let layout = &mut old["layouts"][0];
+    layout["schema_version"] = 1.into();
+    layout["opacity"] = 0.88.into();
+    layout["sections"]
+        .as_object_mut()
+        .unwrap()
+        .remove("usage_bars");
+    layout["sections"]["frametime_graph"]["width_dip"] = 234.into();
+    layout["sections"]["frametime_graph"]["height_dip"] = 34.into();
+
+    let read: Preferences = serde_json::from_value(old.clone()).unwrap();
+    assert!(read.valid());
+    assert_eq!(read.layouts, [mine]);
+
+    // One from a newer version is refused, like before.
+    old["layouts"][0]["schema_version"] = 99.into();
+    assert!(serde_json::from_value::<Preferences>(old).is_err());
+}
+
+#[test]
 fn a_backup_never_replaces_a_customized_overlay_layout() {
     let (core, _) = temp_core("backup-layouts");
     let mut local = core.snapshot().active_layout;

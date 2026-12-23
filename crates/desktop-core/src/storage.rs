@@ -72,6 +72,18 @@ impl DesktopPaths {
         self.root.join("logs")
     }
 
+    /// The folders with logs: the app's and overlay's, and the service's if it exists.
+    pub fn log_folders(&self) -> Vec<PathBuf> {
+        let service = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+            .join("Millivolt")
+            .join("logs");
+        std::iter::once(self.logs_dir())
+            .chain(service.is_dir().then_some(service))
+            .collect()
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("failed creating {}", self.root.display()))?;

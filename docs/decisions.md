@@ -81,8 +81,13 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## Overlay and games
 
+- **The slim card replaces Classic Compact, also on saved layouts** (2026-12-23, v1.4.0). A second, nearly identical preset would add clutter. Saved corner cards get the new design and keep their position, size, readings and order. An **Opacity** the user never moved gets the new light background; one they did move keeps the background as solid as it was, and the slider shows that value.
+- **Opacity means the same in every layout** (2026-12-23, v1.4.0). It fades only the background. The top bar and Minimal keep the background they had, with text at full brightness and a dark edge.
+- **No blur behind the overlay** (2026-12-22, v1.4.0). It could cost Independent Flip, and it hides the game just as much.
+- **The live 1% low covers 10 seconds and CPU usage 2** (2026-12-22, v1.4.0). Over 1 second, one or two frames decided the 1% low, and it changed in 86 % of the readings at a steady 120 FPS. The windows count time, not frames, so the values behave the same at 60 and 120 FPS. The values still update twice a second.
 - **FPS on a virtual display comes from PresentMon's console program** (2026-12-22, v1.3.0). PresentMon's service follows frames to the screen and counts none there. The service runs the pinned console program for that one game only, and real displays keep PresentMon's service. In-game benchmarks refuse a virtual display until the numbers have been compared with a real monitor. The overlay shows no virtual display label; the Overlay page does.
 - **Usage stands before temperature in the overlay's GPU and CPU rows** (2026-12-22, v1.3.0). The bar below shows usage and starts on the left, so a temperature there looked like the bar's value. The clock speed stays quieter than the other values on purpose. Horizontal bars have no such bar and keep temperature first.
+  - *Status (v1.4.0):* the bar is an option now, off by default. The order stays.
 - **The mV logo is the overlay's unit** (2026-12-22, v1.3.0). It follows the voltage, like any unit, instead of standing before "835 mV". Stock and the other states keep the logo first.
 - **Game compatibility** (2026-12-13). Off stops the overlay process. Tuning only also stops game identification and frame monitoring while keeping tuning and hardware readings. Keep PawnIO optional and explain driver restrictions. Retire capture exclusion, including on saved layouts.
 - **Overlay visibility cycles are independent** (2026-12-12). Each Stream Deck key starts with all three modes. The keyboard shortcut restores the last enabled mode by default. Each can cycle through any two or all three modes.

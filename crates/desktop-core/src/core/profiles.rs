@@ -179,7 +179,7 @@ struct Preferences {
     #[serde(default)]
     ignored_game_exes: Vec<String>,
     /// Saved overlay layouts that differ from the built-in ones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "millivolt_shared::deserialize_layouts")]
     layouts: Vec<OverlayLayout>,
     #[serde(default)]
     profiles_view: CollectionView,
@@ -1491,6 +1491,11 @@ impl AppCore {
         drop(g);
         self.emit_state_changed();
         Ok(())
+    }
+
+    /// Folders to look in when something went wrong.
+    pub fn log_folders(&self) -> Vec<PathBuf> {
+        self.paths.log_folders()
     }
 
     /// `Documents\millivolt-backup.json` (the settings backup dialog's default).
