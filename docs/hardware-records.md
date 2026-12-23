@@ -684,3 +684,11 @@ Local release build, installer of 15,964,959 bytes, SHA-256 `322d044b0384e20525c
 * **Files and copies damaged, and a `daily.json` from a newer version:** the service ran and kept every file.
 * **App:** `settings.json` with 900 zeros was restored from its copy with its custom profile. With the copy damaged too, the app started with defaults. The message showed the right text both times (screenshots reviewed).
 * **Not tested:** a real freeze or power loss, a damaged file on the reference PC, and **Reset to Stock** and **Dismiss** in the service while files are damaged (the service refuses changes from a Sandbox session; mock tests cover both).
+
+## v1.3.1 release validation (2026-12-23)
+
+* **Published installer:** 15,970,461 bytes, SHA-256 `589cf627f4d2d1b9b3125ac6f7ee3922935adbbe2146cb617fc65505b8525603`, built by the release workflow from `70091da` (tag v1.3.1). Before publication it passed the workflow's fresh install and upgrade tests on GitHub.
+* **Windows Sandbox, before publication:** a fresh install and an upgrade from v1.3.0 passed: automatic service, five program versions (1.3.1), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. The damaged-files test above passed again on this installer.
+* **First attestation:** `gh attestation verify` with the command in DEVELOPMENT.md section 6 returned 0 on the draft's installer. The certificate names `release.yml`, tag v1.3.1 and commit `70091da`.
+* **After publication:** `releases/latest/download/` served that installer and component list v14. The list verifies with the compiled-in key.
+* **Not tested:** a real freeze or power loss, and v1.3.1 on a PC with a working card.
