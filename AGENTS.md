@@ -123,7 +123,6 @@ What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardwa
 
 - **v1.3.1: safer files.** Protects saved profiles and service state from damaged files. See the [plan](docs/planning/v1.3.1.md).
 - **v1.4.0: a calmer overlay.** A slimmer **Classic Compact**, steadier numbers and **Open logs folder**. See the [plan](docs/planning/v1.4.0.md).
-- **Release pipeline** (its own pull request, #55, no app changes): installer tests on GitHub for each release (Windows Sandbox stays), build provenance attestations, and third-party actions pinned to a commit, because `Swatinem/rust-cache` also runs in the release job that can write to the repository.
 - **Layout tests for the app**, after v1.3.1: check pages at several window sizes and 100 to 200 % scaling, because layout bugs have reached releases (v1.2.3 fixed one).
 - **Not scheduled:** a separate guide for the README's details; Millivolt on winget; passive validation of profiles in real games and longer-term stability analytics (deferred from v1.2.0); upstream fixes for `minisign-verify` (its SLH-DSA code was new when adopted).
 - **Later, not planned:** community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
