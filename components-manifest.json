@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "manifest_version": 13,
-  "published_at": "2026-12-23T07:56:49Z",
+  "manifest_version": 14,
+  "published_at": "2026-12-23T19:16:52Z",
   "min_millivolt_version": "0.1.0",
   "components": [
     {
@@ -72,14 +72,14 @@
     },
     {
       "id": "millivolt_app",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "install_method": "app_installer",
       "artifacts": [
         {
-          "file": "Millivolt-Setup-v1.3.0.exe",
-          "url": "https://github.com/Gimbuhh/Millivolt/releases/download/v1.3.0/Millivolt-Setup-v1.3.0.exe",
-          "sha256": "f97a935a2c8bc378146c43eb4dd75dcb0fd64ae8253e6e3cc438e6367f050b46",
-          "size": 15869041
+          "file": "Millivolt-Setup-v1.3.1.exe",
+          "url": "https://github.com/Gimbuhh/Millivolt/releases/download/v1.3.1/Millivolt-Setup-v1.3.1.exe",
+          "sha256": "589cf627f4d2d1b9b3125ac6f7ee3922935adbbe2146cb617fc65505b8525603",
+          "size": 15970461
         }
       ]
     }
