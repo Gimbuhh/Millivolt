@@ -617,3 +617,12 @@ The installed build with the fix above (SHA-256 `562d1966...`), Wuthering Waves 
 * **Resources:** private memory of the app (43 MB), the overlay (64 to 66 MB) and the service (8 MB) and their handle counts stayed level from 20:39 to 22:03.
 * **No driver event, crash or Safe Mode trigger** in the Windows and Millivolt logs.
 * **User name in logs** (next installed build, SHA-256 `7c9e5155ae72bcd2f4b23687a7896fd7a0a2698ceafc09305fe1bb2654bf9393`): the service logged a client under the user's profile folder as `C:\\Users\\<user>\\...`, and none of the 49 log lines written since the install held the user name.
+
+## v1.3.0 on a real monitor (2026-12-23)
+
+The installed build that leaves the user name out of logs (SHA-256 `7c9e5155...`, all five programs identical to the staged build), after a restart of the PC. Wuthering Waves on a 2560x1440 DisplayPort monitor, capped at 120 FPS, the everyday profile at 835 mV. Parsec was disconnected.
+
+* **Detected as before:** the local API reports the game with `virtual_display: false` and the present mode `hardware_composed_independent_flip`.
+* **FPS from PresentMon's service:** 119.7 to 120.1 FPS in 39 samples over 40 s, about 7 minutes after the game started, with 1 % lows of 101 to 114 FPS. The overlay was shown.
+* **No virtual display capture:** the service log has no capture start since the restart.
+* **Everyday profile** applied at sign-in. No driver event or Millivolt error, apart from the refused older component list that this development build expects.

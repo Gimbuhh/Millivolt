@@ -155,7 +155,7 @@ Published as v1.2.0 on 2026-12-20. The [M13 hardening plan](docs/planning/v1.2.0
 On `feat/virtual-display-games`. Started because the maintainer played through Parsec and Millivolt didn't detect the game. Release notes: [release-notes/1.3.0.md](release-notes/1.3.0.md).
 
 - **Done:** detection and FPS on a virtual display (checked live with one game on Parsec's display, at 60 and 120 FPS and for 2 h 35 min without a drop), quick recovery after a dropped capture (mock tests), one mV in the overlay, simple-nvidia-undervolt 1.0.11 and the CSV export's version line.
-- **Before the release:** a game on a real monitor (still detected, FPS as before, the virtual display bit clear) and Windows Sandbox on the draft release's installer. The local v1.3.0 build passed a fresh install and an upgrade from v1.2.4. See hardware-records under "v1.3.0 development checks" and "v1.3.0 long session at 120 FPS".
+- **Before the release:** Windows Sandbox on the draft release's installer. A game on a real monitor is still detected, with FPS from PresentMon's service. The local v1.3.0 build passed a fresh install and an upgrade from v1.2.4. See hardware-records under "v1.3.0 development checks", "v1.3.0 long session at 120 FPS" and "v1.3.0 on a real monitor".
 
 ### Later
 
