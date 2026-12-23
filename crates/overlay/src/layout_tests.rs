@@ -420,6 +420,42 @@ fn hardware_columns_line_up() {
 }
 
 #[test]
+fn ram_ends_under_the_power_column() {
+    let right = |scene: &Scene, wanted: &str| {
+        scene
+            .items
+            .iter()
+            .find(|i| matches!(i, Item::Text { text, .. } if text == wanted))
+            .map(|i| i.bounds().right)
+            .unwrap_or_else(|| panic!("{wanted} is missing"))
+    };
+    let layout = OverlayLayout::classic_compact();
+    for fonts in both_fonts() {
+        for (vram_gb, ram_gb) in [(7, 9), (12, 21), (30, 188)] {
+            for (state, snap) in states() {
+                if !["voltage", "stock", "unknown", "pending"].contains(&state) {
+                    continue;
+                }
+                let mut snap = snap.unwrap();
+                snap.gpu.power_w = Some(225.0);
+                snap.gpu.vram_used_mb = Some(vram_gb * 1_024);
+                snap.mem.ram_used_mb = ram_gb * 1_024;
+                let scene = card::build(
+                    &layout,
+                    &build_vertical_view(&layout, Some(&snap), None),
+                    &fonts,
+                );
+                let (ram, power) = (
+                    right(&scene, &format!("{ram_gb}.0G")),
+                    right(&scene, "225W"),
+                );
+                assert!((ram - power).abs() < 0.01, "{state}: {ram} and {power}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_lone_undervolt_row_is_centred() {
     let mut layout = OverlayLayout::classic_compact();
     layout.sections.fps = false;

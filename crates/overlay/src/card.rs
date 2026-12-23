@@ -155,6 +155,7 @@ pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> S
                             &memory,
                             badge,
                             block == OverlayBlockId::UndervoltBadge,
+                            &grid,
                         );
                         i += 1;
                     }
@@ -443,7 +444,13 @@ impl Card<'_> {
         self.badge(badge, &badge.label, true, x);
     }
 
-    fn memory_and_badge(&mut self, stats: &[&MemoryStat], badge: &HeaderBadge, badge_first: bool) {
+    fn memory_and_badge(
+        &mut self,
+        stats: &[&MemoryStat],
+        badge: &HeaderBadge,
+        badge_first: bool,
+        grid: &HardwareGrid,
+    ) {
         // A running capture needs the whole line.
         if badge.is_capture() {
             self.badge_row(badge);
@@ -468,12 +475,21 @@ impl Card<'_> {
                 right -= self.stat_width(stat) + STAT_GAP;
             }
         } else {
+            let badge_left = self.right - self.badge_width(badge, &label, mark);
             let mut x = self.left;
-            for stat in stats {
-                x = self.stat(stat, x) + STAT_GAP;
+            for (i, stat) in stats.iter().enumerate() {
+                // The second value ends under a column of the rows above, normally the power,
+                // unless a long state needs the space.
+                let column = grid.right.iter().rev().copied().find(|right| {
+                    i > 0 && right - self.stat_width(stat) >= x && right + MIN_GAP <= badge_left
+                });
+                if let Some(right) = column {
+                    self.stat_right(stat, right);
+                } else {
+                    x = self.stat(stat, x) + STAT_GAP;
+                }
             }
-            let width = self.badge_width(badge, &label, mark);
-            self.badge(badge, &label, mark, self.right - width);
+            self.badge(badge, &label, mark, badge_left);
         }
     }
 }
