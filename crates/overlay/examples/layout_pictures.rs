@@ -334,6 +334,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    // The card in the README's picture: usage bars on and a more solid background.
+    let mut layout = OverlayLayout::classic_compact();
+    layout.sections.usage_bars = true;
+    layout.opacity = 0.7;
+    let mut snapshot = usual();
+    STATES
+        .iter()
+        .filter(|(name, _)| *name == "readme")
+        .for_each(|(_, state)| state(&mut snapshot));
+    save("card_readme-picture".into(), &layout, &snapshot, &spiky)?;
     Ok(())
 }
 

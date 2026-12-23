@@ -132,7 +132,7 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 
 ![Classic Compact and the slim bar shown together over Glacier Station in Cold Current](docs/images/overlay.webp)
 
-*Two layouts shown together for comparison. Choose one at a time on the Overlay page.*
+*Two layouts shown together for comparison. Choose one at a time on the **Overlay** page. Here Classic Compact has **Usage bars** on and **Opacity** at 70%.*
 
 - **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
 - **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
