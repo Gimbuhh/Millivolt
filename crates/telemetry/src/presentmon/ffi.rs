@@ -58,7 +58,6 @@ const PM_METRIC_PRESENTED_FRAME_TIME: i32 = 87;
 // Verified PM_STAT discriminants (`PresentMonAPI.h:216-234`).
 const PM_STAT_NONE: i32 = 0;
 const PM_STAT_AVG: i32 = 1;
-const PM_STAT_PERCENTILE_01: i32 = 5;
 const PM_STAT_NEWEST_POINT: i32 = 12;
 
 // Verified PM_GRAPHICS_RUNTIME discriminants (`PresentMonAPI.h:248-253`).
@@ -147,7 +146,7 @@ struct PmSymbols {
 struct ActiveSession {
     handle: PmSessionHandle,
     dynamic_query: PmDynamicQueryHandle,
-    dynamic_elements: [PmQueryElement; 6],
+    dynamic_elements: [PmQueryElement; 5],
     dynamic_blob_stride: usize,
     dynamic_buf: Vec<u8>,
     frame_query: PmFrameQueryHandle,
@@ -247,18 +246,17 @@ impl PresentMonBackend for NativePresentMonBackend {
             );
         }
 
-        // Register dynamic query: swapchain addr, presented FPS avg, 1% low FPS, presented frametime avg,
+        // Register dynamic query: swapchain addr, presented FPS avg, presented frametime avg,
         // present mode, present runtime.
         let mut dynamic_elements = [
             PmQueryElement::new(PM_METRIC_SWAP_CHAIN_ADDRESS, PM_STAT_NEWEST_POINT),
             PmQueryElement::new(PM_METRIC_PRESENTED_FPS, PM_STAT_AVG),
-            PmQueryElement::new(PM_METRIC_PRESENTED_FPS, PM_STAT_PERCENTILE_01),
             PmQueryElement::new(PM_METRIC_PRESENTED_FRAME_TIME, PM_STAT_AVG),
             PmQueryElement::new(PM_METRIC_PRESENT_MODE, PM_STAT_NEWEST_POINT),
             PmQueryElement::new(PM_METRIC_PRESENT_RUNTIME, PM_STAT_NEWEST_POINT),
         ];
         let mut dynamic_query: PmDynamicQueryHandle = std::ptr::null_mut();
-        // SAFETY: `handle` is valid; `dynamic_elements` is a valid mutable slice of 6 elements.
+        // SAFETY: `handle` is valid; `dynamic_elements` is a valid mutable slice of 5 elements.
         let rc = unsafe {
             (syms.register_dynamic_query)(
                 handle,
@@ -430,10 +428,9 @@ impl PresentMonBackend for NativePresentMonBackend {
 
             let swapchain = read_u64(blob, sess.dynamic_elements[0]).unwrap_or(0);
             let fps = read_f64(blob, sess.dynamic_elements[1]).unwrap_or(0.0);
-            let one_pct_low = read_f64(blob, sess.dynamic_elements[2]).unwrap_or(0.0);
-            let frametime_ms = read_f64(blob, sess.dynamic_elements[3]).unwrap_or(0.0);
-            let mode_raw = read_i32(blob, sess.dynamic_elements[4]).unwrap_or(0);
-            let runtime_raw = read_i32(blob, sess.dynamic_elements[5]).unwrap_or(0);
+            let frametime_ms = read_f64(blob, sess.dynamic_elements[2]).unwrap_or(0.0);
+            let mode_raw = read_i32(blob, sess.dynamic_elements[3]).unwrap_or(0);
+            let runtime_raw = read_i32(blob, sess.dynamic_elements[4]).unwrap_or(0);
 
             if !fps.is_finite() || fps <= 0.0 || !frametime_ms.is_finite() || frametime_ms <= 0.0 {
                 continue;
@@ -444,8 +441,8 @@ impl PresentMonBackend for NativePresentMonBackend {
                 frames: FrameStats {
                     fps: fps as f32,
                     frametime_ms: frametime_ms as f32,
-                    one_pct_low_fps: (one_pct_low.is_finite() && one_pct_low > 0.0)
-                        .then_some(one_pct_low as f32),
+                    // The hub adds it from the per-frame data: it covers more time.
+                    one_pct_low_fps: None,
                 },
                 present_mode: PresentMode::from_pm_enum(mode_raw),
                 graphics_api: map_pm_runtime(runtime_raw),

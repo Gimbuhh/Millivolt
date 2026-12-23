@@ -18,6 +18,7 @@ use crate::nvml::{GpuTelemetryReader, NvmlGpuReader};
 use crate::presentmon::ffi::NativePresentMonBackend;
 use crate::presentmon::{PresentMonBackend, PresentMonClient};
 use crate::ring_buffer::{DEFAULT_RING_CAPACITY, FrameRingBuffer};
+use crate::steady::{CpuUsageAverage, OnePercentLow};
 use crate::virtual_frames::{PipeGameFrameClient, VirtualDisplayFrames};
 
 /// How long a fullscreen app on a virtual display must keep the graphics card busy before it
@@ -104,6 +105,8 @@ where
     enricher: Enrich,
     clock: Arc<Clk>,
     ring_buffer: FrameRingBuffer,
+    one_pct_low: OnePercentLow,
+    cpu_usage: CpuUsageAverage,
     pending_batches: Vec<FrameBatch>,
     virtual_frames: Option<VirtualDisplayFrames>,
     /// The tracked game, while it is on a virtual display (see [`Self::update_virtual_display`]).
@@ -198,6 +201,8 @@ where
             enricher,
             clock,
             ring_buffer: FrameRingBuffer::new(ring_capacity),
+            one_pct_low: OnePercentLow::default(),
+            cpu_usage: CpuUsageAverage::default(),
             pending_batches: Vec::new(),
             virtual_frames: None,
             virtual_display_pid: None,
@@ -269,7 +274,7 @@ where
             self.active_game = None;
             self.cached_enriched_api = None;
             self.last_pid = None;
-            self.ring_buffer.clear();
+            self.clear_frames();
             self.pending_batches.clear();
             self.leave_virtual_display();
         }
@@ -291,8 +296,19 @@ where
             (Some(pid), Some(frames)) => frames.poll(pid, self.clock.now_unix_ms())?,
             _ => self.presentmon.consume_frames_only()?,
         };
-        self.ring_buffer.push_slice(&batch.samples);
+        self.keep_frames(&batch);
         Some(batch)
+    }
+
+    /// Every new frame passes through here, whichever source it came from.
+    fn keep_frames(&mut self, batch: &FrameBatch) {
+        self.ring_buffer.push_slice(&batch.samples);
+        self.one_pct_low.push(&batch.samples);
+    }
+
+    fn clear_frames(&mut self) {
+        self.ring_buffer.clear();
+        self.one_pct_low.clear();
     }
 
     /// Whether the tracked game's frames come from the service's own capture, if from anywhere.
@@ -323,7 +339,7 @@ where
     fn leave_virtual_display(&mut self) {
         if self.virtual_display_pid.take().is_some() {
             // The two sources count time differently, so their frames never share a graph.
-            self.ring_buffer.clear();
+            self.clear_frames();
             if let Some(frames) = &mut self.virtual_frames {
                 frames.stop();
             }
@@ -485,7 +501,8 @@ where
         let gpu = self.gpu.read_gpu();
         self.last_gpu_usage_pct = gpu.usage_pct;
         HUB_STAGE.enter(Stage::CpuSensors);
-        let cpu = self.cpu.read_cpu_stats();
+        let mut cpu = self.cpu.read_cpu_stats();
+        cpu.usage_pct = self.cpu_usage.add(timestamp_ms, cpu.usage_pct);
         HUB_STAGE.enter(Stage::Memory);
         let mem = self.cpu.read_mem_stats();
 
@@ -498,7 +515,7 @@ where
         let target_pid = watched.as_ref().map(|w| w.pid);
 
         if target_pid != self.last_pid {
-            self.ring_buffer.clear();
+            self.clear_frames();
             self.cached_enriched_api = None;
             self.last_pid = target_pid;
         }
@@ -513,8 +530,11 @@ where
             pm_out.graphics_api = frames.graphics_api();
         }
         if let Some(batch) = pm_out.batch {
-            self.ring_buffer.push_slice(&batch.samples);
+            self.keep_frames(&batch);
             self.pending_batches.push(batch);
+        }
+        if let Some(stats) = &mut pm_out.frames {
+            stats.one_pct_low_fps = self.one_pct_low.fps();
         }
 
         HUB_STAGE.enter(Stage::GraphicsApi);
@@ -701,6 +721,11 @@ mod tests {
             PresentMode::HardwareIndependentFlip
         );
         assert_eq!(snap.frames.unwrap().fps, 144.0);
+        assert_eq!(
+            snap.frames.unwrap().one_pct_low_fps,
+            None,
+            "two frames say nothing about the slowest 1 %"
+        );
         assert_eq!(hub.ring_buffer().len(), 2);
         assert_eq!(hub.ring_buffer().min_max_frametime_ms(), Some((6.9, 18.2)));
 
@@ -1052,6 +1077,16 @@ mod tests {
             clock.advance_ms(100);
             assert_eq!(hub.poll_frames_only().unwrap().samples.len(), 60);
             assert_eq!(hub.ring_buffer().len(), 120);
+            assert_eq!(snap.frames.unwrap().one_pct_low_fps, None, "60 frames");
+
+            // Frames from the graph's faster path count for the 1 % low too.
+            client.0.lock().unwrap().frames = running(frames(960.0, 60, 16.0));
+            clock.advance_ms(100);
+            hub.poll_frames_only();
+            clock.advance_ms(100);
+            client.0.lock().unwrap().frames = running(Vec::new());
+            let stats = hub.poll_snapshot().frames.unwrap();
+            assert_eq!(stats.one_pct_low_fps, Some(62.5));
 
             // The service loses its capture: FPS goes away, the game stays.
             client.0.lock().unwrap().frames = None;

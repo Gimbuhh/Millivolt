@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::presentmon::FRAME_STALL_MS;
 
-/// FPS and 1 % low cover this much time, like the PresentMon Service's query.
+/// FPS and frame time cover this much time, like the PresentMon Service's query.
 const STATS_WINDOW_MS: f64 = 1_000.0;
 
 /// The console program writes about every 100 ms, so asking more often gains nothing.
@@ -174,20 +174,18 @@ impl VirtualDisplayFrames {
         })
     }
 
-    /// The last second's frames, unless they stopped coming.
+    /// The last second's frames, unless they stopped coming. The hub adds the 1 % low, which
+    /// covers more time.
     pub fn stats(&self, now_ms: u64) -> Option<FrameStats> {
         if self.window.is_empty() || now_ms.saturating_sub(self.last_frame_ms) > FRAME_STALL_MS {
             return None;
         }
-        let mut times: Vec<f32> = self.window.iter().map(|s| s.frametime_ms).collect();
-        let average = times.iter().sum::<f32>() / times.len() as f32;
-        times.sort_by(f32::total_cmp);
-        // Nearest rank: the frame time that 99 % of the frames stay within.
-        let slow = times[(times.len() * 99).div_ceil(100) - 1];
+        let total: f32 = self.window.iter().map(|s| s.frametime_ms).sum();
+        let average = total / self.window.len() as f32;
         Some(FrameStats {
             fps: 1_000.0 / average,
             frametime_ms: average,
-            one_pct_low_fps: Some(1_000.0 / slow),
+            one_pct_low_fps: None,
         })
     }
 
@@ -246,15 +244,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn fps_and_one_percent_low_cover_the_last_second() {
+    fn fps_and_frame_time_cover_the_last_second() {
         let (mut v, client) = setup();
         client.0.lock().unwrap().frames = running(frames(0.0, 60, 16.0));
         assert_eq!(v.poll(7, 1_000).unwrap().samples.len(), 60);
         let stats = v.stats(1_000).unwrap();
         assert_eq!((stats.fps, stats.frametime_ms), (62.5, 16.0));
-        assert_eq!(stats.one_pct_low_fps, Some(62.5));
 
-        // A second later at 100 FPS with one slow frame, the old frames no longer count.
+        // A second later at 100 FPS with two slow frames, the old frames no longer count.
         let mut next = frames(2_000.0, 100, 10.0);
         next[40].frametime_ms = 50.0;
         next[60].frametime_ms = 40.0;
@@ -263,7 +260,6 @@ pub(crate) mod tests {
         let stats = v.stats(2_000).unwrap();
         assert_eq!(v.window.len(), 100);
         assert!((stats.frametime_ms - 10.7).abs() < 0.01);
-        assert_eq!(stats.one_pct_low_fps, Some(25.0));
     }
 
     #[test]
