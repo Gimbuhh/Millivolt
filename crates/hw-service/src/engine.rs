@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, AutoApplySettings, Clock, ComponentManager, DailyIncidentTotals,
-    DisplayReloadSource, GpuTuner, MockPrivilegedCpuReader, PrivilegedCpuSensorReader, ProfileId,
-    SafeModeReason, SafetyState, ServiceError, ServiceRequest, ServiceResponse, ServiceState,
-    StorageAclVerifier, StorageHealth, TdrEventSource, TuningDocument, TuningProfile,
+    DisplayReloadSource, FileRecovery, GpuTuner, Loaded, MockPrivilegedCpuReader,
+    PrivilegedCpuSensorReader, ProfileId, SafeModeReason, SafetyState, ServiceError,
+    ServiceRequest, ServiceResponse, ServiceState, StateFileKind, StorageAclVerifier,
+    StorageHealth, TdrEventSource, TuningDocument, TuningProfile, note_recovery,
     tuning_fingerprint, validate_auto_apply, validate_gpu_selector, validate_profile,
 };
 use tracing::{error, info, warn};
@@ -96,10 +97,6 @@ struct PendingAutoApply {
     trigger_at_unix_s: u64,
 }
 
-fn storage_system_events_or_default(storage: &StateStorage) -> SystemEventsRecord {
-    storage.load_system_events().unwrap_or_default()
-}
-
 /// Track records kept for earlier Daily profiles (newest first).
 const MAX_TRACK_ENTRIES: usize = 16;
 
@@ -151,15 +148,29 @@ where
     /// Initialize the engine on service startup :
     /// - Never auto-applies directly at service start.
     /// - Evaluates any leftover `applying.lock` or unclean `journal.json` run and trips Safe Mode if threshold reached.
+    /// - Never fails: a damaged state file is restored from its copy or starts over, and then
+    ///   the everyday profile waits for the user.
     pub fn new(
         tuner: Arc<T>,
         clock: Arc<C>,
         acl: Arc<A>,
         tdr: Arc<E>,
         storage: StateStorage,
-    ) -> Result<Self, ServiceError> {
-        let daily = storage.load_daily()?;
-        let mut journal = storage.load_journal()?;
+    ) -> Self {
+        let mut recovered = Vec::new();
+        let (daily, problem) = storage.load_daily().split(StateFileKind::EverydayProfile);
+        let mut daily = daily.unwrap_or_default();
+        recovered.extend(problem);
+        let (journal, problem) = storage.load_journal().split(StateFileKind::CrashHistory);
+        let mut journal = journal.unwrap_or_default();
+        recovered.extend(problem);
+        // The damage often comes from a freeze, and a copy can miss the last change. Without a
+        // trustworthy profile and crash history nothing is applied until the user asks.
+        let mut hold = !recovered.is_empty();
+        let (curve, problem) = storage
+            .load_reference_curve(millivolt_shared::GpuSelector::Index(0))
+            .split(StateFileKind::StockCurve);
+        recovered.extend(problem);
         let now = clock.now_unix_s();
         // A Daily profile from before the track record existed starts its record now.
         if let Some(profile) = daily.profile.as_ref() {
@@ -168,14 +179,17 @@ where
 
         // Check leftover applying.lock and unclean active_run without double-counting the same crash
         // (e.g., a crash during the 15 s settle window after read-back succeeded).
-        let leftover_lock = storage.read_applying_lock()?;
+        // A lock that can't be read still says that an apply was interrupted.
+        let lock = storage.load_applying_lock();
+        let interrupted_apply = !matches!(lock, Loaded::Missing);
+        let leftover_lock = lock.into_value();
         let unclean_run = journal
             .active_run
             .as_ref()
             .filter(|run| !run.clean_shutdown)
             .cloned();
 
-        if leftover_lock.is_some() || unclean_run.is_some() {
+        if interrupted_apply || unclean_run.is_some() {
             let affected_profile = leftover_lock
                 .as_ref()
                 .map(|l| l.profile_id.clone())
@@ -183,14 +197,13 @@ where
                 .or_else(|| daily.profile.as_ref().map(|p| p.id.clone()));
 
             warn!(
-                had_lock = leftover_lock.is_some(),
+                had_lock = interrupted_apply,
                 had_unclean_run = unclean_run.is_some(),
                 profile = ?affected_profile,
                 "detected unclean stop while Daily profile was active/applying"
             );
 
-            // Clean up lock and close the prior run entry.
-            let _ = storage.remove_applying_lock();
+            // Close the prior run entry.
             journal.active_run = None;
 
             let tripped_safe_mode = Self::record_incident_in_journal(
@@ -200,7 +213,16 @@ where
                 affected_profile,
                 daily.profile.as_ref(),
             );
-            storage.save_journal(&journal)?;
+            // The lock goes once the crash is counted on disk.
+            match storage.save_journal(&journal) {
+                Ok(()) => {
+                    let _ = storage.remove_applying_lock();
+                }
+                Err(e) => {
+                    error!(error = %e, "couldn't record the unclean stop; not applying anything");
+                    hold = true;
+                }
+            }
 
             // If Safe Mode tripped on startup (including a service restart without a full OS reboot),
             // actively ensure the GPU is returned to stock (best effort, only when storage ACLs are Healthy).
@@ -216,14 +238,36 @@ where
         } else if journal.active_run.is_some() {
             // Prior shutdown was clean; clear active_run because every boot starts at stock.
             journal.active_run = None;
-            storage.save_journal(&journal)?;
+            if let Err(e) = storage.save_journal(&journal) {
+                error!(error = %e, "couldn't close the last run; not applying anything");
+                hold = true;
+            }
         }
 
         // Prune expired incidents on startup so counts reflect the active 24 h window.
         Self::prune_expired_incidents(&mut journal);
-        let storage_for_events = storage.clone();
 
-        Ok(Self {
+        // An adaptive profile can't be applied without the curve it was made from.
+        hold |= curve.is_none()
+            && !recovered.is_empty()
+            && daily.profile.as_ref().is_some_and(is_adaptive);
+        let before = daily.clone();
+        if hold && daily.profile.is_some() && !daily.paused {
+            warn!("the everyday profile waits until the user turns it on");
+            daily.paused = true;
+        }
+        for r in recovered {
+            warn!(file = ?r.file, problem = ?r.problem, restored = r.restored, "recovered a state file");
+            note_recovery(&mut daily.file_recovery, r);
+        }
+        if daily != before
+            && let Err(e) = storage.save_daily(&daily)
+        {
+            error!(error = %e, "couldn't save what was recovered");
+        }
+        let system_events = storage.load_system_events().unwrap_or_default();
+
+        Self {
             tuner,
             clock,
             acl,
@@ -251,13 +295,10 @@ where
             ),
             system_events: SystemEventsRecord {
                 schema_version: STATE_SCHEMA_VERSION,
-                ..storage_system_events_or_default(&storage_for_events)
+                ..system_events
             },
-            reference_curve_stored: matches!(
-                storage_for_events.load_reference_curve(millivolt_shared::GpuSelector::Index(0)),
-                Ok(Some(_))
-            ),
-        })
+            reference_curve_stored: curve.is_some(),
+        }
     }
 
     /// Shared handle to the privileged CPU sensor reader so pipe handlers can serve read-only
@@ -290,7 +331,17 @@ where
     /// Attach the vetted [`ComponentManager`].
     pub fn with_component_manager(mut self, components: Arc<dyn ComponentManager>) -> Self {
         self.components = components;
+        if let Some(r) = self.components.settings_recovery() {
+            self.note_file_recovery(r);
+        }
         self
+    }
+
+    fn note_file_recovery(&mut self, recovery: FileRecovery) {
+        note_recovery(&mut self.daily.file_recovery, recovery);
+        if let Err(e) = self.storage.save_daily(&self.daily) {
+            warn!(error = %e, "couldn't save what was recovered");
+        }
     }
 
     /// Attach the display-driver reload notifications.
@@ -349,6 +400,7 @@ where
             daily_paused_by_reset: self.daily.paused
                 && self.daily.paused_by_reset
                 && self.daily.profile.is_some(),
+            file_recovery: self.daily.file_recovery.clone(),
         }
     }
 
@@ -903,7 +955,7 @@ where
             ServiceRequest::GetReferenceCurve { gpu } => {
                 validate_gpu_selector(gpu).map_err(validation_err)?;
                 self.require_healthy_storage()?;
-                let stored = self.storage.load_reference_curve(gpu)?;
+                let stored = self.storage.load_reference_curve(gpu).into_value();
                 let curve = stored.ok_or_else(|| ServiceError::Validation {
                     message: "No saved reference curve for this graphics card.".into(),
                 })?;
@@ -1097,8 +1149,16 @@ where
             ServiceRequest::SetAutoUpdate { enabled } => {
                 self.require_healthy_storage()?;
                 self.components.set_auto_update(enabled)?;
+                // The user chose again, so the lost choice no longer matters.
+                self.forget_recovery(|f| f == StateFileKind::UpdateSettings);
                 Ok(ServiceResponse::ComponentStatuses {
                     overview: Box::new(self.components.overview()),
+                })
+            }
+            ServiceRequest::DismissFileRecovery {} => {
+                self.update_daily(|next| next.file_recovery.clear())?;
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(self.state()),
                 })
             }
             ServiceRequest::VerifyActiveTuning { gpu } => self.handle_verify_active_tuning(gpu),
@@ -1115,7 +1175,7 @@ where
         }
         self.require_healthy_storage()?;
 
-        let ref_curve = self.storage.load_reference_curve(profile.gpu)?;
+        let ref_curve = self.storage.load_reference_curve(profile.gpu).into_value();
         validate_profile(&profile, ref_curve.as_ref()).map_err(validation_err)?;
         if matches!(
             profile.curve,
@@ -1209,6 +1269,14 @@ where
         }
     }
 
+    fn forget_recovery(&mut self, file: impl Fn(StateFileKind) -> bool) {
+        if self.daily.file_recovery.iter().any(|r| file(r.file))
+            && let Err(e) = self.update_daily(|next| next.file_recovery.retain(|r| !file(r.file)))
+        {
+            warn!(error = %e, "couldn't forget the recovered file");
+        }
+    }
+
     /// Publish only the settings that a service restart would read back.
     fn update_daily(&mut self, edit: impl FnOnce(&mut DailyStore)) -> Result<(), ServiceError> {
         let mut next = self.daily.clone();
@@ -1267,7 +1335,8 @@ where
         ) {
             let reference = self
                 .storage
-                .load_reference_curve(profile.gpu)?
+                .load_reference_curve(profile.gpu)
+                .into_value()
                 .ok_or_else(|| ServiceError::Validation {
                     message: "Capture a reference curve before adaptive tuning.".into(),
                 })?;
@@ -1439,14 +1508,27 @@ where
             self.persist_active_tuning();
             return;
         }
+        // The read-back below decides whether a record, also a restored one, is still true.
         let record = match self.storage.load_active_tuning() {
-            Ok(Some(record)) => record,
-            Ok(None) => return,
-            Err(e) => {
-                warn!(error = %e, "could not read the tuning recorded before the restart; assuming stock");
-                self.persist_active_tuning();
-                return;
-            }
+            Loaded::Current(record) | Loaded::Restored(record, _) => record,
+            Loaded::Missing => return,
+            Loaded::Lost(_) => match self.daily.profile.as_ref() {
+                // The card may still carry a curve. Say so unless the read-back shows stock.
+                Some(profile) => ActiveTuningRecord {
+                    schema_version: STATE_SCHEMA_VERSION,
+                    active_tuning: ActiveTuningState::ApplyMismatch {
+                        profile_id: profile.id.clone(),
+                        detail: "what was applied before the service restart could not be read"
+                            .into(),
+                    },
+                    applied_tuning: None,
+                    session_profile: None,
+                },
+                None => {
+                    self.persist_active_tuning();
+                    return;
+                }
+            },
         };
         let profile_id = match &record.active_tuning {
             ActiveTuningState::Stock => {
@@ -1719,6 +1801,13 @@ where
     }
 }
 
+fn is_adaptive(profile: &TuningProfile) -> bool {
+    matches!(
+        profile.curve,
+        millivolt_shared::CurveSpec::AdaptiveV1 { .. }
+    )
+}
+
 fn validation_err(err: millivolt_shared::ValidationError) -> ServiceError {
     ServiceError::Validation {
         message: err.to_string(),
@@ -1742,6 +1831,9 @@ pub fn reset_and_confirm<T: GpuTuner + ?Sized>(
 }
 
 #[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use millivolt_shared::{
@@ -1753,18 +1845,18 @@ mod tests {
 
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
-    struct TestHarness {
-        engine: ServiceEngine<MockTuner, MockClock, MockAclVerifier, MockTdrEvents>,
-        tuner: Arc<MockTuner>,
-        clock: Arc<MockClock>,
+    pub(super) struct TestHarness {
+        pub(super) engine: ServiceEngine<MockTuner, MockClock, MockAclVerifier, MockTdrEvents>,
+        pub(super) tuner: Arc<MockTuner>,
+        pub(super) clock: Arc<MockClock>,
         acl: Arc<MockAclVerifier>,
-        tdr: Arc<MockTdrEvents>,
+        pub(super) tdr: Arc<MockTdrEvents>,
         reloads: Arc<MockDisplayReloads>,
-        state_dir: PathBuf,
+        pub(super) state_dir: PathBuf,
     }
 
     impl TestHarness {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
             let state_dir =
                 std::env::temp_dir().join(format!("mv_engine_test_{}_{}", std::process::id(), seq));
@@ -1781,7 +1873,6 @@ mod tests {
                 Arc::clone(&tdr),
                 StateStorage::new(&state_dir),
             )
-            .unwrap()
             .with_display_reloads(Arc::clone(&reloads) as Arc<dyn DisplayReloadSource>);
             Self {
                 engine,
@@ -1794,7 +1885,7 @@ mod tests {
             }
         }
 
-        fn reboot(&mut self) {
+        pub(super) fn reboot(&mut self) {
             self.engine = ServiceEngine::new(
                 Arc::clone(&self.tuner),
                 Arc::clone(&self.clock),
@@ -1802,7 +1893,6 @@ mod tests {
                 Arc::clone(&self.tdr),
                 StateStorage::new(&self.state_dir),
             )
-            .unwrap()
             .with_display_reloads(Arc::clone(&self.reloads) as Arc<dyn DisplayReloadSource>);
         }
     }
@@ -1810,12 +1900,12 @@ mod tests {
     impl TestHarness {
         /// A new service instance on the same GPU and state (an update, a reinstall, failure
         /// recovery when `first_start_this_boot` is false; a reboot's first start when true).
-        fn restart_service(&mut self, first_start_this_boot: bool) {
+        pub(super) fn restart_service(&mut self, first_start_this_boot: bool) {
             self.reboot();
             self.engine.on_service_start(first_start_this_boot);
         }
 
-        fn apply_daily_and_settle(&mut self) {
+        pub(super) fn apply_daily_and_settle(&mut self) {
             let resp = self.engine.handle_request(
                 ServiceRequest::ApplyProfile {
                     profile: daily_uv_profile(),
@@ -1848,7 +1938,7 @@ mod tests {
                 .count()
         }
 
-        fn applied(&self) -> usize {
+        pub(super) fn applied(&self) -> usize {
             self.tuner
                 .calls()
                 .iter()
@@ -1863,7 +1953,7 @@ mod tests {
         }
     }
 
-    fn daily_uv_profile() -> TuningProfile {
+    pub(super) fn daily_uv_profile() -> TuningProfile {
         TuningProfile {
             id: ProfileId::new("daily-925").unwrap(),
             name: "Daily 925mV".into(),
@@ -2127,7 +2217,7 @@ mod tests {
         stock.curve = CurveSpec::Stock;
         stock.id = ProfileId::new("stock").unwrap();
         // Block only the daily file replacement, leaving journal and lock writes available.
-        let path = h.engine.storage.daily_path();
+        let path = h.state_dir.join("daily.json");
         let backup = path.with_extension("backup");
         std::fs::rename(&path, &backup).unwrap();
         std::fs::create_dir(&path).unwrap();
@@ -2158,7 +2248,7 @@ mod tests {
         assert!(h.engine.journal.active_run.is_none());
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(backup, path).unwrap();
-        assert_eq!(h.engine.storage.load_daily().unwrap(), before);
+        assert_eq!(h.engine.storage.load_daily(), Loaded::Current(before));
     }
 
     #[test]
@@ -2227,7 +2317,7 @@ mod tests {
             },
             true,
         );
-        let lock_path = StateStorage::new(&h.state_dir).applying_lock_path();
+        let lock_path = h.state_dir.join("applying.lock");
         assert!(
             lock_path.exists(),
             "applying.lock must exist during 15s settle"
@@ -2487,7 +2577,7 @@ mod tests {
             kind: TdrEventKind::Nvlddmkm153,
         });
         h.engine.tick();
-        let saved = h.engine.storage.load_daily().unwrap();
+        let saved = h.engine.storage.load_daily().into_value().unwrap();
         assert!(saved.paused && saved.paused_by_reset);
         h.engine.handle_request(
             ServiceRequest::ResetToStock {
@@ -2497,7 +2587,14 @@ mod tests {
         );
         let state = h.engine.state();
         assert!(state.daily_paused && !state.daily_paused_by_reset);
-        assert!(!h.engine.storage.load_daily().unwrap().paused_by_reset);
+        assert!(
+            !h.engine
+                .storage
+                .load_daily()
+                .into_value()
+                .unwrap()
+                .paused_by_reset
+        );
     }
 
     #[test]
@@ -2873,7 +2970,7 @@ mod tests {
             true,
         );
         assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
-        let lock_path = StateStorage::new(&h.state_dir).applying_lock_path();
+        let lock_path = h.state_dir.join("applying.lock");
         assert!(lock_path.exists());
 
         // A benchmark applies a Session profile 5 s later, then the service dies.

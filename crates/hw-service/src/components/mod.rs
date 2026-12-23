@@ -20,13 +20,14 @@ use std::time::Duration;
 use millivolt_shared::{
     AUTO_UPDATE_COMPONENTS, ComponentActivity, ComponentEntry, ComponentId, ComponentManager,
     ComponentOperation, ComponentOutcome, ComponentState, ComponentStatus, ComponentsManifest,
-    ComponentsOverview, InstallMethod, InstallPhase, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
-    ManifestSource, ManifestSummary, ServiceError, StagedAppInstaller, check_manifest_not_rollback,
-    compare_versions, derive_component_state, display_version, verify_signed_manifest_with_any,
+    ComponentsOverview, FileRecovery, InstallMethod, InstallPhase, MAX_MANIFEST_BYTES,
+    MAX_SIGNATURE_BYTES, ManifestSource, ManifestSummary, ServiceError, StagedAppInstaller,
+    check_manifest_not_rollback, compare_versions, derive_component_state, display_version,
+    verify_signed_manifest_with_any,
 };
 use millivolt_tuner::{
-    ActiveTunerRecord, TUNER_EXE_NAME, TunerVersionRef, active_record_path, load_active_record,
-    resolve_active_tuner, tuner_exe_path, with_tuner_exec_lock,
+    ActiveTunerRecord, TUNER_EXE_NAME, TunerVersionRef, load_active_record, resolve_active_tuner,
+    tuner_exe_path, with_tuner_exec_lock,
 };
 use tracing::{error, info, warn};
 
@@ -42,7 +43,7 @@ use records::{
     accepted_signature_path, components_state_dir, load_cpu_sensors_pending,
     load_installers_record, load_manifest_meta, load_modules_record, load_settings,
     save_cpu_sensors_pending, save_installers_record, save_manifest_meta, save_modules_record,
-    save_settings, write_bytes_atomic, write_json_atomic,
+    save_settings, save_tuner_record, write_bytes_atomic,
 };
 
 /// Upper bound for one official installer run.
@@ -132,6 +133,7 @@ struct MgrState {
 struct Inner {
     cfg: ComponentManagerConfig,
     deps: ComponentDeps,
+    settings_recovery: Option<FileRecovery>,
     state: Mutex<MgrState>,
 }
 
@@ -142,11 +144,12 @@ pub struct RealComponentManager {
 
 impl RealComponentManager {
     pub fn new(cfg: ComponentManagerConfig, deps: ComponentDeps) -> Self {
-        let settings = load_settings(&cfg.storage_root);
+        let (settings, settings_recovery) = load_settings(&cfg.storage_root);
         let cpu_sensors_pending = load_cpu_sensors_pending(&cfg.storage_root);
         let inner = Arc::new(Inner {
             cfg,
             deps,
+            settings_recovery,
             state: Mutex::new(MgrState {
                 settings,
                 cpu_sensors_pending,
@@ -255,6 +258,10 @@ impl ComponentManager for RealComponentManager {
         info!(enabled, "automatic component updates setting changed");
         lock(&self.inner.state).settings = settings;
         Ok(())
+    }
+
+    fn settings_recovery(&self) -> Option<FileRecovery> {
+        self.inner.settings_recovery.clone()
     }
 
     fn check_if_due(&self) -> bool {
@@ -941,7 +948,7 @@ impl Inner {
         self.deps
             .fs
             .create_dir_all(&root, &components_state_dir(&root))?;
-        with_tuner_exec_lock(|| write_json_atomic(&active_record_path(&root), &record))?;
+        with_tuner_exec_lock(|| save_tuner_record(&root, &record))?;
         Ok(format!(
             "Installed simple-nvidia-undervolt {}",
             entry.version
@@ -981,8 +988,6 @@ impl Inner {
             (
                 self.root().join("pawnio-modules-reinstall"),
                 load_modules_record(&root)
-                    .ok()
-                    .flatten()
                     .and_then(|r| r.previous)
                     .filter(|p| p.version != new_set.version),
             )
@@ -1057,7 +1062,7 @@ impl Inner {
 
     /// Active module set: the record, else the M2-pinned files if present and unmodified.
     fn current_module_set(&self) -> Option<ModuleSet> {
-        if let Ok(Some(rec)) = load_modules_record(self.root()) {
+        if let Some(rec) = load_modules_record(self.root()) {
             return Some(rec.active);
         }
         let dir = self.modules_dir();
@@ -1176,7 +1181,7 @@ impl Inner {
         new: InstallerRef,
     ) -> Result<(), String> {
         let root = self.root().to_path_buf();
-        let mut rec = load_installers_record(&root)?;
+        let mut rec = load_installers_record(&root);
         let pair = select(&mut rec);
         if let Some(cur) = pair.current.take() {
             if cur.version != new.version {
@@ -1453,7 +1458,7 @@ impl Inner {
         }
         self.set_phase(InstallPhase::Finalizing, None);
         let root = self.root().to_path_buf();
-        let mut rec = load_installers_record(&root)?;
+        let mut rec = load_installers_record(&root);
         rec.millivolt_app = Some(Self::installer_ref(entry));
         self.deps
             .fs
@@ -1506,7 +1511,7 @@ impl Inner {
             active: previous.clone(),
             previous: Some(record.active),
         };
-        with_tuner_exec_lock(|| write_json_atomic(&active_record_path(&root), &swapped))?;
+        with_tuner_exec_lock(|| save_tuner_record(&root, &swapped))?;
         Ok(format!(
             "Rolled back simple-nvidia-undervolt to {}",
             previous.version
@@ -1515,7 +1520,7 @@ impl Inner {
 
     fn rollback_modules(&self) -> Result<String, String> {
         let root = self.root().to_path_buf();
-        let record = load_modules_record(&root)?
+        let record = load_modules_record(&root)
             .ok_or_else(|| "no previous PawnIO modules are kept".to_string())?;
         let previous = record
             .previous
@@ -1580,7 +1585,7 @@ impl Inner {
         id: ComponentId,
         select: fn(&records::InstallersRecord) -> &InstallerPair,
     ) -> Result<(InstallerRef, PathBuf), String> {
-        let rec = load_installers_record(self.root())?;
+        let rec = load_installers_record(self.root());
         let prev = select(&rec)
             .previous
             .clone()
@@ -1594,7 +1599,7 @@ impl Inner {
         select: fn(&mut records::InstallersRecord) -> &mut InstallerPair,
     ) -> Result<(), String> {
         let root = self.root().to_path_buf();
-        let mut rec = load_installers_record(&root)?;
+        let mut rec = load_installers_record(&root);
         let pair = select(&mut rec);
         std::mem::swap(&mut pair.current, &mut pair.previous);
         save_installers_record(&root, &rec)
@@ -1748,11 +1753,7 @@ impl Inner {
                         .map_err(|e| format!("could not delete {}: {e}", extra.display()))?;
                 }
             }
-            let record = records::modules_record_path(&root);
-            if record.exists() {
-                std::fs::remove_file(&record).map_err(|e| e.to_string())?;
-            }
-            Ok(())
+            records::remove_modules_record(&root)
         })();
         self.deps.dependants.resume_pawnio();
         removed?;
@@ -1769,7 +1770,7 @@ impl Inner {
         &self,
         installed: &str,
     ) -> Result<(PathBuf, String, Option<String>), String> {
-        let rec = load_installers_record(self.root())?;
+        let rec = load_installers_record(self.root());
         let kept = [rec.pawnio_driver.current, rec.pawnio_driver.previous]
             .into_iter()
             .flatten()
@@ -1887,7 +1888,7 @@ impl Inner {
         select: fn(&mut records::InstallersRecord) -> &mut InstallerPair,
     ) -> Result<(), String> {
         let root = self.root().to_path_buf();
-        let mut rec = load_installers_record(&root)?;
+        let mut rec = load_installers_record(&root);
         let pair = select(&mut rec);
         if *pair == InstallerPair::default() {
             return Ok(());
@@ -1928,24 +1929,22 @@ impl Inner {
             // A record written before same-version reinstalls were handled can name the active
             // version as its own previous one; that is not a rollback.
             ComponentId::PawnIoModules => load_modules_record(root)
-                .ok()
-                .flatten()
                 .and_then(|r| r.previous.filter(|p| p.version != r.active.version))
                 .map(|p| p.version),
             ComponentId::PawnIoDriver => load_installers_record(root)
-                .ok()
-                .and_then(|r| r.pawnio_driver.previous)
+                .pawnio_driver
+                .previous
                 .map(|p| p.version),
             ComponentId::PresentMonService => load_installers_record(root)
-                .ok()
-                .and_then(|r| r.presentmon_service.previous)
+                .presentmon_service
+                .previous
                 .map(|p| p.version),
             ComponentId::MillivoltApp | ComponentId::StreamDeckPlugin => None,
         }
     }
 
     fn staged_app(&self) -> Option<StagedAppInstaller> {
-        let rec = load_installers_record(self.root()).ok()?;
+        let rec = load_installers_record(self.root());
         let app = rec.millivolt_app?;
         if compare_versions(&app.version, &self.cfg.running_version).is_le() {
             return None;

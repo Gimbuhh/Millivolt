@@ -1012,7 +1012,7 @@ impl MainView {
             layout.scale,
             Range::new(0.75, 1.75, 0.05),
             |this, v, cx| this.patch_layout(cx, |d| d.scale = (v * 100.0).round() / 100.0),
-            None,
+            Some(Self::save_active_layout),
             cx,
         );
         let opacity = self.slider(
@@ -1020,7 +1020,7 @@ impl MainView {
             layout.opacity,
             Range::new(0.25, 1.0, 0.05),
             |this, v, cx| this.patch_layout(cx, |d| d.opacity = (v * 100.0).round() / 100.0),
-            None,
+            Some(Self::save_active_layout),
             cx,
         );
         let flush = layout.orientation == OverlayOrientation::Horizontal
@@ -1077,7 +1077,7 @@ impl MainView {
                         d.margin_y = v.round() as i32;
                     })
                 },
-                None,
+                Some(Self::save_active_layout),
                 cx,
             );
             rows.push(

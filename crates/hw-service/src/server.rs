@@ -308,16 +308,13 @@ mod tests {
         }
 
         let dir = std::env::temp_dir().join(format!("mv_srv_frames_{}", std::process::id()));
-        let engine = Arc::new(Mutex::new(
-            ServiceEngine::new(
-                Arc::new(MockTuner::new()),
-                Arc::new(MockClock::new(1000)),
-                Arc::new(MockAclVerifier::healthy()),
-                Arc::new(MockTdrEvents::new()),
-                crate::storage::StateStorage::new(&dir),
-            )
-            .unwrap(),
-        ));
+        let engine = Arc::new(Mutex::new(ServiceEngine::new(
+            Arc::new(MockTuner::new()),
+            Arc::new(MockClock::new(1000)),
+            Arc::new(MockAclVerifier::healthy()),
+            Arc::new(MockTdrEvents::new()),
+            crate::storage::StateStorage::new(&dir),
+        )));
         for console in [false, true] {
             let tool = Arc::new(CountingTool::default());
             let captures = FrameCaptures::new(tool.clone());
@@ -360,16 +357,13 @@ mod tests {
     #[test]
     fn rejects_non_hello_first_frame_and_version_mismatch() {
         let dir = std::env::temp_dir().join(format!("mv_srv_test_{}", std::process::id()));
-        let engine = Arc::new(Mutex::new(
-            ServiceEngine::new(
-                Arc::new(MockTuner::new()),
-                Arc::new(MockClock::new(1000)),
-                Arc::new(MockAclVerifier::healthy()),
-                Arc::new(MockTdrEvents::new()),
-                crate::storage::StateStorage::new(&dir),
-            )
-            .unwrap(),
-        ));
+        let engine = Arc::new(Mutex::new(ServiceEngine::new(
+            Arc::new(MockTuner::new()),
+            Arc::new(MockClock::new(1000)),
+            Arc::new(MockAclVerifier::healthy()),
+            Arc::new(MockTdrEvents::new()),
+            crate::storage::StateStorage::new(&dir),
+        )));
         let ident = PipeClientIdentity {
             pid: 42,
             session_id: 1,

@@ -252,13 +252,21 @@ fn corrupt_or_foreign_checkpoints_never_apply_anything() {
     assert!(h.w().calls.is_empty());
 }
 
+/// Keeps `path` from being replaced until the returned handle is dropped.
+fn block_writes(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
 #[test]
 fn no_trial_if_the_write_ahead_record_cannot_be_saved() {
     let (h, service, _, mut job) = fixture();
-    let tmp = h
-        .dir
-        .join(format!("auto-tune.json.tmp.{}", std::process::id()));
-    std::fs::create_dir(&tmp).unwrap();
+    let _blocked = block_writes(&h.dir.join("auto-tune.json"));
     assert!(matches!(job.begin(&service, BOOT), Err(Error::Storage(_))));
     assert!(h.w().applied.is_stock());
     assert_eq!(h.w().calls, ["verify"]);
@@ -338,15 +346,11 @@ fn interruption_matrix_never_promotes_a_pending_result() {
                 "applied" => (),
                 "restored" => service.reset_to_stock().unwrap(),
                 "write-failed" => {
-                    let tmp = h
-                        .dir
-                        .join(format!("auto-tune.json.tmp.{}", std::process::id()));
-                    std::fs::create_dir(&tmp).unwrap();
+                    let _blocked = block_writes(&path);
                     assert!(matches!(
                         job.finish(&service, &first, PASS),
                         Err(Error::Storage(_))
                     ));
-                    std::fs::remove_dir(tmp).unwrap();
                 }
                 "committed" => job.finish(&service, &first, PASS).unwrap(),
                 _ => unreachable!(),

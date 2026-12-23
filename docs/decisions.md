@@ -18,6 +18,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## Tuning, safety and the service
 
+- **A restored everyday profile or crash history waits for the user** (2026-12-23, v1.3.1). The copy can miss the last change, and the damage often comes from the freeze an unstable undervolt caused. The card stays at Stock until the user turns **Undervolt** on. Rejected: applying the restored profile at sign-in.
 - **One driver reset puts the card back to Stock** (2026-12-21, v1.2.4). Since v1.2.0 a counted reset only paused the everyday profile, but the curve survives a driver reset, so the settings that crashed stayed on the card until a second reset turned on Safe Mode. Now the first one resets to confirmed Stock and **Tuning** says why **Undervolt** is off. Two resets still turn on Safe Mode.
 - **Adaptive profiles are rebuilt, not restored with their Stock curve** (2026-12-21, v1.2.4). A new capture, also after a Windows reinstall, makes them unusable. **Rebuild** makes them again from the saved curve and asks for a new stress test. Rejected: carrying the Stock curve in exports, because the SYSTEM service would then generate curves from a file.
 - **Undervolt off / Reset to Stock persists across reboots** (2026-12-13). `ResetToStock` (including switching **Undervolt** off in the sidebar) sets `daily.paused = true` in `state\daily.json` while keeping the saved everyday profile remembered and `auto_apply` unchanged. Sign-in stays at Stock until the user flips **Undervolt** back on or applies an everyday profile. Benchmarks and Stock stress tests apply Stock in `Session` mode and do not pause the everyday profile.
@@ -89,6 +90,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## App and appearance
 
+- **One short message for damaged files** (2026-12-23, v1.3.1). It names what was restored or lost and the kept file, stays at the top of every page until **Dismiss**, and offers **Open folder** when something was lost.
 - **Switches are one blue in every theme** (2026-12-21, v1.2.1). An on switch uses `#38BDF8` (Obsidian's and Classic's blue) in all themes, because Glacial's and Graphite's pale selection blue looked washed out on a filled track. Switches slide (160 ms) only when their state changes, not when a page opens.
 - **Trace Glacial** (2026-12-13). Use the three goals in Tuning with the second strength (Standard) selected initially. All four strengths stay available under **Strength**. Restyle the existing overlay layouts and previews together and keep saved settings. Minimal is opt-in.
 - **Desktop and overlay themes and sidebar layout** (2026-12-13). Keep the ice-blue `mV` logo in Glacial and the original cyan-to-mint logo in Graphite, Obsidian, Classic and external branding. Put the active profile in the title bar and the GPU name beside the live readings in the footer, removing the repeated GPU name from the sidebar graph card. Sidebar quick controls use switches with short operating-mode subtitles (no status dots), and navigation uses 184 px width / 40 px rows with adaptive compacting. **Settings** > **Appearance** offers **App theme** (**Glacial** default, **Graphite**, **Obsidian**, and **Classic** for the pre-Glacial 1.0 look without the Tuning wire wave) and **Overlay theme** (**Match app** by default, or Glacial, Graphite or Obsidian independently. Classic uses Obsidian when matched).
@@ -113,6 +115,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## Components and updates
 
+- **Lost update settings turn automatic updates off** (2026-12-23, v1.3.1). When neither the file nor its copy can be read, the user's choice is unknown, and off is the choice that contacts nobody. The app says so. A new install still starts with it on.
 - **Tuning only leaves PawnIO installed** (2026-12-18). Windows keeps a kernel driver loaded and other apps may share it, so Tuning only says so next to the setting and links to **Remove** on **Updates** instead of stopping the driver.
 - **Updating PawnIO replaces it for every app** (2026-12-18). PawnIO setup refuses to install over any installed version (exit 183), so **Update**, **Repair** and **Roll back** uninstall first after a confirmation that names the effect on other apps. A newer PawnIO than the vetted one is never replaced.
 - **Removing PawnIO runs the vetted setup, not the registered uninstaller.** The service runs only hash-checked binaries from protected storage. PawnIO's `uninstall.exe` is byte-identical to the setup of the installed version, so the service runs its own verified copy with `-uninstall -silent`; without a vetted setup of that version it sends the user to Windows Settings.

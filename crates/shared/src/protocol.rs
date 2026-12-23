@@ -23,7 +23,8 @@ use crate::types::{
 /// v6 (1.1.0): GetReferenceCurve reads the stored curve without recapturing it.
 /// v7 (1.2.0): typed AdaptiveV1 requests and active profiles.
 /// v8 (1.3.0): `ReadGameFrames` for games on a virtual display.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// v9 (1.3.1): `DismissFileRecovery` and `ServiceState::file_recovery`.
+pub const PROTOCOL_VERSION: u32 = 9;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const PIPE_NAME: &str = r"\\.\pipe\Millivolt.Service";
 pub const SERVICE_NAME: &str = "MillivoltHwService";
@@ -105,6 +106,9 @@ pub enum ServiceRequest {
     ReadGameFrames {
         pid: u32,
     },
+    /// The user has read what was restored or lost (`ServiceState::file_recovery`), so it is
+    /// forgotten. An empty struct variant, like `InstallCpuSensors`.
+    DismissFileRecovery {},
 }
 
 impl ServiceRequest {
@@ -128,6 +132,7 @@ impl ServiceRequest {
                 | Self::SetAutoUpdate { .. }
                 | Self::VerifyActiveTuning { .. }
                 | Self::ReadGameFrames { .. }
+                | Self::DismissFileRecovery {}
         )
     }
 }

@@ -672,3 +672,15 @@ The installed build that leaves the user name out of logs (SHA-256 `7c9e5155...`
 * **Published installer:** the release workflow's installer (15,869,041 bytes, SHA-256 `f97a935a2c8bc378146c43eb4dd75dcb0fd64ae8253e6e3cc438e6367f050b46`) passed a fresh install and an upgrade from v1.2.4 in Windows Sandbox before publication: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. Component list v13 lists it and verifies with the compiled-in key.
 * **After publication:** `releases/latest/download/` served that installer and the signed list, both identical to the checked copies.
 * **Not tested:** quick recovery after a dropped capture on hardware (mock tests only), Vulkan and OpenGL games on a virtual display, and virtual displays other than Parsec's.
+
+## v1.3.1 damaged files (2026-12-23)
+
+Local release build, installer of 15,964,959 bytes, SHA-256 `322d044b0384e20525c56dc8700cb9351cac60bc25ff108909a1a0201f77bef5`, in Windows Sandbox (offline, vGPU off).
+
+* **Regular suite:** fresh install and upgrade from v1.3.0 passed: automatic service, five program versions (1.3.1), both Stream Deck packages (1.0.1.0), unchanged settings file and default removal.
+* **Before the fix:** the installed v1.3.0 service stopped with a `daily.json` that was empty, all zeros or cut off ("failed to initialize ServiceEngine; stopping service").
+* **Upgrade from that state:** v1.3.1 installed over it and its service started. It reported the everyday profile as lost, kept the damaged file unchanged and counted the unreadable `applying.lock` as one unclean stop.
+* **With copies:** `daily.json`, `journal.json` and `applying.lock` damaged together (empty, zeros, cut off). Each time the service ran, restored the profile and the crash history, left the profile paused and counted one unclean stop, also after another service restart.
+* **Files and copies damaged, and a `daily.json` from a newer version:** the service ran and kept every file.
+* **App:** `settings.json` with 900 zeros was restored from its copy with its custom profile. With the copy damaged too, the app started with defaults. The message showed the right text both times (screenshots reviewed).
+* **Not tested:** a real freeze or power loss, a damaged file on the reference PC, and **Reset to Stock** and **Dismiss** in the service while files are damaged (the service refuses changes from a Sandbox session; mock tests cover both).

@@ -3,7 +3,7 @@
 use super::{Decision, Evidence, Goal, Score, Search, SearchError, Trial};
 use crate::{
     BenchService, BenchStore, StoreError,
-    store::{read_json, write_checkpoint},
+    store::{read_json, write_json_atomic},
 };
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, ReferenceCurveDocument, SafetyState, ServiceError, ServiceState,
@@ -288,7 +288,7 @@ impl Job {
             pending: None,
         };
         let search = saved.replay(&saved.device)?;
-        write_checkpoint(&path, &saved)?;
+        write_json_atomic(&path, &saved)?;
         Ok(Self {
             path,
             saved,
@@ -425,7 +425,7 @@ impl Job {
         next.pending = None;
         next.history.push(event);
         let search = next.replay(&self.saved.device)?;
-        write_checkpoint(&self.path, &next)?;
+        write_json_atomic(&self.path, &next)?;
         self.saved = next;
         self.search = search;
         Ok(())
@@ -448,7 +448,7 @@ impl Job {
         self.reset_before = state.last_driver_reset_unix_s;
         let mut next = self.saved.clone();
         next.pending = Some(trial.clone());
-        write_checkpoint(&self.path, &next)?;
+        write_json_atomic(&self.path, &next)?;
         self.saved = next;
         if let Err(e) = service.apply(&trial.profile, ApplyMode::Session) {
             self.pause(service)?;
@@ -494,7 +494,7 @@ impl Job {
         let mut next = self.saved.clone();
         next.pending = None;
         let search = next.replay(&self.saved.device)?;
-        write_checkpoint(&self.path, &next)?;
+        write_json_atomic(&self.path, &next)?;
         self.saved = next;
         self.search = search;
         Ok(())

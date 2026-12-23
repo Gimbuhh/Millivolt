@@ -32,15 +32,15 @@ use std::time::{Duration, Instant};
 use millivolt_bench_engine::BenchEvent;
 use millivolt_shared::{
     ActiveTuningState, AppSettings, ApplyMode, AutoApplySettings, BenchProgress, CaptureIndicator,
-    ClientKind, ComponentsOverview, CpuSensorBackendPreference, CurveSpec, FrameBatch,
-    FrameRingBuffer, FrameSample, FrameStats, GameWindowState, GpuSelector, HotkeyAction,
-    HotkeyBindingStatus, HotkeyConfig, HotkeySpec, MAX_FAVORITE_PROFILES, MAX_IGNORED_GAME_EXES,
-    MemorySpec, MonitorInfo, OverlayLayout, OverlayPresentModeStatus, OverlayShortcut,
-    OverlayVisibilityMode, PIPE_NAME, PRESET_CLASSIC_COMPACT_ID, PRESET_TOP_BAR_ID,
-    PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier, ProfileId,
-    ReferenceCurveDocument, SafetyState, SavedWindowBounds, ServiceError, ServiceRequest,
-    ServiceResponse, ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus, TuningProfile,
-    UndervoltIndicator, WsProfileEntry, WsProfileGroup, find_preset, list_presets,
+    ClientKind, ComponentsOverview, CpuSensorBackendPreference, CurveSpec, FileRecovery,
+    FrameBatch, FrameRingBuffer, FrameSample, FrameStats, GameWindowState, GpuSelector,
+    HotkeyAction, HotkeyBindingStatus, HotkeyConfig, HotkeySpec, MAX_FAVORITE_PROFILES,
+    MAX_IGNORED_GAME_EXES, MemorySpec, MonitorInfo, OverlayLayout, OverlayPresentModeStatus,
+    OverlayShortcut, OverlayVisibilityMode, PIPE_NAME, PRESET_CLASSIC_COMPACT_ID,
+    PRESET_TOP_BAR_ID, PresentModeMonitor, PresentMonStatus, PresetGoal, PresetId, PresetRiskTier,
+    ProfileId, ReferenceCurveDocument, SafetyState, SavedWindowBounds, ServiceError,
+    ServiceRequest, ServiceResponse, ServiceState, TelemetrySnapshot, TelemetrySource, TunerStatus,
+    TuningProfile, UndervoltIndicator, WsProfileEntry, WsProfileGroup, find_preset, list_presets,
     normalize_game_exe, shipped_overlay_preset, validate_auto_apply, validate_profile,
 };
 use millivolt_telemetry::stall::{HUB_STAGE, Stage};
@@ -171,6 +171,12 @@ pub struct DesktopStateSnapshot {
     #[serde(default)]
     pub driver_version: Option<String>,
     pub measurement_context: Option<millivolt_shared::MeasurementContext>,
+    /// The app's and the service's files that were restored from a copy or lost.
+    #[serde(default)]
+    pub file_recovery: Vec<FileRecovery>,
+    /// Folder of `settings.json`, where unreadable files are kept.
+    #[serde(default)]
+    pub settings_dir: String,
 }
 
 /// Compact state-sync payload broadcast to UI, tray, and WebSocket clients.
@@ -277,6 +283,8 @@ struct MutableState {
     /// NVIDIA driver version read through NVML at start-up or when the window opened.
     current_driver: Option<String>,
     current_context: Option<millivolt_shared::MeasurementContext>,
+    /// The app's own files that were restored or lost, until the user dismisses it.
+    file_recovery: Vec<FileRecovery>,
 }
 
 /// Configuration for initializing [`AppCore`].
@@ -366,7 +374,9 @@ impl AppCore {
 
         let (events_tx, _) = broadcast::channel(128);
         let bench = bench::BenchController::new(&config.paths.root);
-        let gaming = GamingTracker::load(config.paths.data.join(TRACK_RECORD_FILE));
+        let mut gaming = GamingTracker::load(config.paths.data.join(TRACK_RECORD_FILE));
+        config.paths.note_file_recovery(gaming.take_recovery());
+        let file_recovery = config.paths.file_recovery();
         let core = Arc::new(Self {
             mock_mode: config.mock_mode,
             paths: config.paths,
@@ -400,6 +410,7 @@ impl AppCore {
                 stream_deck: crate::streamdeck::detect(),
                 current_driver: None,
                 current_context: None,
+                file_recovery,
             }),
             events_tx,
             hub_tx: Arc::new(Mutex::new(None)),
@@ -539,6 +550,13 @@ impl AppCore {
             ),
             driver_version: g.current_driver.clone(),
             measurement_context: g.current_context.clone(),
+            settings_dir: self.paths.data.display().to_string(),
+            file_recovery: g
+                .file_recovery
+                .iter()
+                .chain(g.service_state.iter().flat_map(|s| &s.file_recovery))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -945,6 +963,39 @@ impl AppCore {
         }
     }
 
+    /// Forget which files were restored or lost, in the app and in the service.
+    pub fn dismiss_file_recovery(&self) -> Result<(), String> {
+        self.paths
+            .dismiss_file_recovery()
+            .map_err(|e| e.to_string())?;
+        let ask_service = {
+            let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
+            g.file_recovery.clear();
+            g.service_state
+                .as_ref()
+                .is_some_and(|s| !s.file_recovery.is_empty())
+        };
+        self.emit_state_changed();
+        if !ask_service {
+            return Ok(());
+        }
+        match self
+            .service
+            .send(ServiceRequest::DismissFileRecovery {})
+            .map_err(|e| e.to_string())?
+        {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state, None);
+                self.emit_state_changed();
+                Ok(())
+            }
+            ServiceResponse::Error { error } => Err(error.to_string()),
+            other => Err(format!(
+                "unexpected DismissFileRecovery response: {other:?}"
+            )),
+        }
+    }
+
     pub fn save_custom_profile(
         &self,
         profile: TuningProfile,
@@ -1266,9 +1317,22 @@ impl AppCore {
         mode
     }
 
+    /// Show `layout` and save it.
     pub fn update_overlay_layout(&self, layout: OverlayLayout) -> Result<OverlayLayout, String> {
+        self.show_overlay_layout(layout.clone())?;
+        let settings = {
+            let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+            g.settings.clone()
+        };
+        self.persist_layout(&layout)?;
+        self.persist_settings(&settings)?;
+        Ok(layout)
+    }
+
+    /// Show `layout` without saving it.
+    pub fn show_overlay_layout(&self, layout: OverlayLayout) -> Result<(), String> {
         layout.validate().map_err(|e| e.to_string())?;
-        let (settings_clone, live_layout) = {
+        let live_layout = {
             let mut g = self
                 .state
                 .write()
@@ -1286,14 +1350,12 @@ impl AppCore {
             g.settings.active_overlay_preset_id = layout.preset_id.clone();
             let mut live = layout.clone();
             live.theme = g.settings.effective_overlay_theme();
-            (g.settings.clone(), live)
+            live
         };
 
         self.send_hub_control(HubControl::UpdateLayout(Box::new(live_layout)));
         self.emit_state_changed();
-        self.persist_layout(&layout)?;
-        self.persist_settings(&settings_clone)?;
-        Ok(layout)
+        Ok(())
     }
 
     pub fn select_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
@@ -2767,6 +2829,38 @@ mod tests {
             mock_svc.clone(),
         );
         (core, mock_svc, dir)
+    }
+
+    #[test]
+    fn recovered_files_are_shown_until_dismissed_in_app_and_service() {
+        let (core, mock_svc, dir) = temp_core("file-recovery");
+        core.set_theme(millivolt_shared::AppTheme::Graphite)
+            .unwrap();
+        drop(core);
+        std::fs::write(dir.join("settings.json"), []).unwrap();
+        mock_svc.set_file_recovery(vec![FileRecovery {
+            file: millivolt_shared::StateFileKind::EverydayProfile,
+            problem: millivolt_shared::FileProblem::Damaged,
+            restored: true,
+            kept_as: None,
+        }]);
+        let start = || {
+            AppCore::with_service(
+                AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+                mock_svc.clone(),
+            )
+        };
+        assert_eq!(start().snapshot().file_recovery.len(), 2);
+        // Still there after a restart nobody looked at.
+        let core = start();
+        assert_eq!(core.snapshot().file_recovery.len(), 2);
+        assert_eq!(
+            core.snapshot().settings.theme,
+            millivolt_shared::AppTheme::Graphite
+        );
+        core.dismiss_file_recovery().unwrap();
+        assert!(core.snapshot().file_recovery.is_empty());
+        assert!(start().snapshot().file_recovery.is_empty());
     }
 
     #[test]

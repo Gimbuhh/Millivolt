@@ -1,13 +1,15 @@
 //! Versioned state persistence in `%ProgramData%\Millivolt\state\` (every file carries a `schema_version`).
 //!
-//! All state files carry `schema_version` and are written atomically via temp-file + rename.
+//! Saves are atomic (temp file + rename) and flushed to disk.
 
 use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
-    ActiveTuningState, AutoApplySettings, GpuSelector, ProfileId, ReferenceCurveDocument,
-    SafeModeReason, ServiceError, TuningDocument, TuningProfile,
+    ActiveTuningState, AutoApplySettings, FileRecovery, GpuSelector, Loaded, ProfileId,
+    ReferenceCurveDocument, SafeModeReason, ServiceError, StateFile, TuningDocument, TuningProfile,
+    parse_versioned,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
@@ -24,6 +26,9 @@ pub struct DailyStore {
     /// `paused` was set by a counted driver reset instead of by the user.
     #[serde(default)]
     pub paused_by_reset: bool,
+    /// State files that were restored or lost, until the user dismisses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_recovery: Vec<FileRecovery>,
 }
 
 impl Default for DailyStore {
@@ -34,6 +39,7 @@ impl Default for DailyStore {
             auto_apply: AutoApplySettings::default(),
             paused: false,
             paused_by_reset: false,
+            file_recovery: Vec::new(),
         }
     }
 }
@@ -142,7 +148,11 @@ pub struct SystemEventsRecord {
     pub last_driver_reset_unix_s: Option<u64>,
 }
 
-/// Manages files inside `<storage_root>\state\`.
+/// Manages files inside `<storage_root>\state\`. Saves are flushed to disk, and every file but
+/// two has a second copy (see [`StateFile`]):
+///
+/// * `applying.lock`: a damaged one already says all it can, that an apply was interrupted.
+/// * `system-events.json`: an older copy could claim a clean shutdown that never happened.
 #[derive(Clone, Debug)]
 pub struct StateStorage {
     state_dir: PathBuf,
@@ -159,170 +169,89 @@ impl StateStorage {
         &self.state_dir
     }
 
-    pub fn daily_path(&self) -> PathBuf {
-        self.state_dir.join("daily.json")
+    fn file<T: DeserializeOwned>(&self, name: &str) -> StateFile<T> {
+        StateFile::new(self.state_dir.join(name), |raw| {
+            parse_versioned(raw, STATE_SCHEMA_VERSION)
+        })
     }
 
-    pub fn journal_path(&self) -> PathBuf {
-        self.state_dir.join("journal.json")
+    fn daily(&self) -> StateFile<DailyStore> {
+        self.file("daily.json")
     }
 
-    pub fn active_tuning_path(&self) -> PathBuf {
-        self.state_dir.join("active-tuning.json")
+    fn journal(&self) -> StateFile<RunJournal> {
+        self.file("journal.json")
     }
 
-    pub fn system_events_path(&self) -> PathBuf {
-        self.state_dir.join("system-events.json")
+    fn active_tuning(&self) -> StateFile<ActiveTuningRecord> {
+        self.file("active-tuning.json")
+    }
+
+    fn system_events(&self) -> StateFile<SystemEventsRecord> {
+        self.file("system-events.json").without_copy()
+    }
+
+    fn applying_lock(&self) -> StateFile<ApplyingLock> {
+        self.file("applying.lock").without_copy()
+    }
+
+    fn reference_curve(&self, gpu: GpuSelector) -> StateFile<ReferenceCurveDocument> {
+        let GpuSelector::Index(idx) = gpu;
+        self.file(&format!("reference-curve.gpu{idx}.json"))
     }
 
     /// `system-events.json`; a missing, unreadable or newer-schema file reads as `None`
     /// (the signals are then unknown, which the benchmark engine treats conservatively).
     pub fn load_system_events(&self) -> Option<SystemEventsRecord> {
-        let raw = std::fs::read_to_string(self.system_events_path()).ok()?;
-        let record: SystemEventsRecord = serde_json::from_str(&raw).ok()?;
-        (record.schema_version == STATE_SCHEMA_VERSION).then_some(record)
+        self.system_events().load().into_value()
     }
 
     pub fn save_system_events(&self, record: &SystemEventsRecord) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.system_events_path(), record)
+        save(&self.system_events(), record)
     }
 
-    pub fn applying_lock_path(&self) -> PathBuf {
-        self.state_dir.join("applying.lock")
-    }
-
-    pub fn reference_curve_path(&self, gpu: GpuSelector) -> PathBuf {
-        let GpuSelector::Index(idx) = gpu;
-        self.state_dir
-            .join(format!("reference-curve.gpu{idx}.json"))
-    }
-
-    pub fn load_daily(&self) -> Result<DailyStore, ServiceError> {
-        let path = self.daily_path();
-        if !path.exists() {
-            return Ok(DailyStore::default());
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to read '{}': {e}", path.display()),
-        })?;
-        let store: DailyStore =
-            serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
-                message: format!("failed to parse '{}': {e}", path.display()),
-            })?;
-        if store.schema_version != STATE_SCHEMA_VERSION {
-            return Err(ServiceError::Persistence {
-                message: format!(
-                    "unsupported daily.json schema_version {} (expected {})",
-                    store.schema_version, STATE_SCHEMA_VERSION
-                ),
-            });
-        }
-        Ok(store)
+    pub fn load_daily(&self) -> Loaded<DailyStore> {
+        self.daily().load()
     }
 
     pub fn save_daily(&self, store: &DailyStore) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.daily_path(), store)
+        save(&self.daily(), store)
     }
 
-    pub fn load_journal(&self) -> Result<RunJournal, ServiceError> {
-        let path = self.journal_path();
-        if !path.exists() {
-            return Ok(RunJournal::default());
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to read '{}': {e}", path.display()),
-        })?;
-        let journal: RunJournal =
-            serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
-                message: format!("failed to parse '{}': {e}", path.display()),
-            })?;
-        if journal.schema_version != STATE_SCHEMA_VERSION {
-            return Err(ServiceError::Persistence {
-                message: format!(
-                    "unsupported journal.json schema_version {} (expected {})",
-                    journal.schema_version, STATE_SCHEMA_VERSION
-                ),
-            });
-        }
-        Ok(journal)
+    pub fn load_journal(&self) -> Loaded<RunJournal> {
+        self.journal().load()
     }
 
     pub fn save_journal(&self, journal: &RunJournal) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.journal_path(), journal)
+        save(&self.journal(), journal)
     }
 
-    /// `Ok(None)` when no record exists yet.
-    pub fn load_active_tuning(&self) -> Result<Option<ActiveTuningRecord>, ServiceError> {
-        let path = self.active_tuning_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to read '{}': {e}", path.display()),
-        })?;
-        let record: ActiveTuningRecord =
-            serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
-                message: format!("failed to parse '{}': {e}", path.display()),
-            })?;
-        if record.schema_version != STATE_SCHEMA_VERSION {
-            return Err(ServiceError::Persistence {
-                message: format!(
-                    "unsupported active-tuning.json schema_version {} (expected {})",
-                    record.schema_version, STATE_SCHEMA_VERSION
-                ),
-            });
-        }
-        Ok(Some(record))
+    pub fn load_active_tuning(&self) -> Loaded<ActiveTuningRecord> {
+        self.active_tuning().load()
     }
 
     pub fn save_active_tuning(&self, record: &ActiveTuningRecord) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.active_tuning_path(), record)
+        save(&self.active_tuning(), record)
     }
 
-    pub fn read_applying_lock(&self) -> Result<Option<ApplyingLock>, ServiceError> {
-        let path = self.applying_lock_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to read '{}': {e}", path.display()),
-        })?;
-        let lock: ApplyingLock =
-            serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
-                message: format!("failed to parse '{}': {e}", path.display()),
-            })?;
-        Ok(Some(lock))
+    pub fn load_applying_lock(&self) -> Loaded<ApplyingLock> {
+        self.applying_lock().load()
     }
 
     pub fn write_applying_lock(&self, lock: &ApplyingLock) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.applying_lock_path(), lock)
+        save(&self.applying_lock(), lock)
     }
 
     pub fn remove_applying_lock(&self) -> Result<(), ServiceError> {
-        let path = self.applying_lock_path();
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| ServiceError::Persistence {
-                message: format!("failed to remove '{}': {e}", path.display()),
-            })?;
-        }
-        Ok(())
+        self.applying_lock()
+            .remove()
+            .map_err(|e| ServiceError::Persistence {
+                message: format!("failed to remove applying.lock: {e}"),
+            })
     }
 
-    pub fn load_reference_curve(
-        &self,
-        gpu: GpuSelector,
-    ) -> Result<Option<ReferenceCurveDocument>, ServiceError> {
-        let path = self.reference_curve_path(gpu);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to read '{}': {e}", path.display()),
-        })?;
-        let doc = serde_json::from_str(&raw).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to parse '{}': {e}", path.display()),
-        })?;
-        Ok(Some(doc))
+    pub fn load_reference_curve(&self, gpu: GpuSelector) -> Loaded<ReferenceCurveDocument> {
+        self.reference_curve(gpu).load()
     }
 
     pub fn save_reference_curve(
@@ -330,40 +259,17 @@ impl StateStorage {
         gpu: GpuSelector,
         curve: &ReferenceCurveDocument,
     ) -> Result<(), ServiceError> {
-        self.write_json_atomic(&self.reference_curve_path(gpu), curve)
+        save(&self.reference_curve(gpu), curve)
     }
+}
 
-    fn write_json_atomic<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), ServiceError> {
-        std::fs::create_dir_all(&self.state_dir).map_err(|e| ServiceError::Persistence {
-            message: format!(
-                "failed to create state dir '{}': {e}",
-                self.state_dir.display()
-            ),
-        })?;
-        let tmp_name = format!(
-            "{}.tmp.{}",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("state"),
-            std::process::id()
-        );
-        let tmp_path = self.state_dir.join(tmp_name);
-        let data = serde_json::to_vec_pretty(value).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to serialize state JSON: {e}"),
-        })?;
-        std::fs::write(&tmp_path, data).map_err(|e| ServiceError::Persistence {
-            message: format!("failed to write temp state '{}': {e}", tmp_path.display()),
-        })?;
-        if let Err(e) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(ServiceError::Persistence {
-                message: format!(
-                    "failed to atomically replace '{}' with '{}': {e}",
-                    path.display(),
-                    tmp_path.display()
-                ),
-            });
-        }
-        Ok(())
-    }
+fn save<T: Serialize>(file: &StateFile<T>, value: &T) -> Result<(), ServiceError> {
+    let data = serde_json::to_vec_pretty(value).map_err(|e| ServiceError::Persistence {
+        message: format!("failed to serialize state JSON: {e}"),
+    })?;
+    file.save(&data).map_err(|e| ServiceError::Persistence {
+        message: format!("failed to save a state file: {e}"),
+    })
 }
 
 #[cfg(test)]
@@ -379,28 +285,26 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_daily_and_journal_and_rejects_unknown_schema() {
+    fn round_trips_daily_and_journal_and_keeps_a_newer_file() {
         let dir = temp_state_dir();
         let storage = StateStorage::new(&dir);
 
         let daily = DailyStore::default();
         storage.save_daily(&daily).unwrap();
-        assert_eq!(storage.load_daily().unwrap(), daily);
+        assert_eq!(storage.load_daily(), Loaded::Current(daily));
 
         let journal = RunJournal::default();
         storage.save_journal(&journal).unwrap();
-        assert_eq!(storage.load_journal().unwrap(), journal);
+        assert_eq!(storage.load_journal(), Loaded::Current(journal.clone()));
 
-        // Corrupt schema_version to future version 99 -> must reject cleanly.
-        std::fs::write(
-            storage.journal_path(),
-            r#"{"schema_version":99,"active_run":null,"incidents":[],"total_daily_uptime_s":0,"clean_streak_daily_s":0,"safe_mode":null}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            storage.load_journal(),
-            Err(ServiceError::Persistence { .. })
-        ));
+        // A journal from a newer version is kept, and the copy takes its place.
+        let newer = r#"{"schema_version":99}"#;
+        std::fs::write(dir.join("journal.json"), newer).unwrap();
+        assert!(matches!(storage.load_journal(), Loaded::Restored(j, _) if j == journal));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("journal.json.newer-version-1")).unwrap(),
+            newer
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -10,7 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use millivolt_shared::{DailyIncidentTotals, ProfileId, TuningProfile, tuning_fingerprint};
+use millivolt_shared::{
+    DailyIncidentTotals, FileRecovery, ProfileId, StateFile, StateFileKind, TuningProfile,
+    parse_versioned, tuning_fingerprint,
+};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -123,34 +126,29 @@ pub struct GamingTracker {
     path: Option<PathBuf>,
     file: GamingFile,
     open: Option<OpenStretch>,
+    recovery: Option<FileRecovery>,
+}
+
+fn track_file(path: &Path) -> StateFile<GamingFile> {
+    StateFile::new(path, |raw| parse_versioned(raw, TRACK_SCHEMA_VERSION))
 }
 
 impl GamingTracker {
-    /// Loads `path`; a missing or unreadable file starts empty (an unreadable one is logged and
-    /// replaced on the next save).
+    /// Loads `path`; a missing file starts empty, and so does one that can't be restored
+    /// ([`Self::take_recovery`]).
     pub fn load(path: PathBuf) -> Self {
-        let file = match std::fs::read(&path) {
-            Ok(raw) => match serde_json::from_slice::<GamingFile>(&raw) {
-                Ok(f) if f.schema_version == TRACK_SCHEMA_VERSION => f,
-                Ok(f) => {
-                    warn!(
-                        version = f.schema_version,
-                        "unsupported track-record.json; starting over"
-                    );
-                    GamingFile::default()
-                }
-                Err(e) => {
-                    warn!(error = %e, "unreadable track-record.json; starting over");
-                    GamingFile::default()
-                }
-            },
-            Err(_) => GamingFile::default(),
-        };
+        let (file, recovery) = track_file(&path).load().split(StateFileKind::GamingHours);
         Self {
             path: Some(path),
-            file,
+            file: file.unwrap_or_default(),
             open: None,
+            recovery,
         }
+    }
+
+    /// What happened to the saved hours when they couldn't be read.
+    pub fn take_recovery(&mut self) -> Option<FileRecovery> {
+        self.recovery.take()
     }
 
     /// A tracker that never touches the disk (tests).
@@ -159,6 +157,7 @@ impl GamingTracker {
             path: None,
             file: GamingFile::default(),
             open: None,
+            recovery: None,
         }
     }
 
@@ -313,22 +312,13 @@ impl GamingTracker {
         let Some(path) = &self.path else {
             return;
         };
-        if let Err(e) = write_atomic(path, &self.file) {
+        let saved = serde_json::to_vec_pretty(&self.file)
+            .map_err(std::io::Error::other)
+            .and_then(|data| track_file(path).save(&data));
+        if let Err(e) = saved {
             warn!(error = %e, "couldn't save track-record.json");
         }
     }
-}
-
-fn write_atomic(path: &Path, file: &GamingFile) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let data = serde_json::to_vec_pretty(file).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
 }
 
 #[cfg(test)]

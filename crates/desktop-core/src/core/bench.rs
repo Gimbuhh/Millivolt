@@ -1039,7 +1039,9 @@ impl WorkloadLink {
             if *w != window
                 && let Ok(json) = serde_json::to_vec(&window)
             {
-                let _ = crate::storage::atomic_write(&self.preferences, &json);
+                // Not flushed: this follows the window while it moves, and losing it only
+                // resets the window position.
+                let _ = millivolt_shared::atomic_write_bytes(&self.preferences, &json, false);
             }
             *w = window;
         }

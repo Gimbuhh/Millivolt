@@ -114,6 +114,7 @@ impl World {
                 session_profile: None,
                 daily_paused: false,
                 daily_paused_by_reset: false,
+                file_recovery: Vec::new(),
             },
             applied: stock_profile(),
             calls: Vec::new(),
