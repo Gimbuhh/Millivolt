@@ -160,6 +160,7 @@ impl MockServiceBridge {
                     session_profile: None,
                     daily_paused: false,
                     daily_paused_by_reset: false,
+                    file_recovery: Vec::new(),
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
@@ -177,6 +178,13 @@ impl MockServiceBridge {
     pub fn set_auto_apply_pending(&self, seconds_left: u32) {
         if let Ok(mut g) = self.inner.lock() {
             g.state.safety = SafetyState::AutoApplyPending { seconds_left };
+        }
+    }
+
+    /// Simulate state files the service had to restore or start over.
+    pub fn set_file_recovery(&self, list: Vec<millivolt_shared::FileRecovery>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.file_recovery = list;
         }
     }
 
@@ -432,6 +440,12 @@ impl ServiceBackend for MockServiceBridge {
                 g.state.safety = SafetyState::Normal;
                 g.state.unclean_stops_24h = 0;
                 g.state.driver_resets_24h = 0;
+                Ok(ServiceResponse::Ok {
+                    state: Box::new(g.state.clone()),
+                })
+            }
+            ServiceRequest::DismissFileRecovery {} => {
+                g.state.file_recovery.clear();
                 Ok(ServiceResponse::Ok {
                     state: Box::new(g.state.clone()),
                 })

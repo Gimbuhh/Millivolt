@@ -130,4 +130,8 @@ pub trait ComponentManager: Send + Sync {
     /// driver works. Runs whatever the automatic-updates switch says, because the user asked for
     /// it. Returns whether an operation was started.
     fn resume_pending_install(&self) -> bool;
+    /// What happened to the saved update settings when they couldn't be read at start.
+    fn settings_recovery(&self) -> Option<crate::state_file::FileRecovery> {
+        None
+    }
 }

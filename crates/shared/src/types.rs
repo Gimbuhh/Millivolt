@@ -261,6 +261,9 @@ pub struct ServiceState {
     /// not because the user chose Stock.
     #[serde(default)]
     pub daily_paused_by_reset: bool,
+    /// State files that were restored from their copy or lost, until the user dismisses it.
+    #[serde(default)]
+    pub file_recovery: Vec<crate::state_file::FileRecovery>,
 }
 
 /// Running totals of what the safety system saw while one Daily profile was active.

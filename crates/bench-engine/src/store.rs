@@ -1,6 +1,6 @@
 //! Benchmark files under `%LOCALAPPDATA%\Millivolt\benchmarks\` (owned by the desktop
-//! backend). Every write is atomic (temp file + rename), so a crash or power loss never
-//! leaves a half-written file:
+//! backend). Every write is flushed to disk and atomic (temp file + rename), so a crash or
+//! power loss never leaves a half-written file:
 //!
 //! * `queue.json` — the running/paused queue: plan, position, prior tuning, the run in flight.
 //! * `sessions\<id>\session.json` — results (only committed runs).
@@ -153,7 +153,7 @@ impl BenchStore {
             .join(format!("{}.json", run.run_id));
         // Per-frame samples are written compactly: a third smaller than indented JSON, and
         // read back the same way.
-        write_atomic(&path, run, Layout::Compact)
+        write_json_compact(&path, run)
     }
 
     pub fn load_run_samples(
@@ -345,54 +345,21 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, 
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Layout {
-    /// Indented, for small files people may open.
-    Pretty,
-    /// Indented and flushed to disk before the rename, for the Auto-tune checkpoint.
-    PrettySynced,
-    /// One line, for large sample files.
-    Compact,
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    write(path, serde_json::to_vec_pretty(value))
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    write_atomic(path, value, Layout::Pretty)
+/// One line, for large sample files.
+fn write_json_compact<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    write(path, serde_json::to_vec(value))
 }
 
-pub(crate) fn write_checkpoint<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    write_atomic(path, value, Layout::PrettySynced)
-}
-
-fn write_atomic<T: Serialize>(path: &Path, value: &T, layout: Layout) -> Result<(), StoreError> {
-    let dir = path.parent().ok_or_else(|| StoreError::Invalid {
-        path: path.display().to_string(),
-        message: "no parent directory".into(),
-    })?;
-    std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
-    let data = if layout == Layout::Compact {
-        serde_json::to_vec(value)
-    } else {
-        serde_json::to_vec_pretty(value)
-    }
-    .map_err(|e| StoreError::Invalid {
+fn write(path: &Path, json: serde_json::Result<Vec<u8>>) -> Result<(), StoreError> {
+    let data = json.map_err(|e| StoreError::Invalid {
         path: path.display().to_string(),
         message: e.to_string(),
     })?;
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
-    let tmp = dir.join(format!("{file_name}.tmp.{}", std::process::id()));
-    {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-        file.write_all(&data).map_err(|e| io_err(&tmp, e))?;
-        if layout == Layout::PrettySynced {
-            file.sync_all().map_err(|e| io_err(&tmp, e))?;
-        }
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io_err(path, e));
-    }
-    Ok(())
+    millivolt_shared::atomic_write_bytes(path, &data, true).map_err(|e| io_err(path, e))
 }
 
 #[cfg(test)]

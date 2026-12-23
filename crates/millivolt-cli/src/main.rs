@@ -521,6 +521,22 @@ fn print_response(resp: &ServiceResponse, json_out: bool) -> Result<()> {
                 state.unclean_stops_24h, state.driver_resets_24h
             );
             println!("Storage ACLs  : {:?}", state.storage);
+            for r in &state.file_recovery {
+                println!(
+                    "State file    : {:?} {} ({:?}{})",
+                    r.file,
+                    if r.restored {
+                        "restored from its copy"
+                    } else {
+                        "lost"
+                    },
+                    r.problem,
+                    r.kept_as
+                        .as_ref()
+                        .map(|n| format!(", kept as {n}"))
+                        .unwrap_or_default()
+                );
+            }
             if let Some(ts) = state.last_driver_reset_unix_s {
                 println!("Driver reset  : last at unix {ts}");
             }
@@ -983,6 +999,7 @@ mod tests {
                 session_profile: None,
                 daily_paused: false,
                 daily_paused_by_reset: false,
+                file_recovery: Vec::new(),
             }),
         }));
 
@@ -1086,6 +1103,7 @@ mod tests {
             session_profile: None,
             daily_paused: false,
             daily_paused_by_reset: false,
+            file_recovery: Vec::new(),
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

@@ -1736,7 +1736,7 @@ fn auto_update_leaves_a_rolled_back_version_alone_until_installed_by_hand() {
     // Installing by hand takes the decline back.
     m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
     assert_outcome(&m, true);
-    assert!(records::load_settings(&h.root).declined.is_empty());
+    assert!(records::load_settings(&h.root).0.declined.is_empty());
 }
 
 #[test]
@@ -1996,9 +1996,7 @@ fn remove_driver_uses_a_kept_setup_of_the_installed_version() {
         "nothing downloaded"
     );
     assert_eq!(
-        records::load_installers_record(&h.root)
-            .unwrap()
-            .pawnio_driver,
+        records::load_installers_record(&h.root).pawnio_driver,
         InstallerPair::default()
     );
 }
@@ -2097,4 +2095,57 @@ fn remove_presentmon_refuses_an_unexpected_product_code() {
     m.start_remove(ComponentId::PresentMonService).unwrap();
     assert_outcome(&m, false);
     assert!(h.installer.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_unreadable_update_choice_turns_automatic_updates_off() {
+    let h = H::new();
+    let path = records::settings_path(&h.root);
+    let copy = path.with_file_name("settings.json.last-good");
+    // A fresh install has no choice yet: on.
+    assert!(records::load_settings(&h.root).0.auto_update);
+    let off = records::ComponentSettings {
+        auto_update: false,
+        ..Default::default()
+    };
+    records::save_settings(&h.root, &off).unwrap();
+    std::fs::write(&path, []).unwrap();
+    let (settings, recovery) = records::load_settings(&h.root);
+    assert_eq!(settings, off);
+    assert!(recovery.unwrap().restored);
+
+    std::fs::write(&path, []).unwrap();
+    std::fs::write(&copy, [0; 40]).unwrap();
+    let (settings, recovery) = records::load_settings(&h.root);
+    assert!(!settings.auto_update);
+    assert!(!recovery.unwrap().restored);
+    // It stays off at the next start.
+    let (settings, recovery) = records::load_settings(&h.root);
+    assert!(!settings.auto_update);
+    assert_eq!(recovery, None);
+}
+
+#[test]
+fn damaged_component_records_dont_block_installs_or_undo_a_removal() {
+    let h = H::new();
+    std::fs::create_dir_all(records::components_state_dir(&h.root)).unwrap();
+    let installers = records::installers_record_path(&h.root);
+    std::fs::write(&installers, b"{").unwrap();
+    assert_eq!(
+        records::load_installers_record(&h.root),
+        records::InstallersRecord::default()
+    );
+    let record = ModulesRecord {
+        schema_version: RECORDS_SCHEMA_VERSION,
+        active: ModuleSet {
+            version: "0.2.13".into(),
+            files: Default::default(),
+        },
+        previous: None,
+    };
+    records::save_modules_record(&h.root, &record).unwrap();
+    std::fs::write(records::modules_record_path(&h.root), []).unwrap();
+    assert_eq!(records::load_modules_record(&h.root), Some(record));
+    records::remove_modules_record(&h.root).unwrap();
+    assert_eq!(records::load_modules_record(&h.root), None);
 }

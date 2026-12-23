@@ -1,12 +1,16 @@
 //! Persisted Component Manager records in `state\components\` (SYSTEM-only, schema-versioned,
 //! written atomically). Every hash stored here was copied from a signature-verified manifest at
-//! install time; launches and module loads re-check files against these hashes.
+//! install time; launches and module loads re-check files against these hashes, so a record
+//! restored from its copy (`StateFile`) can never make the service run anything else.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use millivolt_shared::{ManifestSource, validate_file_name, validate_sha256, validate_version};
-use serde::de::DeserializeOwned;
+use millivolt_shared::{
+    FileRecovery, ManifestSource, ParseError, StateFile, StateFileKind, parse_versioned,
+    validate_file_name, validate_sha256, validate_version,
+};
+use millivolt_tuner::{ActiveTunerRecord, active_record_path};
 use serde::{Deserialize, Serialize};
 
 pub const RECORDS_SCHEMA_VERSION: u32 = 1;
@@ -74,17 +78,32 @@ impl Default for ComponentSettings {
     }
 }
 
-/// Saved settings, or the defaults when none (or an unreadable / other-schema file) exist.
-pub fn load_settings(storage_root: &Path) -> ComponentSettings {
-    load_json::<ComponentSettings>(&settings_path(storage_root))
-        .ok()
-        .flatten()
-        .filter(|s| s.schema_version == RECORDS_SCHEMA_VERSION)
-        .unwrap_or_default()
+fn settings_file(storage_root: &Path) -> StateFile<ComponentSettings> {
+    StateFile::new(settings_path(storage_root), |raw| {
+        parse_versioned(raw, RECORDS_SCHEMA_VERSION)
+    })
+}
+
+/// Saved settings, or the defaults when none exist. When neither the file nor its copy can be
+/// read, automatic updates are off: the user may have turned them off, and then nothing may
+/// contact GitHub.
+pub fn load_settings(storage_root: &Path) -> (ComponentSettings, Option<FileRecovery>) {
+    let (settings, recovery) = settings_file(storage_root)
+        .load()
+        .split(StateFileKind::UpdateSettings);
+    let lost = settings.is_none() && recovery.is_some();
+    let settings = settings.unwrap_or_else(|| ComponentSettings {
+        auto_update: !lost,
+        ..ComponentSettings::default()
+    });
+    if lost && let Err(e) = save_settings(storage_root, &settings) {
+        tracing::warn!(error = %e, "couldn't save the component settings");
+    }
+    (settings, recovery)
 }
 
 pub fn save_settings(storage_root: &Path, settings: &ComponentSettings) -> Result<(), String> {
-    write_json_atomic(&settings_path(storage_root), settings)
+    save(&settings_file(storage_root), settings)
 }
 
 pub fn cpu_sensors_pending_path(storage_root: &Path) -> PathBuf {
@@ -102,12 +121,17 @@ pub struct CpuSensorsPending {
     pub requested_in_boot_unix_s: u64,
 }
 
+/// No copy: it would only bring back an install that is already done.
+fn cpu_sensors_pending_file(storage_root: &Path) -> StateFile<CpuSensorsPending> {
+    StateFile::new(cpu_sensors_pending_path(storage_root), |raw| {
+        parse_versioned(raw, RECORDS_SCHEMA_VERSION)
+    })
+    .without_copy()
+}
+
 /// The waiting install, if one is recorded (an unreadable or other-schema file counts as none).
 pub fn load_cpu_sensors_pending(storage_root: &Path) -> Option<CpuSensorsPending> {
-    load_json::<CpuSensorsPending>(&cpu_sensors_pending_path(storage_root))
-        .ok()
-        .flatten()
-        .filter(|p| p.schema_version == RECORDS_SCHEMA_VERSION)
+    cpu_sensors_pending_file(storage_root).load().into_value()
 }
 
 /// Record the waiting install (`Some`) or forget it (`None`).
@@ -115,14 +139,12 @@ pub fn save_cpu_sensors_pending(
     storage_root: &Path,
     pending: Option<&CpuSensorsPending>,
 ) -> Result<(), String> {
-    let path = cpu_sensors_pending_path(storage_root);
+    let file = cpu_sensors_pending_file(storage_root);
     match pending {
-        Some(p) => write_json_atomic(&path, p),
-        None => match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("remove {}: {e}", path.display())),
-        },
+        Some(p) => save(&file, p),
+        None => file
+            .remove()
+            .map_err(|e| format!("remove cpu-sensors-pending.json: {e}")),
     }
 }
 
@@ -226,70 +248,71 @@ impl InstallerRef {
     }
 }
 
-fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    serde_json::from_slice(&raw)
-        .map(Some)
-        .map_err(|e| format!("parse {}: {e}", path.display()))
-}
-
-/// Atomically write JSON (temp file + rename in the same directory).
-pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+fn save<T: Serialize>(file: &StateFile<T>, value: &T) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    write_bytes_atomic(path, &data)
+    file.save(&data).map_err(|e| format!("save record: {e}"))
 }
 
-/// Atomically write bytes (temp file + rename in the same directory).
+/// Atomically write bytes, flushed to disk. For the signed manifest pair, whose signature shows
+/// any damage.
 pub fn write_bytes_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("{} has no parent", path.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("record");
-    let tmp = dir.join(format!("{name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("replace {}: {e}", path.display())
-    })
+    millivolt_shared::atomic_write_bytes(path, data, true)
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-pub fn load_modules_record(storage_root: &Path) -> Result<Option<ModulesRecord>, String> {
-    let rec: Option<ModulesRecord> = load_json(&modules_record_path(storage_root))?;
-    if let Some(r) = &rec {
-        if r.schema_version != RECORDS_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported modules record schema {}",
-                r.schema_version
-            ));
-        }
-        r.active.validate()?;
-        if let Some(p) = &r.previous {
-            p.validate()?;
-        }
+/// `tuner-active.json`. No copy: without a readable record the pinned tuner runs, and a copy
+/// could name a version that is no longer there.
+pub fn save_tuner_record(storage_root: &Path, rec: &ActiveTunerRecord) -> Result<(), String> {
+    let file = StateFile::<ActiveTunerRecord>::new(active_record_path(storage_root), |raw| {
+        parse_versioned(raw, millivolt_tuner::ACTIVE_RECORD_SCHEMA_VERSION)
+    });
+    save(&file.without_copy(), rec)
+}
+
+fn parse_modules_record(raw: &[u8]) -> Result<ModulesRecord, ParseError> {
+    let rec: ModulesRecord = parse_versioned(raw, RECORDS_SCHEMA_VERSION)?;
+    for set in std::iter::once(&rec.active).chain(rec.previous.as_ref()) {
+        set.validate().map_err(ParseError::Damaged)?;
     }
     Ok(rec)
 }
 
-pub fn save_modules_record(storage_root: &Path, rec: &ModulesRecord) -> Result<(), String> {
-    write_json_atomic(&modules_record_path(storage_root), rec)
+fn modules_file(storage_root: &Path) -> StateFile<ModulesRecord> {
+    StateFile::new(modules_record_path(storage_root), parse_modules_record)
 }
 
-pub fn load_installers_record(storage_root: &Path) -> Result<InstallersRecord, String> {
-    let rec: Option<InstallersRecord> = load_json(&installers_record_path(storage_root))?;
-    let rec = rec.unwrap_or_default();
-    if rec.schema_version != RECORDS_SCHEMA_VERSION {
-        return Err(format!(
-            "unsupported installers record schema {}",
-            rec.schema_version
-        ));
-    }
+/// `None` when no record exists or it is lost; the modules can then be installed again.
+pub fn load_modules_record(storage_root: &Path) -> Option<ModulesRecord> {
+    modules_file(storage_root).load().into_value()
+}
+
+pub fn save_modules_record(storage_root: &Path, rec: &ModulesRecord) -> Result<(), String> {
+    save(&modules_file(storage_root), rec)
+}
+
+pub fn remove_modules_record(storage_root: &Path) -> Result<(), String> {
+    modules_file(storage_root)
+        .remove()
+        .map_err(|e| format!("remove the modules record: {e}"))
+}
+
+fn installers_file(storage_root: &Path) -> StateFile<InstallersRecord> {
+    StateFile::new(
+        installers_record_path(storage_root),
+        parse_installers_record,
+    )
+}
+
+/// Empty when no record exists or it is lost; an installer is then downloaded again.
+pub fn load_installers_record(storage_root: &Path) -> InstallersRecord {
+    installers_file(storage_root)
+        .load()
+        .into_value()
+        .unwrap_or_default()
+}
+
+fn parse_installers_record(raw: &[u8]) -> Result<InstallersRecord, ParseError> {
+    let rec: InstallersRecord = parse_versioned(raw, RECORDS_SCHEMA_VERSION)?;
     for r in [
         &rec.pawnio_driver.current,
         &rec.pawnio_driver.previous,
@@ -300,30 +323,30 @@ pub fn load_installers_record(storage_root: &Path) -> Result<InstallersRecord, S
     .into_iter()
     .flatten()
     {
-        r.validate()?;
+        r.validate().map_err(ParseError::Damaged)?;
     }
     Ok(rec)
 }
 
 pub fn save_installers_record(storage_root: &Path, rec: &InstallersRecord) -> Result<(), String> {
-    write_json_atomic(&installers_record_path(storage_root), rec)
+    save(&installers_file(storage_root), rec)
+}
+
+fn manifest_meta_file(storage_root: &Path) -> StateFile<ManifestMeta> {
+    StateFile::new(manifest_meta_path(storage_root), |raw| {
+        parse_versioned(raw, RECORDS_SCHEMA_VERSION)
+    })
 }
 
 pub fn save_manifest_meta(storage_root: &Path, meta: &ManifestMeta) -> Result<(), String> {
-    write_json_atomic(&manifest_meta_path(storage_root), meta)
+    save(&manifest_meta_file(storage_root), meta)
 }
 
 pub fn load_manifest_meta(storage_root: &Path) -> Option<ManifestMeta> {
-    load_json::<ManifestMeta>(&manifest_meta_path(storage_root))
-        .ok()
-        .flatten()
-        .filter(|m| m.schema_version == RECORDS_SCHEMA_VERSION)
+    manifest_meta_file(storage_root).load().into_value()
 }
 
 /// Expected SHA-256 of a PawnIO module from the active record, if one exists.
 pub fn vetted_module_sha256(storage_root: &Path, file_name: &str) -> Option<String> {
-    load_modules_record(storage_root)
-        .ok()
-        .flatten()
-        .and_then(|r| r.active.files.get(file_name).cloned())
+    load_modules_record(storage_root).and_then(|r| r.active.files.get(file_name).cloned())
 }

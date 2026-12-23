@@ -7,9 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Atomically write `bytes` to `target` by writing a unique sibling temp file, optionally calling
-/// `sync_all`, and replacing `target` with `fs::rename` (which uses `MOVEFILE_REPLACE_EXISTING` on
-/// Windows, so `target` is never removed before the replacement is ready).
+/// Atomically write `bytes` to `target` by writing a unique sibling temp file and replacing
+/// `target` with `fs::rename` (which uses `MOVEFILE_REPLACE_EXISTING` on Windows, so `target` is
+/// never removed before the replacement is ready).
+///
+/// With `sync_file` the content is flushed to disk before the rename, so a power loss leaves the
+/// old file or the new one, never an empty or cut-off one. The renamed file is flushed once more
+/// to get the rename itself to disk.
 pub fn atomic_write_bytes(target: &Path, bytes: &[u8], sync_file: bool) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
@@ -30,6 +34,13 @@ pub fn atomic_write_bytes(target: &Path, bytes: &[u8], sync_file: bool) -> std::
     if let Err(err) = fs::rename(&tmp, target) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
+    }
+    if sync_file {
+        // The new content is safe already. Another program may hold the file for a moment.
+        let _ = OpenOptions::new()
+            .write(true)
+            .open(target)
+            .and_then(|f| f.sync_all());
     }
     Ok(())
 }

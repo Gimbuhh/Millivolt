@@ -433,14 +433,29 @@ impl MainView {
     }
 
     /// Apply an edit to the active overlay layout through the backend (validated + persisted).
+    /// While a slider is dragged it is only shown; [`Self::save_active_layout`] saves it on
+    /// release, so a drag writes the file once.
     pub fn patch_layout(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut OverlayLayout)) {
         let mut next = self.snapshot.active_layout.clone();
         edit(&mut next);
         if next == self.snapshot.active_layout {
             return;
         }
-        if let Err(err) = self.core.update_overlay_layout(next) {
+        let result = if self.dragging_slider.is_some() {
+            self.core.show_overlay_layout(next)
+        } else {
+            self.core.update_overlay_layout(next).map(|_| ())
+        };
+        if let Err(err) = result {
             warn!(error = %err, "overlay layout update rejected");
+        }
+        self.refresh(cx);
+    }
+
+    pub fn save_active_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = self.snapshot.active_layout.clone();
+        if let Err(err) = self.core.update_overlay_layout(layout) {
+            warn!(error = %err, "couldn't save the overlay layout");
         }
         self.refresh(cx);
     }
@@ -657,6 +672,13 @@ impl Render for MainView {
                             // Pinned above the scrolling page, so an error from a button far
                             // down the page is seen where the user is.
                             .children(self.render_error(cx).map(|banner| {
+                                div()
+                                    .flex_none()
+                                    .px(px(28.))
+                                    .pt(px(18.))
+                                    .child(div().max_w(px(760.)).mx_auto().child(banner))
+                            }))
+                            .children(self.render_file_recovery(cx).map(|banner| {
                                 div()
                                     .flex_none()
                                     .px(px(28.))
