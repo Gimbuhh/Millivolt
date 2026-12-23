@@ -666,3 +666,9 @@ The installed build that leaves the user name out of logs (SHA-256 `7c9e5155...`
 * **FPS from PresentMon's service:** 119.7 to 120.1 FPS in 39 samples over 40 s, about 7 minutes after the game started, with 1 % lows of 101 to 114 FPS. The overlay was shown.
 * **No virtual display capture:** the service log has no capture start since the restart.
 * **Everyday profile** applied at sign-in. No driver event or Millivolt error, apart from the refused older component list that this development build expects.
+
+## v1.3.0 release validation (2026-12-23)
+
+* **Published installer:** the release workflow's installer (15,869,041 bytes, SHA-256 `f97a935a2c8bc378146c43eb4dd75dcb0fd64ae8253e6e3cc438e6367f050b46`) passed a fresh install and an upgrade from v1.2.4 in Windows Sandbox before publication: automatic service, five program versions (1.3.0), both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. Component list v13 lists it and verifies with the compiled-in key.
+* **After publication:** `releases/latest/download/` served that installer and the signed list, both identical to the checked copies.
+* **Not tested:** quick recovery after a dropped capture on hardware (mock tests only), Vulkan and OpenGL games on a virtual display, and virtual displays other than Parsec's.
