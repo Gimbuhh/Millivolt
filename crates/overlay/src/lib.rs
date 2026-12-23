@@ -12,4 +12,5 @@ pub mod pipe;
 pub mod renderer;
 pub mod scene;
 pub mod scheduler;
+pub mod stacking;
 pub mod window;

@@ -13,13 +13,12 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WM_SETTINGCHANGE,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTTRANSPARENT, MA_NOACTIVATE,
+    MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -144,46 +143,22 @@ impl OverlayWindow {
         self.hwnd
     }
 
-    /// Move and resize the HWND tightly to `placement`, preserving `HWND_TOPMOST` without stealing focus.
+    /// Move and resize the HWND tightly to `placement`, keeping its place among the other
+    /// windows and without stealing focus.
     pub fn apply_placement(&self, placement: WindowPlacement) -> Result<(), String> {
-        // SAFETY: `self.hwnd` is valid; `SWP_NOACTIVATE | SWP_NOOWNERZORDER` never steals game focus.
+        // SAFETY: `self.hwnd` is valid; `SWP_NOACTIVATE` never steals game focus.
         unsafe {
             SetWindowPos(
                 self.hwnd,
-                HWND_TOPMOST,
+                None,
                 placement.x,
                 placement.y,
                 placement.width as i32,
                 placement.height as i32,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
             )
             .map_err(|e| format!("SetWindowPos failed: {e}"))
         }
-    }
-
-    /// Move the overlay back to the top of the `HWND_TOPMOST` band without moving, resizing, or
-    /// activating it. Needed because a game that is itself `WS_EX_TOPMOST` jumps above every
-    /// other topmost window (including ours) whenever it is activated.
-    pub fn reassert_topmost(&self) {
-        // SAFETY: `self.hwnd` is valid; flags never move, resize, or activate the window.
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            );
-        }
-    }
-
-    /// Opaque identity of the current foreground window (0 when none), used to detect focus
-    /// changes cheaply without any hook.
-    pub fn foreground_window_id() -> isize {
-        // SAFETY: `GetForegroundWindow` has no preconditions.
-        unsafe { GetForegroundWindow().0 as isize }
     }
 
     /// Show (`SW_SHOWNOACTIVATE`) or hide (`SW_HIDE`) the window without activating it.

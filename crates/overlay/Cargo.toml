@@ -43,4 +43,5 @@ windows = { workspace = true, features = [
 millivolt-build-support = { workspace = true }
 
 [dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -24,6 +24,7 @@ use millivolt_overlay::pipe::{
 use millivolt_overlay::renderer::{DCompRenderer, HudFrame, RenderError};
 use millivolt_overlay::scene::Fonts;
 use millivolt_overlay::scheduler::{RenderScheduler, ScheduleDecision};
+use millivolt_overlay::stacking::Stacking;
 use millivolt_overlay::window::{OverlayWindow, WindowEvent, drain_window_events};
 use millivolt_shared::{
     FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout, SystemClock,
@@ -263,9 +264,7 @@ fn main() {
     let mut last_pixel_shift = (0.0f32, 0.0f32);
     let mut frames_presented: u64 = 0;
     let mut running = true;
-    // Z-order guard: games that are themselves `WS_EX_TOPMOST` jump above the overlay when they
-    // gain focus. Re-assert our topmost position on every foreground change and periodically.
-    let mut last_foreground: isize = 0;
+    let mut stacking = Stacking::default();
 
     while running {
         if window.pump_messages() {
@@ -339,8 +338,16 @@ fn main() {
                         break;
                     }
                     OverlayCommand::Visibility { visible } => {
+                        if visible && !scheduler.is_visible() {
+                            // In its place before it shows.
+                            stacking.reset();
+                            stacking.update(window.hwnd());
+                        }
                         window.set_visible(visible);
                         scheduler.set_visible(visible);
+                    }
+                    OverlayCommand::Stacking { game_window } => {
+                        stacking.set_game(game_window.map(|w| w as isize));
                     }
                     OverlayCommand::Layout { layout: new_layout } => {
                         if let Err(err) = new_layout.validate() {
@@ -396,15 +403,9 @@ fn main() {
             break;
         }
 
-        // A game that is itself topmost jumps above us when it is activated, so re-raise once per
-        // focus change. Checked only on wakeups the loop already does (snapshots/frames); no timer,
-        // and nothing at all while hidden.
+        // Also raises the overlay again when a game that is topmost itself gets the focus.
         if scheduler.is_visible() {
-            let fg = OverlayWindow::foreground_window_id();
-            if fg != last_foreground {
-                last_foreground = fg;
-                window.reassert_topmost();
-            }
+            stacking.update(window.hwnd());
         }
 
         if scheduler.is_visible()
@@ -425,6 +426,11 @@ fn main() {
             }
         }
 
+        let longest_wait = if scheduler.is_visible() {
+            stacking.longest_wait_ms().unwrap_or(INFINITE)
+        } else {
+            INFINITE
+        };
         match scheduler.evaluate() {
             ScheduleDecision::SleepUntilEvent => {
                 // Hidden or idle: zero DXGI presents, wait purely on wake_event + Win32 input.
@@ -434,10 +440,10 @@ fn main() {
                 } else {
                     INFINITE
                 };
-                wait_for_events(&[wake.raw()], timeout);
+                wait_for_events(&[wake.raw()], timeout.min(longest_wait));
             }
             ScheduleDecision::WaitMs(ms) => {
-                wait_for_events(&[wake.raw()], ms);
+                wait_for_events(&[wake.raw()], ms.min(longest_wait));
             }
             ScheduleDecision::PresentNow => {
                 if !wait_for_swapchain_slot(renderer.waitable_handle(), wake.raw()) {

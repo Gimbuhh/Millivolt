@@ -10,7 +10,7 @@ use crate::desktop::AppTheme;
 use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
-pub const OVERLAY_PROTOCOL_VERSION: u32 = 1;
+pub const OVERLAY_PROTOCOL_VERSION: u32 = 2;
 
 /// Current JSON schema version for [`OverlayLayout`] documents.
 ///
@@ -41,6 +41,9 @@ pub enum OverlayCommand {
     FrameBatch { batch: FrameBatch },
     /// Show or hide the overlay window. Hidden => zero DXGI presents.
     Visibility { visible: bool },
+    /// Which game window (`HWND`) the overlay belongs to: other windows cover both. `None` keeps
+    /// it above every window.
+    Stacking { game_window: Option<i64> },
     /// Request clean overlay shutdown.
     Shutdown,
 }
@@ -1358,6 +1361,10 @@ mod tests {
                 layout: Box::new(OverlayLayout::top_bar()),
             },
             OverlayCommand::Visibility { visible: false },
+            OverlayCommand::Stacking {
+                game_window: Some(0x5_0A2C),
+            },
+            OverlayCommand::Stacking { game_window: None },
             OverlayCommand::Shutdown,
         ];
 

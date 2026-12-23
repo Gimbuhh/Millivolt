@@ -118,6 +118,8 @@ pub fn foreground_placement() -> Option<ForegroundPlacement> {
 struct FullscreenSearch {
     pid: u32,
     monitors: Vec<isize>,
+    /// The first match: `EnumWindows` starts with the window on top.
+    window: Option<isize>,
 }
 
 unsafe extern "system" fn collect_fullscreen_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -147,6 +149,9 @@ unsafe extern "system" fn collect_fullscreen_windows(hwnd: HWND, lparam: LPARAM)
                 && rect.right >= m.right
                 && rect.bottom >= m.bottom;
             let id = monitor.0 as isize;
+            if covers {
+                search.window.get_or_insert(hwnd.0 as isize);
+            }
             if covers && !search.monitors.contains(&id) {
                 search.monitors.push(id);
             }
@@ -158,12 +163,18 @@ unsafe extern "system" fn collect_fullscreen_windows(hwnd: HWND, lparam: LPARAM)
 /// Monitors fully covered by a visible, non-minimized top-level window of `pid` (i.e. the
 /// process is showing fullscreen or borderless-fullscreen there). Empty when it has none.
 pub fn fullscreen_monitors_of_process(pid: u32) -> Vec<isize> {
+    fullscreen_windows_of_process(pid).0
+}
+
+/// [`fullscreen_monitors_of_process`], and the topmost of the windows that cover one.
+pub fn fullscreen_windows_of_process(pid: u32) -> (Vec<isize>, Option<isize>) {
     if pid == 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let mut search = FullscreenSearch {
         pid,
         monitors: Vec::new(),
+        window: None,
     };
     // SAFETY: The callback only dereferences `lparam` as `&mut FullscreenSearch`, which lives on
     // this stack frame for the whole synchronous enumeration.
@@ -173,7 +184,7 @@ pub fn fullscreen_monitors_of_process(pid: u32) -> Vec<isize> {
             LPARAM(&mut search as *mut FullscreenSearch as isize),
         );
     }
-    search.monitors
+    (search.monitors, search.window)
 }
 
 /// Whether the top-level window `hwnd` (raw handle value) is minimized. A stale or zero handle

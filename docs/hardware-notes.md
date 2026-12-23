@@ -154,6 +154,7 @@ Checked over Hades II (borderless DXGI, 360 FPS), 2026-12-06:
 
 * Cross-process click-through **needs `WS_EX_LAYERED`** with `WS_EX_TRANSPARENT` on a DirectComposition window (without it, clicks were swallowed even with `WM_NCHITTEST → HTTRANSPARENT`). Don't call `SetLayeredWindowAttributes`.
 * With the full style set the game stayed at **100 % `Hardware Composed: Independent Flip`** at 60 Hz and 4 Hz, for both presets and with capture exclusion, with no VRR flicker and no frame-time cost (P99 3.07–3.11 ms vs 3.08 ms baseline).
+* **Window order next to a game (2026-12-23, Windows Sandbox, a borderless test window as the game, real clicks).** A window placed right above the game's window with `SetWindowPos` leaves the topmost band and stays there while other windows are brought forward, clicked and closed. Clicking the game raises it above the overlay until the overlay reacts. `HWND_NOTOPMOST` does nothing for a window that isn't topmost. Times are in [hardware-records.md](hardware-records.md).
 * **Service logs are readable without elevation (2026-12-23, reference PC).** `icacls` on `C:\ProgramData\Millivolt\logs` lists `BUILTIN\Users:(OI)(CI)(RX)`, so **Open logs folder** can show them to a standard user.
 * Dark Win32 popup menus: `uxtheme.dll` ordinals 135 (`SetPreferredAppMode`, ForceDark = 2) and 136 (`FlushMenuThemes`), exported by ordinal only, present since Windows 10 1903. If either is missing the menu simply stays light.
 
