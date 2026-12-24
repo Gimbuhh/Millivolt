@@ -4,18 +4,22 @@
 use std::path::Path;
 
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, STILL_ACTIVE};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowInfo, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WINDOWINFO,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::PWSTR;
+
+use crate::monitor::ScreenRect;
 
 /// Metadata about the current foreground top-level window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,76 +134,224 @@ pub fn foreground_placement() -> Option<ForegroundPlacement> {
     })
 }
 
-struct FullscreenSearch {
-    pid: u32,
-    monitors: Vec<isize>,
-    /// The first match: `EnumWindows` starts with the window on top.
-    window: Option<isize>,
+/// The windows a process shows, as far as the overlay cares.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcessWindows {
+    /// Monitors that one of the windows covers completely, taskbar included.
+    pub fullscreen_monitors: Vec<isize>,
+    /// The topmost of the windows that cover a monitor, or else the largest one.
+    pub main: Option<MainWindow>,
 }
 
-unsafe extern "system" fn collect_fullscreen_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: `lparam` is the `&mut FullscreenSearch` passed by `fullscreen_monitors_of_process`,
-    // which outlives the synchronous `EnumWindows` call.
-    let search = unsafe { &mut *(lparam.0 as *mut FullscreenSearch) };
-    let mut pid = 0u32;
-    // SAFETY: `hwnd` comes from `EnumWindows`; all out-pointers are valid locals.
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != search.pid || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return BOOL(1);
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err() {
-            return BOOL(1);
-        }
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(monitor, &mut info).as_bool() {
-            let m = info.rcMonitor;
-            let covers = rect.left <= m.left
-                && rect.top <= m.top
-                && rect.right >= m.right
-                && rect.bottom >= m.bottom;
-            let id = monitor.0 as isize;
-            if covers {
-                search.window.get_or_insert(hwnd.0 as isize);
+/// A window and the monitor it is mostly on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MainWindow {
+    /// Raw window handle.
+    pub window: isize,
+    pub monitor: isize,
+}
+
+impl ProcessWindows {
+    /// Monitors the process is seen on: the ones it covers, or the one its main window is on.
+    pub fn monitors(&self) -> &[isize] {
+        match &self.main {
+            Some(main) if self.fullscreen_monitors.is_empty() => {
+                std::slice::from_ref(&main.monitor)
             }
-            if covers && !search.monitors.contains(&id) {
-                search.monitors.push(id);
-            }
+            _ => &self.fullscreen_monitors,
         }
     }
+}
+
+/// Smaller windows are helpers that a program keeps open, not the one the user looks at.
+const SMALLEST_MAIN_WINDOW_PX: i32 = 100;
+
+struct WindowSearch {
+    pid: u32,
+    found: ProcessWindows,
+    /// Area of `found.main`, or `None` once that window covers a monitor.
+    largest: Option<i64>,
+}
+
+unsafe extern "system" fn collect_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` is the `&mut WindowSearch` passed by `windows_of_process`, which outlives
+    // the synchronous `EnumWindows` call.
+    let search = unsafe { &mut *(lparam.0 as *mut WindowSearch) };
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` comes from `EnumWindows`; `pid` is a valid local.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != search.pid || !in_view(hwnd) {
+        return BOOL(1);
+    }
+    let Some((rect, monitor, info)) = placement_of(hwnd) else {
+        return BOOL(1);
+    };
+    let this = MainWindow {
+        window: hwnd.0 as isize,
+        monitor: monitor.0 as isize,
+    };
+    if contains(&rect, &info.rcMonitor) {
+        // `EnumWindows` starts with the window on top, so the first match stays.
+        if search.found.fullscreen_monitors.is_empty() {
+            search.found.main = Some(this);
+            search.largest = None;
+        }
+        if !search.found.fullscreen_monitors.contains(&this.monitor) {
+            search.found.fullscreen_monitors.push(this.monitor);
+        }
+        return BOOL(1);
+    }
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    // SAFETY: Reads a window style; a stale handle gives 0.
+    let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
+    if tool || width.min(height) < SMALLEST_MAIN_WINDOW_PX {
+        return BOOL(1);
+    }
+    let area = i64::from(width) * i64::from(height);
+    if search.found.fullscreen_monitors.is_empty() && search.largest.is_none_or(|l| area > l) {
+        search.found.main = Some(this);
+        search.largest = Some(area);
+    }
     BOOL(1)
+}
+
+/// The window's rectangle, the monitor it is mostly on and that monitor's own rectangles.
+fn placement_of(hwnd: HWND) -> Option<(RECT, HMONITOR, MONITORINFO)> {
+    let mut rect = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Any handle is accepted, NEAREST always returns a monitor, and both out-pointers are
+    // valid locals.
+    unsafe {
+        GetWindowRect(hwnd, &mut rect).ok()?;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some((rect, monitor, info))
+    }
+}
+
+fn contains(outer: &RECT, inner: &RECT) -> bool {
+    outer.left <= inner.left
+        && outer.top <= inner.top
+        && outer.right >= inner.right
+        && outer.bottom >= inner.bottom
+}
+
+fn in_view(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: All three only read and accept any handle; the last writes the 4 bytes it is told of.
+    unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && (DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_err()
+                || cloaked == 0)
+    }
+}
+
+/// Whether a window (raw handle value) is shown: open, not minimized, and not kept hidden by
+/// Windows, as on another virtual desktop.
+pub fn is_window_in_view(hwnd: isize) -> bool {
+    in_view(HWND(hwnd as *mut core::ffi::c_void))
+}
+
+/// The windows in view of `pid`. Only reads the window list, never the process.
+pub fn windows_of_process(pid: u32) -> ProcessWindows {
+    let mut search = WindowSearch {
+        pid,
+        found: ProcessWindows::default(),
+        largest: None,
+    };
+    if pid != 0 {
+        // SAFETY: The callback only dereferences `lparam` as `&mut WindowSearch`, which lives on
+        // this stack frame for the whole synchronous enumeration.
+        unsafe {
+            let _ = EnumWindows(
+                Some(collect_windows),
+                LPARAM(&mut search as *mut WindowSearch as isize),
+            );
+        }
+    }
+    search.found
 }
 
 /// Monitors fully covered by a visible, non-minimized top-level window of `pid` (i.e. the
 /// process is showing fullscreen or borderless-fullscreen there). Empty when it has none.
 pub fn fullscreen_monitors_of_process(pid: u32) -> Vec<isize> {
-    fullscreen_windows_of_process(pid).0
+    windows_of_process(pid).fullscreen_monitors
 }
 
-/// [`fullscreen_monitors_of_process`], and the topmost of the windows that cover one.
-pub fn fullscreen_windows_of_process(pid: u32) -> (Vec<isize>, Option<isize>) {
-    if pid == 0 {
-        return (Vec::new(), None);
+/// Where a program that runs in a window draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowedArea {
+    /// The inside of the window, without its title bar and borders, as far as it is on the
+    /// monitor and not behind the taskbar. Empty if none of it is.
+    pub area: ScreenRect,
+    /// The whole monitor the window is mostly on.
+    pub monitor: ScreenRect,
+}
+
+/// The inside of the window `hwnd` (raw handle value), or `None` if it covers its monitor or is
+/// gone.
+pub fn windowed_area(hwnd: isize) -> Option<WindowedArea> {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let (rect, _, monitor) = placement_of(hwnd)?;
+    if contains(&rect, &monitor.rcMonitor) {
+        return None;
     }
-    let mut search = FullscreenSearch {
-        pid,
-        monitors: Vec::new(),
-        window: None,
+    let mut info = WINDOWINFO {
+        cbSize: std::mem::size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
     };
-    // SAFETY: The callback only dereferences `lparam` as `&mut FullscreenSearch`, which lives on
-    // this stack frame for the whole synchronous enumeration.
-    unsafe {
-        let _ = EnumWindows(
-            Some(collect_fullscreen_windows),
-            LPARAM(&mut search as *mut FullscreenSearch as isize),
-        );
+    // SAFETY: `info.cbSize` is initialized and `info` is a valid local.
+    unsafe { GetWindowInfo(hwnd, &mut info) }.ok()?;
+    let inside = inside_of(&rect, &info.rcWindow, &info.rcClient);
+    let work = monitor.rcWork;
+    let (left, top) = (inside.left.max(work.left), inside.top.max(work.top));
+    Some(WindowedArea {
+        area: ScreenRect {
+            left,
+            top,
+            right: inside.right.min(work.right).max(left),
+            bottom: inside.bottom.min(work.bottom).max(top),
+        },
+        monitor: ScreenRect {
+            left: monitor.rcMonitor.left,
+            top: monitor.rcMonitor.top,
+            right: monitor.rcMonitor.right,
+            bottom: monitor.rcMonitor.bottom,
+        },
+    })
+}
+
+/// The part of `rect` that `client` is of `window`. Microsoft doesn't document whether
+/// `GetWindowInfo` counts in screen pixels for a program that Windows scales up, so only the
+/// proportions are taken from it. In the usual case both rectangles of the window are the same,
+/// and the result is `client`.
+fn inside_of(rect: &RECT, window: &RECT, client: &RECT) -> RECT {
+    let part = |from: i32, to: i32, start: i32, end: i32, at: i32| {
+        let length = i64::from(end - start);
+        if length <= 0 {
+            return from;
+        }
+        from + (i64::from(at - start) * i64::from(to - from) / length) as i32
+    };
+    let x = |at| part(rect.left, rect.right, window.left, window.right, at);
+    let y = |at| part(rect.top, rect.bottom, window.top, window.bottom, at);
+    RECT {
+        left: x(client.left),
+        top: y(client.top),
+        right: x(client.right),
+        bottom: y(client.bottom),
     }
-    (search.monitors, search.window)
 }
 
 /// Whether the top-level window `hwnd` (raw handle value) is minimized. A stale or zero handle
@@ -292,5 +444,27 @@ mod tests {
         assert!(fullscreen_monitors_of_process(0).is_empty());
         // The test runner owns no fullscreen window.
         assert!(fullscreen_monitors_of_process(std::process::id()).is_empty());
+    }
+
+    #[test]
+    fn the_inside_of_a_window_is_the_same_at_any_scaling() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let window = rect(100, 200, 916, 839);
+        let client = rect(108, 231, 908, 831);
+        assert_eq!(inside_of(&window, &window, &client), client);
+        // Windows draws the program twice as large, and tells its own sizes.
+        assert_eq!(
+            inside_of(&rect(200, 400, 1832, 1678), &window, &client),
+            rect(216, 462, 1816, 1662)
+        );
+        assert_eq!(
+            inside_of(&window, &RECT::default(), &RECT::default()),
+            rect(100, 200, 100, 200)
+        );
     }
 }

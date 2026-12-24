@@ -731,3 +731,16 @@ The installed test build of commit `3acf3ac` (the same code as `970c07e` on `mai
 * **Finding a real game** (test build of 15,998,035 bytes, SHA-256 `d6c3b87e8bbb37095312085d0435ebec010c90f7b269f94ab82ba5a574ecf3f6`, Wuthering Waves). Millivolt was restarted with the game open, then the game was clicked: the overlay showed after 1.2 s, against 2.2 s with the build before (one try each). About 1.0 s of it passed before the overlay program was started, which includes waiting for the next snapshot (up to 0.5 s); the program needed the rest. When the game itself was started, the overlay came 8.8 s after its window last got the focus. That includes the time the game loads, which was not measured.
 * **An input every 50 s.** Windows reported one input exactly every 50.0 s while the game ran, with the pointer still, and none in the 73 s after it closed. Idle time alone doesn't show that nobody is at the PC while this game runs.
 * **Not tested:** other real games, a bright scene in a real game, and how calm the numbers feel while playing.
+
+## v1.4.0 games in a window (2026-12-24)
+
+The real overlay program with a test window as the game, on a desktop of their own that nobody sees, on the reference PC (two 2560x1440 monitors at 100 % scaling). The desktop app wasn't part of it.
+
+* **Place:** 6 px from the inner corner of the window when it was normal, maximized, without a border and on the second display. A borderless window over the whole display, and no game window (as in **Always on**), put it back in the display's corner.
+* **Partly off the display:** with half of the window past the left edge, the overlay stayed at that edge. With about 30 px of the window left above the taskbar, it hid.
+* **Small windows:** drawn smaller in a window with 200 px and with 124 px of inner width.
+* **Leaving:** gone after the window was minimized and closed, back after it was restored.
+* **Following** a window that moved 1,500 px/s in steps of 4 ms: one step behind (median 4.0 ms, 95 % within 4.7 ms, longest 6.0 ms), with and without the graph.
+* **Processor time** (release build, no graph, 8 s each): 31 ms per second while the window moved. At rest none was counted, in a window and full screen. `DwmFlush` returned 361 times a second there.
+* **In use** (test build of 15,994,482 bytes, SHA-256 `b5aefec38a7dcf98e9275312d02e82abc99cf856f1784dd502910d425f1f3b78`, installed by the maintainer, commit `3edd3e0`): the maintainer tried it with Simple Video Editor, an app that Millivolt takes for a game, and called it perfect. No real game was tried in a window yet.
+* **Not measured:** the desktop app's choice of window, and other scalings. Microsoft doesn't document which pixels `GetWindowInfo` counts for a program that Windows scales up, so the code takes only the proportions of the window from it.

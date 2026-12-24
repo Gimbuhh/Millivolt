@@ -25,7 +25,8 @@ pub struct HudSize {
     /// Before `fit` is applied.
     pub width: f32,
     pub height: f32,
-    /// Below 1 only when the HUD is wider than the display; then all of it is drawn smaller.
+    /// Below 1 only when the HUD is wider than its display or the game's window; then all of it
+    /// is drawn smaller.
     pub fit: f32,
     /// Graph width of the top bar, which gives way before the whole bar shrinks.
     pub bar_graph_width: f32,
@@ -40,8 +41,10 @@ pub struct WindowPlacement {
     pub height: u32,
     pub dpi: u32,
     pub monitor_index: u32,
-    /// The area the window has to stay inside.
+    /// The area the window has to stay inside: the display, or the inside of the game's window.
     pub bounds: ScreenRect,
+    /// How much smaller than its set size the content is drawn to fit there. 1 if it fits.
+    pub fit: f32,
     /// DPI of the content: `dpi`, times the layout's size, times the shrink to fit.
     pub content_dpi: f32,
     pub bar_graph_width: f32,
@@ -57,7 +60,12 @@ impl WindowPlacement {
         }
     }
 
-    /// The same window moved by a burn-in shift (DIP), still inside the display.
+    /// Whether there is too little room to show anything that can be read.
+    pub fn too_small(&self) -> bool {
+        self.fit < SMALLEST_FIT
+    }
+
+    /// The same window moved by a burn-in shift (DIP), still inside its area.
     pub fn shifted(self, (dx, dy): (f32, f32)) -> Self {
         let px = |v: f32| (v * self.content_dpi / 96.0).round() as i32;
         let max_x = self.bounds.right - self.width as i32;
@@ -70,7 +78,10 @@ impl WindowPlacement {
     }
 }
 
-/// A bar attached to the display's edge. It stays there, so its content shifts inside it.
+/// The overlay hides rather than being drawn smaller than this part of its size.
+const SMALLEST_FIT: f32 = 0.5;
+
+/// A bar attached to the edge of its area. It stays there, so its content shifts inside it.
 pub fn is_attached_bar(layout: &OverlayLayout) -> bool {
     layout.orientation == OverlayOrientation::Horizontal
         && layout.bar_style == BarStyle::CompactFlush
@@ -98,7 +109,7 @@ pub fn measure_hud(layout: &OverlayLayout, available_width_dip: f32, fonts: &Fon
             } else {
                 available_width_dip - layout.margin_x.abs() as f32 * 2.0
             }
-            .max(120.0);
+            .max(1.0);
             let full = graph.width_dip as f32;
             // Half a DIP on each side for the outline.
             let needed = (bar::widest(layout, full, fonts) + 1.0).ceil().max(16.0);
@@ -129,16 +140,18 @@ pub fn compute_window_placement(
 ) -> WindowPlacement {
     let dpi = dpi_override.unwrap_or(monitor.dpi).max(96);
     let total_scale = (dpi as f32 / 96.0) * layout.scale.clamp(0.75, 2.0);
-    let avail_w_dip = (target_rect.width().max(320) as f32) / total_scale;
+    let avail_w_dip = (target_rect.width().max(1) as f32) / total_scale;
+    let avail_h_dip = (target_rect.height().max(1) as f32) / total_scale;
 
     let size = measure_hud(layout, avail_w_dip, fonts);
-    let content_scale = total_scale * size.fit;
+    let fit = size.fit.min(avail_h_dip / size.height);
+    let content_scale = total_scale * fit;
     let phys_w = ((size.width * content_scale).ceil() as u32)
         .max(16)
-        .min(target_rect.width().max(120) as u32);
+        .min(target_rect.width().max(16) as u32);
     let phys_h = ((size.height * content_scale).ceil() as u32)
         .max(16)
-        .min(target_rect.height().max(24) as u32);
+        .min(target_rect.height().max(16) as u32);
 
     let (margin_x, margin_y) = if is_attached_bar(layout) {
         (0, 0)
@@ -175,10 +188,11 @@ pub fn compute_window_placement(
         dpi,
         monitor_index: monitor.index,
         bounds: target_rect,
+        fit,
         content_dpi: content_scale * 96.0,
         bar_graph_width: size.bar_graph_width,
     }
-    // Keeps it inside the display.
+    // Keeps it inside its area.
     .shifted((0.0, 0.0))
 }
 
@@ -307,6 +321,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn in_a_window_the_overlay_sits_in_its_corner_and_shrinks_only_when_it_must() {
+        let fonts = Fonts::new().unwrap();
+        let mon = primary_1440p();
+        let place = |layout: &OverlayLayout, left, top, width, height| {
+            let area = ScreenRect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            };
+            let p = compute_window_placement(layout, mon, area, None, &fonts);
+            assert!(p.x >= area.left && p.x + p.width as i32 <= area.right.max(area.left + 16));
+            assert!(p.y >= area.top && p.y + p.height as i32 <= area.bottom.max(area.top + 16));
+            p
+        };
+        let mut card = OverlayLayout::classic_compact();
+        let p = place(&card, 300, 200, 1280, 720);
+        assert_eq!((p.x, p.y, p.width, p.height), (306, 206, 232, 122));
+        assert_eq!((p.fit, p.too_small()), (1.0, false));
+        card.anchor = OverlayAnchor::BottomRight;
+        let p = place(&card, 300, 200, 1280, 720);
+        assert_eq!((p.x, p.y), (1580 - 232 - 6, 920 - 122 - 6));
+
+        // Too narrow or too low: smaller at first, then not shown.
+        let narrow = place(&card, 300, 200, 200, 720);
+        assert!(narrow.fit < 1.0 && !narrow.too_small());
+        let low = place(&card, 300, 200, 1280, 90);
+        assert!(low.fit < 1.0 && !low.too_small());
+        assert!(place(&card, 300, 200, 1280, 60).too_small());
+        assert!(place(&card, 300, 200, 100, 720).too_small());
+        assert!(place(&card, 300, 200, 0, 0).too_small());
+        assert!(place(&OverlayLayout::top_bar(), 300, 200, 60, 720).too_small());
+        assert!(!place(&OverlayLayout::top_bar(), 300, 200, 800, 600).too_small());
     }
 
     #[test]
