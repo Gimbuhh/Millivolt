@@ -2905,15 +2905,48 @@ fn run_hub_loop(
     overlay.shutdown();
 }
 
+/// A test's own folder, empty at first and removed at the end.
+#[cfg(test)]
+pub(crate) struct TestDir(std::path::PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub(crate) fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestDir {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use millivolt_shared::SafeModeReason;
 
-    fn temp_core(tag: &str) -> (Arc<AppCore>, Arc<MockServiceBridge>, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("millivolt-core-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn temp_core(tag: &str) -> (Arc<AppCore>, Arc<MockServiceBridge>, TestDir) {
+        let dir = TestDir::new(&format!("millivolt-core-test-{tag}"));
         let mock_svc = Arc::new(MockServiceBridge::new());
         let core = AppCore::with_service(
             AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
@@ -3042,7 +3075,7 @@ mod tests {
         );
         core.acknowledge_driver().unwrap();
         assert_eq!(core.snapshot().driver_change, None);
-        let saved = DesktopPaths::from_root(dir).load_settings();
+        let saved = DesktopPaths::from_root(dir.clone()).load_settings();
         assert_eq!(saved.known_driver.as_deref(), Some("622.10"));
     }
 

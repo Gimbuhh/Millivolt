@@ -1,17 +1,13 @@
 use super::*;
-use crate::core::{AppCoreConfig, AutoTuneGoal};
+use crate::core::{AppCoreConfig, AutoTuneGoal, TestDir};
 use crate::service_bridge::MockServiceBridge;
 use crate::storage::DesktopPaths;
 use millivolt_bench_engine::auto_tune::Score;
 use millivolt_shared::{CurveSpec, GpuSelector, MemorySpec};
 use std::sync::Arc;
 
-fn temp_core(tag: &str) -> (Arc<AppCore>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "millivolt-profiles-test-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
+fn temp_core(tag: &str) -> (Arc<AppCore>, TestDir) {
+    let dir = TestDir::new(&format!("millivolt-profiles-test-{tag}"));
     let core = AppCore::with_service(
         AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
         Arc::new(MockServiceBridge::new()),
@@ -80,7 +76,7 @@ fn an_export_restores_profiles_and_favorites_on_another_install() {
     let path = dir.join("backup").join("millivolt-profiles.json");
     assert_eq!(from.export_profiles(&path).unwrap(), "Exported 2 profiles");
 
-    let (to, _) = temp_core("import");
+    let (to, _dir) = temp_core("import");
     let message = to.import_profiles(&path).unwrap();
     assert!(
         message.starts_with("Imported 2 profiles and 2 favorites."),
@@ -232,7 +228,7 @@ fn only_a_millivolt_profile_file_is_read() {
 
 #[test]
 fn an_auto_tune_result_is_saved_once_as_a_favorite() {
-    let (core, _) = temp_core("auto-tune-favorite");
+    let (core, _dir) = temp_core("auto-tune-favorite");
     let result = |goals: Vec<AutoTuneGoal>, mv| AutoTuneRecommendation {
         goals,
         profile: profile("auto-tune", "Auto-tune trial", mv, 2800),
@@ -277,7 +273,7 @@ fn an_auto_tune_result_is_saved_once_as_a_favorite() {
 
 #[test]
 fn an_auto_tune_result_can_be_saved_as_a_normal_custom_profile() {
-    let (core, _) = temp_core("auto-tune-plain");
+    let (core, _dir) = temp_core("auto-tune-plain");
     let balanced = AutoTuneRecommendation {
         goals: vec![AutoTuneGoal::Balanced],
         profile: profile("auto-tune", "Auto-tune trial", 890, 2820),
@@ -408,7 +404,7 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
         core.export_auto_tune_record(&record.id, &exported).unwrap(),
         "Exported 2 profiles"
     );
-    let (other, _) = temp_core("auto-tune-archive-import");
+    let (other, _dir) = temp_core("auto-tune-archive-import");
     assert_eq!(
         other.import_profiles(&exported).unwrap(),
         "Imported 2 profiles. Added 1 Auto-tune run. They were made on NVIDIA GeForce RTX 5070 Ti. \
@@ -475,7 +471,7 @@ fn focus_copy_preserves_favorites_and_daily_until_explicit_adoption() {
     let before = favorites(&core);
     let path = dir.join("focus.json");
     core.export_profiles(&path).unwrap();
-    let (other, _) = temp_core("focus-import");
+    let (other, _dir) = temp_core("focus-import");
     other.import_profiles(&path).unwrap();
     assert_eq!(favorites(&other), before);
     assert_eq!(custom(&other), vec![p.clone()]);
@@ -499,7 +495,7 @@ fn import_preview_lists_the_profiles_it_would_add() {
         .unwrap();
     let path = dir.join("incoming.json");
     from.export_profiles(&path).unwrap();
-    let (to, _) = temp_core("incoming-to");
+    let (to, _dir) = temp_core("incoming-to");
     to.save_custom_profile(profile("same", "Same", 900, 2800))
         .unwrap();
     to.save_custom_profile(profile("mine", "Daily", 950, 2900))
@@ -549,7 +545,7 @@ fn import_preview_is_immutable_and_revisions_are_remapped_without_authority() {
     assert!(diff.core_changed && !diff.memory_changed);
     let path = dir.join("m9.json");
     from.export_profiles(&path).unwrap();
-    let (to, _) = temp_core("m9-to");
+    let (to, _dir) = temp_core("m9-to");
     to.save_custom_profile(profile("family", "Existing", 875, 2700))
         .unwrap();
     let preview = to.preview_import(&path).unwrap();
@@ -641,7 +637,7 @@ fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
     assert_eq!(file.passes[0].card, card_key(&salt, ""));
 
     // The same card after a reinstall: no Stock curve and no local stress tests yet.
-    let (to, _) = temp_core("card-pass-to");
+    let (to, _dir) = temp_core("card-pass-to");
     to.refresh_service_state(false);
     let preview = to.preview_import(&path).unwrap();
     assert!(
@@ -665,7 +661,7 @@ fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
     other.passes[0].card = card_key(&salt, "another card");
     let other_path = dir.join("other-card.json");
     write_profile_file(other, &other_path).unwrap();
-    let (third, _) = temp_core("card-pass-other");
+    let (third, _dir) = temp_core("card-pass-other");
     third.refresh_service_state(false);
     third.import_profiles(&other_path).unwrap();
     let tested_there = custom(&third)
@@ -710,7 +706,7 @@ fn one_profile_exports_alone_with_its_history_and_pass() {
     assert!(file.favorites.is_empty() && file.runs.is_empty());
     assert_eq!(file.passes.len(), 1);
 
-    let (to, _) = temp_core("one-profile-to");
+    let (to, _dir) = temp_core("one-profile-to");
     to.refresh_service_state(false);
     to.import_profiles(&path).unwrap();
     let here = custom(&to);
@@ -845,7 +841,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
         assert!(!text.contains(absent), "{absent} must stay out of a backup");
     }
 
-    let (to, _) = temp_core("backup-to");
+    let (to, _dir) = temp_core("backup-to");
     *to.state
         .write()
         .unwrap()
@@ -908,7 +904,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
 
 #[test]
 fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
-    let (core, _) = temp_core("backup-old-layouts");
+    let (core, _dir) = temp_core("backup-old-layouts");
     let mut mine = core.snapshot().active_layout;
     mine.preset_id = "mine".into();
     mine.margin_x = 40;
@@ -935,7 +931,7 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
 
 #[test]
 fn a_backup_never_replaces_a_customized_overlay_layout() {
-    let (core, _) = temp_core("backup-layouts");
+    let (core, _dir) = temp_core("backup-layouts");
     let mut local = core.snapshot().active_layout;
     local.name = "Mine".into();
     local.margin_x += 7;
@@ -963,7 +959,7 @@ fn a_backup_never_replaces_a_customized_overlay_layout() {
 
 #[test]
 fn profile_history_and_imported_runs_stay_bounded() {
-    let (core, _) = temp_core("bounded-history");
+    let (core, _dir) = temp_core("bounded-history");
     for step in 0..(MAX_REVISIONS_PER_PROFILE as u32 + 5) {
         core.save_custom_profile(profile("edited", "Edited", 800 + step, 2700))
             .unwrap();
@@ -1084,7 +1080,7 @@ fn an_imported_pass_is_kept_for_the_next_export() {
     let raw = fs::read_to_string(&two).unwrap();
     assert!(!raw.contains("gpu_hash") && !raw.contains("imported_passes"));
 
-    let (third, _) = temp_core("pass-kept-3");
+    let (third, _dir) = temp_core("pass-kept-3");
     third.refresh_service_state(false);
     third.import_profiles(&two).unwrap();
     assert_eq!(evidence(&third), imported);
@@ -1146,7 +1142,7 @@ fn adaptive_profiles_are_rebuilt_after_another_capture() {
     from.export_profiles(&path).unwrap();
 
     // No Stock curve yet: imported, but never called ready.
-    let (to, _) = temp_core("adaptive-to");
+    let (to, _dir) = temp_core("adaptive-to");
     to.refresh_service_state(false);
     let preview = to.preview_import(&path).unwrap();
     assert!(!preview.summary.contains("ready"), "{}", preview.summary);
@@ -1178,7 +1174,7 @@ fn adaptive_profiles_are_rebuilt_after_another_capture() {
     to.apply_profile(rebuilt, ApplyMode::Session).unwrap();
 
     // With a Stock curve already saved, the import keeps the profile and offers the rebuild.
-    let (other, _) = temp_core("adaptive-other");
+    let (other, _dir) = temp_core("adaptive-other");
     other.capture_reference_curve(gpu).unwrap();
     let preview = other.preview_import(&path).unwrap();
     assert_eq!(preview.incoming.len(), 1);
@@ -1189,7 +1185,7 @@ fn adaptive_profiles_are_rebuilt_after_another_capture() {
 #[test]
 fn rebuilding_an_untested_import_keeps_it_held_back() {
     use millivolt_shared::adaptive;
-    let (core, _) = temp_core("adaptive-gated");
+    let (core, _dir) = temp_core("adaptive-gated");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
     let (reference, _) = core.focus_device().unwrap();
     let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();

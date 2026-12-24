@@ -57,8 +57,8 @@ pub enum CpuSensorBackendPreference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayVisibilityMode {
-    /// Show only while the tracked game is in front (focused, or fullscreen on a monitor other
-    /// than the focused window's); hidden (0 presents) on the desktop and over other apps.
+    /// Show only while the tracked game is in view: focused, or on a monitor the focused window
+    /// doesn't fill. Hidden (0 presents) without a game and behind other apps.
     #[default]
     InGamesOnly,
     /// Keep visible on both desktop and in games.

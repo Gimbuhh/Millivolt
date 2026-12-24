@@ -136,7 +136,7 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 
 - **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
 - **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
-- **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with **Display** set to another screen, it stays in the corner of the screen.
+- **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with a screen beside the game chosen under **Display**, it stays in the corner of that screen.
 - **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
 - **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
 - **Themes:** Under **Settings** → **General** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
