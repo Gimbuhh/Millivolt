@@ -9,23 +9,26 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use millivolt_overlay::geometry::{
-    WindowPlacement, compute_window_placement, oled_pixel_shift_offset,
+    WindowPlacement, compute_window_placement, is_attached_bar, oled_pixel_shift_offset,
 };
 use millivolt_overlay::graph::GraphCursor;
 use millivolt_overlay::pipe::{
     HandshakeError, InboundPipeMessage, StdinCommandReader, WakeEvent, emit_stdout_event,
     perform_handshake,
 };
-use millivolt_overlay::renderer::{DCompRenderer, RenderError};
+use millivolt_overlay::renderer::{DCompRenderer, HudFrame, RenderError};
+use millivolt_overlay::scene::Fonts;
 use millivolt_overlay::scheduler::{RenderScheduler, ScheduleDecision};
+use millivolt_overlay::stacking::Stacking;
 use millivolt_overlay::window::{OverlayWindow, WindowEvent, drain_window_events};
 use millivolt_shared::{
-    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout,
-    OverlayOrientation, SystemClock, TelemetrySnapshot,
+    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout, SystemClock,
+    TelemetrySnapshot,
 };
 use millivolt_win32::monitor::{
     MonitorDescriptor, ScreenRect, enumerate_monitors, resolve_monitor,
@@ -87,7 +90,7 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
 fn resolve_placement(
     layout: &OverlayLayout,
     dpi_override: Option<u32>,
-    bar_width_dip: Option<f32>,
+    fonts: &Fonts,
 ) -> WindowPlacement {
     let monitors = enumerate_monitors();
     let (monitor, rect) = resolve_monitor(&monitors, layout.monitor).unwrap_or_else(|| {
@@ -110,7 +113,7 @@ fn resolve_placement(
         };
         (fallback, fallback.monitor_rect)
     });
-    compute_window_placement(layout, monitor, rect, dpi_override, bar_width_dip)
+    compute_window_placement(layout, monitor, rect, dpi_override, fonts)
 }
 
 fn wait_for_events(handles: &[HANDLE], timeout_ms: u32) {
@@ -196,9 +199,21 @@ fn main() {
         }
     };
 
+    let fonts = match Fonts::new() {
+        Ok(fonts) => Rc::new(fonts),
+        Err(err) => {
+            error!(error = %err, "loading the overlay fonts failed");
+            emit_stdout_event(&OverlayEvent::Error {
+                code: OverlayErrorCode::GraphicsInitFailed,
+                message: err.to_string(),
+            });
+            std::process::exit(1);
+        }
+    };
+
     let mut layout = OverlayLayout::classic_compact();
     let mut dpi_override: Option<u32> = None;
-    let mut placement = resolve_placement(&layout, dpi_override, None);
+    let mut placement = resolve_placement(&layout, dpi_override, &fonts);
 
     let window = match OverlayWindow::create(placement) {
         Ok(w) => w,
@@ -212,22 +227,18 @@ fn main() {
         }
     };
 
-    let mut renderer = match DCompRenderer::new(
-        window.hwnd(),
-        placement.width,
-        placement.height,
-        placement.dpi,
-    ) {
-        Ok(r) => r,
-        Err(err) => {
-            error!(error = %err, "DCompRenderer::new failed");
-            emit_stdout_event(&OverlayEvent::Error {
-                code: OverlayErrorCode::GraphicsInitFailed,
-                message: err.to_string(),
-            });
-            std::process::exit(1);
-        }
-    };
+    let mut renderer =
+        match DCompRenderer::new(window.hwnd(), placement.canvas(), Rc::clone(&fonts)) {
+            Ok(r) => r,
+            Err(err) => {
+                error!(error = %err, "DCompRenderer::new failed");
+                emit_stdout_event(&OverlayEvent::Error {
+                    code: OverlayErrorCode::GraphicsInitFailed,
+                    message: err.to_string(),
+                });
+                std::process::exit(1);
+            }
+        };
 
     emit_stdout_event(&OverlayEvent::Ready {
         width: placement.width,
@@ -253,9 +264,7 @@ fn main() {
     let mut last_pixel_shift = (0.0f32, 0.0f32);
     let mut frames_presented: u64 = 0;
     let mut running = true;
-    // Z-order guard: games that are themselves `WS_EX_TOPMOST` jump above the overlay when they
-    // gain focus. Re-assert our topmost position on every foreground change and periodically.
-    let mut last_foreground: isize = 0;
+    let mut stacking = Stacking::default();
 
     while running {
         if window.pump_messages() {
@@ -275,6 +284,8 @@ fn main() {
                         &mut renderer,
                         &layout,
                         dpi_override,
+                        &fonts,
+                        last_pixel_shift,
                         &mut placement,
                     ) {
                         scheduler.mark_dirty();
@@ -287,6 +298,8 @@ fn main() {
                         &mut renderer,
                         &layout,
                         dpi_override,
+                        &fonts,
+                        last_pixel_shift,
                         &mut placement,
                     ) {
                         scheduler.mark_dirty();
@@ -325,8 +338,16 @@ fn main() {
                         break;
                     }
                     OverlayCommand::Visibility { visible } => {
+                        if visible && !scheduler.is_visible() {
+                            // In its place before it shows.
+                            stacking.reset();
+                            stacking.update(window.hwnd());
+                        }
                         window.set_visible(visible);
                         scheduler.set_visible(visible);
+                    }
+                    OverlayCommand::Stacking { game_window } => {
+                        stacking.set_game(game_window.map(|w| w as isize));
                     }
                     OverlayCommand::Layout { layout: new_layout } => {
                         if let Err(err) = new_layout.validate() {
@@ -344,6 +365,8 @@ fn main() {
                             &mut renderer,
                             &layout,
                             dpi_override,
+                            &fonts,
+                            last_pixel_shift,
                             &mut placement,
                         );
                         scheduler.apply_layout(&layout);
@@ -380,15 +403,9 @@ fn main() {
             break;
         }
 
-        // A game that is itself topmost jumps above us when it is activated, so re-raise once per
-        // focus change. Checked only on wakeups the loop already does (snapshots/frames); no timer,
-        // and nothing at all while hidden.
+        // Also raises the overlay again when a game that is topmost itself gets the focus.
         if scheduler.is_visible() {
-            let fg = OverlayWindow::foreground_window_id();
-            if fg != last_foreground {
-                last_foreground = fg;
-                window.reassert_topmost();
-            }
+            stacking.update(window.hwnd());
         }
 
         if scheduler.is_visible()
@@ -402,9 +419,18 @@ fn main() {
             oled_pixel_shift_offset(layout.oled_pixel_shift, started_at.elapsed().as_secs());
         if current_shift != last_pixel_shift {
             last_pixel_shift = current_shift;
-            scheduler.mark_dirty();
+            if is_attached_bar(&layout) {
+                scheduler.mark_dirty();
+            } else {
+                move_window(&window, &layout, placement, current_shift);
+            }
         }
 
+        let longest_wait = if scheduler.is_visible() {
+            stacking.longest_wait_ms().unwrap_or(INFINITE)
+        } else {
+            INFINITE
+        };
         match scheduler.evaluate() {
             ScheduleDecision::SleepUntilEvent => {
                 // Hidden or idle: zero DXGI presents, wait purely on wake_event + Win32 input.
@@ -414,10 +440,10 @@ fn main() {
                 } else {
                     INFINITE
                 };
-                wait_for_events(&[wake.raw()], timeout);
+                wait_for_events(&[wake.raw()], timeout.min(longest_wait));
             }
             ScheduleDecision::WaitMs(ms) => {
-                wait_for_events(&[wake.raw()], ms);
+                wait_for_events(&[wake.raw()], ms.min(longest_wait));
             }
             ScheduleDecision::PresentNow => {
                 if !wait_for_swapchain_slot(renderer.waitable_handle(), wake.raw()) {
@@ -426,14 +452,18 @@ fn main() {
                 }
                 let present_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
                 let (present_head_ms, _) = graph_cursor.step(present_local_ms);
-                match renderer.render_frame(
-                    &layout,
-                    snapshot.as_ref(),
-                    &ring,
-                    present_head_ms,
-                    present_local_ms,
-                    current_shift,
-                ) {
+                match renderer.render_frame(HudFrame {
+                    layout: &layout,
+                    snapshot: snapshot.as_ref(),
+                    ring: &ring,
+                    graph_t_head_ms: present_head_ms,
+                    now_local_ms: present_local_ms,
+                    content_dx: if is_attached_bar(&layout) {
+                        current_shift.0
+                    } else {
+                        0.0
+                    },
+                }) {
                     Ok(()) => {
                         frames_presented = frames_presented.saturating_add(1);
                         scheduler.record_presented();
@@ -472,30 +502,40 @@ fn main() {
     info!(frames_presented, "millivolt-overlay exited cleanly");
 }
 
+/// Put the window where `placement` says, moved by the burn-in shift unless it is an attached
+/// bar, which shifts its content instead.
+fn move_window(
+    window: &OverlayWindow,
+    layout: &OverlayLayout,
+    placement: WindowPlacement,
+    pixel_shift: (f32, f32),
+) -> bool {
+    let target = if layout.oled_pixel_shift && !is_attached_bar(layout) {
+        placement.shifted(pixel_shift)
+    } else {
+        placement
+    };
+    window
+        .apply_placement(target)
+        .inspect_err(|err| warn!(error = %err, "SetWindowPos failed during geometry update"))
+        .is_ok()
+}
+
 fn apply_geometry_update(
     window: &OverlayWindow,
     renderer: &mut DCompRenderer,
     layout: &OverlayLayout,
     dpi_override: Option<u32>,
+    fonts: &Fonts,
+    pixel_shift: (f32, f32),
     current: &mut WindowPlacement,
 ) -> bool {
-    // The Top Bar is sized from the renderer's own text measurements so nothing gets clipped.
-    let bar_width = match layout.orientation {
-        OverlayOrientation::Horizontal => renderer
-            .horizontal_bar_width_dip(layout)
-            .inspect_err(|err| warn!(error = %err, "measuring the Top Bar failed; estimating"))
-            .ok(),
-        OverlayOrientation::Vertical => None,
-    };
-    let next = resolve_placement(layout, dpi_override, bar_width);
-    if next == *current {
+    let next = resolve_placement(layout, dpi_override, fonts);
+    // Also when nothing else changed: the layout may have turned the burn-in shift on or off.
+    if !move_window(window, layout, next, pixel_shift) || next == *current {
         return false;
     }
-    if let Err(err) = window.apply_placement(next) {
-        warn!(error = %err, "SetWindowPos failed during geometry update");
-        return false;
-    }
-    if let Err(err) = renderer.resize(next.width, next.height, next.dpi) {
+    if let Err(err) = renderer.resize(next.canvas()) {
         warn!(error = %err, "swapchain resize failed; attempting recreate");
         if let Err(rec) = renderer.recreate() {
             error!(error = %rec, "renderer recreate failed after resize");

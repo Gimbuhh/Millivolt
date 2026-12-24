@@ -58,10 +58,17 @@ pub fn effective_order(layout: &OverlayLayout) -> Vec<OverlayBlockId> {
     out
 }
 
+/// Only the corner card has room for the 1% low.
+fn shows_one_pct_low(layout: &OverlayLayout) -> bool {
+    layout.orientation == OverlayOrientation::Vertical
+}
+
 pub fn is_block_enabled(layout: &OverlayLayout, id: OverlayBlockId) -> bool {
     let s = &layout.sections;
     match id {
-        OverlayBlockId::FpsHeader => s.fps || s.one_pct_low || s.frametime_ms,
+        OverlayBlockId::FpsHeader => {
+            s.fps || s.frametime_ms || (s.one_pct_low && shows_one_pct_low(layout))
+        }
         OverlayBlockId::FrametimeGraph => s.frametime_graph.enabled,
         OverlayBlockId::Cpu => s.cpu.enabled,
         OverlayBlockId::Gpu => s.gpu.enabled,
@@ -71,13 +78,14 @@ pub fn is_block_enabled(layout: &OverlayLayout, id: OverlayBlockId) -> bool {
 }
 
 pub fn set_block_enabled(layout: &mut OverlayLayout, id: OverlayBlockId, enabled: bool) {
+    let one_pct_low = shows_one_pct_low(layout);
     let s = &mut layout.sections;
     match id {
         OverlayBlockId::FpsHeader => {
             s.fps = enabled;
             s.frametime_ms = enabled;
-            if !enabled {
-                s.one_pct_low = false;
+            if one_pct_low {
+                s.one_pct_low = enabled;
             }
         }
         OverlayBlockId::FrametimeGraph => s.frametime_graph.enabled = enabled,
@@ -1038,11 +1046,30 @@ impl MainView {
             .into_any_element(),
             row(
                 "Opacity",
-                None,
+                Some("Only the background fades".into()),
                 with_value(opacity, format!("{:.0}%", layout.opacity * 100.0)),
             )
             .into_any_element(),
         ];
+        if layout.orientation == OverlayOrientation::Vertical {
+            rows.push(
+                row(
+                    "Usage bars",
+                    Some("Under the GPU and CPU rows".into()),
+                    switch(
+                        "usage-bars",
+                        layout.sections.usage_bars,
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.patch_layout(cx, |d| {
+                                d.sections.usage_bars = !d.sections.usage_bars;
+                            });
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
         if layout.orientation == OverlayOrientation::Horizontal {
             let shapes: Vec<(BarStyle, SharedString)> = vec![
                 (BarStyle::FloatingPill, "Floating".into()),
@@ -1127,17 +1154,7 @@ impl MainView {
                     true,
                     move |ori, _, cx| {
                         e_ori.update(cx, |this, cx| {
-                            this.patch_layout(cx, |d| {
-                                d.orientation = ori;
-                                let g = &mut d.sections.frametime_graph;
-                                if ori == OverlayOrientation::Horizontal {
-                                    g.width_dip = g.width_dip.min(120);
-                                    g.height_dip = 18;
-                                } else {
-                                    g.width_dip = g.width_dip.max(234);
-                                    g.height_dip = g.height_dip.max(34);
-                                }
-                            });
+                            this.patch_layout(cx, |d| d.set_shape(ori));
                         });
                     },
                 ),
@@ -1552,10 +1569,10 @@ mod tests {
 
             let opacity_range = Range::new(0.25, 1.0, 0.05);
             let mut op = read;
-            if (op.opacity - 0.90).abs() < 1e-4 {
+            if (op.opacity - 0.80).abs() < 1e-4 {
                 op.opacity = (opacity_range.value_at((0.85 - 0.25) / 0.75) * 100.0).round() / 100.0;
                 assert!(edited_built_in(&op), "{}", preset.preset_id);
-                op.opacity = (opacity_range.value_at((0.90 - 0.25) / 0.75) * 100.0).round() / 100.0;
+                op.opacity = (opacity_range.value_at((0.80 - 0.25) / 0.75) * 100.0).round() / 100.0;
                 assert!(!edited_built_in(&op), "{}", preset.preset_id);
             }
         }
@@ -1588,12 +1605,15 @@ mod tests {
 
     #[test]
     fn block_toggle_round_trips() {
-        let mut layout = OverlayLayout::classic_compact();
-        for block in default_section_order() {
-            set_block_enabled(&mut layout, block, false);
-            assert!(!is_block_enabled(&layout, block), "{block:?}");
-            set_block_enabled(&mut layout, block, true);
-            assert!(is_block_enabled(&layout, block), "{block:?}");
+        for start in [OverlayLayout::classic_compact(), OverlayLayout::top_bar()] {
+            let mut layout = start.clone();
+            for block in default_section_order() {
+                set_block_enabled(&mut layout, block, false);
+                assert!(!is_block_enabled(&layout, block), "{block:?}");
+                set_block_enabled(&mut layout, block, true);
+                assert!(is_block_enabled(&layout, block), "{block:?}");
+                assert_eq!(layout, start, "{block:?} forgot a reading");
+            }
         }
     }
 

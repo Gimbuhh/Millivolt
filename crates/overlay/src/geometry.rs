@@ -7,6 +7,11 @@
 use millivolt_shared::{BarStyle, OverlayAnchor, OverlayLayout, OverlayOrientation};
 use millivolt_win32::monitor::{MonitorDescriptor, ScreenRect};
 
+use crate::format::build_vertical_view;
+use crate::renderer::Canvas;
+use crate::scene::Fonts;
+use crate::{bar, card};
+
 /// Tight HUD dimensions in device-independent pixels (DIPs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DipSize {
@@ -14,8 +19,20 @@ pub struct DipSize {
     pub height: f32,
 }
 
+/// How large the HUD is on a display of a given width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HudSize {
+    /// Before `fit` is applied.
+    pub width: f32,
+    pub height: f32,
+    /// Below 1 only when the HUD is wider than the display; then all of it is drawn smaller.
+    pub fit: f32,
+    /// Graph width of the top bar, which gives way before the whole bar shrinks.
+    pub bar_graph_width: f32,
+}
+
 /// Computed physical-pixel window placement on a resolved monitor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlacement {
     pub x: i32,
     pub y: i32,
@@ -23,186 +40,80 @@ pub struct WindowPlacement {
     pub height: u32,
     pub dpi: u32,
     pub monitor_index: u32,
-    pub dip_width: u32,
-    pub dip_height: u32,
+    /// The area the window has to stay inside.
+    pub bounds: ScreenRect,
+    /// DPI of the content: `dpi`, times the layout's size, times the shrink to fit.
+    pub content_dpi: f32,
+    pub bar_graph_width: f32,
 }
 
-/// Height of the optional hardware-name line above a CPU/GPU row in the vertical card (DIP).
-pub const HW_NAME_LINE_DIP: f32 = 13.0;
+impl WindowPlacement {
+    pub fn canvas(&self) -> Canvas {
+        Canvas {
+            width_px: self.width,
+            height_px: self.height,
+            dpi: self.content_dpi,
+            bar_graph_width: self.bar_graph_width,
+        }
+    }
 
-/// Fixed height (in DIPs) of the horizontal capsule Top Bar (within the 28-36 px design range).
-pub const HORIZONTAL_BAR_HEIGHT_DIP: f32 = 32.0;
+    /// The same window moved by a burn-in shift (DIP), still inside the display.
+    pub fn shifted(self, (dx, dy): (f32, f32)) -> Self {
+        let px = |v: f32| (v * self.content_dpi / 96.0).round() as i32;
+        let max_x = self.bounds.right - self.width as i32;
+        let max_y = self.bounds.bottom - self.height as i32;
+        Self {
+            x: (self.x + px(dx)).clamp(self.bounds.left, max_x.max(self.bounds.left)),
+            y: (self.y + px(dy)).clamp(self.bounds.top, max_y.max(self.bounds.top)),
+            ..self
+        }
+    }
+}
 
-/// Compute tight DIP bounds for `layout` given the target monitor's available DIP width.
-/// `bar_width_dip` is the Top Bar width the renderer measured with the real fonts; without it
-/// (before the renderer exists) the width is estimated.
-pub fn measure_layout_dip(
-    layout: &OverlayLayout,
-    available_width_dip: f32,
-    bar_width_dip: Option<f32>,
-) -> DipSize {
-    let pad_x = 12.0f32;
+/// A bar attached to the display's edge. It stays there, so its content shifts inside it.
+pub fn is_attached_bar(layout: &OverlayLayout) -> bool {
+    layout.orientation == OverlayOrientation::Horizontal
+        && layout.bar_style == BarStyle::CompactFlush
+}
 
+/// Size of `layout`, measured with the fonts it is drawn in. It depends on the layout and the
+/// display only, so the window never resizes while readings change.
+pub fn measure_hud(layout: &OverlayLayout, available_width_dip: f32, fonts: &Fonts) -> HudSize {
+    let graph = &layout.sections.frametime_graph;
     match layout.orientation {
         OverlayOrientation::Vertical => {
-            let s = &layout.sections;
-            let has_header = s.fps || s.one_pct_low || s.frametime_ms;
-            let mut height = 10.0f32 + 8.0f32; // top + bottom padding
-            let mut prev: Option<millivolt_shared::OverlayBlockId> = None;
-
-            for block in layout.effective_section_order() {
-                match block {
-                    millivolt_shared::OverlayBlockId::FpsHeader => {
-                        if !has_header {
-                            continue;
-                        }
-                        if prev.is_some() {
-                            height += 8.0;
-                        }
-                        height += 36.0;
-                        prev = Some(block);
-                    }
-                    millivolt_shared::OverlayBlockId::FrametimeGraph => {
-                        if !s.frametime_graph.enabled {
-                            continue;
-                        }
-                        if prev.is_some() {
-                            height += 8.0;
-                        }
-                        height += (s.frametime_graph.height_dip as f32).clamp(20.0, 120.0);
-                        prev = Some(block);
-                    }
-                    millivolt_shared::OverlayBlockId::Gpu => {
-                        if !s.gpu.enabled {
-                            continue;
-                        }
-                        if let Some(p) = prev {
-                            height += if p == millivolt_shared::OverlayBlockId::Cpu {
-                                9.0
-                            } else {
-                                10.0
-                            };
-                        }
-                        height += 25.0
-                            + if s.gpu.show_name {
-                                HW_NAME_LINE_DIP
-                            } else {
-                                0.0
-                            };
-                        prev = Some(block);
-                    }
-                    millivolt_shared::OverlayBlockId::Cpu => {
-                        if !s.cpu.enabled {
-                            continue;
-                        }
-                        if let Some(p) = prev {
-                            height += if p == millivolt_shared::OverlayBlockId::Gpu {
-                                9.0
-                            } else {
-                                10.0
-                            };
-                        }
-                        height += 25.0
-                            + if s.cpu.show_name {
-                                HW_NAME_LINE_DIP
-                            } else {
-                                0.0
-                            };
-                        prev = Some(block);
-                    }
-                    millivolt_shared::OverlayBlockId::Memory => {
-                        if !(s.ram || s.gpu.show_vram) {
-                            continue;
-                        }
-                        if prev.is_some() {
-                            height += 8.0 + 22.0;
-                        } else {
-                            height += 16.0;
-                        }
-                        prev = Some(block);
-                    }
-                    millivolt_shared::OverlayBlockId::UndervoltBadge => {
-                        if !layout.show_undervolt_indicator {
-                            continue;
-                        }
-                        if prev.is_some() {
-                            height += 8.0 + 22.0;
-                        } else {
-                            height += 18.0;
-                        }
-                        prev = Some(block);
-                    }
-                }
-            }
-
-            let min_w = if s.frametime_graph.enabled {
-                (s.frametime_graph.width_dip as f32 + pad_x * 2.0).max(268.0)
-            } else {
-                268.0
-            };
-            let width = min_w.min((available_width_dip - 16.0).max(220.0));
-            DipSize {
-                width: width.ceil(),
-                height: height.max(48.0).ceil(),
+            let scene = card::build(layout, &build_vertical_view(layout, None, None), fonts);
+            // A layout that shows nothing still has a (transparent) window.
+            let width = scene.width.max(16.0);
+            HudSize {
+                width,
+                height: scene.height.max(16.0),
+                fit: (available_width_dip / width).min(1.0),
+                bar_graph_width: 0.0,
             }
         }
         OverlayOrientation::Horizontal => {
-            let height = HORIZONTAL_BAR_HEIGHT_DIP;
-            let flush = layout.bar_style == BarStyle::CompactFlush;
-            let max_w = if flush {
-                available_width_dip.max(240.0)
+            let room = if is_attached_bar(layout) {
+                available_width_dip
             } else {
-                (available_width_dip - (layout.margin_x.abs() as f32 * 2.0)).max(240.0)
+                available_width_dip - layout.margin_x.abs() as f32 * 2.0
+            }
+            .max(120.0);
+            let full = graph.width_dip as f32;
+            // Half a DIP on each side for the outline.
+            let needed = (bar::widest(layout, full, fonts) + 1.0).ceil().max(16.0);
+            let spare = if graph.enabled {
+                (full - bar::MIN_GRAPH).max(0.0)
+            } else {
+                0.0
             };
-
-            if let Some(measured) = bar_width_dip {
-                return DipSize {
-                    width: measured.clamp(220.0, max_w).ceil(),
-                    height,
-                };
-            }
-            let s = &layout.sections;
-            let mut est = 28.0f32; // horizontal bar padding
-            let mut groups = 0usize;
-
-            if s.fps || s.frametime_ms || s.frametime_graph.enabled {
-                if s.fps {
-                    est += 58.0;
-                }
-                if s.frametime_ms {
-                    est += 44.0;
-                }
-                if s.frametime_graph.enabled {
-                    est += 10.0 + s.frametime_graph.width_dip as f32;
-                }
-                groups += 1;
-            }
-            if s.cpu.enabled {
-                est += if s.cpu.show_clock { 172.0 } else { 126.0 };
-                groups += 1;
-            }
-            if s.gpu.enabled {
-                est += if s.gpu.show_clock { 174.0 } else { 126.0 };
-                if s.gpu.show_fan_rpm {
-                    est += 62.0;
-                }
-                groups += 1;
-            }
-            if s.ram || s.gpu.show_vram {
-                est += 4.0 + f32::from(u8::from(s.ram) + u8::from(s.gpu.show_vram)) * 68.0;
-                groups += 1;
-            }
-            if layout.show_undervolt_indicator {
-                est += 98.0; // headroom for "UV SAFE MODE" while bar hugs actual content width
-                groups += 1;
-            }
-            if groups > 1 {
-                est += ((groups - 1) as f32) * 18.0;
-            }
-            let width = est.clamp(220.0, max_w);
-            DipSize {
-                width: width.ceil(),
-                height,
+            let given = (needed - room).clamp(0.0, spare).ceil().min(spare);
+            let width = needed - given;
+            HudSize {
+                width,
+                height: bar::HEIGHT,
+                fit: (room / width).min(1.0),
+                bar_graph_width: full - given,
             }
         }
     }
@@ -214,37 +125,31 @@ pub fn compute_window_placement(
     monitor: MonitorDescriptor,
     target_rect: ScreenRect,
     dpi_override: Option<u32>,
-    bar_width_dip: Option<f32>,
+    fonts: &Fonts,
 ) -> WindowPlacement {
     let dpi = dpi_override.unwrap_or(monitor.dpi).max(96);
     let total_scale = (dpi as f32 / 96.0) * layout.scale.clamp(0.75, 2.0);
     let avail_w_dip = (target_rect.width().max(320) as f32) / total_scale;
 
-    let dip = measure_layout_dip(layout, avail_w_dip, bar_width_dip);
-    let phys_w = ((dip.width * total_scale).ceil() as u32)
-        .max(120)
+    let size = measure_hud(layout, avail_w_dip, fonts);
+    let content_scale = total_scale * size.fit;
+    let phys_w = ((size.width * content_scale).ceil() as u32)
+        .max(16)
         .min(target_rect.width().max(120) as u32);
-    let phys_h = ((dip.height * total_scale).ceil() as u32)
-        .max(24)
+    let phys_h = ((size.height * content_scale).ceil() as u32)
+        .max(16)
         .min(target_rect.height().max(24) as u32);
 
-    let flush_bar = layout.orientation == OverlayOrientation::Horizontal
-        && layout.bar_style == BarStyle::CompactFlush;
-    let margin_x = if flush_bar {
-        0
+    let (margin_x, margin_y) = if is_attached_bar(layout) {
+        (0, 0)
     } else {
-        (layout.margin_x as f32 * total_scale).round() as i32
-    };
-    let margin_y = if flush_bar {
-        0
-    } else {
-        (layout.margin_y as f32 * total_scale).round() as i32
+        (
+            (layout.margin_x as f32 * total_scale).round() as i32,
+            (layout.margin_y as f32 * total_scale).round() as i32,
+        )
     };
 
-    let max_x = target_rect.right - phys_w as i32;
-    let max_y = target_rect.bottom - phys_h as i32;
-
-    let raw_x = match layout.anchor {
+    let x = match layout.anchor {
         OverlayAnchor::TopLeft | OverlayAnchor::BottomLeft => target_rect.left + margin_x,
         OverlayAnchor::TopCenter | OverlayAnchor::BottomCenter => {
             target_rect.left + (target_rect.width() - phys_w as i32) / 2
@@ -253,8 +158,7 @@ pub fn compute_window_placement(
             target_rect.right - phys_w as i32 - margin_x
         }
     };
-
-    let raw_y = match layout.anchor {
+    let y = match layout.anchor {
         OverlayAnchor::TopLeft | OverlayAnchor::TopCenter | OverlayAnchor::TopRight => {
             target_rect.top + margin_y
         }
@@ -263,9 +167,6 @@ pub fn compute_window_placement(
         }
     };
 
-    let x = raw_x.clamp(target_rect.left, max_x.max(target_rect.left));
-    let y = raw_y.clamp(target_rect.top, max_y.max(target_rect.top));
-
     WindowPlacement {
         x,
         y,
@@ -273,9 +174,12 @@ pub fn compute_window_placement(
         height: phys_h,
         dpi,
         monitor_index: monitor.index,
-        dip_width: dip.width as u32,
-        dip_height: dip.height as u32,
+        bounds: target_rect,
+        content_dpi: content_scale * 96.0,
+        bar_graph_width: size.bar_graph_width,
     }
+    // Keeps it inside the display.
+    .shifted((0.0, 0.0))
 }
 
 /// Bounded OLED anti-burn-in pixel shift in DIPs (+/- 2 DIPs cycling every 60 seconds).
@@ -301,15 +205,6 @@ pub fn oled_pixel_shift_offset(enabled: bool, elapsed_secs: u64) -> (f32, f32) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn classic_profile_row_has_its_own_space() {
-        let mut layout = OverlayLayout::classic_compact();
-        let height = |l: &OverlayLayout| measure_layout_dip(l, 1920., None).height;
-        let full = height(&layout);
-        layout.show_undervolt_indicator = false;
-        assert_eq!(full - height(&layout), 30.);
-    }
-
     fn primary_1440p() -> MonitorDescriptor {
         MonitorDescriptor {
             index: 0,
@@ -330,30 +225,88 @@ mod tests {
         }
     }
 
+    fn placed(layout: &OverlayLayout, dpi: u32) -> WindowPlacement {
+        let mon = primary_1440p();
+        let fonts = Fonts::new().unwrap();
+        compute_window_placement(layout, mon, mon.monitor_rect, Some(dpi), &fonts)
+    }
+
+    #[test]
+    fn classic_compact_is_as_small_as_planned() {
+        let p = placed(&OverlayLayout::classic_compact(), 96);
+        assert_eq!((p.width, p.height), (232, 122));
+        assert_eq!((p.x, p.y), (6, 6));
+    }
+
     #[test]
     fn top_bar_height_stays_tightly_bounded_and_centered() {
-        let mon = primary_1440p();
-        let layout = OverlayLayout::top_bar();
-        let placed = compute_window_placement(&layout, mon, mon.monitor_rect, None, None);
-
-        assert_eq!(placed.height, 32);
-        assert!(placed.width < 2560); // never full-screen in Auto mode
-        assert_eq!(placed.x, (2560 - placed.width as i32) / 2); // horizontally centered
-        assert_eq!(placed.y, 6);
+        let p = placed(&OverlayLayout::top_bar(), 96);
+        assert_eq!(p.height, 32);
+        assert!(p.width < 2560); // never full-screen
+        assert_eq!(p.x, (2560 - p.width as i32) / 2);
+        assert_eq!(p.y, 6);
     }
 
     #[test]
     fn high_dpi_scales_physical_bounds_proportionally() {
-        let mon = primary_1440p();
         let layout = OverlayLayout::classic_compact();
-        let p96 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(96), None);
-        let p144 = compute_window_placement(&layout, mon, mon.monitor_rect, Some(144), None);
-
+        let p96 = placed(&layout, 96);
+        let p144 = placed(&layout, 144);
         assert_eq!(p144.dpi, 144);
+        assert_eq!((p144.width, p144.height), (348, 183));
         assert!(p144.width > p96.width);
-        assert!(p144.height > p96.height);
-        // 144 / 96 = 1.5x
-        assert!((p144.height as f32 / p96.height as f32 - 1.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_bar_wider_than_the_display_shrinks_instead_of_being_cut_off() {
+        let fonts = Fonts::new().unwrap();
+        let mut layout = OverlayLayout::top_bar();
+        layout.sections.gpu.show_clock = true;
+        layout.sections.gpu.show_fan_rpm = true;
+        layout.sections.cpu.show_clock = true;
+        let full = measure_hud(&layout, 4_000.0, &fonts);
+        assert_eq!((full.fit, full.bar_graph_width), (1.0, 88.0));
+
+        // A little too wide: only the graph gives way.
+        let near = measure_hud(&layout, full.width - 8.0, &fonts);
+        assert_eq!(near.fit, 1.0);
+        assert!(near.bar_graph_width < 88.0 && near.bar_graph_width >= bar::MIN_GRAPH);
+
+        // Much too wide: the graph is at its minimum and everything is drawn smaller.
+        let narrow = measure_hud(&layout, 500.0, &fonts);
+        assert_eq!(narrow.bar_graph_width, bar::MIN_GRAPH);
+        assert!(narrow.fit < 1.0);
+        assert!(narrow.width * narrow.fit <= 500.0 - 12.0 + 0.01);
+    }
+
+    #[test]
+    fn burn_in_shift_moves_the_whole_window_and_stays_on_the_display() {
+        for scale in [1.0, 1.75] {
+            for margin in [0, 6, 120] {
+                for anchor in [
+                    OverlayAnchor::TopLeft,
+                    OverlayAnchor::TopCenter,
+                    OverlayAnchor::TopRight,
+                    OverlayAnchor::BottomLeft,
+                    OverlayAnchor::BottomCenter,
+                    OverlayAnchor::BottomRight,
+                ] {
+                    let mut layout = OverlayLayout::classic_compact();
+                    (layout.margin_x, layout.margin_y) = (margin, margin);
+                    (layout.anchor, layout.scale) = (anchor, scale);
+                    let base = placed(&layout, 96);
+                    let mut places = std::collections::HashSet::new();
+                    for minute in 0..8 {
+                        let p = base.shifted(oled_pixel_shift_offset(true, minute * 60));
+                        assert_eq!((p.width, p.height), (base.width, base.height));
+                        assert!(p.x >= 0 && p.x + p.width as i32 <= 2560);
+                        assert!(p.y >= 0 && p.y + p.height as i32 <= 1440);
+                        places.insert((p.x, p.y));
+                    }
+                    assert!(places.len() >= 4, "{anchor:?} at {margin} px");
+                }
+            }
+        }
     }
 
     #[test]

@@ -10,10 +10,13 @@ use crate::desktop::AppTheme;
 use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
-pub const OVERLAY_PROTOCOL_VERSION: u32 = 1;
+pub const OVERLAY_PROTOCOL_VERSION: u32 = 2;
 
 /// Current JSON schema version for [`OverlayLayout`] documents.
-pub const OVERLAY_LAYOUT_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 (v1.4.0): `opacity` is how solid the background is and no longer fades the text,
+/// and `sections.usage_bars` exists.
+pub const OVERLAY_LAYOUT_SCHEMA_VERSION: u32 = 2;
 
 pub const PRESET_CLASSIC_COMPACT_ID: &str = "classic-compact";
 pub const PRESET_TOP_BAR_ID: &str = "top-bar";
@@ -38,6 +41,9 @@ pub enum OverlayCommand {
     FrameBatch { batch: FrameBatch },
     /// Show or hide the overlay window. Hidden => zero DXGI presents.
     Visibility { visible: bool },
+    /// Which game window (`HWND`) the overlay belongs to: other windows cover both. `None` keeps
+    /// it above every window.
+    Stacking { game_window: Option<i64> },
     /// Request clean overlay shutdown.
     Shutdown,
 }
@@ -301,6 +307,9 @@ impl Default for FrametimeGraphConfig {
     }
 }
 
+/// Width and height of the corner card's graph (DIP).
+pub const CARD_GRAPH_DIP: (u32, u32) = (212, 22);
+
 /// Visibility of each metric block in an [`OverlayLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -313,6 +322,9 @@ pub struct OverlaySections {
     pub one_pct_low: bool,
     pub frametime_ms: bool,
     pub frametime_graph: FrametimeGraphConfig,
+    /// Thin usage bars under the GPU and CPU rows of the corner card.
+    #[serde(default)]
+    pub usage_bars: bool,
 }
 
 impl Default for OverlaySections {
@@ -326,6 +338,7 @@ impl Default for OverlaySections {
             one_pct_low: true,
             frametime_ms: true,
             frametime_graph: FrametimeGraphConfig::default(),
+            usage_bars: false,
         }
     }
 }
@@ -375,7 +388,7 @@ pub struct OverlayLayout {
     /// Slow text/numeric redraw cadence when the frametime graph is hidden (2..=4 Hz).
     #[serde(default = "default_text_hz")]
     pub text_hz: u32,
-    /// Global overlay surface opacity multiplier (`0.2..=1.0`).
+    /// How solid the background is (`0.2..=1.0`). Text, logo and graph never fade.
     #[serde(default = "default_opacity")]
     pub opacity: f32,
     /// UI scale factor applied on top of system DPI (`0.75..=2.0`).
@@ -401,8 +414,13 @@ fn default_text_hz() -> u32 {
     2
 }
 
+/// Default background of the corner card.
+const CARD_OPACITY: f32 = 0.42;
+/// Default background of the top bar and **Minimal**.
+const BAR_OPACITY: f32 = 0.80;
+
 fn default_opacity() -> f32 {
-    0.88
+    CARD_OPACITY
 }
 
 fn default_scale() -> f32 {
@@ -416,7 +434,9 @@ fn default_true() -> bool {
 /// Validation or migration error when loading an [`OverlayLayout`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LayoutValidationError {
-    #[error("unsupported overlay layout schema_version {found} (supported: 1)")]
+    #[error(
+        "unsupported overlay layout schema_version {found} (supported: {OVERLAY_LAYOUT_SCHEMA_VERSION})"
+    )]
     UnsupportedSchemaVersion { found: u32 },
     #[error("invalid layout JSON: {message}")]
     Json { message: String },
@@ -442,7 +462,7 @@ impl OverlayLayout {
             monitor: MonitorSelection::Primary,
             graph_hz: GraphCadenceHz::Hz60,
             text_hz: 2,
-            opacity: 0.88,
+            opacity: CARD_OPACITY,
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
@@ -474,10 +494,11 @@ impl OverlayLayout {
                 frametime_ms: true,
                 frametime_graph: FrametimeGraphConfig {
                     enabled: true,
-                    width_dip: 234,
-                    height_dip: 34,
+                    width_dip: CARD_GRAPH_DIP.0,
+                    height_dip: CARD_GRAPH_DIP.1,
                     y_axis: GraphYAxisMode::default(),
                 },
+                usage_bars: false,
             },
         }
     }
@@ -497,7 +518,7 @@ impl OverlayLayout {
             monitor: MonitorSelection::Primary,
             graph_hz: GraphCadenceHz::Hz60,
             text_hz: 2,
-            opacity: 0.90,
+            opacity: BAR_OPACITY,
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
@@ -533,6 +554,7 @@ impl OverlayLayout {
                     height_dip: 18,
                     y_axis: GraphYAxisMode::default(),
                 },
+                usage_bars: false,
             },
         }
     }
@@ -658,6 +680,33 @@ impl OverlayLayout {
         Ok(())
     }
 
+    /// Turn the layout into a corner card or a top bar. The graph takes the size that suits the
+    /// new shape, and so does an **Opacity** the user never changed.
+    pub fn set_shape(&mut self, orientation: OverlayOrientation) {
+        if self.orientation == orientation {
+            return;
+        }
+        let default_opacity = |o| match o {
+            OverlayOrientation::Vertical => CARD_OPACITY,
+            OverlayOrientation::Horizontal => BAR_OPACITY,
+        };
+        if (self.opacity - default_opacity(self.orientation)).abs() < 1e-4 {
+            self.opacity = default_opacity(orientation);
+        }
+        let graph = &mut self.sections.frametime_graph;
+        match orientation {
+            OverlayOrientation::Horizontal => {
+                graph.width_dip = graph.width_dip.min(120);
+                graph.height_dip = 18;
+            }
+            OverlayOrientation::Vertical => {
+                graph.width_dip = graph.width_dip.max(CARD_GRAPH_DIP.0);
+                graph.height_dip = graph.height_dip.max(CARD_GRAPH_DIP.1);
+            }
+        }
+        self.orientation = orientation;
+    }
+
     /// Returns a complete, deduplicated block order: all entries in `self.section_order`
     /// followed by any omitted canonical blocks so no enabled section is ever silently dropped.
     pub fn effective_section_order(&self) -> Vec<OverlayBlockId> {
@@ -677,10 +726,14 @@ impl OverlayLayout {
 
     /// Parse, migrate if needed, and validate a JSON overlay layout document.
     pub fn from_json_str(raw: &str) -> Result<Self, LayoutValidationError> {
-        let mut value: Value =
-            serde_json::from_str(raw).map_err(|e| LayoutValidationError::Json {
-                message: e.to_string(),
-            })?;
+        let value: Value = serde_json::from_str(raw).map_err(|e| LayoutValidationError::Json {
+            message: e.to_string(),
+        })?;
+        Self::from_json_value(value)
+    }
+
+    /// [`Self::from_json_str`] for a document that is part of a larger one.
+    fn from_json_value(mut value: Value) -> Result<Self, LayoutValidationError> {
         migrate_layout_json(&mut value)?;
         let layout: Self =
             serde_json::from_value(value).map_err(|e| LayoutValidationError::Json {
@@ -734,20 +787,76 @@ fn migrate_layout_json(value: &mut Value) -> Result<(), LayoutValidationError> {
     };
 
     match version {
-        0 => {
+        0 | 1 => {
+            if version == 0 {
+                obj.entry("show_undervolt_indicator")
+                    .or_insert_with(|| Value::Bool(true));
+                obj.entry("bar_style")
+                    .or_insert_with(|| Value::String("floating_pill".into()));
+            }
+            migrate_look_to_v2(obj);
             obj.insert(
                 "schema_version".into(),
                 Value::from(OVERLAY_LAYOUT_SCHEMA_VERSION),
             );
-            obj.entry("show_undervolt_indicator")
-                .or_insert_with(|| Value::Bool(true));
-            obj.entry("bar_style")
-                .or_insert_with(|| Value::String("floating_pill".into()));
             Ok(())
         }
         OVERLAY_LAYOUT_SCHEMA_VERSION => Ok(()),
         other => Err(LayoutValidationError::UnsupportedSchemaVersion { found: other }),
     }
+}
+
+/// Version 1 to 2. Before v1.4.0, **Opacity** faded everything on top of a background that was
+/// 88 % solid. A value the user never changed becomes the new default; a changed one keeps the
+/// background as solid as it was, and the slider shows that. Position, size, readings and order
+/// stay. The corner card's graph gets its new size.
+fn migrate_look_to_v2(obj: &mut serde_json::Map<String, Value>) {
+    const OLD_BACKGROUND: f64 = 0.88;
+    const OLD_DEFAULTS: (f64, f64) = (0.88, 0.90);
+    let is = |a: f64, b: f64| (a - b).abs() < 1e-4;
+
+    let card = obj.get("orientation").and_then(Value::as_str) == Some("vertical");
+    let new_default = if card { CARD_OPACITY } else { BAR_OPACITY };
+    let old = obj.get("opacity").and_then(Value::as_f64);
+    let opacity = match old {
+        None => Some(f64::from(new_default)),
+        // 88 % was never a position of the slider, so no one chose it. 90 % was the top bar's
+        // default, but on a corner card it is a choice.
+        Some(v) if is(v, OLD_DEFAULTS.0) || (!card && is(v, OLD_DEFAULTS.1)) => {
+            Some(f64::from(new_default))
+        }
+        Some(v) if (0.2..=1.0).contains(&v) => {
+            Some(((v * OLD_BACKGROUND * 100.0).round() / 100.0).max(0.25))
+        }
+        // Out of range: validation reports it.
+        Some(_) => None,
+    };
+    if let Some(opacity) = opacity {
+        obj.insert("opacity".into(), Value::from(opacity));
+    }
+
+    if card
+        && let Some(graph) = obj
+            .get_mut("sections")
+            .and_then(|s| s.get_mut("frametime_graph"))
+            .and_then(Value::as_object_mut)
+        && graph.get("width_dip").and_then(Value::as_u64) == Some(234)
+        && graph.get("height_dip").and_then(Value::as_u64) == Some(34)
+    {
+        graph.insert("width_dip".into(), Value::from(CARD_GRAPH_DIP.0));
+        graph.insert("height_dip".into(), Value::from(CARD_GRAPH_DIP.1));
+    }
+}
+
+/// Reads a list of layouts inside another document (a settings backup), migrating each one.
+pub fn deserialize_layouts<'de, D>(deserializer: D) -> Result<Vec<OverlayLayout>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<Value>::deserialize(deserializer)?
+        .into_iter()
+        .map(|value| OverlayLayout::from_json_value(value).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// Return all built-in overlay presets in cycle order.
@@ -1252,6 +1361,10 @@ mod tests {
                 layout: Box::new(OverlayLayout::top_bar()),
             },
             OverlayCommand::Visibility { visible: false },
+            OverlayCommand::Stacking {
+                game_window: Some(0x5_0A2C),
+            },
+            OverlayCommand::Stacking { game_window: None },
             OverlayCommand::Shutdown,
         ];
 
@@ -1327,6 +1440,80 @@ mod tests {
             err,
             LayoutValidationError::UnsupportedSchemaVersion { found: 99 }
         );
+    }
+
+    /// `layout` as a version before v1.4.0 stored it.
+    fn as_v1(layout: &OverlayLayout, opacity: f32) -> Value {
+        let mut old = serde_json::to_value(layout).unwrap();
+        old["schema_version"] = 1.into();
+        old["opacity"] = serde_json::from_str(&opacity.to_string()).unwrap();
+        old["sections"]
+            .as_object_mut()
+            .unwrap()
+            .remove("usage_bars");
+        if layout.orientation == OverlayOrientation::Vertical {
+            old["sections"]["frametime_graph"]["width_dip"] = 234.into();
+            old["sections"]["frametime_graph"]["height_dip"] = 34.into();
+        }
+        old
+    }
+
+    #[test]
+    fn untouched_saved_presets_become_the_new_presets() {
+        for (preset, opacity) in [
+            (OverlayLayout::classic_compact(), 0.88),
+            (OverlayLayout::top_bar(), 0.90),
+            (OverlayLayout::minimal(), 0.90),
+        ] {
+            let old = as_v1(&preset, opacity);
+            let loaded = OverlayLayout::from_json_str(&old.to_string()).unwrap();
+            assert_eq!(loaded, preset);
+        }
+    }
+
+    #[test]
+    fn an_edited_layout_keeps_the_users_choices() {
+        let mut edited = OverlayLayout::classic_compact();
+        edited.preset_id = "mine".into();
+        edited.anchor = OverlayAnchor::BottomRight;
+        edited.margin_x = 40;
+        edited.scale = 1.25;
+        edited.sections.gpu.show_fan_rpm = true;
+        edited.sections.ram = false;
+        edited.section_order = vec![OverlayBlockId::Memory, OverlayBlockId::Gpu];
+
+        // Opacity never moved: the new light background.
+        let loaded = OverlayLayout::from_json_str(&as_v1(&edited, 0.88).to_string()).unwrap();
+        assert_eq!(loaded, edited);
+
+        // Opacity moved: as solid as it was, which is 88 % of the old value.
+        for (old, new) in [(1.0, 0.88), (0.90, 0.79), (0.60, 0.53), (0.25, 0.25)] {
+            let loaded = OverlayLayout::from_json_str(&as_v1(&edited, old).to_string()).unwrap();
+            assert_eq!(loaded.opacity, new, "old value {old}");
+            edited.opacity = new;
+            assert_eq!(loaded, edited);
+        }
+
+        // Loading what was saved after that changes nothing more.
+        let again = OverlayLayout::from_json_str(&edited.to_json_pretty().unwrap()).unwrap();
+        assert_eq!(again, edited);
+        // A value out of range is still refused.
+        assert!(OverlayLayout::from_json_str(&as_v1(&edited, 1.5).to_string()).is_err());
+    }
+
+    #[test]
+    fn switching_the_shape_keeps_a_chosen_opacity() {
+        let mut layout = OverlayLayout::classic_compact();
+        layout.set_shape(OverlayOrientation::Horizontal);
+        assert_eq!(layout.opacity, BAR_OPACITY);
+        assert_eq!(layout.sections.frametime_graph.height_dip, 18);
+        layout.set_shape(OverlayOrientation::Vertical);
+        assert_eq!(layout, OverlayLayout::classic_compact());
+
+        layout.opacity = 0.6;
+        layout.set_shape(OverlayOrientation::Horizontal);
+        assert_eq!(layout.opacity, 0.6);
+        layout.validate().unwrap();
     }
 
     #[test]

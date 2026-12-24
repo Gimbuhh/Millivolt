@@ -97,25 +97,20 @@ impl HudPreview {
             OverlayOrientation::Vertical => (screen_w / 780.0).clamp(0.56, 0.72),
             OverlayOrientation::Horizontal => 1.0,
         };
-        let mut margin_scale = 0.0f32;
-        let hud = renderer
-            .measure_dip(layout, PREVIEW_MONITOR_WIDTH_DIP)
-            .and_then(|dip| {
-                let desired = (
-                    dip.width * base_preview_scale,
-                    dip.height * base_preview_scale,
-                );
-                let fit = fit_scale(desired, room);
-                let preview_ratio = base_preview_scale * fit;
-                margin_scale = preview_ratio * layout.scale.clamp(0.75, 2.0);
-                renderer.render(
-                    layout,
-                    snapshot,
-                    frames,
-                    preview_ratio * scale,
-                    PREVIEW_MONITOR_WIDTH_DIP,
-                )
-            });
+        let dip = renderer.measure_dip(layout, PREVIEW_MONITOR_WIDTH_DIP);
+        let desired = (
+            dip.width * base_preview_scale,
+            dip.height * base_preview_scale,
+        );
+        let preview_ratio = base_preview_scale * fit_scale(desired, room);
+        let margin_scale = preview_ratio * layout.scale.clamp(0.75, 2.0);
+        let hud = renderer.render(
+            layout,
+            snapshot,
+            frames,
+            preview_ratio * scale,
+            PREVIEW_MONITOR_WIDTH_DIP,
+        );
         let hud = match hud {
             Ok(hud) => hud,
             Err(err) => {

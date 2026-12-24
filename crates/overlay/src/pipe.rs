@@ -251,7 +251,7 @@ mod tests {
             err,
             HandshakeError::VersionMismatch {
                 hub: 99,
-                overlay: 1
+                overlay: OVERLAY_PROTOCOL_VERSION
             }
         ));
         let ev: OverlayEvent = read_frame(&mut Cursor::new(out)).unwrap();

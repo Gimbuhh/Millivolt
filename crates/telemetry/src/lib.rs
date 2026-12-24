@@ -9,6 +9,7 @@ pub mod nvml;
 pub mod presentmon;
 pub mod ring_buffer;
 pub mod stall;
+mod steady;
 pub mod virtual_frames;
 
 pub use cpu::{

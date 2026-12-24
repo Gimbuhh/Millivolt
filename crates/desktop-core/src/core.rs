@@ -54,7 +54,7 @@ use millivolt_win32::autostart::{
 use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
 use millivolt_win32::monitor::enumerate_monitors;
 use millivolt_win32::window::{
-    ForegroundPlacement, foreground_placement, fullscreen_monitors_of_process,
+    ForegroundPlacement, foreground_placement, fullscreen_windows_of_process,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -2690,6 +2690,7 @@ fn run_hub_loop(
             // windows never pins the overlay on the desktop. Tracking itself stays sticky so telemetry/graphs keep running.
             // The same window inspection classifies the game's window so a composed present mode
             // is only blamed on the overlay when the game could have had Independent Flip.
+            let mut stack_with = None;
             let (game_in_front_now, game_window) = match snap.game.as_ref() {
                 None => (false, GameWindowState::Unknown),
                 Some(_) if core.mock_mode => (true, GameWindowState::FullscreenInFront),
@@ -2698,7 +2699,10 @@ fn run_hub_loop(
                 }
                 Some(game) => {
                     let fg = foreground_placement();
-                    let fs = fullscreen_monitors_of_process(game.pid);
+                    let (fs, window) = fullscreen_windows_of_process(game.pid);
+                    // Always on stays above every window.
+                    stack_with =
+                        window.filter(|_| overlay_mode == OverlayVisibilityMode::InGamesOnly);
                     (
                         game_in_front(game.pid, fg, &fs),
                         GameWindowState::classify(game.pid, fg.map(|f| (f.pid, f.monitor)), &fs),
@@ -2708,6 +2712,7 @@ fn run_hub_loop(
             game_active = snap.game.is_some()
                 && (overlay_mode != OverlayVisibilityMode::InGamesOnly || game_in_front_now);
             let next_vis = compute_effective_overlay_visible(overlay_mode, game_active);
+            overlay.set_game_window(stack_with);
             if next_vis != effective_visible {
                 effective_visible = next_vis;
                 if effective_visible {

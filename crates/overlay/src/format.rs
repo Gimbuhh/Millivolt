@@ -6,6 +6,8 @@ use millivolt_shared::{
     OverlayLayout, SafetyState, TelemetrySnapshot, UndervoltIndicator, short_hardware_name,
 };
 
+use crate::scene::{MARK_LABEL_GAP, MARK_UNIT_GAP};
+
 /// Accent state for the undervolt / safety vertical spine indicator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeTone {
@@ -29,8 +31,25 @@ pub struct HeaderBadge {
     pub label: String,
     pub sublabel: String,
     pub tone: BadgeTone,
-    /// The label is a voltage: draw the `mV` mark after it, as its unit.
+    /// The label is a voltage and the `mV` mark after it is its unit: it stands closer and is
+    /// never left out.
     pub mark_is_unit: bool,
+}
+
+impl HeaderBadge {
+    /// A benchmark capture is running or waiting for its start.
+    pub fn is_capture(&self) -> bool {
+        matches!(self.tone, BadgeTone::Recording | BadgeTone::CaptureReady)
+    }
+
+    /// Space between the label and the logo after it.
+    pub fn mark_gap(&self) -> f32 {
+        if self.mark_is_unit {
+            MARK_UNIT_GAP
+        } else {
+            MARK_LABEL_GAP
+        }
+    }
 }
 
 /// Structured hardware telemetry row (GPU or CPU) with micro load-bar progress.
@@ -45,17 +64,16 @@ pub struct HardwareRowModel {
     pub usage_ratio: Option<f32>,
     pub power_text: Option<String>,
     pub clock_text: Option<String>,
-    /// Fan speed value without unit (`1450`, or `n/a`); the renderer draws an `RPM` caption.
+    /// Fan speed (`1450 RPM`, or `n/a`).
     /// Only the GPU row has a fan (CPU fans are out of scope).
     pub fan_text: Option<String>,
 }
 
-/// Memory readout pair (`used`, optional `/ totalG`).
+/// Memory readout, such as `VRAM 7.2G`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryStat {
     pub label: &'static str,
     pub used: String,
-    pub total_suffix: Option<String>,
 }
 
 /// Structured Corner HUD (Variant C + Matching Vertical Spine) view model.
@@ -241,7 +259,7 @@ pub fn build_vertical_view(
             .filter(|v| v.is_finite() && *v > 0.0)
             .or(latest_frametime_ms);
         match ms {
-            Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1} ms"),
+            Some(v) if v.is_finite() && v > 0.0 => format!("{} ms", fmt_ms(v)),
             _ => "n/a".into(),
         }
     });
@@ -276,7 +294,7 @@ pub fn build_vertical_view(
             fan_text: sec
                 .gpu
                 .show_fan_rpm
-                .then(|| fmt_opt_rpm_value(g.and_then(|x| x.fan_rpm))),
+                .then(|| fmt_opt_rpm(g.and_then(|x| x.fan_rpm))),
         }
     });
 
@@ -311,42 +329,8 @@ pub fn build_vertical_view(
         }
     });
 
-    let vram = sec.gpu.show_vram.then(|| {
-        let g = snap.map(|s| &s.gpu);
-        match (
-            g.and_then(|x| x.vram_used_mb),
-            g.and_then(|x| x.vram_total_mb),
-        ) {
-            (Some(u), Some(t)) if t > 0 => MemoryStat {
-                label: "VRAM",
-                used: format!("{:.1}", u as f32 / 1024.0),
-                total_suffix: Some(format!("/ {:.0}G", t as f32 / 1024.0)),
-            },
-            (Some(u), _) => MemoryStat {
-                label: "VRAM",
-                used: format!("{:.1}G", u as f32 / 1024.0),
-                total_suffix: None,
-            },
-            _ => MemoryStat {
-                label: "VRAM",
-                used: "n/a".into(),
-                total_suffix: None,
-            },
-        }
-    });
-
-    let ram = sec.ram.then(|| match snap {
-        Some(s) if s.mem.ram_total_mb > 0 => MemoryStat {
-            label: "RAM",
-            used: format!("{:.1}", s.mem.ram_used_mb as f32 / 1024.0),
-            total_suffix: Some(format!("/ {:.0}G", s.mem.ram_total_mb as f32 / 1024.0)),
-        },
-        _ => MemoryStat {
-            label: "RAM",
-            used: "n/a".into(),
-            total_suffix: None,
-        },
-    });
+    let vram = sec.gpu.show_vram.then(|| fmt_vram(snap));
+    let ram = sec.ram.then(|| fmt_ram(snap));
 
     VerticalViewModel {
         fps_value,
@@ -387,7 +371,7 @@ pub fn build_horizontal_view(
             .filter(|v| v.is_finite() && *v > 0.0)
             .or(latest_frametime_ms);
         match ms {
-            Some(v) if v.is_finite() && v > 0.0 => format!("{v:.1}ms"),
+            Some(v) if v.is_finite() && v > 0.0 => format!("{}ms", fmt_ms(v)),
             _ => "n/a".into(),
         }
     });
@@ -449,25 +433,8 @@ pub fn build_horizontal_view(
         })
         .filter(|c| !c.is_empty());
 
-    let vram = sec.gpu.show_vram.then(|| MemoryStat {
-        label: "VRAM",
-        used: match snap.and_then(|s| s.gpu.vram_used_mb) {
-            Some(u) => format!("{:.1}G", u as f32 / 1024.0),
-            None => "n/a".into(),
-        },
-        total_suffix: None,
-    });
-
-    let ram = sec.ram.then(|| MemoryStat {
-        label: "RAM",
-        used: match snap {
-            Some(s) if s.mem.ram_total_mb > 0 => {
-                format!("{:.1}G", s.mem.ram_used_mb as f32 / 1024.0)
-            }
-            _ => "n/a".into(),
-        },
-        total_suffix: None,
-    });
+    let vram = sec.gpu.show_vram.then(|| fmt_vram(snap));
+    let ram = sec.ram.then(|| fmt_ram(snap));
 
     HorizontalViewModel {
         fps_value,
@@ -516,10 +483,34 @@ fn fmt_opt_cpu_clock(v: Option<u32>) -> String {
     }
 }
 
-fn fmt_opt_rpm_value(v: Option<u32>) -> String {
-    match v {
-        Some(r) => r.to_string(),
-        None => "n/a".into(),
+/// Milliseconds with one decimal, or none from 100 on, where it says nothing.
+fn fmt_ms(v: f32) -> String {
+    if v < 99.95 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.0}")
+    }
+}
+
+fn fmt_vram(snap: Option<&TelemetrySnapshot>) -> MemoryStat {
+    MemoryStat {
+        label: "VRAM",
+        used: match snap.and_then(|s| s.gpu.vram_used_mb) {
+            Some(u) => format!("{:.1}G", u as f32 / 1024.0),
+            None => "n/a".into(),
+        },
+    }
+}
+
+fn fmt_ram(snap: Option<&TelemetrySnapshot>) -> MemoryStat {
+    MemoryStat {
+        label: "RAM",
+        used: match snap {
+            Some(s) if s.mem.ram_total_mb > 0 => {
+                format!("{:.1}G", s.mem.ram_used_mb as f32 / 1024.0)
+            }
+            _ => "n/a".into(),
+        },
     }
 }
 
@@ -580,7 +571,10 @@ mod tests {
         let mut layout = OverlayLayout::classic_compact();
         layout.sections.gpu.show_fan_rpm = true;
         let vm = build_vertical_view(&layout, Some(&snap), None);
-        assert_eq!(vm.gpu.as_ref().unwrap().fan_text.as_deref(), Some("1450"));
+        assert_eq!(
+            vm.gpu.as_ref().unwrap().fan_text.as_deref(),
+            Some("1450 RPM")
+        );
         assert_eq!(vm.cpu.as_ref().unwrap().fan_text, None);
 
         let mut bar = OverlayLayout::top_bar();

@@ -226,7 +226,8 @@ pub struct GameInfo {
     pub virtual_display: bool,
 }
 
-/// Windowed frame pacing summary from PresentMon dynamic query.
+/// Frame pacing of the tracked game: FPS and frame time over the last second, the 1 % low over
+/// the last ten.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameStats {
     pub fps: f32,

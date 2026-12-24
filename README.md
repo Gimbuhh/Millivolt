@@ -132,9 +132,11 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 
 ![Classic Compact and the slim bar shown together over Glacier Station in Cold Current](docs/images/overlay.webp)
 
-*Two layouts shown together for comparison. Choose one at a time on the Overlay page.*
+*Two layouts shown together for comparison. Choose one at a time on the **Overlay** page. Here Classic Compact has **Usage bars** on and **Opacity** at 70%.*
 
-- **Layouts:** Pick **Classic Compact** for detailed GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
+- **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
 - **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
 - **Themes:** Under **Settings** → **General** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
 - **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.
@@ -220,7 +222,7 @@ Millivolt collects **no personal data, usage statistics or crash reports**, and 
 - Downloads of vetted components (`simple-nvidia-undervolt`, PawnIO, Intel PresentMon and Millivolt’s installer) come from GitHub and carry only standard request metadata (IP address and Millivolt version), subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - Turning off **Install vetted updates automatically** stops both automatic checks and automatic installs.
 - Settings, profiles and test results stay local on your PC. **Export** and **Back up** write your profiles, favorites, GPU name and (for a backup) app preferences only to the file you pick. For profiles that passed a stress test, the file also holds a check value made from your card's identifier and a random value new to each file: only the same card can match it, and two files can't be linked to each other. Millivolt reads the NVIDIA driver version locally to notice driver updates; it never leaves your PC. The local Stream Deck API accepts connections only from your PC.
-- Logs stay on your PC in `%LOCALAPPDATA%\Millivolt\logs` and `C:\ProgramData\Millivolt\logs`, at most 14 daily files per program. They record what Millivolt does, such as applied profiles, updates and errors, and which programs connect to its service. They leave out your Windows user name.
+- Logs stay on your PC in `%LOCALAPPDATA%\Millivolt\logs` and `C:\ProgramData\Millivolt\logs`, at most 14 daily files per program. They record what Millivolt does, such as applied profiles, updates and errors, and which programs connect to its service. They leave out your Windows user name. To see them, choose **Open logs folder** under **Settings** → **General** → **Help**. **Report a bug** next to it opens a form on GitHub in your browser; Millivolt fills in and sends nothing.
 - PawnIO and Intel PresentMon are separate programs installed with your consent; their own terms apply.
 
 ---

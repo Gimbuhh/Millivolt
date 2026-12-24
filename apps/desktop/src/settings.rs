@@ -26,6 +26,10 @@ use crate::widgets::{
     page_header, row, section_label, segmented, switch,
 };
 
+/// The bug report form. It opens in the browser; nothing is filled in or sent.
+const BUG_REPORT_URL: &str =
+    "https://github.com/Gimbuhh/Millivolt/issues/new?template=bug-report.yml";
+
 pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 7] = [
     (HotkeyAction::ToggleOverlay, "Overlay visibility", ""),
     (
@@ -348,7 +352,9 @@ impl MainView {
                 .child(section_label("Appearance"))
                 .child(self.render_appearance(cx))
                 .child(section_label("Backup and restore"))
-                .child(self.render_backup(cx)),
+                .child(self.render_backup(cx))
+                .child(section_label("Help"))
+                .child(self.render_help(cx)),
             SettingsTab::Safety => {
                 page = page
                     .children(
@@ -387,6 +393,40 @@ impl MainView {
                 .child(section_label("Stream Deck"))
                 .child(self.render_stream_deck(cx)),
         }
+    }
+
+    fn render_help(&self, cx: &mut Context<Self>) -> Div {
+        grouped(vec![
+            row(
+                "Logs",
+                Some("What the app and its service did. They stay on this PC.".into()),
+                button_sm(
+                    "open-logs",
+                    "Open logs folder",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        // The app and the service each have their own.
+                        for folder in this.core.log_folders() {
+                            cx.open_with_system(&folder);
+                        }
+                    }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Something not working?",
+                Some("Opens a form on GitHub. Millivolt sends nothing itself.".into()),
+                button_sm(
+                    "report-bug",
+                    "Report a bug",
+                    Btn::Secondary,
+                    true,
+                    |_, _, cx| cx.open_url(BUG_REPORT_URL),
+                ),
+            )
+            .into_any_element(),
+        ])
     }
 
     fn render_autostart(&mut self, cx: &mut Context<Self>) -> Div {

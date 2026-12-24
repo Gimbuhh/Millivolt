@@ -150,6 +150,8 @@ pub struct OverlaySupervisor {
     restart_after: Option<Instant>,
     backoff_secs: u64,
     disabled: bool,
+    /// The game window the overlay belongs to, for an overlay that starts later.
+    game_window: Option<i64>,
 }
 
 impl OverlaySupervisor {
@@ -171,6 +173,7 @@ impl OverlaySupervisor {
             restart_after: None,
             backoff_secs: 1,
             disabled,
+            game_window: None,
         }
     }
 
@@ -202,6 +205,11 @@ impl OverlaySupervisor {
                 if let Err(err) = proc
                     .send(&OverlayCommand::Layout {
                         layout: Box::new(layout.clone()),
+                    })
+                    .and_then(|()| {
+                        proc.send(&OverlayCommand::Stacking {
+                            game_window: self.game_window,
+                        })
                     })
                     .and_then(|()| proc.send(&OverlayCommand::Visibility { visible }))
                 {
@@ -265,6 +273,21 @@ impl OverlaySupervisor {
             && let Err(err) = proc.send(&OverlayCommand::Visibility { visible })
         {
             warn!(error = %err, "failed sending visibility to overlay");
+            self.drop_broken(err.to_string());
+        }
+    }
+
+    /// The game window the overlay belongs to, or `None` to stay above every window.
+    pub fn set_game_window(&mut self, game_window: Option<isize>) {
+        let game_window = game_window.map(|w| w as i64);
+        if self.game_window == game_window {
+            return;
+        }
+        self.game_window = game_window;
+        if let Some(ref mut proc) = self.proc
+            && let Err(err) = proc.send(&OverlayCommand::Stacking { game_window })
+        {
+            warn!(error = %err, "failed sending the game window to overlay");
             self.drop_broken(err.to_string());
         }
     }
