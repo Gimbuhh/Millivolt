@@ -1,9 +1,12 @@
 //! Where the overlay stands among the other windows.
 //!
-//! In **In games** mode it belongs to the game: on top of everything while the game has the
-//! focus, and just above the game's window while another window has it, so that window covers
-//! the overlay as it covers the game. Windows keeps the order from there: windows that are
-//! clicked or opened go above both. Only the overlay's own window is ever moved.
+//! In **In games** mode it belongs to the game: on top of everything, unless another window
+//! covers it while the game doesn't have the focus. Then it stands just above the game's window,
+//! so that window covers the overlay as it covers the game. Only the overlay's own window is ever
+//! moved.
+//!
+//! It goes no lower than it must: Windows raises a game that is clicked, and an overlay just above
+//! it is behind the game until the next look, which is seen as a blink.
 //!
 //! When the game's window closes or is minimized, the overlay goes with it at once, unless the
 //! game has another window in view: some open and close extra ones while they start. The desktop
@@ -13,13 +16,16 @@
 //! doesn't use, so the overlay looks at both windows each time it wakes.
 
 use tracing::warn;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    EnumWindows, GW_HWNDFIRST, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
+    GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SetWindowPos, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// Longest wait before the next look at the game's window and the focused one. The overlay has to
@@ -34,14 +40,22 @@ enum Place {
     AboveGame,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    /// The window that had the focus.
+    focused: isize,
+    place: Place,
+    /// The place holds until the focus changes.
+    settled: bool,
+}
+
 /// Keeps the overlay's window where it belongs.
 #[derive(Debug, Default)]
 pub struct Stacking {
     game: Option<isize>,
     /// The process that owns the game's window.
     game_pid: u32,
-    /// The focused window and the place chosen for it.
-    last: Option<(isize, Place)>,
+    last: Option<Look>,
 }
 
 impl Stacking {
@@ -83,58 +97,126 @@ impl Stacking {
         self.last = None;
     }
 
-    /// Move the overlay if it isn't where it belongs. Above every window it is moved only when
-    /// the focus changes. Next to the game its place is checked each time, because Windows
-    /// reports the new focus a moment before it brings that window forward.
+    /// Move the overlay if it isn't where it belongs. With the game in focus that is looked at
+    /// only when the focus changes; otherwise each time, because windows move and open, and
+    /// Windows reports the new focus a moment before it brings that window forward.
     pub fn update(&mut self, overlay: HWND) {
         // SAFETY: `GetForegroundWindow` has no preconditions.
         let focused = unsafe { GetForegroundWindow() };
         let id = focused.0 as isize;
-        let changed = self.last.is_none_or(|(last, _)| last != id);
-        if !changed && self.last.is_some_and(|(_, place)| place == Place::Top) {
+        let changed = self.last.is_none_or(|last| last.focused != id);
+        if !changed && self.last.is_some_and(|last| last.settled) {
             return;
         }
-        let place = match self.game.map(|g| HWND(g as *mut core::ffi::c_void)) {
-            Some(game) => {
-                // No window has the focus in the middle of a switch: wait for the next one.
-                if focused.is_invalid() && self.last.is_some() {
-                    return;
-                }
-                place(
-                    process_of(focused),
-                    process_of(game),
-                    // SAFETY: Both calls accept any handle and only read.
-                    unsafe {
-                        MonitorFromWindow(overlay, MONITOR_DEFAULTTONEAREST)
-                            == MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST)
-                    },
-                )
-            }
-            None => Place::Top,
+        let game = self.game.map(|g| HWND(g as *mut core::ffi::c_void));
+        // No window has the focus in the middle of a switch: wait for the next one.
+        if game.is_some() && focused.is_invalid() && self.last.is_some() {
+            return;
+        }
+        // An overlay on another display than the game has no game under it and stays on top.
+        let below_others = game.filter(|&game| {
+            let pid = process_of(game);
+            // SAFETY: Both calls accept any handle and only read.
+            let same_display = unsafe {
+                MonitorFromWindow(overlay, MONITOR_DEFAULTTONEAREST)
+                    == MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST)
+            };
+            pid != 0 && process_of(focused) != pid && same_display
+        });
+        let covered = below_others.filter(|&game| {
+            // The window that just got the focus is about to come forward.
+            covered(overlay, game, process_of(game)) || (changed && covers(focused, overlay))
+        });
+        let place = if covered.is_some() {
+            Place::AboveGame
+        } else {
+            Place::Top
         };
-        let moved = match (place, self.game) {
-            (Place::AboveGame, Some(game)) => {
-                put_above(overlay, HWND(game as *mut core::ffi::c_void), insert_after)
+        let moved = match covered {
+            Some(game) => put_above(overlay, game, insert_after),
+            None if changed || self.last.is_none_or(|last| last.place != place) => {
+                insert_after(overlay, HWND_TOPMOST)
             }
-            _ => insert_after(overlay, HWND_TOPMOST),
+            None => Ok(()),
         };
         if let Err(error) = moved
             && changed
         {
             warn!(%error, ?place, "could not change the overlay's place in the window order");
         }
-        self.last = Some((id, place));
+        self.last = Some(Look {
+            focused: id,
+            place,
+            settled: below_others.is_none(),
+        });
     }
 }
 
-/// `focused` and `game` are process IDs, 0 for a window that is gone. An overlay on another
-/// display than the game has no game under it and stays on top.
-fn place(focused: u32, game: u32, same_display: bool) -> Place {
-    if game == 0 || focused == game || !same_display {
-        Place::Top
-    } else {
-        Place::AboveGame
+/// Whether a window above `game`, of another program than `game_pid`, covers part of `overlay`.
+fn covered(overlay: HWND, game: HWND, game_pid: u32) -> bool {
+    // SAFETY: Reads the window order; there is none after the last window.
+    let mut next = unsafe { GetWindow(overlay, GW_HWNDFIRST) };
+    for _ in 0..MOST_WINDOWS {
+        let Ok(hwnd) = next else {
+            return false;
+        };
+        if hwnd == game {
+            return false;
+        }
+        if hwnd != overlay && covers(hwnd, overlay) && process_of(hwnd) != game_pid {
+            return true;
+        }
+        // SAFETY: As above.
+        next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
     }
+    false
+}
+
+/// Whether the user can see `hwnd` where the overlay is. Click-through windows are other overlays,
+/// which cover nothing.
+fn covers(hwnd: HWND, overlay: HWND) -> bool {
+    if !in_view(hwnd) {
+        return false;
+    }
+    // SAFETY: Reads a window style; a stale handle gives 0.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if style & WS_EX_TRANSPARENT.0 != 0 {
+        return false;
+    }
+    let (mut window, mut own) = (RECT::default(), RECT::default());
+    // SAFETY: Both write to a local rectangle.
+    if unsafe { GetWindowRect(hwnd, &mut window).and(GetWindowRect(overlay, &mut own)) }.is_err()
+        || !overlap(&window, &own)
+    {
+        return false;
+    }
+    // Windows keeps some windows open but hidden, such as those on another virtual desktop.
+    if dwm_attribute::<u32>(hwnd, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0) {
+        return false;
+    }
+    // Without the invisible border, which reaches into the next display when it is maximized.
+    dwm_attribute::<RECT>(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS)
+        .is_none_or(|visible| overlap(&visible, &own))
+}
+
+fn overlap(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// `T` must be the type that `attribute` is documented to have.
+fn dwm_attribute<T: Copy + Default>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE) -> Option<T> {
+    let mut value = T::default();
+    // SAFETY: Writes at most `size_of::<T>()` bytes to a local value; any handle is accepted.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            attribute,
+            (&raw mut value).cast(),
+            size_of::<T>() as u32,
+        )
+    }
+    .ok()?;
+    Some(value)
 }
 
 fn process_of(hwnd: HWND) -> u32 {
@@ -242,16 +324,70 @@ mod tests {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_TOP, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
-        ShowWindow, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        SWP_NOZORDER, ShowWindow, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
+    /// Real windows, on a desktop of their own that nobody sees. No window has the focus there.
     #[test]
-    fn the_overlay_stays_with_the_game() {
-        assert_eq!(place(7, 7, true), Place::Top);
-        assert_eq!(place(8, 7, true), Place::AboveGame);
-        assert_eq!(place(8, 7, false), Place::Top);
-        assert_eq!(place(8, 0, true), Place::Top);
+    fn the_overlay_stays_on_top_until_a_window_covers_it() {
+        own_desktop(w!("MillivoltCoveringTest"));
+        let window = |ex: WINDOW_EX_STYLE, x: i32| {
+            // SAFETY: A plain window of a system class.
+            unsafe {
+                CreateWindowExW(
+                    ex,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP | WS_VISIBLE,
+                    x,
+                    0,
+                    100,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let move_to = |hwnd: HWND, x: i32| {
+            // SAFETY: Moves the test's own window.
+            unsafe {
+                SetWindowPos(hwnd, None, x, 0, 100, 100, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+            }
+        };
+        let plain = WINDOW_EX_STYLE(0);
+        let behind = window(plain, 0);
+        let game = window(plain, 0);
+        let other = window(plain, 100);
+        let click_through = window(WS_EX_TOPMOST | WS_EX_TRANSPARENT, 0);
+        let overlay = window(crate::window::OVERLAY_EX_STYLE, 0);
+        // The test's windows share a process, so none is taken for the game's own here.
+        let covered = || covered(overlay, game, 0);
+        assert!(
+            covers(behind, overlay) && !covered(),
+            "only behind the game"
+        );
+        assert!(!covers(other, overlay), "next to it");
+        assert!(covers(game, overlay) && !covers(click_through, overlay));
+        move_to(other, 99);
+        assert!(covered(), "one pixel over it");
+        assert!(
+            !super::covered(overlay, game, std::process::id()),
+            "the game's own"
+        );
+        // SAFETY: The test's own window.
+        unsafe {
+            let _ = ShowWindow(other, SW_SHOWMINNOACTIVE);
+        }
+        assert!(!covered(), "minimized");
+
+        // A game that is clicked is raised, and the overlay is still above it.
+        insert_after(overlay, HWND_TOPMOST).unwrap();
+        insert_after(game, HWND_TOP).unwrap();
+        assert!(is_topmost(overlay) && !is_topmost(game));
     }
 
     /// Gives this thread a desktop of its own that nobody sees.
