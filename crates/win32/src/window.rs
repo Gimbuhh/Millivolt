@@ -67,6 +67,18 @@ pub fn query_foreground_window() -> Option<ForegroundWindowInfo> {
     })
 }
 
+/// The process that owns the foreground window. Much cheaper than [`query_foreground_window`],
+/// which also opens the process to read its name.
+pub fn foreground_pid() -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: Neither call has preconditions: without a foreground window `pid` stays 0. `pid` is
+    // a valid out-pointer.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    (pid != 0).then_some(pid)
+}
+
 /// The current foreground window, its owning process and its monitor. `monitor` is an opaque
 /// `HMONITOR` value, only meaningful for equality with other values from this module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

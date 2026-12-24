@@ -1,9 +1,7 @@
-//! Re-export of the shared fixed-capacity per-frame ring buffer and min/max envelope downsampler,
-//! plus property-based invariant tests.
+//! Re-export of the shared fixed-capacity per-frame ring buffer, plus property-based invariant tests.
 
 pub use millivolt_shared::ring_buffer::{
-    DEFAULT_GRAPH_WINDOW_MS, DEFAULT_RING_CAPACITY, EnvelopeBucket, FrameRingBuffer,
-    downsample_min_max,
+    DEFAULT_GRAPH_WINDOW_MS, DEFAULT_RING_CAPACITY, FrameRingBuffer,
 };
 
 #[cfg(test)]
@@ -41,20 +39,6 @@ mod tests {
         assert_eq!(rb.min_max_frametime_ms(), None);
     }
 
-    #[test]
-    fn downsample_preserves_isolated_single_frame_spike() {
-        let mut samples: Vec<FrameSample> = (0..300).map(|i| sample(i, 8.33)).collect();
-        samples[137].frametime_ms = 87.5; // single stutter spike
-
-        let buckets = downsample_min_max(&samples, 60);
-        assert_eq!(buckets.len(), 60);
-        let peak = buckets
-            .iter()
-            .map(|b| b.max_ms)
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(peak, 87.5);
-    }
-
     /// Frame times from 0.1 ms up to (not including) `max_ms`, in steps of 0.01 ms. Drawn from
     /// integers because proptest 1.12's float ranges sometimes fail an internal assertion
     /// (`float_samplers.rs`: `self.low - result < initial.step`).
@@ -63,35 +47,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn prop_downsample_never_loses_global_spike_or_floor(
-            frametimes in prop::collection::vec(frametime_ms(500.0), 1..600),
-            columns in 1usize..400usize,
-        ) {
-            let samples: Vec<FrameSample> = frametimes
-                .iter()
-                .enumerate()
-                .map(|(i, &ft)| sample(i, ft))
-                .collect();
-
-            let expected_min = frametimes.iter().copied().fold(f32::INFINITY, f32::min);
-            let expected_max = frametimes.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-
-            let buckets = downsample_min_max(&samples, columns);
-            prop_assert_eq!(buckets.len(), samples.len().min(columns));
-
-            let got_min = buckets.iter().map(|b| b.min_ms).fold(f32::INFINITY, f32::min);
-            let got_max = buckets.iter().map(|b| b.max_ms).fold(f32::NEG_INFINITY, f32::max);
-
-            prop_assert_eq!(got_min, expected_min);
-            prop_assert_eq!(got_max, expected_max);
-
-            for b in &buckets {
-                prop_assert!(b.min_ms <= b.last_ms);
-                prop_assert!(b.last_ms <= b.max_ms);
-            }
-        }
-
         #[test]
         fn prop_ring_buffer_retains_exact_last_n_chronological_samples(
             capacity in 1usize..128usize,

@@ -364,6 +364,22 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         }
     }
 
+    /// New frames of the app that [`Self::probe_candidate`] is probing.
+    pub fn consume_probe_frames(&mut self, swapchain: u64) -> Vec<FrameSample> {
+        let Some(pid) = self.probed_pid.filter(|_| self.connected) else {
+            return Vec::new();
+        };
+        let preferred = Some(swapchain).filter(|&s| s != 0);
+        match self.backend.consume_frames(pid, preferred) {
+            Ok(samples) => samples,
+            Err(PresentMonError::SessionDropped(reason)) => {
+                self.handle_session_drop(reason);
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Stop tracking any currently probed candidate PID (leaving `tracked_pid` untouched).
     pub fn clear_probe(&mut self) {
         if let Some(old_probe) = self.probed_pid.take()

@@ -43,6 +43,7 @@ use millivolt_shared::{
     TuningProfile, UndervoltIndicator, WsProfileEntry, WsProfileGroup, find_preset, list_presets,
     normalize_game_exe, shipped_overlay_preset, validate_auto_apply, validate_profile,
 };
+use millivolt_telemetry::hub::GameSearch;
 use millivolt_telemetry::stall::{HUB_STAGE, Stage};
 use millivolt_telemetry::{LiveTelemetryConfig, LiveTelemetryHub};
 
@@ -2392,6 +2393,9 @@ fn compute_effective_overlay_visible(mode: OverlayVisibilityMode, game_active: b
     }
 }
 
+/// Time between two looks at an app that may be a game.
+const GAME_LOOK_PERIOD: Duration = Duration::from_millis(50);
+
 /// How long one telemetry step may run before the log names it. A pass normally takes
 /// milliseconds; a driver call can block much longer while the driver resets.
 const HUB_STALL_REPORT_MS: u64 = 15_000;
@@ -2504,6 +2508,7 @@ fn run_hub_loop(
 
     let mut next_snapshot = Instant::now();
     let mut next_frame = Instant::now();
+    let mut next_game_look: Option<Instant> = None;
     let mut pending_ctrl: Option<HubControl> = None;
 
     while !stop.load(Ordering::Relaxed) {
@@ -2804,6 +2809,33 @@ fn run_hub_loop(
             };
             let snap_period = Duration::from_millis((1_000 / snap_hz).max(250));
             next_snapshot = now + snap_period;
+            next_game_look = live_hub
+                .as_ref()
+                .is_some_and(LiveTelemetryHub::is_looking_for_game)
+                .then_some(now + GAME_LOOK_PERIOD);
+        }
+
+        // Closer looks at a newly focused app, for a few seconds at most, so a game that starts
+        // doesn't wait for several snapshots.
+        if let Some(hub) = &mut live_hub
+            && next_game_look.is_some_and(|at| now >= at)
+        {
+            HUB_STAGE.enter(Stage::GameWatch);
+            let search = hub.look_for_game();
+            if matches!(search, GameSearch::Likely | GameSearch::Found)
+                && compute_effective_overlay_visible(overlay_mode, true)
+            {
+                // It takes a moment to start and stays hidden until the snapshot shows it.
+                HUB_STAGE.enter(Stage::Overlay);
+                overlay.ensure_started(&layout, effective_visible);
+            }
+            next_game_look = match search {
+                GameSearch::Looking | GameSearch::Likely => Some(now + GAME_LOOK_PERIOD),
+                GameSearch::Idle | GameSearch::Found => None,
+            };
+            if search == GameSearch::Found {
+                next_snapshot = now;
+            }
         }
 
         // 5. Fast frametime batch streaming (up to graph_hz) while overlay & graph are visible.
@@ -2850,6 +2882,9 @@ fn run_hub_loop(
         let mut wake_at = next_snapshot;
         if frames_wanted && next_frame < wake_at {
             wake_at = next_frame;
+        }
+        if let Some(at) = next_game_look {
+            wake_at = wake_at.min(at);
         }
         let wait_dur = wake_at.saturating_duration_since(Instant::now());
         HUB_STAGE.enter(Stage::Idle);

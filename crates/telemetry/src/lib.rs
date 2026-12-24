@@ -1,7 +1,8 @@
 //! Millivolt telemetry crate: Intel PresentMon 2.x SDK client, NVML GPU reader,
 //! two-tier CPU sensor provider (PawnIO via `hw-service` + PDH fallback), foreground-game watcher,
-//! and fixed-capacity frame ring buffer with min/max envelope downsampler.
+//! and fixed-capacity frame ring buffer.
 
+mod candidate;
 pub mod cpu;
 pub mod game_watcher;
 pub mod hub;
@@ -24,4 +25,4 @@ pub use nvml::{GpuTelemetryReader, MockGpuReader, NvmlGpuReader};
 pub use presentmon::{
     DynamicPollSample, PresentMonBackend, PresentMonClient, PresentMonError, PresentMonPollOutput,
 };
-pub use ring_buffer::{DEFAULT_RING_CAPACITY, EnvelopeBucket, FrameRingBuffer, downsample_min_max};
+pub use ring_buffer::{DEFAULT_RING_CAPACITY, FrameRingBuffer};
