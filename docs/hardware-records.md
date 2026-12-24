@@ -742,5 +742,5 @@ The real overlay program with a test window as the game, on a desktop of their o
 * **Leaving:** gone after the window was minimized and closed, back after it was restored.
 * **Following** a window that moved 1,500 px/s in steps of 4 ms: one step behind (median 4.0 ms, 95 % within 4.7 ms, longest 6.0 ms), with and without the graph.
 * **Processor time** (release build, no graph, 8 s each): 31 ms per second while the window moved. At rest none was counted, in a window and full screen. `DwmFlush` returned 361 times a second there.
-* **In use** (test build of 15,994,482 bytes, SHA-256 `b5aefec38a7dcf98e9275312d02e82abc99cf856f1784dd502910d425f1f3b78`, installed by the maintainer, commit `3edd3e0`): the maintainer called it perfect. Which program and steps were tried wasn't noted.
+* **In use** (test build of 15,994,482 bytes, SHA-256 `b5aefec38a7dcf98e9275312d02e82abc99cf856f1784dd502910d425f1f3b78`, installed by the maintainer, commit `3edd3e0`): the maintainer tried it with Simple Video Editor, an app that Millivolt takes for a game, and called it perfect. No real game was tried in a window yet.
 * **Not measured:** the desktop app's choice of window, and other scalings. Microsoft doesn't document which pixels `GetWindowInfo` counts for a program that Windows scales up, so the code takes only the proportions of the window from it.
