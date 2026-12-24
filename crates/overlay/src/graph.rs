@@ -268,10 +268,6 @@ impl GraphYAxisScaler {
             }
         }
     }
-
-    pub fn current_ceiling_ms(&self) -> f32 {
-        self.current_max_ms
-    }
 }
 
 /// Move a range from `from` towards `to`, by the same ratio in the same time. The line on screen
@@ -482,7 +478,7 @@ mod tests {
             now += 16.0;
             scaler.update(mode, Some(120.0), now);
         }
-        assert_eq!(scaler.current_ceiling_ms(), 150.0);
+        assert_eq!(scaler.current_max_ms, 150.0);
 
         for _ in 0..30 {
             now += 16.0;
@@ -494,7 +490,7 @@ mod tests {
             now += 16.0;
             scaler.update(mode, Some(3.0), now);
         }
-        assert!(scaler.current_ceiling_ms() <= 12.0);
+        assert!(scaler.current_max_ms <= 12.0);
     }
 
     #[test]

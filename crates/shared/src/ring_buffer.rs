@@ -1,5 +1,4 @@
-//! Fixed-capacity per-frame ring buffer, min/max envelope downsampler, and the columns of the
-//! frame-time graph.
+//! Fixed-capacity per-frame ring buffer and the columns of the frame-time graph.
 //!
 //! Lives in `millivolt-shared` so both `millivolt-telemetry` and `millivolt-overlay` can use the
 //! exact same spike-preserving math without coupling `overlay` to telemetry drivers.
@@ -12,14 +11,6 @@ pub const DEFAULT_RING_CAPACITY: usize = 8_192;
 /// Default horizontal time span shown on the frametime graph (5.0 seconds across the graph width,
 /// so 60 FPS and 360 FPS games scroll at the exact same calm visual speed).
 pub const DEFAULT_GRAPH_WINDOW_MS: f64 = 5_000.0;
-
-/// One pixel-column vertical envelope produced by [`downsample_min_max`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EnvelopeBucket {
-    pub min_ms: f32,
-    pub max_ms: f32,
-    pub last_ms: f32,
-}
 
 /// One column of the frame-time graph: the frames on screen during a fixed stretch of time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,65 +141,10 @@ impl FrameRingBuffer {
         Some((min_v, max_v))
     }
 
-    /// Downsample the buffered history into at most `columns` min/max buckets.
-    pub fn downsample(&self, columns: usize) -> Vec<EnvelopeBucket> {
-        let ordered = self.ordered_samples();
-        downsample_min_max(&ordered, columns)
-    }
-
     /// The graph's columns from `first` to `last`, each `column_ms` wide. See [`graph_columns`].
     pub fn graph_columns(&self, column_ms: f64, first: i64, last: i64) -> Vec<GraphColumn> {
         graph_columns(self.iter(), column_ms, first, last)
     }
-}
-
-/// Partition `samples` into `min(samples.len(), columns)` contiguous non-empty buckets and compute
-/// the exact `(min_ms, max_ms, last_ms)` envelope per bucket.
-///
-/// Guarantees that every single-frame spike in `samples` appears in the output (`max` of buckets
-/// equals `max` of `samples`), and likewise for the global minimum.
-pub fn downsample_min_max(samples: &[FrameSample], columns: usize) -> Vec<EnvelopeBucket> {
-    let n = samples.len();
-    if n == 0 || columns == 0 {
-        return Vec::new();
-    }
-
-    if n <= columns {
-        return samples
-            .iter()
-            .map(|s| EnvelopeBucket {
-                min_ms: s.frametime_ms,
-                max_ms: s.frametime_ms,
-                last_ms: s.frametime_ms,
-            })
-            .collect();
-    }
-
-    let mut out = Vec::with_capacity(columns);
-    for col in 0..columns {
-        // Exact integer partition covering [0..n) with no gaps and no overlaps.
-        let start = (col as u128 * n as u128 / columns as u128) as usize;
-        let end = (((col + 1) as u128 * n as u128) / columns as u128) as usize;
-        let slice = &samples[start..end.max(start + 1)];
-
-        let mut min_v = slice[0].frametime_ms;
-        let mut max_v = slice[0].frametime_ms;
-        for s in &slice[1..] {
-            if s.frametime_ms < min_v {
-                min_v = s.frametime_ms;
-            }
-            if s.frametime_ms > max_v {
-                max_v = s.frametime_ms;
-            }
-        }
-        let last_v = slice[slice.len() - 1].frametime_ms;
-        out.push(EnvelopeBucket {
-            min_ms: min_v,
-            max_ms: max_v,
-            last_ms: last_v,
-        });
-    }
-    out
 }
 
 /// Sort chronological `samples` into columns of `column_ms`, from column `first` to `last`.

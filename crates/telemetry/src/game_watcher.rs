@@ -7,7 +7,7 @@ use std::sync::Arc;
 use millivolt_shared::Clock;
 use millivolt_win32::monitor::is_indirect_display;
 use millivolt_win32::window::{
-    ForegroundWindowInfo, fullscreen_monitors_of_process, is_process_alive,
+    ForegroundWindowInfo, foreground_pid, fullscreen_monitors_of_process, is_process_alive,
     query_foreground_window, query_process_basename,
 };
 
@@ -141,6 +141,10 @@ pub const DEFAULT_EXCLUDED_CLASSES: &[&str] = &[
 /// OS window/process query abstraction for deterministic unit testing.
 pub trait ForegroundWindowProvider: Send + Sync {
     fn query_foreground(&self) -> Option<ForegroundWindowInfo>;
+    /// Only the process that owns the focused window.
+    fn focused_pid(&self) -> Option<u32> {
+        self.query_foreground().map(|window| window.pid)
+    }
     fn query_process_name(&self, pid: u32) -> Option<String>;
     fn is_process_alive(&self, pid: u32) -> bool;
     /// Whether a window of `pid` covers a whole virtual (indirect) display. PresentMon follows
@@ -157,6 +161,10 @@ pub struct Win32ForegroundProvider;
 impl ForegroundWindowProvider for Win32ForegroundProvider {
     fn query_foreground(&self) -> Option<ForegroundWindowInfo> {
         query_foreground_window()
+    }
+
+    fn focused_pid(&self) -> Option<u32> {
+        foreground_pid()
     }
 
     fn query_process_name(&self, pid: u32) -> Option<String> {
@@ -315,6 +323,11 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
     /// Check whether `pid` is still a running process via the underlying provider.
     pub fn is_process_alive(&self, pid: u32) -> bool {
         self.provider.is_process_alive(pid)
+    }
+
+    /// The process that owns the focused window, whether or not it can be a game.
+    pub fn focused_pid(&self) -> Option<u32> {
+        self.provider.focused_pid()
     }
 
     /// Whether a window of `pid` covers a whole virtual display, where PresentMon has no frames.

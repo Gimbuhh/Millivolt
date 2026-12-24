@@ -10,6 +10,7 @@ use millivolt_shared::{
     UndervoltIndicator,
 };
 
+use crate::candidate::Candidate;
 use crate::cpu::{PdhCpuSensorProvider, PipeServiceCpuClient, TieredCpuSensorProvider};
 use crate::game_watcher::{
     ForegroundWindowProvider, GameWatcher, GameWatcherConfig, WatchedGame, Win32ForegroundProvider,
@@ -28,6 +29,19 @@ const UNSEEN_GAME_DWELL_MS: u64 = 3_000;
 /// Graphics card usage that counts as busy for [`UNSEEN_GAME_DWELL_MS`]. Wuthering Waves read
 /// 18 to 34 % on the reference card; everything else on that desktop stayed below 2 % each.
 const UNSEEN_GAME_MIN_GPU_PCT: f32 = 10.0;
+
+/// What [`TelemetryHub::look_for_game`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameSearch {
+    /// Nothing that another look soon would settle.
+    Idle,
+    /// The focused app may be a game. Look again soon.
+    Looking,
+    /// It is drawing steadily and will most likely be the game.
+    Likely,
+    /// The next snapshot has the game.
+    Found,
+}
 
 /// Optional read-only module-based Graphics API enrichment (no injection, no hooks).
 pub trait GraphicsApiEnricher: Send + Sync {
@@ -114,7 +128,9 @@ where
     tuning_only: bool,
     service_paused: bool,
     active_game: Option<WatchedGame>,
-    probe_candidate: Option<(WatchedGame, u32)>,
+    probe_candidate: Option<Candidate>,
+    /// Frames of a game that was just found, from before it was tracked (PID, frames).
+    first_frames: Option<FrameBatch>,
     /// Fullscreen app on a virtual display without frame data, and since when (PID, ms).
     unseen_candidate: Option<(u32, u64)>,
     last_gpu_usage_pct: Option<f32>,
@@ -210,6 +226,7 @@ where
             service_paused: false,
             active_game: None,
             probe_candidate: None,
+            first_frames: None,
             unseen_candidate: None,
             last_gpu_usage_pct: None,
             last_pid: None,
@@ -245,7 +262,7 @@ where
         if self
             .probe_candidate
             .as_ref()
-            .is_some_and(|(g, _)| self.watcher.is_user_excluded(&g.exe_name))
+            .is_some_and(|c| self.watcher.is_user_excluded(&c.game.exe_name))
         {
             self.probe_candidate = None;
             self.presentmon.clear_probe();
@@ -404,6 +421,72 @@ where
         }
     }
 
+    /// Look at the focused app, which isn't the tracked game: its frame rate, if it has one. Its
+    /// frames are kept with the candidate.
+    fn look_at(&mut self, app: &WatchedGame) -> Option<f32> {
+        let now_ms = self.clock.now_unix_ms();
+        let sample = self.presentmon.probe_candidate(app.pid);
+        let candidate = match self.probe_candidate.take() {
+            Some(candidate) if candidate.game.pid == app.pid => candidate,
+            _ => Candidate::new(app.clone(), now_ms),
+        };
+        let candidate = self.probe_candidate.insert(candidate);
+        let sample = sample?;
+        let frames = self
+            .presentmon
+            .consume_probe_frames(sample.swapchain_address);
+        candidate.add(frames, now_ms);
+        Some(sample.frames.fps)
+    }
+
+    /// The candidate is a game: track it from the next snapshot on.
+    fn accept_candidate(&mut self) {
+        if let Some(candidate) = self.probe_candidate.take() {
+            self.first_frames = Some(FrameBatch {
+                pid: candidate.game.pid,
+                samples: candidate.frames,
+            });
+            self.active_game = Some(candidate.game);
+        }
+    }
+
+    /// Whether [`Self::look_for_game`] may find a game before the next snapshot.
+    pub fn is_looking_for_game(&self) -> bool {
+        self.probe_candidate
+            .as_ref()
+            .is_some_and(|c| c.worth_a_close_look(self.clock.now_unix_ms()))
+    }
+
+    /// Look once more at the app that the last snapshot found in focus, without reading any
+    /// sensor. Snapshots are up to half a second apart, too slow to notice a game as it starts.
+    pub fn look_for_game(&mut self) -> GameSearch {
+        if self.tuning_only
+            || self.watcher.override_pid().is_some()
+            || !self.is_looking_for_game()
+            || !self.presentmon.is_connected()
+        {
+            return GameSearch::Idle;
+        }
+        // The snapshot checked that the app can be a game; now only its focus matters. Another
+        // window may take that for a moment while a game starts.
+        let focused = self.watcher.focused_pid();
+        let candidate = self.probe_candidate.as_ref().map(|c| &c.game);
+        let Some(app) = candidate.filter(|app| Some(app.pid) == focused).cloned() else {
+            return GameSearch::Looking;
+        };
+        self.look_at(&app);
+        let replaces_another = self.active_game.is_some();
+        match &self.probe_candidate {
+            Some(candidate) if candidate.is_game(replaces_another) => {
+                self.unseen_candidate = None;
+                self.accept_candidate();
+                GameSearch::Found
+            }
+            Some(candidate) if candidate.is_likely() => GameSearch::Likely,
+            _ => GameSearch::Looking,
+        }
+    }
+
     fn resolve_target_game(&mut self) -> Option<WatchedGame> {
         // 1. Manual `--pid` override always wins directly.
         if self.watcher.override_pid().is_some() {
@@ -457,29 +540,25 @@ where
                     1.0
                 };
 
-                let probe_sample = self.presentmon.probe_candidate(fg.pid);
-                let is_presenting = probe_sample
-                    .as_ref()
-                    .is_some_and(|d| d.frames.fps >= min_fps);
+                let is_presenting = self.look_at(&fg).is_some_and(|fps| fps >= min_fps);
+                let Some(candidate) = &mut self.probe_candidate else {
+                    return self.active_game.clone();
+                };
 
                 if is_presenting {
                     self.unseen_candidate = None;
-                    let hits = match &self.probe_candidate {
-                        Some((prev, count)) if prev.pid == fg.pid => count.saturating_add(1),
-                        _ => 1,
-                    };
-                    if hits >= required_hits {
-                        self.active_game = Some(fg);
-                        self.probe_candidate = None;
-                    } else {
-                        self.probe_candidate = Some((fg, hits));
+                    candidate.hits = candidate.hits.saturating_add(1);
+                    if candidate.hits >= required_hits
+                        || candidate.is_game(self.active_game.is_some())
+                    {
+                        self.accept_candidate();
                     }
                 } else if self.active_game.is_none() && self.is_unseen_game(fg.pid) {
                     self.active_game = Some(fg);
                     self.probe_candidate = None;
                     self.unseen_candidate = None;
-                } else {
-                    self.probe_candidate = Some((fg, 0));
+                } else if let Some(candidate) = &mut self.probe_candidate {
+                    candidate.hits = 0;
                 }
             }
             None => {
@@ -527,6 +606,14 @@ where
             self.clear_frames();
             self.cached_enriched_api = None;
             self.last_pid = target_pid;
+        }
+        if let Some(first) = self.first_frames.take()
+            && Some(first.pid) == target_pid
+        {
+            self.keep_frames(&first);
+            if !first.samples.is_empty() {
+                self.pending_batches.push(first);
+            }
         }
 
         HUB_STAGE.enter(Stage::PresentMon);
@@ -605,7 +692,10 @@ mod tests {
         }
     }
 
-    struct StubPm;
+    #[derive(Default)]
+    struct StubPm {
+        frames_taken: bool,
+    }
     impl PresentMonBackend for StubPm {
         fn connect(&mut self) -> Result<String, PresentMonError> {
             Ok("3.5.0".into())
@@ -637,6 +727,9 @@ mod tests {
             _pid: u32,
             _pref: Option<u64>,
         ) -> Result<Vec<FrameSample>, PresentMonError> {
+            if std::mem::replace(&mut self.frames_taken, true) {
+                return Ok(Vec::new());
+            }
             Ok(vec![
                 FrameSample {
                     t_ms: 10.0,
@@ -677,7 +770,7 @@ mod tests {
             MockGpuReader::default(),
             MockCpuSensors::default(),
             GameWatcher::new(NoQueries, Arc::clone(&clock), GameWatcherConfig::default()),
-            PresentMonClient::new(StubPm, Arc::clone(&clock)),
+            PresentMonClient::new(StubPm::default(), Arc::clone(&clock)),
             StubEnricher(None),
             clock,
             300,
@@ -710,7 +803,7 @@ mod tests {
             Arc::clone(&clock),
             cfg,
         );
-        let pm = PresentMonClient::new(StubPm, Arc::clone(&clock));
+        let pm = PresentMonClient::new(StubPm::default(), Arc::clone(&clock));
         let mut hub = TelemetryHub::new(
             MockGpuReader::default(),
             MockCpuSensors::default(),
@@ -873,7 +966,7 @@ mod tests {
         // 1. Lock onto Hades 2.
         let s1 = hub.poll_snapshot();
         assert_eq!(s1.game.as_ref().unwrap().pid, 6360);
-        assert_eq!(hub.ring_buffer().len(), 1);
+        assert!(!hub.ring_buffer().is_empty());
 
         // 2. Focus moves to a completely unlisted non-3D app (not on any blocklist!).
         *fg.fg.lock().unwrap() = Some(ForegroundWindowInfo {
@@ -901,6 +994,242 @@ mod tests {
         assert_eq!(s_probe.game.as_ref().unwrap().pid, 6360); // 1st hit: still probing
         let s_promoted = hub.poll_snapshot();
         assert_eq!(s_promoted.game.as_ref().unwrap().pid, 8000); // 2nd hit: promoted!
+    }
+
+    /// Apps that present on their own schedule, on the test's clock.
+    mod looking {
+        use super::*;
+        use std::sync::Mutex;
+        use std::sync::atomic::Ordering;
+
+        /// Which app has the focus, and when each one draws: PID, first and last frame, ms apart.
+        struct Desktop {
+            focused: Mutex<u32>,
+            /// Questions about a window or process other than which one has the focus.
+            inspected: std::sync::atomic::AtomicU32,
+            apps: Vec<(u32, u64, u64, u64)>,
+            clock: Arc<MockClock>,
+        }
+        impl ForegroundWindowProvider for Arc<Desktop> {
+            fn focused_pid(&self) -> Option<u32> {
+                Some(*self.focused.lock().unwrap()).filter(|&pid| pid != 0)
+            }
+            fn query_foreground(&self) -> Option<ForegroundWindowInfo> {
+                self.inspected.fetch_add(1, Ordering::Relaxed);
+                self.focused_pid().map(|pid| ForegroundWindowInfo {
+                    pid,
+                    exe_name: format!("app{pid}.exe"),
+                    class_name: "AppWnd".into(),
+                    is_tool_window: false,
+                    is_minimized: false,
+                })
+            }
+            fn query_process_name(&self, pid: u32) -> Option<String> {
+                self.inspected.fetch_add(1, Ordering::Relaxed);
+                Some(format!("app{pid}.exe"))
+            }
+            fn is_process_alive(&self, _: u32) -> bool {
+                self.inspected.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// PresentMon's answers. It has a process's frames from when it is asked to track it.
+        struct Pm {
+            desktop: Arc<Desktop>,
+            read_until: std::collections::HashMap<u32, u64>,
+        }
+        impl Pm {
+            fn frames(&self, pid: u32, from: u64) -> Vec<FrameSample> {
+                let now = self.desktop.clock.now_unix_ms();
+                let apps = self.desktop.apps.iter().filter(|a| a.0 == pid);
+                apps.flat_map(|&(_, first, last, ms)| {
+                    (first..=last.min(now))
+                        .step_by(ms as usize)
+                        .filter(move |t| *t > from)
+                        .map(move |t| FrameSample {
+                            t_ms: t as f64,
+                            frametime_ms: ms as f32,
+                        })
+                })
+                .collect()
+            }
+        }
+        impl PresentMonBackend for Pm {
+            fn connect(&mut self) -> Result<String, PresentMonError> {
+                Ok("3.4.0".into())
+            }
+            fn disconnect(&mut self) {}
+            fn start_tracking(&mut self, pid: u32) -> Result<(), PresentMonError> {
+                self.read_until
+                    .insert(pid, self.desktop.clock.now_unix_ms());
+                Ok(())
+            }
+            fn stop_tracking(&mut self, pid: u32) -> Result<(), PresentMonError> {
+                self.read_until.remove(&pid);
+                Ok(())
+            }
+            fn poll_dynamic(
+                &mut self,
+                pid: u32,
+            ) -> Result<Option<DynamicPollSample>, PresentMonError> {
+                let now = self.desktop.clock.now_unix_ms();
+                let last_second = self.frames(pid, now.saturating_sub(1_000));
+                Ok(last_second.last().map(|_| DynamicPollSample {
+                    swapchain_address: 1,
+                    frames: FrameStats {
+                        fps: last_second.len() as f32,
+                        frametime_ms: 8.0,
+                        one_pct_low_fps: None,
+                    },
+                    present_mode: PresentMode::Unknown,
+                    graphics_api: GraphicsApi::Dxgi,
+                }))
+            }
+            fn consume_frames(
+                &mut self,
+                pid: u32,
+                _: Option<u64>,
+            ) -> Result<Vec<FrameSample>, PresentMonError> {
+                let frames = self.frames(pid, self.read_until[&pid]);
+                self.read_until
+                    .insert(pid, self.desktop.clock.now_unix_ms());
+                Ok(frames)
+            }
+        }
+
+        type Hub =
+            TelemetryHub<MockGpuReader, MockCpuSensors, Arc<Desktop>, Pm, StubEnricher, MockClock>;
+
+        fn setup(apps: Vec<(u32, u64, u64, u64)>) -> (Hub, Arc<Desktop>) {
+            let clock = Arc::new(MockClock::new(10));
+            let desktop = Arc::new(Desktop {
+                focused: Mutex::new(0),
+                inspected: Default::default(),
+                apps,
+                clock: Arc::clone(&clock),
+            });
+            let pm = Pm {
+                desktop: Arc::clone(&desktop),
+                read_until: Default::default(),
+            };
+            let hub = TelemetryHub::new(
+                MockGpuReader::default(),
+                MockCpuSensors::default(),
+                GameWatcher::new(
+                    Arc::clone(&desktop),
+                    Arc::clone(&clock),
+                    GameWatcherConfig::default(),
+                ),
+                PresentMonClient::new(pm, Arc::clone(&clock)),
+                StubEnricher(None),
+                clock,
+                3_000,
+            );
+            (hub, desktop)
+        }
+
+        /// The app's loop until `until`: a snapshot every 500 ms and close looks in between.
+        /// Returns when `pid` was tracked, and how many close looks there were.
+        fn run(hub: &mut Hub, desktop: &Desktop, pid: u32, until: u64) -> (Option<u64>, u32) {
+            let (mut next_snapshot, mut looks) = (0, 0);
+            loop {
+                let now = desktop.clock.now_unix_ms();
+                if now >= until {
+                    return (None, looks);
+                }
+                if now >= next_snapshot {
+                    if hub.poll_snapshot().game.is_some_and(|g| g.pid == pid) {
+                        return (Some(now), looks);
+                    }
+                    next_snapshot = now + 500;
+                } else if hub.is_looking_for_game() {
+                    looks += 1;
+                    if hub.look_for_game() == GameSearch::Found {
+                        next_snapshot = now;
+                        continue;
+                    }
+                }
+                desktop.clock.advance_ms(50);
+            }
+        }
+
+        #[test]
+        fn a_running_game_is_found_soon_and_its_graph_has_the_first_frames() {
+            let (mut hub, desktop) = setup(vec![(7, 0, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            let (found, _) = run(&mut hub, &desktop, 7, 20_000);
+            assert!(found.is_some_and(|at| at <= 10_400), "{found:?}");
+            let first = hub.ring_buffer().iter().next().unwrap().t_ms;
+            assert!(first < 10_010.0, "{first}");
+            let sent: usize = hub
+                .drain_frame_batches()
+                .iter()
+                .map(|b| b.samples.len())
+                .sum();
+            assert_eq!(sent, hub.ring_buffer().len());
+        }
+
+        #[test]
+        fn a_close_look_never_inspects_the_app() {
+            let (mut hub, desktop) = setup(vec![(7, 0, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            hub.poll_snapshot();
+            let before = desktop.inspected.load(Ordering::Relaxed);
+            while hub.look_for_game() != GameSearch::Found {
+                assert!(hub.is_looking_for_game());
+                desktop.clock.advance_ms(50);
+            }
+            assert_eq!(desktop.inspected.load(Ordering::Relaxed), before);
+        }
+
+        #[test]
+        fn a_game_that_loads_for_long_is_found_soon_after_its_first_frame() {
+            let (mut hub, desktop) = setup(vec![(7, 25_100, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            let (found, looks) = run(&mut hub, &desktop, 7, 40_000);
+            assert!(found.is_some_and(|at| at <= 26_000), "{found:?}");
+            assert!(looks < 75, "{looks} looks: none while nothing happens");
+        }
+
+        #[test]
+        fn an_app_that_draws_little_costs_a_few_looks() {
+            // Nothing to see, a short animation, and a cursor that blinks every two seconds.
+            for app in [(7, 1, 1, 1), (7, 10_200, 10_450, 8), (7, 0, 99_000, 2_000)] {
+                let (mut hub, desktop) = setup(vec![app]);
+                *desktop.focused.lock().unwrap() = 7;
+                let (found, looks) = run(&mut hub, &desktop, 8, 60_000);
+                assert_eq!(found, None);
+                assert!(looks < 75, "{looks}");
+            }
+        }
+
+        #[test]
+        fn another_game_takes_over_only_when_it_draws_for_longer() {
+            let apps = vec![(7, 0, 99_000, 8), (8, 0, 99_000, 8), (9, 0, 20_400, 8)];
+            let (mut hub, desktop) = setup(apps);
+            *desktop.focused.lock().unwrap() = 7;
+            run(&mut hub, &desktop, 7, 15_000);
+            desktop.clock.set_unix_ms(20_000);
+            *desktop.focused.lock().unwrap() = 8;
+            let (found, _) = run(&mut hub, &desktop, 8, 30_000);
+            assert!(
+                found.is_some_and(|at| (20_500..=20_800).contains(&at)),
+                "{found:?}"
+            );
+        }
+
+        #[test]
+        fn a_lost_focus_in_between_doesnt_end_the_search() {
+            let (mut hub, desktop) = setup(vec![(7, 0, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            assert!(hub.poll_snapshot().game.is_none());
+            *desktop.focused.lock().unwrap() = 0;
+            desktop.clock.advance_ms(50);
+            assert_eq!(hub.look_for_game(), GameSearch::Looking);
+            hub.set_tuning_only(true);
+            assert_eq!(hub.look_for_game(), GameSearch::Idle);
+        }
     }
 
     /// A desktop on which PresentMon connects but has no frames for any app, as on Parsec's
