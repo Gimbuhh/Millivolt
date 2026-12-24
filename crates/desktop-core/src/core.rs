@@ -2416,6 +2416,35 @@ fn report_hub_stall(reported: &mut Option<Stage>) {
     }
 }
 
+/// Fills the overlay's graph when it appears: while it was hidden, or not running, it got no frames.
+#[derive(Default)]
+struct GraphHistory {
+    /// The overlay process that has them ([`OverlaySupervisor::running_start`]).
+    sent_to: Option<u64>,
+}
+
+impl GraphHistory {
+    /// The graph's width in time and the longest it runs behind.
+    const SPAN_MS: f64 = 7_000.0;
+
+    fn send(
+        &mut self,
+        overlay: &mut OverlaySupervisor,
+        hub: Option<&LiveTelemetryHub>,
+        layout: &OverlayLayout,
+    ) {
+        let running = overlay.running_start();
+        if running == self.sent_to || running.is_none() || !layout.sections.frametime_graph.enabled
+        {
+            return;
+        }
+        self.sent_to = running;
+        if let Some(frames) = hub.and_then(|hub| hub.recent_frames(Self::SPAN_MS)) {
+            overlay.send_frame_history(&frames);
+        }
+    }
+}
+
 fn run_hub_loop(
     core: Arc<AppCore>,
     stop: Arc<AtomicBool>,
@@ -2455,6 +2484,7 @@ fn run_hub_loop(
     }
     let mut mock_src = core.mock_mode.then(AnimatedMockSource::new);
     let mut overlay = OverlaySupervisor::new(!enable_overlay);
+    let mut graph_history = GraphHistory::default();
     let mut pm_monitor = PresentModeMonitor::default();
     let mut game_active = false;
     let mut effective_visible = compute_effective_overlay_visible(overlay_mode, game_active);
@@ -2554,6 +2584,7 @@ fn run_hub_loop(
                 effective_visible = next_vis;
                 if effective_visible {
                     overlay.ensure_started(&layout, true);
+                    graph_history.send(&mut overlay, live_hub.as_ref(), &layout);
                 }
                 overlay.send_visibility(effective_visible);
             }
@@ -2641,7 +2672,7 @@ fn run_hub_loop(
                         let _ = tx.send(BenchEvent::Frames(batch.clone()));
                     }
                     if graph_streaming {
-                        overlay.send_frame_batch(batch);
+                        overlay.send_frame_batch(&batch);
                     }
                 }
                 (s, hub.presentmon_status())
@@ -2723,6 +2754,7 @@ fn run_hub_loop(
                 effective_visible = next_vis;
                 if effective_visible {
                     overlay.ensure_started(&layout, true);
+                    graph_history.send(&mut overlay, live_hub.as_ref(), &layout);
                 }
                 overlay.send_visibility(effective_visible);
             }
@@ -2777,6 +2809,11 @@ fn run_hub_loop(
         // 5. Fast frametime batch streaming (up to graph_hz) while overlay & graph are visible.
         let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
         let frames_wanted = !tuning_only && (graph_streaming || bench_tx.is_some());
+        if graph_streaming {
+            graph_history.send(&mut overlay, live_hub.as_ref(), &layout);
+        } else {
+            graph_history.sent_to = None;
+        }
         if frames_wanted && now >= next_frame {
             HUB_STAGE.enter(Stage::Frames);
             let batch_opt = if let Some(ref mut hub) = live_hub {
@@ -2797,7 +2834,7 @@ fn run_hub_loop(
                     if let Ok(mut g) = core.state.write() {
                         g.preview_frames.push_slice(&batch.samples);
                     }
-                    overlay.send_frame_batch(batch);
+                    overlay.send_frame_batch(&batch);
                 }
             }
             let frame_hz = if graph_streaming {

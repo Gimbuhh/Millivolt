@@ -290,7 +290,10 @@ impl OverlayProcess {
     fn send_frame_batch(&mut self, batch: FrameBatch) -> Result<()> {
         const MAX_SAMPLES_PER_IPC_FRAME: usize = 256;
         if batch.samples.len() <= MAX_SAMPLES_PER_IPC_FRAME {
-            return self.send(&OverlayCommand::FrameBatch { batch });
+            return self.send(&OverlayCommand::FrameBatch {
+                batch,
+                history: false,
+            });
         }
         for chunk in batch.samples.chunks(MAX_SAMPLES_PER_IPC_FRAME) {
             self.send(&OverlayCommand::FrameBatch {
@@ -298,6 +301,7 @@ impl OverlayProcess {
                     pid: batch.pid,
                     samples: chunk.to_vec(),
                 },
+                history: false,
             })?;
         }
         Ok(())

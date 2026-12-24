@@ -1,57 +1,54 @@
-//! Frametime graph display cursor (`GraphCursor`), Y-axis scaler (`GraphYAxisScaler`),
-//! and invariant fixed-time bucket downsampling.
+//! The frame-time graph: which moment is at its right edge (`GraphCursor`), where its columns of
+//! frames stand on screen (`GraphGrid`), and the range of its Y axis (`GraphYAxisScaler`).
 
-use millivolt_shared::{
-    DEFAULT_GRAPH_BUCKET_MS, DEFAULT_GRAPH_WINDOW_MS, FixedTimeBucket, FrameRingBuffer,
-    GraphYAxisMode,
-};
+use millivolt_shared::{DEFAULT_GRAPH_WINDOW_MS, FrameRingBuffer, GraphColumn, GraphYAxisMode};
 
-/// Minimum render-behind lag (1 complete 25 ms bucket) behind `latest_sample_t_ms`.
-/// Strictly prevents right-edge blank gaps, partial-bucket jitter, and Alt-Tab scroll-off.
-pub const GRAPH_MIN_LAG_MS: f64 = DEFAULT_GRAPH_BUCKET_MS;
+/// Narrowest stretch of time in one column. Narrower ones hold so few frames that a steady
+/// line looks dotted.
+const COLUMN_MS: f64 = 40.0;
 
-/// Minimum target render-behind lag (ms) when PresentMon ETW flushes smoothly (~16-32 ms).
-pub const GRAPH_MIN_TARGET_LAG_MS: f64 = 75.0;
+/// [`GraphGrid::margin_ms`] before the graph has been drawn.
+pub const DEFAULT_GRAPH_MARGIN_MS: f64 = COLUMN_MS * 2.0;
 
-/// Maximum target render-behind lag (ms) when Windows ETW / D3D12 Independent Flip delivers
-/// frames in heavy ~500-1000 ms bursts.
-pub const GRAPH_MAX_TARGET_LAG_MS: f64 = 1_250.0;
+/// Frames that came late once may do so again: the longest delay is kept for a while, then fades.
+const LATE_KEEP_MS: f64 = 5_000.0;
+const LATE_FADE_MS: f64 = 10_000.0;
 
-/// Maximum inter-batch wall-clock gap (ms) treated as active streaming burstiness.
-/// Longer silences are treated as game pauses / Alt-Tab / loading screens so they do not inflate
-/// the adaptive jitter buffer.
-const MAX_STREAMING_BURST_GAP_MS: f64 = 1_500.0;
+/// Longest delivery delay the graph waits for.
+const MOST_LATE_MS: f64 = 1_500.0;
 
-/// Slow time-based decay constant (ms) for shrinking `observed_burst_ms` back down once bursts
-/// subside, ensuring alternating 500 ms / 1000 ms cycles never shrink prematurely.
-const BURST_DECAY_TAU_MS: f64 = 15_000.0;
+/// The graph closes in on where it should be with this time constant.
+const FOLLOW_MS: f64 = 250.0;
 
-/// Adaptive jitter-buffer playout cursor for the frametime graph.
+/// Slowest the graph runs while it falls back to wait for later frames, as a share of real time.
+const SLOWEST: f64 = 0.35;
+
+/// The Y axis makes room for a spike with this time constant.
+const RISE_MS: f64 = 50.0;
+
+/// A source's clock that steps back by this much, or ahead by [`CLOCK_AHEAD_MS`], is a new clock.
+const CLOCK_BACK_MS: f64 = 2_000.0;
+const CLOCK_AHEAD_MS: f64 = 20_000.0;
+
+/// Chooses the moment at the graph's right edge.
 ///
-/// Measures the real inter-batch arrival cadence from PresentMon and automatically sizes its
-/// render-behind buffer (`75 ms` when ETW flushes smoothly, up to `1250 ms` if ETW bursts every
-/// ~1000 ms). Advances at constant `1.00x` real-time speed inside the buffer band so motion is
-/// completely free of freezes, lurches, and speed rubber-banding, while clamping strictly to
-/// `<= latest_sample_t_ms - GRAPH_MIN_LAG_MS` so Alt-Tab / pauses never scroll the graph off screen.
-#[derive(Clone, Debug)]
+/// Frames arrive in groups and late, so the graph runs a little behind them: as far as frames have
+/// recently been late, and no further. It moves at the speed of real time, waits at the newest
+/// frame while none arrive, and slides after them when they do.
+#[derive(Clone, Debug, Default)]
 pub struct GraphCursor {
-    latest_sample_t_ms: Option<f64>,
-    display_t_ms: Option<f64>,
-    last_step_local_ms: Option<f64>,
-    last_batch_local_ms: Option<f64>,
-    observed_burst_ms: f64,
-}
-
-impl Default for GraphCursor {
-    fn default() -> Self {
-        Self {
-            latest_sample_t_ms: None,
-            display_t_ms: None,
-            last_step_local_ms: None,
-            last_batch_local_ms: None,
-            observed_burst_ms: 40.0,
-        }
-    }
+    /// Present time of the newest frame, on the source's clock.
+    newest_ms: Option<f64>,
+    /// Smallest difference seen between our clock and the source's when a frame arrived.
+    offset_ms: f64,
+    late_ms: f64,
+    /// When frames were last about that late.
+    late_at_ms: f64,
+    last_arrival_ms: f64,
+    head_ms: Option<f64>,
+    last_step_ms: f64,
+    /// Distance to keep from the newest frame, so the last column is finished.
+    margin_ms: f64,
 }
 
 impl GraphCursor {
@@ -59,114 +56,133 @@ impl GraphCursor {
         *self = Self::default();
     }
 
-    /// Current adaptive render-behind lag target (ms) derived from observed ETW arrival cadence.
-    pub fn target_lag_ms(&self) -> f64 {
-        (self.observed_burst_ms * 1.15 + GRAPH_MIN_LAG_MS)
-            .clamp(GRAPH_MIN_TARGET_LAG_MS, GRAPH_MAX_TARGET_LAG_MS)
-    }
-
-    /// Record the newest sample timestamp from a newly arrived PresentMon batch at monotonic
-    /// `now_local_ms`.
-    pub fn observe_batch(&mut self, sample_t_ms: f64, now_local_ms: f64) {
-        if !sample_t_ms.is_finite() || !now_local_ms.is_finite() {
-            return;
+    /// Note frames that arrived at `now_ms`, oldest first. Returns `true` if they are on another
+    /// clock than the ones before, which then don't belong on the same graph.
+    pub fn observe(&mut self, present_times: &[f64], now_ms: f64) -> bool {
+        let Some(&newest) = present_times.last().filter(|t| t.is_finite()) else {
+            return false;
+        };
+        let offset = now_ms - newest;
+        let Some(previous) = self.newest_ms else {
+            self.newest_ms = Some(newest);
+            self.offset_ms = offset;
+            self.last_arrival_ms = now_ms;
+            return false;
+        };
+        let waited = now_ms - self.last_arrival_ms;
+        if newest < previous - CLOCK_BACK_MS || newest > previous + waited + CLOCK_AHEAD_MS {
+            self.reset();
+            self.observe(present_times, now_ms);
+            return true;
         }
-        let advanced = match self.latest_sample_t_ms {
-            Some(prev) if sample_t_ms > prev => {
-                self.latest_sample_t_ms = Some(sample_t_ms);
-                true
-            }
-            Some(prev) if (prev - sample_t_ms) > 2_000.0 => {
-                // Major backward clock reset (session/game restart).
-                self.reset();
-                self.latest_sample_t_ms = Some(sample_t_ms);
-                self.last_batch_local_ms = Some(now_local_ms);
-                return;
-            }
-            Some(_) => false,
-            None => {
-                self.latest_sample_t_ms = Some(sample_t_ms);
-                self.last_batch_local_ms = Some(now_local_ms);
-                return;
-            }
-        };
+        self.newest_ms = Some(newest.max(previous));
+        self.offset_ms = self.offset_ms.min(offset);
+        self.last_arrival_ms = now_ms;
 
-        if advanced {
-            if let Some(prev_arrival) = self.last_batch_local_ms {
-                let gap = now_local_ms - prev_arrival;
-                if gap > 0.0 && gap <= MAX_STREAMING_BURST_GAP_MS {
-                    if gap > self.observed_burst_ms {
-                        // Instant rise so a single large ETW burst immediately widens the runway.
-                        self.observed_burst_ms = gap;
-                    } else {
-                        // Slow time-based exponential decay back toward smooth low-latency mode.
-                        let alpha = 1.0 - (-gap / BURST_DECAY_TAU_MS).exp();
-                        self.observed_burst_ms += (gap - self.observed_burst_ms) * alpha;
-                    }
-                }
-            }
-            self.last_batch_local_ms = Some(now_local_ms);
+        // A frame is reported once the next one is presented, so the second one tells how long
+        // this group had to wait. A game that hangs sends nothing, which is not a late delivery.
+        let ready = present_times.get(1).copied().unwrap_or(newest);
+        let late = (now_ms - self.offset_ms - ready)
+            .min(waited)
+            .clamp(0.0, MOST_LATE_MS);
+        if late >= self.late_ms * 0.9 {
+            self.late_ms = self.late_ms.max(late);
+            self.late_at_ms = now_ms;
+        } else if now_ms - self.late_at_ms > LATE_KEEP_MS {
+            self.late_ms += (late - self.late_ms) * (1.0 - (-waited / LATE_FADE_MS).exp());
         }
+        false
     }
 
-    /// Advance the display cursor for a render tick at monotonic `now_local_ms`.
-    /// Returns `(head_t_ms, should_animate)`.
-    pub fn step(&mut self, now_local_ms: f64) -> (Option<f64>, bool) {
-        let Some(latest) = self.latest_sample_t_ms else {
-            return (None, false);
-        };
+    /// How far behind the newest possible frame the graph runs.
+    pub fn delay_ms(&self) -> f64 {
+        self.late_ms * 1.1 + self.margin_ms
+    }
 
-        let dt_ms = self
-            .last_step_local_ms
-            .map(|prev| (now_local_ms - prev).clamp(0.0, 100.0))
-            .unwrap_or(16.67);
-        self.last_step_local_ms = Some(now_local_ms);
-
-        let target_lag = self.target_lag_ms();
-        let target = latest - target_lag;
-        let max_head = latest - GRAPH_MIN_LAG_MS;
-
-        let next = match self.display_t_ms {
-            None => target,
-            Some(prev) => {
-                let actual_lag = latest - prev;
-                if actual_lag > target_lag + 2_000.0 || actual_lag < -2_000.0 {
-                    // Resumed after a long Alt-Tab or loading screen: re-anchor cleanly.
-                    target
-                } else if actual_lag > target_lag + 30.0 {
-                    // Excess buffered lag (e.g. bursts subsided): trim gently at up to 1.08x so
-                    // scroll speed looks completely steady while gradually reclaiming latency.
-                    let excess = actual_lag - target_lag;
-                    let rate = (1.0 + excess / 3_000.0).clamp(1.0, 1.08);
-                    (prev + dt_ms * rate).min(max_head)
-                } else if actual_lag >= GRAPH_MIN_LAG_MS + 15.0 {
-                    // Inside the normal sawtooth jitter band: pure 1.00x real-time glide.
-                    (prev + dt_ms).min(max_head)
-                } else {
-                    // Approaching `max_head` (game paused / Alt-Tabbed, or cold-start first burst):
-                    // ease smoothly through the final cushion, then park cleanly at `max_head`.
-                    let cushion = (max_head - prev).max(0.0);
-                    if cushion > 0.5 {
-                        prev + (dt_ms * 0.5).min(cushion)
-                    } else {
-                        prev.min(max_head)
-                    }
-                }
+    /// The moment at the right edge at `now_ms`. `margin_ms` is the distance to keep from the
+    /// newest frame.
+    pub fn step(&mut self, now_ms: f64, margin_ms: f64) -> Option<f64> {
+        let newest = self.newest_ms?;
+        self.margin_ms = margin_ms;
+        let limit = newest - margin_ms;
+        let goal = (now_ms - self.offset_ms - self.delay_ms()).min(limit);
+        let elapsed = (now_ms - self.last_step_ms).max(0.0);
+        self.last_step_ms = now_ms;
+        let head = match self.head_ms {
+            Some(head) if (goal - head).abs() < DEFAULT_GRAPH_WINDOW_MS => {
+                let moved = head + elapsed;
+                let follow = 1.0 - (-elapsed / FOLLOW_MS).exp();
+                (moved + (goal - moved) * follow)
+                    .max(head + elapsed * SLOWEST)
+                    .min(limit)
+                    .max(head)
             }
+            _ => goal,
         };
-
-        self.display_t_ms = Some(next);
-        let should_animate = (max_head - next) > 0.5;
-        (Some(next), should_animate)
+        self.head_ms = Some(head);
+        Some(head)
     }
 
-    /// Peek current cursor state without mutating `last_step_local_ms` (used by scheduler polling).
+    /// Whether the graph still has frames to move on to.
     pub fn has_runway(&self) -> bool {
-        let (Some(latest), Some(cur)) = (self.latest_sample_t_ms, self.display_t_ms) else {
-            return self.latest_sample_t_ms.is_some();
+        match (self.newest_ms, self.head_ms) {
+            (Some(newest), Some(head)) => newest - self.margin_ms - head > 0.5,
+            (newest, _) => newest.is_some(),
+        }
+    }
+}
+
+/// Where the graph's columns stand, in whole pixels.
+///
+/// A column is a whole number of pixels wide and the graph moves by whole pixels, so every point
+/// is drawn exactly alike in each picture. Thin lines that move by fractions of a pixel change
+/// their brightness each time and shimmer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphGrid {
+    width_px: i64,
+    ms_per_px: f64,
+    column_px: i64,
+}
+
+impl GraphGrid {
+    pub fn new(width_px: u32) -> Self {
+        let width_px = i64::from(width_px.max(1));
+        let ms_per_px = DEFAULT_GRAPH_WINDOW_MS / width_px as f64;
+        Self {
+            width_px,
+            ms_per_px,
+            column_px: ((COLUMN_MS / ms_per_px).round() as i64).max(1),
+        }
+    }
+
+    pub fn column_ms(&self) -> f64 {
+        self.ms_per_px * self.column_px as f64
+    }
+
+    /// Distance the right edge keeps from the newest frame, so that only finished columns show.
+    pub fn margin_ms(&self) -> f64 {
+        self.column_ms() * 2.0
+    }
+
+    /// The columns in view with `head_ms` at the right edge, and one more on either side. Each
+    /// comes with the distance of its middle from the left edge in pixels.
+    pub fn columns(&self, ring: &FrameRingBuffer, head_ms: f64) -> Vec<(f32, GraphColumn)> {
+        let Some(newest) = ring.latest().map(|s| s.t_ms) else {
+            return Vec::new();
         };
-        let max_head = latest - GRAPH_MIN_LAG_MS;
-        (max_head - cur) > 0.5
+        if !head_ms.is_finite() || !newest.is_finite() {
+            return Vec::new();
+        }
+        let middle = |index: i64| (index as f64 + 0.5) * self.column_px as f64;
+        let finished = (newest / self.column_ms()).floor() as i64 - 1;
+        let right_px = ((head_ms / self.ms_per_px).floor()).min(middle(finished).floor()) as i64;
+        let left_px = right_px - self.width_px;
+        let first = left_px.div_euclid(self.column_px) - 1;
+        let last = (right_px.div_euclid(self.column_px) + 1).min(finished);
+        ring.graph_columns(self.column_ms(), first, last)
+            .into_iter()
+            .map(|c| ((middle(c.index) - left_px as f64) as f32, c))
+            .collect()
     }
 }
 
@@ -197,10 +213,8 @@ impl GraphYAxisScaler {
         observed_max_ms: Option<f32>,
         now_ms: f64,
     ) -> (f32, f32) {
-        let dt_ms = self
-            .last_update_ms
-            .map(|prev| (now_ms - prev).clamp(0.0, 500.0))
-            .unwrap_or(16.6);
+        let since_last_ms = self.last_update_ms.map(|prev| now_ms - prev);
+        let dt_ms = since_last_ms.unwrap_or(16.6).clamp(0.0, 500.0);
         self.last_update_ms = Some(now_ms);
 
         match mode {
@@ -221,18 +235,24 @@ impl GraphYAxisScaler {
                     .min(250.0);
 
                 if target > self.current_max_ms {
-                    // Expand immediately so spikes never clip off the top.
-                    self.current_max_ms = snap_ceiling(target);
+                    // Rise fast but not in one jump, which would flash. A picture that doesn't
+                    // follow another one gets its range at once.
+                    let ceiling = snap_ceiling(target);
+                    let follows = since_last_ms.is_some_and(|ms| ms > 0.0 && ms < 500.0);
+                    let next = ease_range(self.current_max_ms, ceiling, dt_ms / RISE_MS);
+                    self.current_max_ms = if follows && next < ceiling * 0.98 {
+                        next
+                    } else {
+                        ceiling
+                    };
                     self.below_since_ms = None;
                 } else if target < self.current_max_ms * 0.85 {
                     // Hold steady for 1.0 s after a spike leaves the visible window, then ease
                     // smoothly down (~350 ms time constant) so a 150 ms hitch recovers in ~1.5 s.
                     let since = *self.below_since_ms.get_or_insert(now_ms);
                     if now_ms - since >= 1_000.0 {
-                        let alpha = (1.0 - (-dt_ms / 350.0).exp()) as f32;
                         let target_snapped = snap_ceiling(target.max(floor));
-                        let next = self.current_max_ms
-                            + (target_snapped - self.current_max_ms) * alpha.clamp(0.02, 0.5);
+                        let next = ease_range(self.current_max_ms, target_snapped, dt_ms / 350.0);
                         if (next - target_snapped).abs() < 0.25 {
                             self.current_max_ms = target_snapped;
                             self.below_since_ms = None;
@@ -254,6 +274,12 @@ impl GraphYAxisScaler {
     }
 }
 
+/// Move a range from `from` towards `to`, by the same ratio in the same time. The line on screen
+/// then moves evenly, however far apart they are.
+fn ease_range(from: f32, to: f32, time_constants: f64) -> f32 {
+    to * (from / to).powf((-time_constants).exp() as f32)
+}
+
 const CEILING_STEPS: &[f32] = &[
     6.0, 10.0, 16.7, 20.0, 25.0, 33.3, 50.0, 66.7, 100.0, 150.0, 250.0,
 ];
@@ -268,132 +294,177 @@ fn snap_ceiling(raw_ms: f32) -> f32 {
     250.0
 }
 
-/// Downsample `ring` into invariant 25 ms absolute-time buckets over a 5.0-second rolling window
-/// anchored at `t_head_ms` for flicker-free sub-pixel scrolling while preserving every spike.
-pub fn graph_fixed_time_buckets(
-    ring: &FrameRingBuffer,
-    t_head_ms: Option<f64>,
-) -> Vec<FixedTimeBucket> {
-    let Some(head) = t_head_ms.or_else(|| ring.latest().map(|s| s.t_ms)) else {
-        return Vec::new();
-    };
-    ring.downsample_fixed_buckets(head, DEFAULT_GRAPH_WINDOW_MS, DEFAULT_GRAPH_BUCKET_MS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use millivolt_shared::FrameSample;
 
-    #[test]
-    fn graph_cursor_glides_smoothly_under_smooth_etw_cadence_and_pauses_cleanly() {
-        let mut cur = GraphCursor::default();
-        let mut local = 1_000.0;
-        let mut pm_t = 50_000.0;
+    const MARGIN: f64 = 50.0;
+    const TICK: f64 = 16.67;
 
-        // 500 consecutive 60 Hz ticks (8+ seconds) with smooth 33.3 ms ETW cadence:
-        // stays at minimum ~75 ms lag, zero freezes, never drifts past `pm_t - 25 ms`.
-        let mut prev_head = None;
-        for tick in 0..500 {
-            local += 16.67;
-            if tick % 2 == 0 {
-                pm_t += 33.34;
-                cur.observe_batch(pm_t, local);
+    /// Frames of a game with frame times from `frametime`, delivered at the times in `arrivals`.
+    /// Returns the right edge's distance from now at each tick, and each step it made.
+    fn play(
+        cursor: &mut GraphCursor,
+        seconds: f64,
+        frametime: impl Fn(f64) -> f64,
+        delivers: impl Fn(f64) -> bool,
+    ) -> Vec<(f64, f64, f64)> {
+        const CLOCK: f64 = 50_000.0;
+        let (mut now, mut presented, mut waiting) = (0.0, 0.0, Vec::new());
+        let mut heads: Vec<(f64, f64, f64)> = Vec::new();
+        while now < seconds * 1_000.0 {
+            now += TICK;
+            while presented + frametime(presented) <= now {
+                presented += frametime(presented);
+                waiting.push(presented + CLOCK);
             }
-            let (head, active) = cur.step(local);
-            let h = head.unwrap();
-            assert!(h <= pm_t - GRAPH_MIN_LAG_MS + 1e-6);
-            if let Some(p) = prev_head {
-                assert!(h > p, "tick {tick}: cursor froze unexpectedly ({h} <= {p})");
+            if delivers(now) && !waiting.is_empty() {
+                assert!(!cursor.observe(&waiting, now));
+                waiting.clear();
             }
-            assert!(active, "tick {tick}: cursor went idle during active stream");
-            prev_head = Some(h);
+            if let Some(head) = cursor.step(now, MARGIN) {
+                let head = head - CLOCK;
+                let step = heads
+                    .last()
+                    .map_or(TICK, |(_, previous, _)| head - previous);
+                heads.push((now, head, step));
+            }
         }
-        assert!(
-            cur.target_lag_ms() <= 80.0,
-            "smooth ETW should stay near minimum latency (got {:.1} ms)",
-            cur.target_lag_ms()
-        );
-
-        // Pause game (0 new frames for 4 seconds): glides smoothly to `pm_t - 25 ms` then idles.
-        for _ in 0..20 {
-            local += 16.67;
-            cur.step(local);
-        }
-        local += 4_000.0;
-        let (paused_head, active_paused) = cur.step(local);
-        assert!((paused_head.unwrap() - (pm_t - GRAPH_MIN_LAG_MS)).abs() < 0.5);
-        assert!(!active_paused);
-
-        // Resume after 4 s Alt-Tab: gap > 1.5 s must NOT inflate `target_lag_ms`, and cursor
-        // re-anchors cleanly without blank gap.
-        let lag_before_resume = cur.target_lag_ms();
-        pm_t += 4_000.0;
-        cur.observe_batch(pm_t, local);
-        assert!(
-            (cur.target_lag_ms() - lag_before_resume).abs() < 1e-6,
-            "Alt-Tab silence must not inflate adaptive burst buffer"
-        );
-        let (resumed_head, active_resumed) = cur.step(local);
-        assert!(active_resumed);
-        assert!((pm_t - resumed_head.unwrap() - cur.target_lag_ms()).abs() < 1.0);
+        heads
     }
 
     #[test]
-    fn graph_cursor_adapts_to_500ms_and_1000ms_etw_bursts_without_freezing() {
-        let mut cur = GraphCursor::default();
-        let mut local = 0.0;
-        let mut pm_t = 10_000.0;
+    fn a_steady_game_moves_at_the_speed_of_time_just_behind_the_newest_frame() {
+        let mut cursor = GraphCursor::default();
+        let heads = play(&mut cursor, 10.0, |_| 8.3, |_| true);
+        for (now, head, step) in heads.iter().filter(|h| h.0 > 2_000.0) {
+            assert!((step - TICK).abs() < 0.5, "step {step} at {now}");
+            assert!(now - head < 100.0, "{} behind at {now}", now - head);
+        }
+    }
 
-        // Replicate exact observed Hades 2 burst pattern: 1018 ms, 485 ms, 490 ms repeating.
-        let burst_pattern_ms = [1_018.0, 485.0, 490.0];
-        let mut pattern_idx = 0usize;
-        let mut next_burst_at = burst_pattern_ms[0];
+    #[test]
+    fn frames_that_come_in_bursts_dont_stop_the_graph() {
+        // Seen with Hades II: 1,018, 485 and 490 ms between deliveries.
+        let due = |now: f64| {
+            let t = now % 1_993.0;
+            [0.0, 1_018.0, 1_503.0]
+                .iter()
+                .any(|d| (0.0..TICK).contains(&(t - d)))
+        };
+        let mut cursor = GraphCursor::default();
+        let heads = play(&mut cursor, 20.0, |_| 4.2, due);
+        for (now, _, step) in heads.iter().filter(|h| h.0 > 5_000.0) {
+            assert!((step - TICK).abs() < 1.5, "step {step} at {now}");
+        }
+        assert!((900.0..1_300.0).contains(&cursor.delay_ms()));
+    }
 
-        // Seed initial batch at t=0.
-        cur.observe_batch(pm_t, local);
-        let _ = cur.step(local);
-
-        let mut prev_head = None;
-        let mut steady_ticks = 0usize;
-        // Run 15 seconds at 60 Hz (900 ticks).
-        for tick in 1..=900 {
-            local += 16.67;
-            if local >= next_burst_at {
-                let burst_span = burst_pattern_ms[pattern_idx % burst_pattern_ms.len()];
-                pm_t += burst_span;
-                cur.observe_batch(pm_t, local);
-                pattern_idx += 1;
-                next_burst_at += burst_pattern_ms[pattern_idx % burst_pattern_ms.len()];
+    #[test]
+    fn a_hitch_is_caught_up_with_at_once_and_doesnt_delay_the_graph() {
+        // One frame of 1.5 s, as when a game loads.
+        let mut cursor = GraphCursor::default();
+        let slow = |t: f64| {
+            if (3_000.0..3_008.0).contains(&t) {
+                1_500.0
+            } else {
+                8.0
             }
-            let (head, active) = cur.step(local);
-            let h = head.unwrap();
-            assert!(h <= pm_t - GRAPH_MIN_LAG_MS + 1e-6);
+        };
+        let heads = play(&mut cursor, 8.0, slow, |_| true);
+        assert!(heads.iter().all(|(_, _, step)| *step >= 0.0));
+        for (now, head, _) in heads.iter().filter(|h| h.0 > 5_800.0) {
+            assert!(now - head < 110.0, "{} behind at {now}", now - head);
+        }
+        assert!(cursor.delay_ms() < 110.0, "{}", cursor.delay_ms());
+    }
 
-            // After the very first 1018 ms burst warms up the adaptive jitter buffer (tick > 65),
-            // every single 60 Hz tick for the remaining 14 seconds must advance smoothly at ~1.0x!
-            if tick > 65 {
-                steady_ticks += 1;
-                assert!(active, "tick {tick}: froze during 500/1000 ms burst cycle");
-                if let Some(p) = prev_head {
-                    let step_ms = h - p;
-                    assert!(
-                        step_ms > 15.0 && step_ms < 19.0,
-                        "tick {tick}: non-uniform scroll step {step_ms:.2} ms"
-                    );
+    #[test]
+    fn older_frames_sent_at_the_start_dont_count_as_late() {
+        let mut cursor = GraphCursor::default();
+        for part in 0..5 {
+            let times: Vec<f64> = (0..250)
+                .map(|i| 1_000.0 + f64::from(part * 250 + i) * 4.0)
+                .collect();
+            assert!(!cursor.observe(&times, 100.0));
+        }
+        assert!(cursor.has_runway());
+        assert_eq!(cursor.step(100.0, MARGIN), Some(5_996.0 - MARGIN));
+        assert!(!cursor.has_runway());
+    }
+
+    #[test]
+    fn another_clock_starts_the_graph_again() {
+        let mut cursor = GraphCursor::default();
+        assert!(!cursor.observe(&[90_000.0], 0.0));
+        cursor.step(16.0, MARGIN);
+        assert!(!cursor.observe(&[89_990.0], 16.0), "slightly out of order");
+        assert!(cursor.observe(&[500.0], 32.0));
+        assert_eq!(cursor.step(32.0, MARGIN), Some(450.0));
+        assert!(cursor.observe(&[39_641_616.0], 48.0));
+    }
+
+    fn steady(frames: u32, ms: f32) -> FrameRingBuffer {
+        let mut ring = FrameRingBuffer::default();
+        for i in 0..frames {
+            ring.push(FrameSample {
+                t_ms: 7_000.0 + f64::from(i) * f64::from(ms),
+                frametime_ms: ms,
+            });
+        }
+        ring
+    }
+
+    #[test]
+    fn the_graph_reaches_both_edges_at_every_width() {
+        for width in [56, 88, 110, 176, 212, 265, 318, 424, 742] {
+            let grid = GraphGrid::new(width);
+            for ms in [2.0, 8.33, 16.7, 40.0, 120.0] {
+                let ring = steady((8_000.0 / ms) as u32, ms);
+                let newest = ring.latest().unwrap().t_ms;
+                for late in [0.0, grid.margin_ms(), 90.0, 1_100.0] {
+                    let columns = grid.columns(&ring, newest - late);
+                    let (first, last) = (columns[0].0, columns.last().unwrap().0);
+                    assert!(first <= 0.0, "{width} px, {ms} ms: starts at {first}");
+                    assert!(last >= width as f32, "{width} px, {ms} ms: ends at {last}");
+                    let gaps = columns.windows(2).map(|w| w[1].0 - w[0].0);
+                    assert!(gaps.into_iter().all(|gap| gap == grid.column_px as f32));
                 }
             }
-            prev_head = Some(h);
         }
-        assert!(steady_ticks > 800);
-        assert!(
-            cur.target_lag_ms() >= 1_100.0 && cur.target_lag_ms() <= GRAPH_MAX_TARGET_LAG_MS,
-            "expected adaptive lag ~1.15-1.20 s, got {:.1} ms",
-            cur.target_lag_ms()
-        );
     }
 
     #[test]
-    fn auto_scaler_expands_immediately_and_recovers_smoothly_after_1s_hold() {
+    fn points_move_by_whole_pixels_and_keep_their_values() {
+        for width in [88, 212, 265, 318] {
+            let grid = GraphGrid::new(width);
+            let mut ring = steady(1_200, 8.33);
+            for spike in [300, 700, 1_000] {
+                ring.push(FrameSample {
+                    t_ms: 17_000.0 + f64::from(spike),
+                    frametime_ms: 21.0,
+                });
+            }
+            let head = ring.latest().unwrap().t_ms - 400.0;
+            let before = grid.columns(&ring, head);
+            for ahead in [3.0, 16.7, 50.0, 133.0] {
+                let after = grid.columns(&ring, head + ahead);
+                let moved: Vec<f32> = after
+                    .iter()
+                    .filter_map(|(x, c)| {
+                        let (was, _) = before.iter().find(|(_, b)| b == c)?;
+                        Some(was - x)
+                    })
+                    .collect();
+                assert!(moved.len() > 40, "{width} px: most points are the same");
+                assert!(moved.iter().all(|m| *m == moved[0] && m.fract() == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_scaler_makes_room_within_a_moment_and_recovers_smoothly_after_1s_hold() {
         let mut scaler = GraphYAxisScaler::default();
         let mode = GraphYAxisMode::Auto {
             headroom_factor: 1.25,
@@ -405,8 +476,13 @@ mod tests {
         assert_eq!(max0, 16.7);
 
         now += 16.0;
-        let (_, max_spike) = scaler.update(mode, Some(120.0), now);
-        assert_eq!(max_spike, 150.0);
+        let (_, first) = scaler.update(mode, Some(120.0), now);
+        assert!((17.0..50.0).contains(&first), "{first}");
+        for _ in 0..16 {
+            now += 16.0;
+            scaler.update(mode, Some(120.0), now);
+        }
+        assert_eq!(scaler.current_ceiling_ms(), 150.0);
 
         for _ in 0..30 {
             now += 16.0;

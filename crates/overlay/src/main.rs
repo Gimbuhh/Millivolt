@@ -375,17 +375,18 @@ fn main() {
                         snapshot = Some(*snap);
                         scheduler.mark_dirty();
                     }
-                    OverlayCommand::FrameBatch { batch } => {
-                        if ring_pid != Some(batch.pid) {
+                    OverlayCommand::FrameBatch { batch, history } => {
+                        if history || ring_pid != Some(batch.pid) {
                             ring.clear();
                             ring_pid = Some(batch.pid);
                             graph_cursor.reset();
                         }
-                        ring.push_slice(&batch.samples);
-                        if let Some(latest) = ring.latest() {
-                            let arrival_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
-                            graph_cursor.observe_batch(latest.t_ms, arrival_local_ms);
+                        let presents: Vec<f64> = batch.samples.iter().map(|s| s.t_ms).collect();
+                        let arrival_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
+                        if graph_cursor.observe(&presents, arrival_local_ms) {
+                            ring.clear();
                         }
+                        ring.push_slice(&batch.samples);
                         if layout.sections.frametime_graph.enabled {
                             scheduler.mark_dirty();
                         }
@@ -456,7 +457,8 @@ fn main() {
                     continue;
                 }
                 let present_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
-                let (present_head_ms, _) = graph_cursor.step(present_local_ms);
+                let present_head_ms =
+                    graph_cursor.step(present_local_ms, renderer.graph_margin_ms());
                 match renderer.render_frame(HudFrame {
                     layout: &layout,
                     snapshot: snapshot.as_ref(),

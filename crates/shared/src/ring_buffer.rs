@@ -1,23 +1,17 @@
-//! Fixed-capacity per-frame ring buffer, min/max envelope downsampler, and invariant fixed-time
-//! bucket projector.
+//! Fixed-capacity per-frame ring buffer, min/max envelope downsampler, and the columns of the
+//! frame-time graph.
 //!
 //! Lives in `millivolt-shared` so both `millivolt-telemetry` and `millivolt-overlay` can use the
 //! exact same spike-preserving math without coupling `overlay` to telemetry drivers.
 
 use crate::telemetry::FrameSample;
 
-/// Default frametime history capacity (`4096` samples: covers a 5.0 s visible window plus up to
-/// 1.25 s of adaptive jitter buffer even at 500-600 FPS without losing spikes).
-pub const DEFAULT_RING_CAPACITY: usize = 4_096;
+/// Default frametime history capacity: the graph's window plus its delay (6.5 s) up to 1,200 FPS.
+pub const DEFAULT_RING_CAPACITY: usize = 8_192;
 
 /// Default horizontal time span shown on the frametime graph (5.0 seconds across the graph width,
 /// so 60 FPS and 360 FPS games scroll at the exact same calm visual speed).
 pub const DEFAULT_GRAPH_WINDOW_MS: f64 = 5_000.0;
-
-/// Fixed absolute-time bucket width (ms) for flicker-free scrolling. Because each sample's bucket
-/// index `floor(t_ms / bucket_ms)` is invariant as time advances, completed buckets never mutate
-/// or alias across pixel columns while gliding smoothly left.
-pub const DEFAULT_GRAPH_BUCKET_MS: f64 = 25.0;
 
 /// One pixel-column vertical envelope produced by [`downsample_min_max`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,17 +21,14 @@ pub struct EnvelopeBucket {
     pub last_ms: f32,
 }
 
-/// Invariant fixed-time bucket produced by [`downsample_fixed_time_buckets`] for smooth,
-/// zero-shimmer 60 Hz sub-pixel scrolling while preserving every single-frame spike.
+/// One column of the frame-time graph: the frames on screen during a fixed stretch of time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FixedTimeBucket {
-    /// Bucket center timestamp in ms.
-    pub bucket_t_ms: f64,
-    /// Continuous normalized horizontal position (`1.0` = `t_head_ms` at right edge; may extend
-    /// slightly outside `0.0..=1.0` by 1-2 buckets for seamless clip entry/exit).
-    pub x_norm: f32,
+pub struct GraphColumn {
+    /// The column covers `index * column_ms` to `(index + 1) * column_ms`.
+    pub index: i64,
     pub min_ms: f32,
     pub max_ms: f32,
+    /// Average weighted by how long each frame lasted within the column.
     pub avg_ms: f32,
 }
 
@@ -165,16 +156,9 @@ impl FrameRingBuffer {
         downsample_min_max(&ordered, columns)
     }
 
-    /// Downsample the buffered history into invariant absolute-time buckets for flicker-free
-    /// sub-pixel scrolling anchored to `t_head_ms`.
-    pub fn downsample_fixed_buckets(
-        &self,
-        t_head_ms: f64,
-        window_ms: f64,
-        bucket_ms: f64,
-    ) -> Vec<FixedTimeBucket> {
-        let ordered = self.ordered_samples();
-        downsample_fixed_time_buckets(&ordered, t_head_ms, window_ms, bucket_ms)
+    /// The graph's columns from `first` to `last`, each `column_ms` wide. See [`graph_columns`].
+    pub fn graph_columns(&self, column_ms: f64, first: i64, last: i64) -> Vec<GraphColumn> {
+        graph_columns(self.iter(), column_ms, first, last)
     }
 }
 
@@ -227,97 +211,71 @@ pub fn downsample_min_max(samples: &[FrameSample], columns: usize) -> Vec<Envelo
     out
 }
 
-/// Group chronological `samples` into **invariant absolute-time buckets** of width `bucket_ms`
-/// (`bucket_id = floor(t_ms / bucket_ms)`), positioned continuously against `t_head_ms` across
-/// `window_ms`.
+/// Sort chronological `samples` into columns of `column_ms`, from column `first` to `last`.
 ///
-/// Because bucket boundaries are locked to absolute timestamps rather than sliding with `t_head_ms`,
-/// completed buckets never change their `(min_ms, max_ms, avg_ms)` as they scroll left, eliminating
-/// bucket-aliasing flicker while preserving every single-frame stutter spike.
-pub fn downsample_fixed_time_buckets(
-    samples: &[FrameSample],
-    t_head_ms: f64,
-    window_ms: f64,
-    bucket_ms: f64,
-) -> Vec<FixedTimeBucket> {
-    if samples.is_empty()
-        || !t_head_ms.is_finite()
-        || !window_ms.is_finite()
-        || window_ms <= 0.0
-        || !bucket_ms.is_finite()
-        || bucket_ms <= 0.0
-    {
+/// A frame counts in every column it was on screen in, from the present before it to its own
+/// (`t_ms`), so a slow frame is as wide as it was long and leaves no hole. Columns are fixed in
+/// time, so a finished one never changes, whatever part of the graph is asked for. Columns that no
+/// frame covers are left out.
+pub fn graph_columns(
+    samples: impl IntoIterator<Item = FrameSample>,
+    column_ms: f64,
+    first: i64,
+    last: i64,
+) -> Vec<GraphColumn> {
+    /// More than a graph is ever wide in pixels.
+    const MOST_COLUMNS: i64 = 16_384;
+    if !column_ms.is_finite() || column_ms <= 0.0 || last < first || last - first >= MOST_COLUMNS {
         return Vec::new();
     }
-
-    let t_min = t_head_ms - window_ms - bucket_ms * 2.0;
-    let t_max = t_head_ms + bucket_ms * 2.0;
-
-    struct Accum {
-        bucket_id: i64,
+    #[derive(Clone, Copy)]
+    struct Sum {
         min_ms: f32,
         max_ms: f32,
-        sum_ms: f64,
-        count: u32,
+        weighted: f64,
+        covered_ms: f64,
     }
-
-    let mut buckets: Vec<Accum> = Vec::with_capacity(((window_ms / bucket_ms) as usize) + 6);
-
-    for s in samples {
-        if !s.t_ms.is_finite() || s.t_ms < t_min || s.t_ms > t_max {
+    let mut sums = vec![
+        Sum {
+            min_ms: f32::INFINITY,
+            max_ms: f32::NEG_INFINITY,
+            weighted: 0.0,
+            covered_ms: 0.0,
+        };
+        (last - first + 1) as usize
+    ];
+    let (from, to) = (first as f64 * column_ms, (last + 1) as f64 * column_ms);
+    for sample in samples {
+        let end = sample.t_ms.min(to);
+        let start = (sample.t_ms - f64::from(sample.frametime_ms)).max(from);
+        if start >= end {
             continue;
         }
-        let bid = (s.t_ms / bucket_ms).floor() as i64;
-        if let Some(last) = buckets.last_mut() {
-            if last.bucket_id == bid {
-                if s.frametime_ms < last.min_ms {
-                    last.min_ms = s.frametime_ms;
-                }
-                if s.frametime_ms > last.max_ms {
-                    last.max_ms = s.frametime_ms;
-                }
-                last.sum_ms += f64::from(s.frametime_ms);
-                last.count = last.count.saturating_add(1);
-                continue;
+        let mut column = ((start / column_ms).floor() as i64).max(first);
+        while column <= last {
+            let column_start = column as f64 * column_ms;
+            let covered = end.min(column_start + column_ms) - start.max(column_start);
+            if covered > 0.0 {
+                let sum = &mut sums[(column - first) as usize];
+                sum.min_ms = sum.min_ms.min(sample.frametime_ms);
+                sum.max_ms = sum.max_ms.max(sample.frametime_ms);
+                sum.weighted += f64::from(sample.frametime_ms) * covered;
+                sum.covered_ms += covered;
             }
-            if bid < last.bucket_id {
-                // Merge slightly out-of-order frame into its existing bucket rather than
-                // creating a non-monotonic jump backward in X.
-                if let Some(existing) = buckets.iter_mut().rev().find(|b| b.bucket_id == bid) {
-                    if s.frametime_ms < existing.min_ms {
-                        existing.min_ms = s.frametime_ms;
-                    }
-                    if s.frametime_ms > existing.max_ms {
-                        existing.max_ms = s.frametime_ms;
-                    }
-                    existing.sum_ms += f64::from(s.frametime_ms);
-                    existing.count = existing.count.saturating_add(1);
-                }
-                continue;
+            if column_start + column_ms >= end {
+                break;
             }
+            column += 1;
         }
-        buckets.push(Accum {
-            bucket_id: bid,
-            min_ms: s.frametime_ms,
-            max_ms: s.frametime_ms,
-            sum_ms: f64::from(s.frametime_ms),
-            count: 1,
-        });
     }
-
-    buckets
-        .into_iter()
-        .map(|b| {
-            let bucket_t_ms = (b.bucket_id as f64 + 0.5) * bucket_ms;
-            let x_norm = 1.0 - ((t_head_ms - bucket_t_ms) / window_ms) as f32;
-            let avg_ms = (b.sum_ms / f64::from(b.count.max(1))) as f32;
-            FixedTimeBucket {
-                bucket_t_ms,
-                x_norm,
-                min_ms: b.min_ms,
-                max_ms: b.max_ms,
-                avg_ms,
-            }
+    sums.iter()
+        .zip(first..)
+        .filter(|(sum, _)| sum.covered_ms > 0.0)
+        .map(|(sum, index)| GraphColumn {
+            index,
+            min_ms: sum.min_ms,
+            max_ms: sum.max_ms,
+            avg_ms: (sum.weighted / sum.covered_ms) as f32,
         })
         .collect()
 }
@@ -352,36 +310,58 @@ mod tests {
         );
     }
 
+    fn run(frametimes: impl IntoIterator<Item = f32>) -> Vec<FrameSample> {
+        let mut t_ms = 1_000.0;
+        frametimes
+            .into_iter()
+            .map(|frametime_ms| {
+                t_ms += f64::from(frametime_ms);
+                FrameSample { t_ms, frametime_ms }
+            })
+            .collect()
+    }
+
     #[test]
-    fn fixed_time_buckets_are_invariant_and_preserve_360fps_spikes() {
-        let mut samples = Vec::new();
-        let mut t = 1_000.0;
-        for i in 0..2_160 {
-            let ft = if i == 100 {
-                99.0 // outside 5 s window
-            } else if i == 1_500 {
-                28.5 // inside 5 s window
-            } else {
-                2.78
-            };
-            t += f64::from(ft);
-            samples.push(FrameSample {
-                t_ms: t,
-                frametime_ms: ft,
-            });
+    fn finished_columns_never_change() {
+        let samples = run((0..2_160).map(|i| if i % 97 == 0 { 28.5 } else { 2.78 }));
+        let newest = samples.last().unwrap().t_ms;
+        let last = (newest / 23.6).floor() as i64 - 1;
+        let now = graph_columns(samples.iter().copied(), 23.6, last - 150, last);
+        assert_eq!(now.len(), 151);
+        // Earlier, with fewer frames, and with another part of the graph in view.
+        let half = &samples[..samples.len() - 100];
+        let finished = (half.last().unwrap().t_ms / 23.6).floor() as i64 - 1;
+        let before = graph_columns(half.iter().copied(), 23.6, last - 170, finished);
+        for column in before.iter().filter(|c| c.index >= last - 150) {
+            assert!(now.contains(column));
         }
+    }
 
-        let b1 = downsample_fixed_time_buckets(&samples, t - 50.0, DEFAULT_GRAPH_WINDOW_MS, 25.0);
-        let b2 = downsample_fixed_time_buckets(&samples, t - 34.0, DEFAULT_GRAPH_WINDOW_MS, 25.0);
+    #[test]
+    fn a_slow_frame_is_as_wide_as_it_was_long() {
+        // 1,000 to 1,100 ms at 10 ms, one frame of 300 ms, then 10 ms again.
+        let samples = run([10.0; 10].into_iter().chain([300.0]).chain([10.0; 20]));
+        let columns = graph_columns(samples, 50.0, 20, 31);
+        let indices: Vec<i64> = columns.iter().map(|c| c.index).collect();
+        assert_eq!(indices, (20..32).collect::<Vec<_>>(), "no holes");
+        for column in &columns {
+            let slow = (22..28).contains(&column.index);
+            let expected = if slow { 300.0 } else { 10.0 };
+            assert_eq!(column.max_ms, expected, "column {}", column.index);
+            assert!((column.avg_ms - expected).abs() < 0.01);
+        }
+    }
 
-        let s1 = b1.iter().find(|b| (b.max_ms - 28.5).abs() < 0.01).unwrap();
-        let s2 = b2.iter().find(|b| (b.max_ms - 28.5).abs() < 0.01).unwrap();
-        assert_eq!(s1.min_ms, s2.min_ms);
-        assert_eq!(s1.max_ms, s2.max_ms);
-        assert_eq!(s1.avg_ms, s2.avg_ms);
-        assert!(s2.x_norm < s1.x_norm);
-        assert!(((s1.x_norm - s2.x_norm) - (16.0 / 5000.0) as f32).abs() < 0.0005);
-        // Older 99 ms spike outside 5 s window is excluded.
-        assert!(b1.iter().all(|b| b.max_ms < 50.0));
+    #[test]
+    fn every_spike_is_kept_and_empty_time_is_left_out() {
+        let mut samples = run([4.0; 50]);
+        samples[20].frametime_ms = 9.0;
+        let peak = |columns: &[GraphColumn]| columns.iter().map(|c| c.max_ms).fold(0.0, f32::max);
+        let columns = graph_columns(samples.iter().copied(), 25.0, 0, 200);
+        assert_eq!(peak(&columns), 9.0);
+        assert_eq!((columns[0].index, columns.len()), (40, 8));
+        for (column_ms, first, last) in [(0.0, 0, 9), (f64::NAN, 0, 9), (25.0, 9, 0)] {
+            assert!(graph_columns(samples.iter().copied(), column_ms, first, last).is_empty());
+        }
     }
 }

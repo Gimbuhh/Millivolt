@@ -256,6 +256,7 @@ struct Columns {
     swapchain: usize,
     runtime: usize,
     start: usize,
+    busy: usize,
     between_presents: usize,
 }
 
@@ -268,6 +269,7 @@ impl Columns {
             swapchain: from_end("SwapChainAddress")?,
             runtime: from_end("PresentRuntime")?,
             start: from_end("CPUStartQPCTimeInMs")?,
+            busy: from_end("MsCPUBusy")?,
             between_presents: from_end("MsBetweenPresents")?,
         })
     }
@@ -278,9 +280,13 @@ impl Columns {
             return None;
         }
         let field = |from_end: usize| fields[fields.len() - from_end];
-        let t_ms: f64 = field(self.start).parse().ok()?;
+        let start_ms: f64 = field(self.start).parse().ok()?;
+        let busy_ms: f64 = field(self.busy).parse().ok()?;
         let frametime_ms: f32 = field(self.between_presents).parse().ok()?;
-        if !t_ms.is_finite() || !(frametime_ms > 0.0 && frametime_ms < 10_000.0) {
+        if !start_ms.is_finite()
+            || !busy_ms.is_finite()
+            || !(frametime_ms > 0.0 && frametime_ms < 10_000.0)
+        {
             return None;
         }
         Some(Row {
@@ -290,7 +296,11 @@ impl Columns {
                 "D3D9" => GraphicsApi::D3d9,
                 _ => GraphicsApi::Unknown,
             },
-            sample: FrameSample { t_ms, frametime_ms },
+            // The tool gives the start of the frame's work, which ends with its present.
+            sample: FrameSample {
+                t_ms: start_ms + busy_ms,
+                frametime_ms,
+            },
         })
     }
 }
@@ -555,7 +565,8 @@ mod tests {
         let row = columns.row(ROW).unwrap();
         assert_eq!(row.swapchain, 0x1E2_66FD_AFF0);
         assert_eq!(row.api, GraphicsApi::Dxgi);
-        assert_eq!(row.sample.t_ms, 39_641_616.904_2);
+        // Its start plus the CPU's work on it.
+        assert!((row.sample.t_ms - 39_641_616.945_6).abs() < 0.001);
         assert_eq!(row.sample.frametime_ms, 16.5331);
         assert_eq!(columns.row(&format!("a,b,{ROW}")), Some(row));
     }
@@ -597,7 +608,7 @@ mod tests {
         assert_eq!(rows.rows.len(), MAX_ROWS);
         assert_eq!(
             rows.read(cursor).0.samples[0].t_ms,
-            (4_000 - 2_048) as f64 * 5.0
+            (4_000 - 2_048) as f64 * 5.0 + 0.1
         );
     }
 
