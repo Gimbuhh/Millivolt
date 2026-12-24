@@ -285,7 +285,9 @@ impl TelemetrySnapshot {
 /// Single per-frame frametime sample from PresentMon frame query.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameSample {
+    /// When the frame was presented, on its source's own clock.
     pub t_ms: f64,
+    /// Time since the present before it.
     pub frametime_ms: f32,
 }
 

@@ -346,6 +346,15 @@ where
         }
     }
 
+    /// The tracked game's frames of the last `span_ms`, for a graph that starts now.
+    pub fn recent_frames(&self, span_ms: f64) -> Option<FrameBatch> {
+        let from = self.ring_buffer.latest()?.t_ms - span_ms;
+        Some(FrameBatch {
+            pid: self.last_pid?,
+            samples: self.ring_buffer.iter().filter(|s| s.t_ms >= from).collect(),
+        })
+    }
+
     pub fn ring_buffer(&self) -> &FrameRingBuffer {
         &self.ring_buffer
     }
@@ -728,6 +737,9 @@ mod tests {
         );
         assert_eq!(hub.ring_buffer().len(), 2);
         assert_eq!(hub.ring_buffer().min_max_frametime_ms(), Some((6.9, 18.2)));
+        let recent = hub.recent_frames(7_000.0).unwrap();
+        assert_eq!((recent.pid, recent.samples.len()), (9001, 2));
+        assert_eq!(hub.recent_frames(5.0).unwrap().samples.len(), 1);
 
         let batches = hub.drain_frame_batches();
         assert_eq!(batches.len(), 1);

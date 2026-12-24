@@ -2,8 +2,8 @@
 //! plus property-based invariant tests.
 
 pub use millivolt_shared::ring_buffer::{
-    DEFAULT_GRAPH_BUCKET_MS, DEFAULT_GRAPH_WINDOW_MS, DEFAULT_RING_CAPACITY, EnvelopeBucket,
-    FixedTimeBucket, FrameRingBuffer, downsample_fixed_time_buckets, downsample_min_max,
+    DEFAULT_GRAPH_WINDOW_MS, DEFAULT_RING_CAPACITY, EnvelopeBucket, FrameRingBuffer,
+    downsample_min_max,
 };
 
 #[cfg(test)]

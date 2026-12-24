@@ -111,16 +111,15 @@ impl RunningOverlay {
         write_frame(&mut self.stdin, cmd).context("failed writing to overlay stdin")
     }
 
-    fn send_frame_batch(&mut self, batch: FrameBatch) -> Result<()> {
-        if batch.samples.len() <= MAX_SAMPLES_PER_IPC_FRAME {
-            return self.send(&OverlayCommand::FrameBatch { batch });
-        }
-        for chunk in batch.samples.chunks(MAX_SAMPLES_PER_IPC_FRAME) {
+    /// `history`: the batch replaces the frames the overlay has.
+    fn send_frame_batch(&mut self, batch: &FrameBatch, history: bool) -> Result<()> {
+        for (i, chunk) in batch.samples.chunks(MAX_SAMPLES_PER_IPC_FRAME).enumerate() {
             self.send(&OverlayCommand::FrameBatch {
                 batch: FrameBatch {
                     pid: batch.pid,
                     samples: chunk.to_vec(),
                 },
+                history: history && i == 0,
             })?;
         }
         Ok(())
@@ -152,6 +151,8 @@ pub struct OverlaySupervisor {
     disabled: bool,
     /// The game window the overlay belongs to, for an overlay that starts later.
     game_window: Option<i64>,
+    /// Overlay processes started so far.
+    starts: u64,
 }
 
 impl OverlaySupervisor {
@@ -174,7 +175,13 @@ impl OverlaySupervisor {
             backoff_secs: 1,
             disabled,
             game_window: None,
+            starts: 0,
         }
+    }
+
+    /// The number of the overlay process that is running. A new one has no frames yet.
+    pub fn running_start(&self) -> Option<u64> {
+        self.proc.is_some().then_some(self.starts)
     }
 
     pub fn is_running(&self) -> bool {
@@ -219,6 +226,7 @@ impl OverlaySupervisor {
                     return;
                 }
                 self.proc = Some(proc);
+                self.starts += 1;
                 self.last_error = None;
                 self.backoff_secs = 1;
                 self.restart_after = None;
@@ -303,12 +311,18 @@ impl OverlaySupervisor {
         }
     }
 
-    pub fn send_frame_batch(&mut self, batch: FrameBatch) {
-        if batch.samples.is_empty() {
-            return;
-        }
+    pub fn send_frame_batch(&mut self, batch: &FrameBatch) {
+        self.send_frames(batch, false);
+    }
+
+    /// Replace the frames the overlay has with `batch`.
+    pub fn send_frame_history(&mut self, batch: &FrameBatch) {
+        self.send_frames(batch, true);
+    }
+
+    fn send_frames(&mut self, batch: &FrameBatch, history: bool) {
         if let Some(ref mut proc) = self.proc
-            && let Err(err) = proc.send_frame_batch(batch)
+            && let Err(err) = proc.send_frame_batch(batch, history)
         {
             warn!(error = %err, "failed sending frame batch to overlay");
             self.drop_broken(err.to_string());

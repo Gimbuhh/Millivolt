@@ -13,8 +13,8 @@
 use std::rc::Rc;
 
 use millivolt_shared::{
-    AppTheme, BarStyle, FrameRingBuffer, OverlayAnchor, OverlayLayout, OverlayOrientation,
-    TelemetrySnapshot,
+    AppTheme, BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout,
+    OverlayOrientation, TelemetrySnapshot,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -63,7 +63,7 @@ use crate::format::{
     HorizontalViewModel, VerticalViewModel, build_horizontal_view, build_vertical_view,
 };
 use crate::geometry::{DipSize, measure_hud};
-use crate::graph::{GraphYAxisScaler, graph_fixed_time_buckets};
+use crate::graph::{DEFAULT_GRAPH_MARGIN_MS, GraphGrid, GraphYAxisScaler};
 use crate::scene::{Fonts, Ink, Item, Rect, Scene};
 use crate::{bar, card};
 
@@ -94,7 +94,7 @@ impl RenderError {
 /// changes a few times a second at most, so it is kept as a picture and copied under the graph.
 pub struct HudPainter {
     mark: [ID2D1PathGeometry; 2],
-    mark_stroke: ID2D1StrokeStyle,
+    round_joins: ID2D1StrokeStyle,
     d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
     d2d_ctx: ID2D1DeviceContext,
@@ -229,7 +229,7 @@ impl HudPainter {
                 d2d_ctx.SetTextRenderingParams(&params);
             }
 
-            let mark_stroke: ID2D1StrokeStyle = d2d_factory
+            let round_joins: ID2D1StrokeStyle = d2d_factory
                 .CreateStrokeStyle(
                     &D2D1_STROKE_STYLE_PROPERTIES1 {
                         startCap: D2D1_CAP_STYLE_FLAT,
@@ -251,7 +251,7 @@ impl HudPainter {
 
             Ok(Self {
                 mark: crate::bench_hud::logo_paths(&d2d_factory)?,
-                mark_stroke,
+                round_joins,
                 d2d_factory,
                 _d2d_device: d2d_device,
                 d2d_ctx,
@@ -287,7 +287,7 @@ impl HudPainter {
             self.d2d_ctx.SetDpi(canvas.dpi, canvas.dpi);
             self.d2d_ctx.SetTarget(target);
             self.d2d_ctx.BeginDraw();
-            let drawn = self.draw_graph(&frame, rect);
+            let drawn = self.draw_graph(&frame, rect, canvas.dpi);
             let ended = self
                 .d2d_ctx
                 .EndDraw(None, None)
@@ -565,7 +565,7 @@ impl HudPainter {
             );
             for path in &self.mark {
                 self.d2d_ctx
-                    .DrawGeometry(path, &self.brush, 15.5, &self.mark_stroke);
+                    .DrawGeometry(path, &self.brush, 15.5, &self.round_joins);
             }
             self.d2d_ctx.PopAxisAlignedClip();
             self.d2d_ctx.SetTransform(&previous);
@@ -693,12 +693,31 @@ impl HudPainter {
         }
     }
 
-    fn draw_graph(&mut self, frame: &HudFrame<'_>, rect: Rect) -> Result<(), RenderError> {
+    /// The grid of the graph as it was last drawn.
+    fn graph_grid(&self) -> Option<GraphGrid> {
+        let still = self.still.as_ref()?;
+        Some(graph_grid(still.graph?, still.canvas.dpi).0)
+    }
+
+    fn draw_graph(
+        &mut self,
+        frame: &HudFrame<'_>,
+        rect: Rect,
+        dpi: f32,
+    ) -> Result<(), RenderError> {
         const PAD: f32 = 2.0;
-        let points = graph_fixed_time_buckets(frame.ring, frame.graph_t_head_ms);
+        let (grid, left_px) = graph_grid(rect, dpi);
+        let to_dip = 96.0 / dpi;
+        let points: Vec<(f32, GraphColumn)> = frame
+            .graph_t_head_ms
+            .map(|head_ms| grid.columns(frame.ring, head_ms))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(x_px, column)| ((left_px + x_px) * to_dip, column))
+            .collect();
         let observed_max = points
             .iter()
-            .map(|p| p.max_ms)
+            .map(|(_, c)| c.max_ms)
             .fold(f32::NEG_INFINITY, f32::max);
         let (min_ms, max_ms) = self.y_scaler.update(
             frame.layout.sections.frametime_graph.y_axis,
@@ -710,32 +729,26 @@ impl HudPainter {
         }
         let range_ms = (max_ms - min_ms).max(0.5);
         let plot_h = (rect.height() - PAD * 2.0).max(1.0);
-        let at = |x_norm: f32, ms: f32| D2D_POINT_2F {
-            x: rect.left + x_norm * rect.width(),
+        let at = |x: f32, ms: f32| D2D_POINT_2F {
+            x,
             y: rect.bottom - PAD - ((ms - min_ms) / range_ms).clamp(0.0, 1.0) * plot_h,
         };
         // A spike shows at its full height; otherwise the line follows the average.
         let line = || {
-            points.iter().map(|p| {
-                let spike = p.max_ms - p.avg_ms > 1.5;
-                at(p.x_norm, if spike { p.max_ms } else { p.avg_ms })
+            points.iter().map(|(x, c)| {
+                let spike = c.max_ms - c.avg_ms > 1.5;
+                at(*x, if spike { c.max_ms } else { c.avg_ms })
             })
         };
-        let floor = |x_norm: f32| D2D_POINT_2F {
-            y: rect.bottom,
-            ..at(x_norm, min_ms)
-        };
-        let ends = [
-            floor(points[points.len() - 1].x_norm),
-            floor(points[0].x_norm),
-        ];
+        let (start, end) = (points[0].0, points[points.len() - 1].0);
+        let ends = [end, start].map(|x| D2D_POINT_2F { x, y: rect.bottom });
         let area = self.path_through(line().chain(ends), true)?;
         // Fastest to slowest frame of each slice, so single slow frames are never lost.
         let band = self.path_through(
             points
                 .iter()
-                .map(|p| at(p.x_norm, p.max_ms))
-                .chain(points.iter().rev().map(|p| at(p.x_norm, p.min_ms))),
+                .map(|(x, c)| at(*x, c.max_ms))
+                .chain(points.iter().rev().map(|(x, c)| at(*x, c.min_ms))),
             true,
         )?;
         let curve = self.path_through(line(), false)?;
@@ -752,17 +765,26 @@ impl HudPainter {
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
             self.color(EDGE_COLOR, 0.6);
-            self.d2d_ctx.DrawGeometry(&curve, &self.brush, 3.2, None);
+            self.d2d_ctx
+                .DrawGeometry(&curve, &self.brush, 3.2, &self.round_joins);
             self.color(colors.graph, 0.13);
             self.d2d_ctx.FillGeometry(&area, &self.brush, None);
             self.color(colors.graph, 0.24);
             self.d2d_ctx.FillGeometry(&band, &self.brush, None);
             self.color(colors.graph, 1.0);
-            self.d2d_ctx.DrawGeometry(&curve, &self.brush, 1.4, None);
+            self.d2d_ctx
+                .DrawGeometry(&curve, &self.brush, 1.4, &self.round_joins);
             self.d2d_ctx.PopAxisAlignedClip();
         }
         Ok(())
     }
+}
+
+/// The columns of a graph drawn in `rect`, and its left edge in pixels.
+fn graph_grid(rect: Rect, dpi: f32) -> (GraphGrid, f32) {
+    let px = |dip: f32| (dip * dpi / 96.0).round();
+    let (left, right) = (px(rect.left), px(rect.right));
+    (GraphGrid::new((right - left).max(1.0) as u32), left)
 }
 
 fn bitmap_properties(dpi: f32, options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
@@ -848,6 +870,13 @@ impl DCompRenderer {
 
     pub fn waitable_handle(&self) -> HANDLE {
         self.waitable
+    }
+
+    /// Distance the graph's right edge keeps from the newest frame.
+    pub fn graph_margin_ms(&self) -> f64 {
+        self.painter
+            .graph_grid()
+            .map_or(DEFAULT_GRAPH_MARGIN_MS, |grid| grid.margin_ms())
     }
 
     /// Fit the swapchain to a new surface (DPI change, preset switch, or monitor hot-plug).

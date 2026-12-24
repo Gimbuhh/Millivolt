@@ -38,7 +38,12 @@ pub enum OverlayCommand {
     /// Slow telemetry snapshot (2-4 Hz).
     Snapshot { snapshot: Box<TelemetrySnapshot> },
     /// Incremental per-frame frametime samples (up to graph cadence).
-    FrameBatch { batch: FrameBatch },
+    FrameBatch {
+        batch: FrameBatch,
+        /// The graph starts again from this batch: what the overlay had is out of date.
+        #[serde(default)]
+        history: bool,
+    },
     /// Show or hide the overlay window. Hidden => zero DXGI presents.
     Visibility { visible: bool },
     /// Which game window (`HWND`) the overlay belongs to: other windows cover both. `None` keeps
@@ -1335,6 +1340,7 @@ mod tests {
     use super::*;
     use crate::mocks::MockTelemetry;
     use crate::protocol::{read_frame, write_frame};
+    use crate::telemetry::FrameSample;
     use crate::traits::TelemetrySource;
     use std::io::Cursor;
 
@@ -1359,6 +1365,16 @@ mod tests {
             },
             OverlayCommand::Layout {
                 layout: Box::new(OverlayLayout::top_bar()),
+            },
+            OverlayCommand::FrameBatch {
+                batch: FrameBatch {
+                    pid: 7,
+                    samples: vec![FrameSample {
+                        t_ms: 1_000.25,
+                        frametime_ms: 8.25,
+                    }],
+                },
+                history: true,
             },
             OverlayCommand::Visibility { visible: false },
             OverlayCommand::Stacking {
