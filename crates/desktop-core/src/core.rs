@@ -2700,9 +2700,11 @@ fn run_hub_loop(
                 Some(game) => {
                     let fg = foreground_placement();
                     let (fs, window) = fullscreen_windows_of_process(game.pid);
-                    // Always on stays above every window.
-                    stack_with =
-                        window.filter(|_| overlay_mode == OverlayVisibilityMode::InGamesOnly);
+                    // Always on stays above every window. A game in a window has only the
+                    // focused one to go by.
+                    stack_with = window
+                        .or(fg.filter(|f| f.pid == game.pid).map(|f| f.window))
+                        .filter(|_| overlay_mode == OverlayVisibilityMode::InGamesOnly);
                     (
                         game_in_front(game.pid, fg, &fs),
                         GameWindowState::classify(game.pid, fg.map(|f| (f.pid, f.monitor)), &fs),
@@ -2712,13 +2714,20 @@ fn run_hub_loop(
             game_active = snap.game.is_some()
                 && (overlay_mode != OverlayVisibilityMode::InGamesOnly || game_in_front_now);
             let next_vis = compute_effective_overlay_visible(overlay_mode, game_active);
-            overlay.set_game_window(stack_with);
+            // Hide before the game's window is forgotten: the overlay has hidden itself if that
+            // window is gone, and without one it would show again.
+            if next_vis {
+                overlay.set_game_window(stack_with);
+            }
             if next_vis != effective_visible {
                 effective_visible = next_vis;
                 if effective_visible {
                     overlay.ensure_started(&layout, true);
                 }
                 overlay.send_visibility(effective_visible);
+            }
+            if !next_vis {
+                overlay.set_game_window(stack_with);
             }
 
             let pm_changed = pm_monitor.observe(&snap, effective_visible, game_window, &layout);
@@ -3421,6 +3430,7 @@ mod tests {
         const MON_B: isize = 2;
         let fg = |pid, monitor, fills_monitor| {
             Some(ForegroundPlacement {
+                window: 9,
                 pid,
                 monitor,
                 fills_monitor,

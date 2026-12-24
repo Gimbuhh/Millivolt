@@ -265,6 +265,8 @@ fn main() {
     let mut frames_presented: u64 = 0;
     let mut running = true;
     let mut stacking = Stacking::default();
+    // What the hub asks for. The overlay still hides while its game's window is gone.
+    let mut wanted = false;
 
     while running {
         if window.pump_messages() {
@@ -337,15 +339,7 @@ fn main() {
                         running = false;
                         break;
                     }
-                    OverlayCommand::Visibility { visible } => {
-                        if visible && !scheduler.is_visible() {
-                            // In its place before it shows.
-                            stacking.reset();
-                            stacking.update(window.hwnd());
-                        }
-                        window.set_visible(visible);
-                        scheduler.set_visible(visible);
-                    }
+                    OverlayCommand::Visibility { visible } => wanted = visible,
                     OverlayCommand::Stacking { game_window } => {
                         stacking.set_game(game_window.map(|w| w as isize));
                     }
@@ -403,9 +397,20 @@ fn main() {
             break;
         }
 
-        // Also raises the overlay again when a game that is topmost itself gets the focus.
-        if scheduler.is_visible() {
+        // The hub decides whether the overlay shows, but a game that closes takes it along
+        // before the hub's next reading.
+        let show = wanted && !stacking.game_gone();
+        if show && !scheduler.is_visible() {
+            // In its place before it shows.
+            stacking.reset();
+        }
+        if show {
+            // Also raises the overlay again when a game that is topmost itself gets the focus.
             stacking.update(window.hwnd());
+        }
+        if show != scheduler.is_visible() {
+            window.set_visible(show);
+            scheduler.set_visible(show);
         }
 
         if scheduler.is_visible()
@@ -426,7 +431,7 @@ fn main() {
             }
         }
 
-        let longest_wait = if scheduler.is_visible() {
+        let longest_wait = if wanted {
             stacking.longest_wait_ms().unwrap_or(INFINITE)
         } else {
             INFINITE

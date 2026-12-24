@@ -5,23 +5,26 @@
 //! the overlay as it covers the game. Windows keeps the order from there: windows that are
 //! clicked or opened go above both. Only the overlay's own window is ever moved.
 //!
-//! Windows tells other processes about focus changes only through event hooks, which Millivolt
-//! doesn't use, so the overlay looks at the focused window each time it wakes.
+//! When the game's window closes or is minimized, the overlay goes with it at once, unless the
+//! game has another window in view: some open and close extra ones while they start. The desktop
+//! app notices all this too, but only at its next reading, up to half a second later.
+//!
+//! Windows tells other processes about these changes only through event hooks, which Millivolt
+//! doesn't use, so the overlay looks at both windows each time it wakes.
 
 use tracing::warn;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+    EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
-/// Longest wait before the next look at the focused window while the game has the focus.
-const PLAYING_CHECK_MS: u32 = 50;
-/// The same while another window has it. Windows puts the game above the overlay when the player
-/// returns, so the overlay has to follow at once.
-const AWAY_CHECK_MS: u32 = 10;
+/// Longest wait before the next look at the game's window and the focused one. The overlay has to
+/// follow both at once, or it is seen without its game or behind it.
+const CHECK_MS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -35,6 +38,8 @@ enum Place {
 #[derive(Debug, Default)]
 pub struct Stacking {
     game: Option<isize>,
+    /// The process that owns the game's window.
+    game_pid: u32,
     /// The focused window and the place chosen for it.
     last: Option<(isize, Place)>,
 }
@@ -44,17 +49,33 @@ impl Stacking {
     pub fn set_game(&mut self, game: Option<isize>) {
         if self.game != game {
             self.game = game;
+            self.game_pid = game.map_or(0, |g| process_of(HWND(g as *mut core::ffi::c_void)));
             self.last = None;
         }
     }
 
-    /// How long the overlay may sleep before the next [`Stacking::update`], or `None` for as
-    /// long as it likes.
+    /// Whether the game has left the screen: its window is closed, hidden or minimized, and it has
+    /// no other window to stay with. `false` without a game.
+    pub fn game_gone(&mut self) -> bool {
+        let Some(game) = self.game else {
+            return false;
+        };
+        if in_view(HWND(game as *mut core::ffi::c_void)) {
+            return false;
+        }
+        match window_in_view_of(self.game_pid) {
+            Some(other) => {
+                self.set_game(Some(other.0 as isize));
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// How long the overlay may sleep before the next look at the windows, or `None` for as long
+    /// as it likes.
     pub fn longest_wait_ms(&self) -> Option<u32> {
-        self.game.map(|_| match self.last {
-            Some((_, Place::AboveGame)) => AWAY_CHECK_MS,
-            _ => PLAYING_CHECK_MS,
-        })
+        self.game.map(|_| CHECK_MS)
     }
 
     /// Forget the last place, because the window was hidden.
@@ -121,6 +142,35 @@ fn process_of(hwnd: HWND) -> u32 {
     // SAFETY: Reads the window's process ID; a stale or null handle leaves `pid` at 0.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     pid
+}
+
+/// Whether a window is shown and not minimized. A closed window isn't.
+fn in_view(hwnd: HWND) -> bool {
+    // SAFETY: Both calls accept any handle and only read.
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+/// The topmost window in view of a process, apart from small helper windows (tool windows).
+fn window_in_view_of(pid: u32) -> Option<HWND> {
+    unsafe extern "system" fn check(hwnd: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: `search` is the pair below, which outlives the synchronous enumeration.
+        let (pid, found) = unsafe { &mut *(search.0 as *mut (u32, Option<HWND>)) };
+        // SAFETY: Reads a window style; a stale handle gives 0.
+        let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if process_of(hwnd) == *pid && !tool && in_view(hwnd) {
+            *found = Some(hwnd);
+        }
+        BOOL::from(found.is_none())
+    }
+    if pid == 0 {
+        return None;
+    }
+    let mut search = (pid, None);
+    // SAFETY: The callback uses `search` only during this call. Stopping early reports an error.
+    unsafe {
+        let _ = EnumWindows(Some(check), LPARAM(&raw mut search as isize));
+    }
+    search.1
 }
 
 fn is_topmost(hwnd: HWND) -> bool {
@@ -191,7 +241,8 @@ mod tests {
         CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, HWND_TOP, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, HWND_TOP, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+        ShowWindow, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -201,6 +252,80 @@ mod tests {
         assert_eq!(place(8, 7, true), Place::AboveGame);
         assert_eq!(place(8, 7, false), Place::Top);
         assert_eq!(place(8, 0, true), Place::Top);
+    }
+
+    /// Gives this thread a desktop of its own that nobody sees.
+    fn own_desktop(name: windows::core::PCWSTR) {
+        // SAFETY: Runs before the thread has any window; the desktop goes with the process.
+        unsafe {
+            let desktop = CreateDesktopW(
+                name,
+                None,
+                None,
+                DESKTOP_CONTROL_FLAGS(0),
+                0x1000_0000, // GENERIC_ALL
+                None,
+            )
+            .unwrap();
+            SetThreadDesktop(desktop).unwrap();
+        }
+    }
+
+    /// Real windows, on a desktop of their own that nobody sees.
+    #[test]
+    fn the_overlay_leaves_with_the_game() {
+        own_desktop(w!("MillivoltClosingTest"));
+        let mut stacking = Stacking::default();
+        assert!(!stacking.game_gone());
+        assert_eq!(stacking.longest_wait_ms(), None);
+        let window = |ex: WINDOW_EX_STYLE| {
+            // SAFETY: A plain hidden window of a system class.
+            unsafe {
+                CreateWindowExW(
+                    ex,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    9,
+                    9,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let game = window(WINDOW_EX_STYLE(0));
+        // SAFETY: The test's own windows, on this thread.
+        unsafe {
+            stacking.set_game(Some(game.0 as isize));
+            assert!(stacking.game_gone(), "hidden");
+            let _ = ShowWindow(game, SW_SHOWNOACTIVATE);
+            assert!(!stacking.game_gone());
+            let _ = ShowWindow(game, SW_SHOWMINNOACTIVE);
+            assert!(stacking.game_gone(), "minimized");
+            let _ = ShowWindow(game, SW_SHOWNOACTIVATE);
+            assert!(!stacking.game_gone());
+
+            // An extra window of the game closes: the overlay stays, now with the game's main one.
+            let extra = window(WINDOW_EX_STYLE(0));
+            let _ = ShowWindow(extra, SW_SHOWNOACTIVATE);
+            stacking.set_game(Some(extra.0 as isize));
+            DestroyWindow(extra).unwrap();
+            assert!(!stacking.game_gone());
+            assert_eq!(stacking.game, Some(game.0 as isize));
+
+            // A tool window left behind doesn't keep the overlay.
+            let tool = window(WS_EX_TOOLWINDOW);
+            let _ = ShowWindow(tool, SW_SHOWNOACTIVATE);
+            DestroyWindow(game).unwrap();
+            assert!(stacking.game_gone(), "closed");
+        }
+        stacking.set_game(None);
+        assert!(!stacking.game_gone());
     }
 
     /// Real windows, on a desktop of their own that nobody sees.
@@ -226,19 +351,7 @@ mod tests {
             }
             .unwrap()
         };
-        // SAFETY: Runs before this thread has any window; the desktop goes with the process.
-        unsafe {
-            let desktop = CreateDesktopW(
-                w!("MillivoltStackingTest"),
-                None,
-                None,
-                DESKTOP_CONTROL_FLAGS(0),
-                0x1000_0000, // GENERIC_ALL
-                None,
-            )
-            .unwrap();
-            SetThreadDesktop(desktop).unwrap();
-        }
+        own_desktop(w!("MillivoltStackingTest"));
         let plain = WINDOW_EX_STYLE(0);
         let (game, a, b) = (window(plain), window(plain), window(plain));
         let topmost_app = window(WS_EX_TOPMOST);

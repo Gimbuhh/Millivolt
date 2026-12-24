@@ -67,10 +67,12 @@ pub fn query_foreground_window() -> Option<ForegroundWindowInfo> {
     })
 }
 
-/// Owning process and monitor of the current foreground window. `monitor` is an opaque
+/// The current foreground window, its owning process and its monitor. `monitor` is an opaque
 /// `HMONITOR` value, only meaningful for equality with other values from this module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForegroundPlacement {
+    /// Raw window handle.
+    pub window: isize,
     pub pid: u32,
     pub monitor: isize,
     /// The window is maximized or covers at least its monitor's work area, so whatever is
@@ -78,8 +80,8 @@ pub struct ForegroundPlacement {
     pub fills_monitor: bool,
 }
 
-/// Where the foreground window is: its owning PID, the monitor it is mostly on and whether it
-/// fills that monitor.
+/// Where the foreground window is: its handle, its owning PID, the monitor it is mostly on and
+/// whether it fills that monitor.
 pub fn foreground_placement() -> Option<ForegroundPlacement> {
     // SAFETY: `GetForegroundWindow` has no preconditions and returns null if no foreground window.
     let hwnd = unsafe { GetForegroundWindow() };
@@ -109,6 +111,7 @@ pub fn foreground_placement() -> Option<ForegroundPlacement> {
                 && rect.bottom >= info.rcWork.bottom)
     };
     Some(ForegroundPlacement {
+        window: hwnd.0 as isize,
         pid,
         monitor: monitor.0 as isize,
         fills_monitor,
