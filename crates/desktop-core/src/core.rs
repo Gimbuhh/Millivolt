@@ -54,9 +54,7 @@ use millivolt_win32::autostart::{
 };
 use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
 use millivolt_win32::monitor::enumerate_monitors;
-use millivolt_win32::window::{
-    ForegroundPlacement, foreground_placement, fullscreen_windows_of_process,
-};
+use millivolt_win32::window::{ForegroundPlacement, foreground_placement, windows_of_process};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -2366,22 +2364,23 @@ impl AnimatedMockSource {
 /// Whether the tracked game is visible enough for In Games visibility.
 ///
 /// * `foreground`: the focused window, if any.
-/// * `game_fullscreen_monitors`: monitors the game currently covers with a visible window.
+/// * `game_monitors`: monitors the game is seen on
+///   ([`millivolt_win32::window::ProcessWindows::monitors`]).
 ///
-/// True when the game itself is focused, or when it covers a monitor that the focused window
-/// doesn't also fill: the Start menu, search, a chat window or a second screen leave the game
+/// True when the game itself is focused, or when it is on a monitor that the focused window
+/// doesn't fill: the Start menu, search, a chat window or a second screen leave the game
 /// in view, a maximized browser on top of it doesn't.
 fn game_in_front(
     game_pid: u32,
     foreground: Option<ForegroundPlacement>,
-    game_fullscreen_monitors: &[isize],
+    game_monitors: &[isize],
 ) -> bool {
     match foreground {
         Some(fg) if fg.pid == game_pid => true,
-        Some(fg) => game_fullscreen_monitors
+        Some(fg) => game_monitors
             .iter()
             .any(|m| !(*m == fg.monitor && fg.fills_monitor)),
-        None => !game_fullscreen_monitors.is_empty(),
+        None => !game_monitors.is_empty(),
     }
 }
 
@@ -2721,9 +2720,10 @@ fn run_hub_loop(
             core.observe_gaming(snap.game.is_some(), stalled);
 
             // "In Games" shows the overlay only while the tracked game is actually in view:
-            // focused, or fullscreen on a monitor the focused window doesn't fill (see
-            // `game_in_front`). A game (or a launcher detected as one) left running behind other
-            // windows never pins the overlay on the desktop. Tracking itself stays sticky so telemetry/graphs keep running.
+            // focused, or on a monitor the focused window doesn't fill (see `game_in_front`). The
+            // overlay stays with the game's window, so other windows cover both and a game (or a
+            // launcher detected as one) never pins the overlay on the desktop. Tracking itself
+            // stays sticky so telemetry/graphs keep running.
             // The same window inspection classifies the game's window so a composed present mode
             // is only blamed on the overlay when the game could have had Independent Flip.
             let mut stack_with = None;
@@ -2735,15 +2735,20 @@ fn run_hub_loop(
                 }
                 Some(game) => {
                     let fg = foreground_placement();
-                    let (fs, window) = fullscreen_windows_of_process(game.pid);
-                    // Always on stays above every window. A game in a window has only the
-                    // focused one to go by.
-                    stack_with = window
+                    let windows = windows_of_process(game.pid);
+                    // Always on stays above every window.
+                    stack_with = windows
+                        .main
+                        .map(|main| main.window)
                         .or(fg.filter(|f| f.pid == game.pid).map(|f| f.window))
                         .filter(|_| overlay_mode == OverlayVisibilityMode::InGamesOnly);
                     (
-                        game_in_front(game.pid, fg, &fs),
-                        GameWindowState::classify(game.pid, fg.map(|f| (f.pid, f.monitor)), &fs),
+                        game_in_front(game.pid, fg, windows.monitors()),
+                        GameWindowState::classify(
+                            game.pid,
+                            fg.map(|f| (f.pid, f.monitor)),
+                            &windows.fullscreen_monitors,
+                        ),
                     )
                 }
             };
@@ -3510,15 +3515,15 @@ mod tests {
         };
         // Game focused.
         assert!(game_in_front(GAME, fg(GAME, MON_A, true), &[]));
-        // Desktop/another app focused, game not fullscreen anywhere (e.g. a launcher window).
+        // Another app focused, and no window of the game in view.
         assert!(!game_in_front(GAME, fg(7, MON_A, false), &[]));
-        // Start menu / search / a small window over the fullscreen game -> keep.
+        // Start menu / search / a small window over the game or beside it -> keep.
         assert!(game_in_front(GAME, fg(7, MON_A, false), &[MON_A]));
-        // A maximized app on the monitor the game covers -> hide.
+        // A maximized app on the game's monitor -> hide.
         assert!(!game_in_front(GAME, fg(7, MON_A, true), &[MON_A]));
-        // Another app maximized on a second monitor while the game stays fullscreen -> keep.
+        // Another app maximized on a second monitor while the game stays in view -> keep.
         assert!(game_in_front(GAME, fg(7, MON_B, true), &[MON_A]));
-        // No foreground window (e.g. mid-switch): keep while the game is fullscreen.
+        // No foreground window (e.g. mid-switch): keep while the game is in view.
         assert!(game_in_front(GAME, None, &[MON_A]));
         assert!(!game_in_front(GAME, None, &[]));
     }

@@ -8,6 +8,9 @@
 //! It goes no lower than it must: Windows raises a game that is clicked, and an overlay just above
 //! it is behind the game until the next look, which is seen as a blink.
 //!
+//! A game in a window has the overlay inside that window, and the overlay moves along with it
+//! ([`Stacking::windowed_area`]).
+//!
 //! When the game's window closes or is minimized, the overlay goes with it at once, unless the
 //! game has another window in view: some open and close extra ones while they start. The desktop
 //! app notices all this too, but only at its next reading, up to half a second later.
@@ -15,17 +18,18 @@
 //! Windows tells other processes about these changes only through event hooks, which Millivolt
 //! doesn't use, so the overlay looks at both windows each time it wakes.
 
+use millivolt_win32::window::{WindowedArea, is_window_in_view, windowed_area, windows_of_process};
 use tracing::warn;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_HWNDFIRST, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SetWindowPos, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GW_HWNDFIRST, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsIconic, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SetWindowPos, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 /// Longest wait before the next look at the game's window and the focused one. The overlay has to
@@ -74,16 +78,21 @@ impl Stacking {
         let Some(game) = self.game else {
             return false;
         };
-        if in_view(HWND(game as *mut core::ffi::c_void)) {
+        if is_window_in_view(game) {
             return false;
         }
-        match window_in_view_of(self.game_pid) {
+        match windows_of_process(self.game_pid).main {
             Some(other) => {
-                self.set_game(Some(other.0 as isize));
+                self.set_game(Some(other.window));
                 false
             }
             None => true,
         }
+    }
+
+    /// Where the game draws if it runs in a window; `None` if it covers its display.
+    pub fn windowed_area(&self) -> Option<WindowedArea> {
+        self.game.and_then(windowed_area)
     }
 
     /// How long the overlay may sleep before the next look at the windows, or `None` for as long
@@ -232,29 +241,6 @@ fn in_view(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
 
-/// The topmost window in view of a process, apart from small helper windows (tool windows).
-fn window_in_view_of(pid: u32) -> Option<HWND> {
-    unsafe extern "system" fn check(hwnd: HWND, search: LPARAM) -> BOOL {
-        // SAFETY: `search` is the pair below, which outlives the synchronous enumeration.
-        let (pid, found) = unsafe { &mut *(search.0 as *mut (u32, Option<HWND>)) };
-        // SAFETY: Reads a window style; a stale handle gives 0.
-        let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
-        if process_of(hwnd) == *pid && !tool && in_view(hwnd) {
-            *found = Some(hwnd);
-        }
-        BOOL::from(found.is_none())
-    }
-    if pid == 0 {
-        return None;
-    }
-    let mut search = (pid, None);
-    // SAFETY: The callback uses `search` only during this call. Stopping early reports an error.
-    unsafe {
-        let _ = EnumWindows(Some(check), LPARAM(&raw mut search as isize));
-    }
-    search.1
-}
-
 fn is_topmost(hwnd: HWND) -> bool {
     // SAFETY: Reads a window style; a stale handle gives 0.
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
@@ -323,8 +309,9 @@ mod tests {
         CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, HWND_TOP, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
-        SWP_NOZORDER, ShowWindow, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, GWL_STYLE, GetSystemMetrics, HWND_TOP, SM_CXSCREEN,
+        SM_CYSCREEN, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOZORDER, SetWindowLongW,
+        ShowWindow, WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -424,8 +411,8 @@ mod tests {
                     WS_POPUP,
                     0,
                     0,
-                    9,
-                    9,
+                    200,
+                    200,
                     None,
                     None,
                     None,
@@ -462,6 +449,81 @@ mod tests {
         }
         stacking.set_game(None);
         assert!(!stacking.game_gone());
+    }
+
+    /// Real windows, on a desktop of their own that nobody sees.
+    #[test]
+    fn a_game_in_a_window_has_the_overlay_inside() {
+        own_desktop(w!("MillivoltWindowedTest"));
+        // SAFETY: Reads the size of the main display.
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        // SAFETY: Plain windows of a system class.
+        let window = |style, x, y, width, height| unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                style | WS_VISIBLE,
+                x,
+                y,
+                width,
+                height,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let game = window(WS_OVERLAPPEDWINDOW, 100, 100, 500, 400);
+        let mut stacking = Stacking::default();
+        assert_eq!(stacking.windowed_area(), None);
+        stacking.set_game(Some(game.0 as isize));
+        let first = stacking.windowed_area().unwrap().area;
+        assert!(first.left > 100 && first.right < 600 && first.bottom < 500);
+        assert!(first.top > 100 + 20, "below the title bar");
+        assert!(first.width() > 400 && first.height() > 300);
+
+        // It moves along, and stays on the display when the window doesn't.
+        let move_to = |x, y, width, height| {
+            // SAFETY: Moves the test's own window.
+            unsafe {
+                SetWindowPos(
+                    game,
+                    None,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+                .unwrap();
+            }
+        };
+        move_to(130, 90, 500, 400);
+        let moved = stacking.windowed_area().unwrap().area;
+        assert_eq!((moved.left, moved.top), (first.left + 30, first.top - 10));
+        assert_eq!(
+            (moved.width(), moved.height()),
+            (first.width(), first.height())
+        );
+        move_to(-50, 100, 500, 400);
+        assert_eq!(stacking.windowed_area().unwrap().area.left, 0);
+
+        // Borderless over the whole display: the display's corner again.
+        // SAFETY: Changes the style of the test's own window.
+        unsafe { SetWindowLongW(game, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as i32) };
+        move_to(0, 0, screen.0, screen.1);
+        assert_eq!(stacking.windowed_area(), None);
+
+        // The desktop app picks the largest window, or the one that covers a display.
+        let main = || windows_of_process(std::process::id()).main.unwrap().window;
+        let small = window(WS_POPUP, 0, 0, 200, 200);
+        assert_eq!(main(), game.0 as isize);
+        move_to(0, 0, 150, 150);
+        assert_eq!(main(), small.0 as isize);
+        let found = windows_of_process(std::process::id());
+        assert!(found.fullscreen_monitors.is_empty() && found.monitors().len() == 1);
     }
 
     /// Real windows, on a desktop of their own that nobody sees.

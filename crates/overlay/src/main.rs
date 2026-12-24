@@ -11,7 +11,7 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use millivolt_overlay::geometry::{
     WindowPlacement, compute_window_placement, is_attached_bar, oled_pixel_shift_offset,
@@ -27,14 +27,16 @@ use millivolt_overlay::scheduler::{RenderScheduler, ScheduleDecision};
 use millivolt_overlay::stacking::Stacking;
 use millivolt_overlay::window::{OverlayWindow, WindowEvent, drain_window_events};
 use millivolt_shared::{
-    FrameRingBuffer, OverlayCommand, OverlayErrorCode, OverlayEvent, OverlayLayout, SystemClock,
-    TelemetrySnapshot,
+    FrameRingBuffer, MonitorSelection, OverlayCommand, OverlayErrorCode, OverlayEvent,
+    OverlayLayout, SystemClock, TelemetrySnapshot,
 };
 use millivolt_win32::monitor::{
     MonitorDescriptor, ScreenRect, enumerate_monitors, resolve_monitor,
 };
+use millivolt_win32::window::WindowedArea;
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -87,12 +89,30 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     Some(guard)
 }
 
+/// Whether the overlay goes into the window of a game that runs in one. **Main display** follows
+/// the game's window to any display. A display chosen by its number, or beside the game, stays the
+/// overlay's place unless the game is there.
+fn goes_into(layout: &OverlayLayout, window: &WindowedArea) -> bool {
+    match layout.monitor {
+        MonitorSelection::Primary => true,
+        MonitorSelection::Index { .. } => resolve_monitor(&enumerate_monitors(), layout.monitor)
+            .is_some_and(|(monitor, _)| monitor.monitor_rect == window.monitor),
+        MonitorSelection::Dock { .. } => false,
+    }
+}
+
 fn resolve_placement(
     layout: &OverlayLayout,
     dpi_override: Option<u32>,
+    window: Option<WindowedArea>,
     fonts: &Fonts,
 ) -> WindowPlacement {
     let monitors = enumerate_monitors();
+    if let Some(window) = window
+        && let Some(monitor) = monitors.iter().find(|m| m.monitor_rect == window.monitor)
+    {
+        return compute_window_placement(layout, *monitor, window.area, None, fonts);
+    }
     let (monitor, rect) = resolve_monitor(&monitors, layout.monitor).unwrap_or_else(|| {
         let fallback = MonitorDescriptor {
             index: 0,
@@ -114,6 +134,19 @@ fn resolve_placement(
         (fallback, fallback.monitor_rect)
     });
     compute_window_placement(layout, monitor, rect, dpi_override, fonts)
+}
+
+/// How long the overlay keeps pace with the screen after the game's window last moved.
+const FOLLOW_FOR: Duration = Duration::from_millis(250);
+
+/// Sleep until the next look at the game's window. While that window is being moved, Windows'
+/// timers are too coarse and the overlay would trail behind it, so it waits for the screen's next
+/// picture instead.
+fn wait_for_next_look(wake: &WakeEvent, timeout_ms: u32, following: bool) {
+    // SAFETY: `DwmFlush` has no preconditions.
+    if !following || unsafe { DwmFlush() }.is_err() {
+        wait_for_events(&[wake.raw()], timeout_ms);
+    }
 }
 
 fn wait_for_events(handles: &[HANDLE], timeout_ms: u32) {
@@ -213,7 +246,7 @@ fn main() {
 
     let mut layout = OverlayLayout::classic_compact();
     let mut dpi_override: Option<u32> = None;
-    let mut placement = resolve_placement(&layout, dpi_override, &fonts);
+    let mut placement = resolve_placement(&layout, dpi_override, None, &fonts);
 
     let window = match OverlayWindow::create(placement) {
         Ok(w) => w,
@@ -267,6 +300,9 @@ fn main() {
     let mut stacking = Stacking::default();
     // What the hub asks for. The overlay still hides while its game's window is gone.
     let mut wanted = false;
+    // The inside of the game's window, if the overlay goes there.
+    let mut game_area: Option<WindowedArea> = None;
+    let mut game_moved_at: Option<Instant> = None;
 
     while running {
         if window.pump_messages() {
@@ -286,6 +322,7 @@ fn main() {
                         &mut renderer,
                         &layout,
                         dpi_override,
+                        game_area,
                         &fonts,
                         last_pixel_shift,
                         &mut placement,
@@ -300,6 +337,7 @@ fn main() {
                         &mut renderer,
                         &layout,
                         dpi_override,
+                        game_area,
                         &fonts,
                         last_pixel_shift,
                         &mut placement,
@@ -359,6 +397,7 @@ fn main() {
                             &mut renderer,
                             &layout,
                             dpi_override,
+                            game_area,
                             &fonts,
                             last_pixel_shift,
                             &mut placement,
@@ -400,7 +439,32 @@ fn main() {
 
         // The hub decides whether the overlay shows, but a game that closes takes it along
         // before the hub's next reading.
-        let show = wanted && !stacking.game_gone();
+        let mut show = wanted && !stacking.game_gone();
+        if show {
+            let area = stacking
+                .windowed_area()
+                .filter(|window| goes_into(&layout, window));
+            if area != game_area {
+                if area.is_some() && game_area.is_some() {
+                    game_moved_at = Some(Instant::now());
+                }
+                game_area = area;
+                dpi_override = None;
+                if apply_geometry_update(
+                    &window,
+                    &mut renderer,
+                    &layout,
+                    dpi_override,
+                    game_area,
+                    &fonts,
+                    last_pixel_shift,
+                    &mut placement,
+                ) {
+                    scheduler.mark_dirty();
+                }
+            }
+            show = game_area.is_none() || !placement.too_small();
+        }
         if show && !scheduler.is_visible() {
             // In its place before it shows.
             stacking.reset();
@@ -437,6 +501,8 @@ fn main() {
         } else {
             INFINITE
         };
+        let following = scheduler.is_visible()
+            && game_moved_at.is_some_and(|moved| moved.elapsed() < FOLLOW_FOR);
         match scheduler.evaluate() {
             ScheduleDecision::SleepUntilEvent => {
                 // Hidden or idle: zero DXGI presents, wait purely on wake_event + Win32 input.
@@ -446,10 +512,10 @@ fn main() {
                 } else {
                     INFINITE
                 };
-                wait_for_events(&[wake.raw()], timeout.min(longest_wait));
+                wait_for_next_look(&wake, timeout.min(longest_wait), following);
             }
             ScheduleDecision::WaitMs(ms) => {
-                wait_for_events(&[wake.raw()], ms.min(longest_wait));
+                wait_for_next_look(&wake, ms.min(longest_wait), following);
             }
             ScheduleDecision::PresentNow => {
                 if !wait_for_swapchain_slot(renderer.waitable_handle(), wake.raw()) {
@@ -528,18 +594,27 @@ fn move_window(
         .is_ok()
 }
 
+/// Returns whether the overlay has to be drawn again.
+#[allow(clippy::too_many_arguments)]
 fn apply_geometry_update(
     window: &OverlayWindow,
     renderer: &mut DCompRenderer,
     layout: &OverlayLayout,
     dpi_override: Option<u32>,
+    game_area: Option<WindowedArea>,
     fonts: &Fonts,
     pixel_shift: (f32, f32),
     current: &mut WindowPlacement,
 ) -> bool {
-    let next = resolve_placement(layout, dpi_override, fonts);
+    let next = resolve_placement(layout, dpi_override, game_area, fonts);
     // Also when nothing else changed: the layout may have turned the burn-in shift on or off.
     if !move_window(window, layout, next, pixel_shift) || next == *current {
+        return false;
+    }
+    let moved_only =
+        next.canvas() == current.canvas() && next.monitor_index == current.monitor_index;
+    if moved_only {
+        *current = next;
         return false;
     }
     if let Err(err) = renderer.resize(next.canvas()) {
