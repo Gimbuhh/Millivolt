@@ -222,9 +222,8 @@ fn only(layout: &mut OverlayLayout, block: OverlayBlockId) {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let folder = args.next().ok_or("name a folder, or `cost`")?;
-    let mut hud = OffscreenHud::new()?;
     if folder == "cost" {
-        return cost(&mut hud);
+        return cost(&mut OffscreenHud::new()?);
     }
     let folder = Path::new(&folder);
     std::fs::create_dir_all(folder)?;
@@ -241,12 +240,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("attached", attached),
         ("attached-corner", attached_corner),
     ];
-    let mut save = |name: String,
-                    layout: &OverlayLayout,
-                    snapshot: &TelemetrySnapshot,
-                    ring: &FrameRingBuffer|
+    let save = |name: String,
+                layout: &OverlayLayout,
+                snapshot: &TelemetrySnapshot,
+                ring: &FrameRingBuffer|
      -> Result<(), Box<dyn Error>> {
-        let image = hud.render(layout, Some(snapshot), ring, scale, DISPLAY)?;
+        // A new one for each picture: the graph's range follows from one to the next.
+        let image = OffscreenHud::new()?.render(layout, Some(snapshot), ring, scale, DISPLAY)?;
         let mut rgba = image.bgra;
         for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
