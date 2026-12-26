@@ -18,6 +18,7 @@ Unicode true
 ManifestDPIAware true
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
+AllowSkipFiles off
 
 !ifndef VERSION
   !error "pass /DVERSION=x.y.z"
@@ -39,6 +40,7 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "WinVer.nsh"
 !include "Sections.nsh"
 !include "nsDialogs.nsh"
 
@@ -101,15 +103,36 @@ Var UnChkBench
 ; Ask a running Millivolt to exit (it releases the overlay and PresentMon) and wait for it.
 !macro QuitApp
   ${If} ${FileExists} "$INSTDIR\millivolt.exe"
-    nsExec::ExecToLog '"$INSTDIR\millivolt.exe" --quit'
-    Pop $0
+    ${Do}
+      nsExec::ExecToLog '"$INSTDIR\millivolt.exe" --quit'
+      Pop $0
+      ${If} $0 == 0
+        ${ExitDo}
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Millivolt could not be closed automatically (code $0). Close Millivolt and choose Retry, or Cancel to abort." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 1
+      Abort
+    ${Loop}
   ${EndIf}
 !macroend
 
 ; `net stop` waits for the service to stop (unlike `sc stop`). Exit 2 = not started.
 !macro StopService
-  nsExec::ExecToLog '"$SYSDIR\net.exe" stop ${SERVICE_NAME}'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" query ${SERVICE_NAME}'
   Pop $0
+  ${If} $0 == 0
+    ${Do}
+      nsExec::ExecToLog '"$SYSDIR\net.exe" stop ${SERVICE_NAME}'
+      Pop $0
+      ${If} $0 == 0
+      ${OrIf} $0 == 2
+        ${ExitDo}
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${SERVICE_DISPLAY} could not be stopped (code $0). Choose Retry, or Cancel to abort." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 1
+      Abort
+    ${Loop}
+  ${EndIf}
 !macroend
 
 ; Start Millivolt as the signed-in user, never elevated: Explorer launches it for us.
@@ -118,10 +141,14 @@ Function LaunchAsUser
 FunctionEnd
 
 Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Millivolt needs 64-bit Windows 10 22H2 or Windows 11."
+  ${IfNot} ${IsNativeAMD64}
+  ${OrIfNot} ${AtLeastBuild} 19045
+    MessageBox MB_ICONSTOP "Millivolt needs 64-bit Windows 10 22H2 or Windows 11 (x64)." /SD IDOK
+    SetErrorLevel 1
     Abort
   ${EndIf}
+  ; Keep the SYSTEM service in an admin-protected Program Files folder even if /D= was passed.
+  StrCpy $INSTDIR "$PROGRAMFILES64\Millivolt"
   SetRegView 64
   Call SetComponentDefaults
 FunctionEnd
@@ -290,11 +317,31 @@ Section "Millivolt (required)" SecCore
   File "${STAGE_DIR}\components-manifest.json.minisig"
   File "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
 
+  ; Write the uninstaller and its uninstall entry immediately after copying files so a failure
+  ; in a later step never leaves a fresh install without an uninstaller (OPS-3).
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "Millivolt"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\millivolt.exe"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
+
   DetailPrint "Preparing protected storage in $COMMONPROGRAMDATA\Millivolt..."
   nsExec::ExecToLog '"$INSTDIR\millivolt-hw-service.exe" setup storage'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Millivolt could not prepare its protected storage (code $0). Setup cannot continue."
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" query ${SERVICE_NAME}'
+    Pop $1
+    ${If} $1 == 0
+      nsExec::ExecToLog '"$SYSDIR\net.exe" start ${SERVICE_NAME}'
+      Pop $1
+    ${EndIf}
+    MessageBox MB_ICONSTOP "Millivolt could not prepare its protected storage (code $0). Setup cannot continue. If an earlier service was installed, restarting Windows will bring it back." /SD IDOK
+    SetErrorLevel 1
     Abort
   ${EndIf}
 
@@ -308,7 +355,14 @@ Section "Millivolt (required)" SecCore
   ${EndIf}
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Registering ${SERVICE_DISPLAY} failed (code $0)."
+    nsExec::ExecToLog '"$SYSDIR\sc.exe" query ${SERVICE_NAME}'
+    Pop $1
+    ${If} $1 == 0
+      nsExec::ExecToLog '"$SYSDIR\net.exe" start ${SERVICE_NAME}'
+      Pop $1
+    ${EndIf}
+    MessageBox MB_ICONSTOP "Registering ${SERVICE_DISPLAY} failed (code $0). If an earlier service was installed, restarting Windows will bring it back." /SD IDOK
+    SetErrorLevel 1
     Abort
   ${EndIf}
   nsExec::ExecToLog '"$SYSDIR\sc.exe" description ${SERVICE_NAME} "Millivolt GPU tuning, persistence, Safe Mode and vetted component updates."'
@@ -318,24 +372,13 @@ Section "Millivolt (required)" SecCore
   nsExec::ExecToLog '"$SYSDIR\net.exe" start ${SERVICE_NAME}'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "${SERVICE_DISPLAY} did not start (code $0). See $COMMONPROGRAMDATA\Millivolt\logs."
+    MessageBox MB_ICONEXCLAMATION "${SERVICE_DISPLAY} did not start (code $0). See $COMMONPROGRAMDATA\Millivolt\logs." /SD IDOK
   ${EndIf}
 
   DetailPrint "Creating the Start-menu shortcut..."
   CreateShortCut "$SMPROGRAMS\Millivolt.lnk" "$INSTDIR\millivolt.exe"
   ; Builds before 2026-12-10 also created a separate reset shortcut; it is now a jump list task.
   Delete "$SMPROGRAMS\Millivolt — Reset GPU to Stock.lnk"
-
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "Millivolt"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\millivolt.exe"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
-  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
 Section "PresentMon Service (${PRESENTMON_MB} MB download)" SecPresentMon
@@ -344,7 +387,7 @@ Section "PresentMon Service (${PRESENTMON_MB} MB download)" SecPresentMon
   nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install presentmon-service --wait'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "PresentMon could not be installed right now (code $0). You can install it later from Millivolt > Updates."
+    MessageBox MB_ICONEXCLAMATION "PresentMon could not be installed right now (code $0). You can install it later from Millivolt > Updates." /SD IDOK
   ${EndIf}
 SectionEnd
 
@@ -354,7 +397,7 @@ Section /o "PawnIO CPU sensors (${PAWNIO_MB} MB download)" SecPawnIo
   nsExec::ExecToLog '"$INSTDIR\millivolt-cli.exe" components install-cpu-sensors --wait'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "PawnIO could not be installed right now (code $0). You can install it later from Millivolt > Updates."
+    MessageBox MB_ICONEXCLAMATION "PawnIO could not be installed right now (code $0). You can install it later from Millivolt > Updates." /SD IDOK
   ${EndIf}
 SectionEnd
 

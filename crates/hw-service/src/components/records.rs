@@ -161,6 +161,10 @@ pub struct ManifestMeta {
     /// Highest manifest version ever accepted: the anti-rollback floor. Written after the
     /// manifest pair, so it survives even if a crash leaves the stored pair inconsistent.
     pub highest_accepted_version: u64,
+    /// SHA-256 of the accepted manifest body, allowing recovery when the body file is damaged
+    /// or missing without weakening rollback protection (CMP-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_body_sha256: Option<String>,
 }
 
 /// One vetted PawnIO modules set.
