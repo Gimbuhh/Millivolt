@@ -79,6 +79,13 @@ Run the desktop app without the service or hardware (mock service + animated moc
 
 Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`, so it never changes your real configuration. Quit the regular app first: only one Millivolt runs at a time, and a second launch just shows the running one.
 
+### Sharing build and review work
+
+- Give each reviewer a distinct area. For a large audit, work in small batches and record findings, evidence and uncovered paths after each batch. If a usage limit interrupts the review, resume from that list.
+- Use a focused test while iterating, for example `cargo test --locked -p millivolt-overlay --lib layout_tests`. Share the command, revision, local changes and result so another agent can tell what was tested.
+- Choose one agent to run the full gates in order on the combined change. Cargo commands that share a build directory can wait on each other. Keep the warm target directory and avoid starting a second full build to get around a lock. If memory is tight, try `--jobs 4` on Clippy, test and build commands. This limits concurrent compilation, not test threads.
+- Keep full logs under the ignored `target/` directory and share short summaries with the relevant failure lines. Check exit codes. Repeat checks affected by later edits and keep the installer rebuild and Sandbox requirements in AGENTS.md.
+
 ## 3. Local Hardware Service Testing
 
 1. Build the service (`cargo build --release --workspace`). The install script downloads the pinned `simple-nvidia-undervolt.exe` (`v1.0.11`, SHA-256 `f77b9fe089f128002543a89594efff1924826a12c0cc3caa6f831925117c661f`) into `target\installer\cache\` (shared with the installer build) and refuses it if the hash differs; `-TunerExe <path>` uses a copy you already have.

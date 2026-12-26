@@ -34,6 +34,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - `cargo clippy --workspace --all-targets -- -D warnings`;
    - `cargo test --workspace` (mocks only: no GPU, driver or service needed).
 
+   For work split across agents, follow [Sharing build and review work](DEVELOPMENT.md#sharing-build-and-review-work). One agent runs the full gates on the combined change.
+
    Run the game interaction policy tests and release import check in DEVELOPMENT.md before release. Review new sensitive imports individually.
 
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
