@@ -2,29 +2,28 @@
 
 ## v1.4.0 - Unreleased
 
-Millivolt v1.4.0 makes the overlay smaller and calmer: a card half the size, text that stays readable, and numbers that stop jumping.
+Millivolt v1.4.0 makes the overlay smaller, steadier and quicker to follow your game, with a slimmer **Classic Compact**, steadier readings and windowed-game tracking.
 
 ### Overlay
 
 - **Slimmer Classic Compact**: The card takes about half the space it did and lets more of the game through. GPU and CPU have one line each, and VRAM, RAM and your voltage share the last one.
-  - Your saved corner cards get the new design and keep their position, size, readings and order.
-  - **Opacity** starts at the new, lighter setting. If you had changed it, the background stays as solid as it was.
-- **Readable text on any background**: Text keeps its full brightness and has a thin dark edge, in every layout. **Opacity** now fades only the background.
-- **Usage bars**: A new option on the **Overlay** page puts the bars back under the GPU and CPU rows. It is off by default.
-- **Other windows cover the overlay**: With **In games**, a window you open over the game now covers the overlay too. Before, the overlay was drawn on top of it. **Always on** still stays above everything.
-- **Games in a window**: With **In games**, the overlay now sits inside the game's window, moves with it, and stays while you use another window next to it. Before, it sat in the corner of the screen and disappeared as soon as you clicked something else.
-- **Games are found faster**: The overlay appears sooner after you start a game or switch to one. Millivolt touches the game no more than before.
-- **The overlay leaves with the game**: With **In games**, it disappears together with the game when you close or minimize it. Before, it stayed for up to half a second.
-- **The mV logo stays in place**: It stands to the right of **Stock** and every other state, as it does after a voltage. Before, it stood to the left of them.
-- **A steadier frame-time graph**: The line no longer shimmers as it moves, and it always reaches the right edge. When the overlay comes back, the graph already shows the last 5 seconds. A slow frame is as wide as it was long.
-- **Steadier 1% low**: The value covers the last 10 seconds instead of 1, so one or two slow frames no longer make it jump. A stutter shows in it for up to 10 seconds, and in the graph when it happens.
-- **Steadier CPU usage**: The value is the average of the last 2 seconds.
-- **The same everywhere**: Both values match in the app, on the overlay and on Stream Deck. Benchmark results are calculated as before.
+  - Saved corner cards get the new design and keep their position, size, readings and order.
+  - **Opacity** starts at the new, lighter setting unless you already changed it.
+  - A new **Usage bars** option on the **Overlay** page puts the bars back under the GPU and CPU rows (off by default).
+- **Easier to read over any game**: Text keeps its full brightness in every layout, and a dark edge and a soft shade set it apart from the game behind it. **Opacity** now fades only the background.
+- **Better tracking with In games**: The overlay now follows games cleanly without getting in the way of other windows.
+  - **Games in a window**: The overlay sits inside the game's window, moves with it, and stays visible while you use another window next to it.
+  - **Window order**: Any window you open over the game now covers the overlay too. **Always on** still stays above everything.
+  - **Faster show and hide**: The overlay appears sooner when you start or switch to a game, and hides together with the game when you close or minimize it. Millivolt touches the game no more than before.
+- **Steadier numbers and frame-time graph**: Readings no longer jump with every frame, and the graph stays smooth across every screen.
+  - **1% low and CPU usage**: The 1% low covers the last 10 seconds instead of 1, and CPU usage averages the last 2 seconds. Both values match in the app, on the overlay and on Stream Deck, while benchmark results are calculated as before.
+  - **Frame-time graph**: The line no longer shimmers as it moves, reaches the right edge, and scales each slow frame to its length. When the overlay returns, the graph already shows the last 5 seconds.
+- **The mV logo stays in place**: It stands to the right of **Stock** and every other state, matching how it appears after a voltage.
 
 ### Help
 
-- **Open logs folder**: Under **Settings** → **General** → **Help**, one button opens the logs of the app and of its service. They stay on your PC.
-- **Report a bug**: Opens the bug report form on GitHub. Millivolt sends nothing itself.
+- **Open logs folder**: Under **Settings** → **General** → **Help**, one button opens the logs of the app and its service. They stay on your PC.
+- **Report a bug**: Choosing **Report a bug** opens the bug report form on GitHub. Millivolt sends nothing itself.
 
 ### Fixes
 

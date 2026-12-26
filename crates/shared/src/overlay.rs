@@ -313,7 +313,7 @@ impl Default for FrametimeGraphConfig {
 }
 
 /// Width and height of the corner card's graph (DIP).
-pub const CARD_GRAPH_DIP: (u32, u32) = (212, 22);
+pub const CARD_GRAPH_DIP: (u32, u32) = (222, 16);
 
 /// Visibility of each metric block in an [`OverlayLayout`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -420,7 +420,7 @@ fn default_text_hz() -> u32 {
 }
 
 /// Default background of the corner card.
-const CARD_OPACITY: f32 = 0.42;
+const CARD_OPACITY: f32 = 0.50;
 /// Default background of the top bar and **Minimal**.
 const BAR_OPACITY: f32 = 0.80;
 
@@ -706,7 +706,7 @@ impl OverlayLayout {
             }
             OverlayOrientation::Vertical => {
                 graph.width_dip = graph.width_dip.max(CARD_GRAPH_DIP.0);
-                graph.height_dip = graph.height_dip.max(CARD_GRAPH_DIP.1);
+                graph.height_dip = CARD_GRAPH_DIP.1;
             }
         }
         self.orientation = orientation;

@@ -137,7 +137,7 @@ impl Bar<'_> {
     /// What every text stands on, whatever its size: centring each size by itself puts
     /// neighbours a pixel apart.
     fn baseline() -> f32 {
-        (HEIGHT + Font::Value.cap_height()) * 0.5
+        (HEIGHT + Font::BarValue.cap_height()) * 0.5
     }
 
     fn separate(&mut self) {
@@ -159,7 +159,7 @@ impl Bar<'_> {
     fn label(&mut self, text: &str, ink: Ink) {
         let item = self
             .fonts
-            .left(text, Font::Label, ink, self.x, Self::baseline());
+            .left(text, Font::BarLabel, ink, self.x, Self::baseline());
         self.x = item.bounds().right;
         self.items.push(item);
     }
@@ -188,7 +188,7 @@ impl Bar<'_> {
             if text {
                 self.x += 6.0;
             }
-            self.value(time, "99.9ms", Font::Quiet, Ink::Secondary);
+            self.value(time, "99.9ms", Font::BarQuiet, Ink::Secondary);
             text = true;
         }
         if let Some(width) = graph {
@@ -232,7 +232,7 @@ impl Bar<'_> {
             if !first {
                 self.x += READING_GAP;
             }
-            self.value(text, widest, Font::Value, Ink::Text);
+            self.value(text, widest, Font::BarValue, Ink::Text);
             first = false;
         }
     }
@@ -244,7 +244,7 @@ impl Bar<'_> {
             }
             self.label(stat.label, Ink::Label);
             self.x += READING_GAP;
-            self.value(&stat.used, "99.9G", Font::Value, Ink::Text);
+            self.value(&stat.used, "99.9G", Font::BarValue, Ink::Text);
         }
     }
 
@@ -252,7 +252,7 @@ impl Bar<'_> {
         let (ink, mark_ink) = badge_inks(badge.tone);
         let item = self
             .fonts
-            .left(&badge.label, Font::Strong, ink, self.x, Self::baseline());
+            .left(&badge.label, Font::BarStrong, ink, self.x, Self::baseline());
         self.x = item.bounds().right + badge.mark_gap();
         self.items.push(item);
         self.items.push(Item::Mark {
