@@ -12,13 +12,13 @@ use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 /// Space around the content.
 pub const PAD: f32 = 10.0;
 /// Card width, unless a wider graph asks for more.
-pub const WIDTH: f32 = 232.0;
+pub const WIDTH: f32 = 242.0;
 /// A line of readings.
 const ROW: f32 = 9.0;
 /// The line with the FPS number.
 const HEADER: f32 = 16.0;
 /// Between a reading and what belongs to the same row: name, usage bar, fan speed.
-const INNER_GAP: f32 = 5.0;
+const INNER_GAP: f32 = 6.0;
 const USAGE_BAR: f32 = 2.5;
 /// Smallest space between two readings on a line.
 const MIN_GAP: f32 = 6.0;
@@ -127,14 +127,14 @@ pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> S
         let block = order[i];
         if let Some(previous) = previous {
             card.y += match (previous, block) {
-                (OverlayBlockId::FpsHeader, OverlayBlockId::FrametimeGraph) => 8.0,
+                (OverlayBlockId::FpsHeader, OverlayBlockId::FrametimeGraph) => 7.0,
                 // The graph has room of its own above and below its line.
-                (OverlayBlockId::FrametimeGraph, _) | (_, OverlayBlockId::FrametimeGraph) => 9.0,
+                (OverlayBlockId::FrametimeGraph, _) | (_, OverlayBlockId::FrametimeGraph) => 8.0,
                 // Text next to the big number needs more air.
                 (OverlayBlockId::FpsHeader, _) | (_, OverlayBlockId::FpsHeader) => 12.0,
                 (a, b) if is_hw(a) != is_hw(b) => 11.0,
                 (a, b) if is_hw(a) && is_hw(b) && has_two_lines(&rows, layout) => 11.0,
-                _ => 9.0,
+                _ => 10.0,
             };
         }
         match block {
@@ -521,8 +521,8 @@ impl Card<'_> {
         }
     }
 
-    fn badge_width(&self, badge: &HeaderBadge, label: &str, mark: bool) -> f32 {
-        let text = self.width(label, Font::Strong);
+    fn badge_width(&self, badge: &HeaderBadge, label: &str, font: Font, mark: bool) -> f32 {
+        let text = self.width(label, font);
         if mark || badge.mark_is_unit {
             text + badge.mark_gap() + MARK_W
         } else {
@@ -531,10 +531,10 @@ impl Card<'_> {
     }
 
     /// The undervolt state from `x`, with the logo after it.
-    fn badge(&mut self, badge: &HeaderBadge, label: &str, mark: bool, x: f32) {
+    fn badge(&mut self, badge: &HeaderBadge, label: &str, font: Font, mark: bool, x: f32) {
         let (ink, mark_ink) = badge_inks(badge.tone);
         let base = self.baseline();
-        let end = self.text(label, Font::Strong, ink, x, base);
+        let end = self.text(label, font, ink, x, base);
         if mark || badge.mark_is_unit {
             self.items.push(Item::Mark {
                 x: end + badge.mark_gap(),
@@ -546,14 +546,14 @@ impl Card<'_> {
 
     /// The undervolt state on a line of its own: what it is on the left, its value on the right.
     fn badge_row(&mut self, badge: &HeaderBadge) {
-        let width = self.badge_width(badge, &badge.label, true);
+        let width = self.badge_width(badge, &badge.label, Font::Strong, true);
         let x = self.right - width;
         let caption = self
             .fonts
             .fit(&badge.sublabel, Font::Label, x - MIN_GAP - self.left);
         let base = self.baseline();
         self.text(&caption, Font::Label, Ink::Label, self.left, base);
-        self.badge(badge, &badge.label, true, x);
+        self.badge(badge, &badge.label, Font::Strong, true, x);
     }
 
     fn memory_and_badge(
@@ -569,12 +569,12 @@ impl Card<'_> {
             return;
         }
         if !badge_first {
-            let left = self.right - self.badge_width(badge, &badge.label, true);
+            let left = self.right - self.badge_width(badge, &badge.label, Font::Strong, true);
             if let Some(places) = self.stats_in_columns(stats, grid, left - MIN_GAP) {
                 for (stat, place) in stats.iter().zip(places) {
                     self.stat(stat, place);
                 }
-                self.badge(badge, &badge.label, true, left);
+                self.badge(badge, &badge.label, Font::Strong, true, left);
                 return;
             }
         }
@@ -582,15 +582,20 @@ impl Card<'_> {
         let memory: f32 = stats.iter().map(|s| self.stat_width(s)).sum::<f32>()
             + STATS_GAP * stats.len().saturating_sub(1) as f32;
         let room = self.right - self.left - memory - STATS_GAP;
-        // It drops the logo first, then its last letters.
-        let mark = self.badge_width(badge, &badge.label, true) <= room;
-        let label = if self.badge_width(badge, &badge.label, mark) <= room {
+        // It drops the logo first, then gets a step smaller, and only then it loses letters.
+        let mark = self.badge_width(badge, &badge.label, Font::Strong, true) <= room;
+        let font = if self.badge_width(badge, &badge.label, Font::Strong, mark) <= room {
+            Font::Strong
+        } else {
+            Font::BarStrong
+        };
+        let label = if self.badge_width(badge, &badge.label, font, mark) <= room {
             badge.label.clone()
         } else {
-            self.fonts.fit(&badge.label, Font::Strong, room)
+            self.fonts.fit(&badge.label, font, room)
         };
         if badge_first {
-            self.badge(badge, &label, mark, self.left);
+            self.badge(badge, &label, font, mark, self.left);
             let mut right = self.right;
             for stat in stats.iter().rev() {
                 self.stat(stat, StatPlace::To(right));
@@ -607,8 +612,8 @@ impl Card<'_> {
                 self.stat(stat, place.unwrap_or(StatPlace::From(x)));
                 x = end + STATS_GAP;
             }
-            let width = self.badge_width(badge, &label, mark);
-            self.badge(badge, &label, mark, self.right - width);
+            let width = self.badge_width(badge, &label, font, mark);
+            self.badge(badge, &label, font, mark, self.right - width);
         }
     }
 }

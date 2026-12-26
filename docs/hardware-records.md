@@ -744,3 +744,21 @@ The real overlay program with a test window as the game, on a desktop of their o
 * **Processor time** (release build, no graph, 8 s each): 31 ms per second while the window moved. At rest none was counted, in a window and full screen. `DwmFlush` returned 361 times a second there.
 * **In use** (test build of 15,994,482 bytes, SHA-256 `b5aefec38a7dcf98e9275312d02e82abc99cf856f1784dd502910d425f1f3b78`, installed by the maintainer, commit `3edd3e0`): the maintainer tried it with Simple Video Editor, an app that Millivolt takes for a game, and called it perfect. No real game was tried in a window yet.
 * **Not measured:** the desktop app's choice of window, and other scalings. Microsoft doesn't document which pixels `GetWindowInfo` counts for a program that Windows scales up, so the code takes only the proportions of the window from it.
+
+## v1.4.0 readability (2026-12-26)
+
+The maintainer tried the build of `3edd3e0` over several games on the reference PC (a bright sky, two maps, a dark menu and a pixel-art game) and found the look good, but the numbers slightly hard to read with text of the game behind them. The new look was measured on their screenshots, with the old overlay taken off by reversing its blend and its text filled in, so the scenes are close to the game but not exact.
+
+| | Before | Now |
+| :--- | :--- | :--- |
+| Card at 100 % | 232 x 122 | 242 x 115 |
+| Game shining through, average of the card | 48 % | 38 % |
+| Contrast of digits, Genshin Impact map | 3.5 | 5.9 |
+| Contrast, bright sky | 2.5 | 3.8 |
+| Contrast, plain white | 1.9 | 2.9 |
+
+* **Contrast** is the digits against the brightest tenth of the pixels within 3 px of them, as a WCAG ratio, from the sketch with these settings.
+* **Time to paint and read back one picture** (three alternating runs): 2.03 to 2.04 ms when a reading of the card changes, against 1.08 to 1.15 before. Unchanged readings 0.31 ms both ways. Readings change twice a second.
+* **Pictures:** 403 from the real renderer. Found from them: **SAFE MODE** lost its last letters on the default card. Fixed, with a test. The top bar and Minimal kept their exact size.
+* **In real games:** the maintainer installed this build, pressed **Reset** on Classic Compact and sent screenshots from Genshin Impact (map) and a pixel-art game with a large timer behind the card. The screenshots show the 50 % background and the lower graph. All readings are readable in both; the timer stays visible behind them, dimmer than the digits.
+* **Not tested:** the top bar and Minimal with the soft shade in a real game, and what the shade costs the graphics card in one.
