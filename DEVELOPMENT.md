@@ -59,13 +59,11 @@ The Stream Deck gates run in CI and in the installer build. To run them separate
 ```powershell
 Push-Location apps/streamdeck-plugin
 npm.cmd ci --ignore-scripts
-npm.cmd run check
-npm.cmd run pack
-npm.cmd run pack:profile
+npm.cmd run check:pack
 Pop-Location
 ```
 
-`check` runs TypeScript, ESLint, the build and Node tests against mock loopback servers. `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
+`check:pack` runs TypeScript, ESLint, one build and Node tests against mock loopback servers, then packages both variants. Use `check` for the checks alone. For a fresh build of just one package, `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
 
 **Plugin version.** Both manifests and the desktop update check read `apps/streamdeck-plugin/version.txt`. The first public plugin is `1.0.0.0`. Increase the four-part version when shipping plugin changes, independently of Cargo. Check both packed manifests before release. Stream Deck skips equal or older versions, so a tester on `1.0.0.12` keeps that preview. Use a clean Windows account to test the first public package.
 
@@ -78,6 +76,13 @@ Run the desktop app without the service or hardware (mock service + animated moc
 ```
 
 Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`, so it never changes your real configuration. Quit the regular app first: only one Millivolt runs at a time, and a second launch just shows the running one.
+
+### Sharing build and review work
+
+- Give each reviewer a distinct area. For a large audit, work in small batches and record findings, evidence and uncovered paths after each batch. If a usage limit interrupts the review, resume from that list.
+- Use a focused test while iterating, for example `cargo test --locked -p millivolt-overlay --lib layout_tests`. Share the command, revision, local changes and result so another agent can tell what was tested.
+- Choose one agent to run the full gates in order on the combined change. Cargo commands that share a build directory can wait on each other. Keep the warm target directory and avoid starting a second full build to get around a lock. If memory is tight, try `--jobs 4` on Clippy, test and build commands. This limits concurrent compilation, not test threads.
+- Keep full logs under the ignored `target/` directory and share short summaries with the relevant failure lines. Check exit codes. Repeat checks affected by later edits and keep the installer rebuild and Sandbox requirements in AGENTS.md.
 
 ## 3. Local Hardware Service Testing
 

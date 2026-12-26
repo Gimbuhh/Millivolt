@@ -34,6 +34,8 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - `cargo clippy --workspace --all-targets -- -D warnings`;
    - `cargo test --workspace` (mocks only: no GPU, driver or service needed).
 
+   For work split across agents, follow [Sharing build and review work](DEVELOPMENT.md#sharing-build-and-review-work). One agent runs the full gates on the combined change.
+
    Run the game interaction policy tests and release import check in DEVELOPMENT.md before release. Review new sensitive imports individually.
 
    For the Stream Deck plugin, also run `tsc --noEmit`, `eslint`, the plugin tests and `streamdeck pack`. Hardware tests are `#[ignore]` and run by the maintainer by hand. Report results honestly, including anything skipped or failing.
@@ -119,10 +121,10 @@ What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardwa
 - **1.2.4** (2026-12-21): the first driver reset under the everyday profile puts the card back to Stock; **Rebuild** for adaptive profiles.
 - **1.3.0** (2026-12-23): detection and FPS for games on a virtual display such as Parsec's; one mV in the overlay; simple-nvidia-undervolt 1.0.11.
 - **1.3.1** (2026-12-23): saved profiles, settings and service state survive a damaged file; the first release with a build attestation.
+- **1.4.0** (2026-12-26): a smaller, steadier overlay that follows the game and its window; stricter service security, Safe Mode and Auto-tune; **Open logs folder**.
 
 ### Later
 
-- **v1.4.0: a calmer overlay.** A slimmer **Classic Compact**, steadier numbers and **Open logs folder**. See the [plan](docs/planning/v1.4.0.md).
 - **Layout tests for the app**, after v1.3.1: check pages at several window sizes and 100 to 200 % scaling, because layout bugs have reached releases (v1.2.3 fixed one).
 - **Not scheduled:** a separate guide for the README's details; Millivolt on winget; passive validation of profiles in real games and longer-term stability analytics (deferred from v1.2.0); upstream fixes for `minisign-verify` (its SLH-DSA code was new when adopted).
 - **Later, not planned:** community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).

@@ -1,13 +1,14 @@
 import { Resvg } from "@resvg/resvg-js";
 import { build } from "esbuild";
-import { rmSync, mkdirSync, writeFileSync, readFileSync, copyFileSync } from "node:fs";
+import { rmSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, cpSync } from "node:fs";
 import { uuid } from "./src/model.ts";
 import { glyph } from "./src/art.ts";
 
 const version = readFileSync("version.txt", "utf8").trim();
 if (!/^\d+\.\d+\.\d+\.\d+$/.test(version)) throw Error("Expected a four-part Stream Deck version");
 const withProfile = process.argv.includes("--with-profile");
-const dir = `${withProfile ? "dist/with-profile" : "dist"}/${uuid}.sdPlugin`;
+const profileDir = `dist/with-profile/${uuid}.sdPlugin`;
+const dir = withProfile ? profileDir : `dist/${uuid}.sdPlugin`;
 // Never carry an old export or SDK log into the next package.
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir + "/imgs", { recursive: true });
@@ -95,9 +96,14 @@ const manifest = {
             Encoder: { layout: "$B1", TriggerDescription: { Rotate: "Change sensor" } } }),
     })),
 };
-if (withProfile) {
-    copyFileSync("profiles/Millivolt.streamDeckProfile", dir + "/Millivolt.streamDeckProfile");
-    manifest.Profiles = [{ Name: "Millivolt", DeviceType: 0, AutoInstall: true,
-        DontAutoSwitchWhenInstalled: true, Readonly: false }];
-}
 write("manifest.json", JSON.stringify(manifest, null, 2));
+if (withProfile || process.argv.includes("--both")) {
+    if (!withProfile) {
+        rmSync(profileDir, { recursive: true, force: true });
+        cpSync(dir, profileDir, { recursive: true });
+    }
+    copyFileSync("profiles/Millivolt.streamDeckProfile", profileDir + "/Millivolt.streamDeckProfile");
+    const Profiles = [{ Name: "Millivolt", DeviceType: 0, AutoInstall: true,
+        DontAutoSwitchWhenInstalled: true, Readonly: false }];
+    writeFileSync(profileDir + "/manifest.json", JSON.stringify({ ...manifest, Profiles }, null, 2));
+}
