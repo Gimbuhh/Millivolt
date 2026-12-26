@@ -81,7 +81,10 @@ impl ServiceBackend for LiveServiceBridge {
             message: "service pipe mutex poisoned".into(),
         })?;
 
-        // One retry if an existing cached pipe broke (e.g. service restarted).
+        let is_mutating = request.is_mutating();
+        // Retry once on a stale cached pipe for read-only requests or pre-write failures.
+        // Never resend a mutating command after `write_frame` succeeded (a lost reply could
+        // otherwise apply a profile or run an installer twice).
         for attempt in 0..2 {
             if guard.is_none() {
                 *guard = Some(self.connect_and_hello()?);
@@ -90,15 +93,29 @@ impl ServiceBackend for LiveServiceBridge {
             let Some(conn) = guard.as_mut() else {
                 continue;
             };
-            let send_res = millivolt_shared::write_frame(conn, &request)
-                .and_then(|()| millivolt_shared::read_frame::<_, ServiceResponse>(conn));
-            match send_res {
+            if let Err(err) = millivolt_shared::write_frame(conn, &request) {
+                *guard = None;
+                if attempt == 1 {
+                    return Err(ServiceError::Internal {
+                        message: format!("hw-service pipe write error: {err}"),
+                    });
+                }
+                continue;
+            }
+            match millivolt_shared::read_frame::<_, ServiceResponse>(conn) {
                 Ok(resp) => return Ok(resp),
                 Err(err) => {
                     *guard = None;
+                    if is_mutating {
+                        return Err(ServiceError::Internal {
+                            message: format!(
+                                "hw-service connection lost after sending command (outcome unconfirmed): {err}"
+                            ),
+                        });
+                    }
                     if attempt == 1 {
                         return Err(ServiceError::Internal {
-                            message: format!("hw-service pipe I/O error: {err}"),
+                            message: format!("hw-service pipe read error: {err}"),
                         });
                     }
                 }
@@ -161,6 +178,8 @@ impl MockServiceBridge {
                     daily_paused: false,
                     daily_paused_by_reset: false,
                     file_recovery: Vec::new(),
+                    tuning_revision: 1,
+                    tdr_monitoring_error: None,
                 },
                 tuner_status: TunerStatus::from_document(GpuSelector::Index(0), stock),
                 reference_curve: None,
@@ -258,6 +277,36 @@ impl ServiceBackend for MockServiceBridge {
             ServiceRequest::GetTunerStatus { .. } => Ok(ServiceResponse::TunerStatus {
                 status: Box::new(g.tuner_status.clone()),
             }),
+            ServiceRequest::ApplyProfileIfRevision {
+                profile,
+                mode,
+                expected_revision,
+            } => {
+                if g.state.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: g.state.tuning_revision,
+                    });
+                }
+                drop(g);
+                self.send(ServiceRequest::ApplyProfile {
+                    profile: *profile,
+                    mode,
+                })
+            }
+            ServiceRequest::ResetToStockIfRevision {
+                gpu,
+                expected_revision,
+            } => {
+                if g.state.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: g.state.tuning_revision,
+                    });
+                }
+                drop(g);
+                self.send(ServiceRequest::ResetToStock { gpu })
+            }
             ServiceRequest::ApplyProfile { profile, mode } => {
                 if matches!(g.state.safety, SafetyState::SafeMode { .. }) {
                     return Err(ServiceError::SafeModeActive);
@@ -291,12 +340,14 @@ impl ServiceBackend for MockServiceBridge {
                     (mode == ApplyMode::Session && !profile.is_stock()).then(|| profile.clone());
                 if profile.is_stock() {
                     g.state.active_tuning = ActiveTuningState::Stock;
+                    g.state.tuning_revision = g.state.tuning_revision.saturating_add(1);
                     if mode == ApplyMode::Daily {
                         g.state.daily_profile = None;
                         g.state.daily_incidents = None;
                         g.state.daily_paused = false;
                     }
                 } else {
+                    g.state.tuning_revision = g.state.tuning_revision.saturating_add(1);
                     g.state.active_tuning = match mode {
                         ApplyMode::Session => ActiveTuningState::SessionActive {
                             profile_id: profile.id,
@@ -344,6 +395,7 @@ impl ServiceBackend for MockServiceBridge {
             ServiceRequest::ResetToStock { gpu } => {
                 g.state.session_profile = None;
                 g.state.active_tuning = ActiveTuningState::Stock;
+                g.state.tuning_revision = g.state.tuning_revision.saturating_add(1);
                 g.state.daily_paused = g.state.daily_profile.is_some();
                 g.state.daily_paused_by_reset = false;
                 if matches!(g.state.safety, SafetyState::AutoApplyPending { .. }) {

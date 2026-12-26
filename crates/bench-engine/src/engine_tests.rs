@@ -116,6 +116,8 @@ impl World {
                 daily_paused: false,
                 daily_paused_by_reset: false,
                 file_recovery: Vec::new(),
+                tuning_revision: 1,
+                tdr_monitoring_error: None,
             },
             applied: stock_profile(),
             calls: Vec::new(),

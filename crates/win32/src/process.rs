@@ -191,13 +191,17 @@ pub fn wait_for_exit(child: &Child, timeout: Duration) -> bool {
     unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), ms) == WAIT_OBJECT_0 }
 }
 
+/// Cap captured stdout/stderr per child process so a runaway tool cannot exhaust service memory.
+const MAX_PROCESS_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Execute `exe` directly in the current session (Session 0 when invoked from `hw-service`),
-/// with `CREATE_NO_WINDOW`, piped stdout/stderr, and a hard timeout.
+/// with `CREATE_NO_WINDOW`, piped stdout/stderr, a kill-on-close job, and a hard timeout.
 pub fn run_direct_with_timeout(
     exe: &Path,
     args: &[String],
     timeout: Duration,
 ) -> Result<ProcessOutput, Win32Error> {
+    let job = crate::job::KillOnCloseJob::new().ok();
     let mut child = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
@@ -205,22 +209,27 @@ pub fn run_direct_with_timeout(
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()?;
+    if let Some(ref j) = job {
+        let _ = j.assign_child(&child);
+    }
 
-    // Drain stdout and stderr concurrently to avoid pipe buffer deadlocks.
+    // Drain stdout and stderr concurrently with a hard byte cap to avoid pipe deadlocks or OOM.
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
 
     let stdout_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
+            let _ = p.take(MAX_PROCESS_OUTPUT_BYTES).read_to_end(&mut buf);
+            let _ = std::io::copy(p, &mut std::io::sink());
         }
         buf
     });
     let stderr_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
+            let _ = p.take(MAX_PROCESS_OUTPUT_BYTES).read_to_end(&mut buf);
+            let _ = std::io::copy(p, &mut std::io::sink());
         }
         buf
     });

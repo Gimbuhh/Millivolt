@@ -76,6 +76,16 @@ pub trait StorageAclVerifier: Send + Sync {
 pub trait TdrEventSource: Send + Sync {
     /// Drain any pending TDR events observed since the last call.
     fn drain_events(&self) -> Vec<TdrEvent>;
+
+    /// `Some(reason)` when the Event Log subscription is unavailable or errored.
+    fn monitoring_error(&self) -> Option<String> {
+        None
+    }
+
+    /// Attempt to re-establish Event Log monitoring after a failure.
+    fn try_recover(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Display-driver reloads of the NVIDIA card (a device restart or a driver update), which reset

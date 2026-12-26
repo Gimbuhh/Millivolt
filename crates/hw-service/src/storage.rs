@@ -132,6 +132,9 @@ pub struct ActiveTuningRecord {
     /// The Session profile behind `SessionActive`, reported in `GetState`.
     #[serde(default)]
     pub session_profile: Option<TuningProfile>,
+    /// Monotonic tuning change counter persisted across restarts.
+    #[serde(default)]
+    pub tuning_revision: u64,
 }
 
 /// Signals the benchmark engine reads through `GetState` (`system-events.json`): whether

@@ -349,6 +349,8 @@ impl StorageAclVerifier for MockAclVerifier {
 #[derive(Debug, Default)]
 pub struct MockTdrEvents {
     events: Mutex<VecDeque<TdrEvent>>,
+    monitoring_error: Mutex<Option<String>>,
+    recover_ok: Mutex<bool>,
 }
 
 impl MockTdrEvents {
@@ -357,13 +359,52 @@ impl MockTdrEvents {
     }
 
     pub fn push(&self, event: TdrEvent) {
-        self.events.lock().unwrap().push_back(event);
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(event);
+    }
+
+    /// Script a driver-reset monitoring error (and whether `try_recover` should succeed).
+    pub fn set_monitoring_error(&self, error: Option<String>, recover_ok: bool) {
+        *self
+            .monitoring_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = error;
+        *self.recover_ok.lock().unwrap_or_else(|e| e.into_inner()) = recover_ok;
     }
 }
 
 impl TdrEventSource for MockTdrEvents {
     fn drain_events(&self) -> Vec<TdrEvent> {
-        self.events.lock().unwrap().drain(..).collect()
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
+    }
+
+    fn monitoring_error(&self) -> Option<String> {
+        self.monitoring_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn try_recover(&self) -> Result<(), String> {
+        let ok = *self.recover_ok.lock().unwrap_or_else(|e| e.into_inner());
+        let mut err = self
+            .monitoring_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ok {
+            *err = None;
+            Ok(())
+        } else {
+            Err(err
+                .clone()
+                .unwrap_or_else(|| "monitoring recovery failed".into()))
+        }
     }
 }
 

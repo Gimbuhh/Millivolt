@@ -356,6 +356,8 @@ mod tests {
             reference_curve_stored: false,
             daily_incidents: None,
             file_recovery: Vec::new(),
+            tuning_revision: 1,
+            tdr_monitoring_error: None,
         };
         assert_eq!(
             status_pill_for_service(

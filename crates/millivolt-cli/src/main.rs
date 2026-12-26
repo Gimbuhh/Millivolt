@@ -1000,6 +1000,8 @@ mod tests {
                 daily_paused: false,
                 daily_paused_by_reset: false,
                 file_recovery: Vec::new(),
+                tuning_revision: 1,
+                tdr_monitoring_error: None,
             }),
         }));
 
@@ -1104,6 +1106,8 @@ mod tests {
             daily_paused: false,
             daily_paused_by_reset: false,
             file_recovery: Vec::new(),
+            tuning_revision: 1,
+            tdr_monitoring_error: None,
         };
         client.push_response(Ok(ServiceResponse::Ok {
             state: Box::new(dummy.clone()),

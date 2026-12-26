@@ -97,6 +97,15 @@ struct PendingAutoApply {
     trigger_at_s: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TdrRetry {
+    at_s: u64,
+    backoff_s: u64,
+}
+
+const TDR_RETRY_INITIAL_S: u64 = 5;
+const TDR_RETRY_MAX_S: u64 = 60;
+
 /// Track records kept for earlier Daily profiles (newest first).
 const MAX_TRACK_ENTRIES: usize = 16;
 
@@ -140,6 +149,14 @@ pub struct ServiceEngine<T, C, A, E> {
     reference_curve_stored: bool,
     /// True once clean shutdown has started: stops admitting new tuning work and ticks.
     stopping: bool,
+    /// Monotonic counter advanced on every accepted tuning change and across restarts.
+    tuning_revision: u64,
+    /// Bounded retry schedule when driver-reset monitoring is unavailable.
+    tdr_retry: Option<TdrRetry>,
+    /// Automatic apply deferred while driver-reset monitoring was unavailable (Decision 2).
+    deferred_auto_apply: Option<PendingApplyReason>,
+    /// Last monitoring error logged so transitions log once without spam.
+    last_tdr_error_logged: Option<String>,
 }
 
 impl<T, C, A, E> ServiceEngine<T, C, A, E>
@@ -296,6 +313,10 @@ where
             },
             reference_curve_stored: curve.is_some(),
             stopping: false,
+            tuning_revision: 1,
+            tdr_retry: None,
+            deferred_auto_apply: None,
+            last_tdr_error_logged: None,
         };
         if tripped_safe_mode {
             engine.reset_for_safety(DRIVER_RELOAD_RETRIES);
@@ -410,6 +431,8 @@ where
                 && self.daily.paused_by_reset
                 && self.daily.profile.is_some(),
             file_recovery: self.daily.file_recovery.clone(),
+            tuning_revision: self.tuning_revision,
+            tdr_monitoring_error: self.tdr.monitoring_error(),
         }
     }
 
@@ -747,6 +770,54 @@ where
             self.pending_lock_clear_at_s = None;
         }
 
+        // 2a. Check driver-reset monitoring health and recover with bounded backoff (Decision 2).
+        if let Some(err) = self.tdr.monitoring_error() {
+            if self.last_tdr_error_logged.as_deref() != Some(err.as_str()) {
+                warn!(error = %err, "driver-reset monitoring unavailable; pausing automatic everyday apply");
+                self.last_tdr_error_logged = Some(err);
+            }
+            if let Some(pending) = self.pending_auto_apply.take() {
+                self.deferred_auto_apply = Some(pending.reason);
+            }
+            match self.tdr_retry {
+                None => {
+                    self.tdr_retry = Some(TdrRetry {
+                        at_s: mono.saturating_add(TDR_RETRY_INITIAL_S),
+                        backoff_s: TDR_RETRY_INITIAL_S,
+                    });
+                }
+                Some(retry) if mono >= retry.at_s => match self.tdr.try_recover() {
+                    Ok(()) => {
+                        info!("driver-reset monitoring recovered");
+                        self.tdr_retry = None;
+                        self.last_tdr_error_logged = None;
+                        if let Some(reason) = self.deferred_auto_apply.take() {
+                            self.execute_scheduled_daily_apply(reason);
+                        }
+                    }
+                    Err(retry_err) => {
+                        let next_backoff = retry.backoff_s.saturating_mul(2).min(TDR_RETRY_MAX_S);
+                        self.tdr_retry = Some(TdrRetry {
+                            at_s: mono.saturating_add(next_backoff),
+                            backoff_s: next_backoff,
+                        });
+                        if self.last_tdr_error_logged.as_deref() != Some(retry_err.as_str()) {
+                            warn!(error = %retry_err, next_retry_s = next_backoff, "driver-reset monitoring recovery failed");
+                            self.last_tdr_error_logged = Some(retry_err);
+                        }
+                    }
+                },
+                Some(_) => {}
+            }
+        } else if self.last_tdr_error_logged.is_some() || self.tdr_retry.is_some() {
+            info!("driver-reset monitoring is healthy again");
+            self.tdr_retry = None;
+            self.last_tdr_error_logged = None;
+            if let Some(reason) = self.deferred_auto_apply.take() {
+                self.execute_scheduled_daily_apply(reason);
+            }
+        }
+
         // 3. Drain TDR events. Every event updates the benchmark signal
         //    `last_driver_reset_unix_s`; only events while DailyActive count toward the
         //    Daily safety counters (benchmarks/Session never count).
@@ -1027,26 +1098,31 @@ where
             ServiceRequest::ApplyProfile { profile, mode } => {
                 self.handle_apply_profile(profile, mode)
             }
-            ServiceRequest::ResetToStock { gpu } => {
-                validate_gpu_selector(gpu).map_err(validation_err)?;
-                self.require_healthy_storage()?;
-                self.pending_auto_apply = None;
-                self.reset_to_confirmed_stock(gpu)?;
-                self.pending_lock_clear_at_s = None;
-                let _ = self.storage.remove_applying_lock();
-                self.close_daily_run_cleanly()?;
-                // Also when a driver reset paused it: Stock is now the user's own choice.
-                if self.daily.profile.is_some()
-                    && (!self.daily.paused || self.daily.paused_by_reset)
-                {
-                    self.update_daily(|next| {
-                        next.paused = true;
-                        next.paused_by_reset = false;
-                    })?;
+            ServiceRequest::ApplyProfileIfRevision {
+                profile,
+                mode,
+                expected_revision,
+            } => {
+                if self.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: self.tuning_revision,
+                    });
                 }
-                Ok(ServiceResponse::Ok {
-                    state: Box::new(self.state()),
-                })
+                self.handle_apply_profile(*profile, mode)
+            }
+            ServiceRequest::ResetToStock { gpu } => self.handle_reset_to_stock(gpu),
+            ServiceRequest::ResetToStockIfRevision {
+                gpu,
+                expected_revision,
+            } => {
+                if self.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: self.tuning_revision,
+                    });
+                }
+                self.handle_reset_to_stock(gpu)
             }
             ServiceRequest::CaptureReferenceCurve { gpu } => {
                 validate_gpu_selector(gpu).map_err(validation_err)?;
@@ -1210,6 +1286,29 @@ where
         }
     }
 
+    fn handle_reset_to_stock(
+        &mut self,
+        gpu: millivolt_shared::GpuSelector,
+    ) -> Result<ServiceResponse, ServiceError> {
+        validate_gpu_selector(gpu).map_err(validation_err)?;
+        self.require_healthy_storage()?;
+        self.pending_auto_apply = None;
+        self.reset_to_confirmed_stock(gpu)?;
+        self.pending_lock_clear_at_s = None;
+        let _ = self.storage.remove_applying_lock();
+        self.close_daily_run_cleanly()?;
+        // Also when a driver reset paused it: Stock is now the user's own choice.
+        if self.daily.profile.is_some() && (!self.daily.paused || self.daily.paused_by_reset) {
+            self.update_daily(|next| {
+                next.paused = true;
+                next.paused_by_reset = false;
+            })?;
+        }
+        Ok(ServiceResponse::Ok {
+            state: Box::new(self.state()),
+        })
+    }
+
     fn handle_apply_profile(
         &mut self,
         profile: TuningProfile,
@@ -1356,6 +1455,14 @@ where
             return;
         };
         if self.journal.safe_mode.is_some() {
+            return;
+        }
+        if self.tdr.monitoring_error().is_some() {
+            self.deferred_auto_apply = Some(reason);
+            warn!(
+                ?reason,
+                "deferred scheduled Daily auto-apply because driver-reset monitoring is unavailable"
+            );
             return;
         }
         if let Err(e) = self.require_healthy_storage() {
@@ -1713,6 +1820,7 @@ where
         if !keeps_session_profile {
             self.session_profile = None;
         }
+        self.tuning_revision = self.tuning_revision.saturating_add(1);
         self.active_tuning = state;
         self.applied_tuning = applied;
         self.persist_active_tuning();
@@ -1724,6 +1832,7 @@ where
             active_tuning: self.active_tuning.clone(),
             applied_tuning: self.applied_tuning.clone(),
             session_profile: self.session_profile.clone(),
+            tuning_revision: self.tuning_revision,
         };
         if let Err(e) = self.storage.save_active_tuning(&record) {
             warn!(error = %e, "failed to persist active-tuning.json");
@@ -1739,12 +1848,19 @@ where
     /// journal again, so crashes after the restart still count.
     pub fn on_service_start(&mut self, first_start_this_boot: bool) {
         self.record_service_start_events(first_start_this_boot);
+        let loaded = self.storage.load_active_tuning();
+        let prev_rev = match &loaded {
+            Loaded::Current(r) | Loaded::Restored(r, _) => r.tuning_revision,
+            Loaded::Missing | Loaded::Lost(_) => 0,
+        };
+        // Advance past any previously persisted revision so a restart never reuses an old owner token.
+        self.tuning_revision = self.tuning_revision.max(prev_rev.saturating_add(1));
         if first_start_this_boot {
             self.persist_active_tuning();
             return;
         }
         // The read-back below decides whether a record, also a restored one, is still true.
-        let record = match self.storage.load_active_tuning() {
+        let record = match loaded {
             Loaded::Current(record) | Loaded::Restored(record, _) => record,
             Loaded::Missing => return,
             Loaded::Lost(_) => {
@@ -1764,6 +1880,7 @@ where
                     },
                     applied_tuning: None,
                     session_profile: None,
+                    tuning_revision: self.tuning_revision,
                 }
             }
         };
@@ -4128,5 +4245,109 @@ mod tests {
             ),
             "must not claim Stock when hardware is still tuned and record was lost"
         );
+    }
+
+    #[test]
+    fn monitoring_failure_pauses_auto_apply_keeps_reset_and_resumes_on_recovery() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        h.reboot();
+
+        // Monitoring fails before logon: auto-apply pauses, Reset to Stock still works.
+        h.tdr
+            .set_monitoring_error(Some("Event Log unavailable".into()), false);
+        h.engine.on_session_logon();
+        h.clock.advance_secs(25);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.state().tdr_monitoring_error.is_some());
+        assert!(matches!(
+            h.engine.handle_request(
+                ServiceRequest::ResetToStock {
+                    gpu: GpuSelector::Index(0)
+                },
+                true
+            ),
+            ServiceResponse::Ok { .. }
+        ));
+        // Clear paused so we can test resume of deferred auto-apply upon recovery.
+        h.engine.daily.paused = false;
+        h.engine.deferred_auto_apply = Some(PendingApplyReason::FirstConsoleLogon);
+
+        // Recovery succeeds on retry and resumes automation cleanly.
+        h.tdr
+            .set_monitoring_error(Some("Event Log unavailable".into()), true);
+        h.clock.advance_secs(60);
+        h.engine.tick();
+        assert_eq!(h.engine.state().tdr_monitoring_error, None);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
+    }
+
+    #[test]
+    fn ownership_revision_advances_and_rejects_stale_restore_without_touching_gpu() {
+        let mut h = TestHarness::new();
+        let rev0 = h.engine.state().tuning_revision;
+
+        // Manual reset even at Stock advances the revision.
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        let ServiceResponse::Ok { state } = resp else {
+            panic!("expected Ok");
+        };
+        assert!(state.tuning_revision > rev0);
+        let rev1 = state.tuning_revision;
+
+        // Apply Session profile advances revision again.
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfileIfRevision {
+                profile: Box::new(daily_uv_profile()),
+                mode: ApplyMode::Session,
+                expected_revision: rev1,
+            },
+            true,
+        );
+        let ServiceResponse::ApplyResult { state, .. } = resp else {
+            panic!("expected ApplyResult");
+        };
+        let rev2 = state.tuning_revision;
+        assert!(rev2 > rev1);
+
+        // Stale restore using rev1 must be rejected without calling the tuner.
+        let calls_before = h.tuner.calls().len();
+        let stale = h.engine.handle_request(
+            ServiceRequest::ResetToStockIfRevision {
+                gpu: GpuSelector::Index(0),
+                expected_revision: rev1,
+            },
+            true,
+        );
+        assert!(matches!(
+            stale,
+            ServiceResponse::Error {
+                error: ServiceError::StaleTuningRevision {
+                    expected,
+                    current,
+                }
+            } if expected == rev1 && current == rev2
+        ));
+        assert_eq!(h.tuner.calls().len(), calls_before);
+
+        // Matching revision succeeds.
+        let ok = h.engine.handle_request(
+            ServiceRequest::ResetToStockIfRevision {
+                gpu: GpuSelector::Index(0),
+                expected_revision: rev2,
+            },
+            true,
+        );
+        assert!(matches!(ok, ServiceResponse::Ok { .. }));
     }
 }
