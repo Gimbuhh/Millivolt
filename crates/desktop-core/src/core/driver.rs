@@ -53,12 +53,9 @@ impl AppCore {
         g.current_driver = Some(current.clone());
         if g.settings.known_driver.is_none() {
             g.settings.known_driver = Some(current);
-            let settings = g.settings.clone();
-            drop(g);
-            self.persist_settings_logged(&settings);
-        } else {
-            drop(g);
+            self.persist_settings_logged(&g.settings);
         }
+        drop(g);
         if changed_state {
             self.emit_state_changed();
         }

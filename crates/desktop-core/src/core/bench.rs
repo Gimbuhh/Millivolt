@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use millivolt_bench_engine::{
     BenchEngine, BenchEnv, BenchEvent, BenchOutcome, BenchService, BenchStore, EngineConfig,
-    TuningCheck, WorkloadHost, recover_interrupted, session_to_csv, session_to_json, stock_profile,
+    TuningCheck, WorkloadHost, recover_interrupted, session_to_csv, session_to_json,
 };
 use millivolt_shared::{
     ActiveTuningState, ApplyMode, BenchMode, BenchProgress, BenchQueueDefinition, BenchSession,
@@ -78,6 +78,7 @@ pub(super) struct BenchController {
     started: Mutex<Option<std::time::Instant>>,
     /// Reset GPU to Stock was chosen while a job ran: the job must not apply anything after
     /// that (its restore included), even if it stops later than the reset waits for.
+    pub(super) capture_result: Mutex<Option<millivolt_shared::QuickCaptureResult>>,
     stock_requested: AtomicBool,
 }
 
@@ -101,6 +102,7 @@ impl BenchController {
             tune_recovery: AtomicBool::new(false),
             tune: RwLock::default(),
             started: Mutex::default(),
+            capture_result: Mutex::default(),
             stock_requested: AtomicBool::new(false),
         }
     }
@@ -491,6 +493,7 @@ impl AppCore {
             match p.step {
                 BenchStep::WaitingForCapture => self.bench.send(BenchEvent::CaptureStart),
                 BenchStep::Capturing { .. } => self.bench.send(BenchEvent::CaptureStop),
+                _ if p.kind == SessionKind::QuickCapture => self.abort_benchmark_and_wait(),
                 _ => false,
             }
         } else {
@@ -523,12 +526,21 @@ impl AppCore {
 
     /// A single capture of whatever is applied right now (no apply, no queue).
     pub fn start_quick_capture(self: &Arc<Self>) -> Result<(), String> {
-        let profile = self
-            .active_profile_id()
-            .and_then(|id| self.resolve_profile(&id))
-            .unwrap_or_else(stock_profile);
+        let core = self.clone();
         self.spawn_checked_job(SessionKind::QuickCapture, true, move |engine| {
-            engine.quick_capture(profile)
+            use millivolt_bench_engine::BenchOutcome;
+            use millivolt_shared::QuickCaptureResult;
+            let outcome = engine.quick_capture();
+            *core
+                .bench
+                .capture_result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(match &outcome {
+                BenchOutcome::Completed { .. } => QuickCaptureResult::Saved,
+                BenchOutcome::Aborted { .. } => QuickCaptureResult::Cancelled,
+                _ => QuickCaptureResult::Failed,
+            });
+            outcome
         })
     }
 
@@ -645,6 +657,11 @@ impl AppCore {
         // Visible right away, before the engine's own first publish (and before it can end).
         *self.bench.started.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(std::time::Instant::now());
+        *self
+            .bench
+            .capture_result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.bench.active.store(true, Ordering::SeqCst);
         self.on_bench_progress(BenchProgress {
             kind,
@@ -739,15 +756,6 @@ impl AppCore {
                 .map(|profile| PriorTuning::Session { profile })
                 .unwrap_or(PriorTuning::Stock),
             _ => PriorTuning::Stock,
-        }
-    }
-
-    fn active_profile_id(&self) -> Option<millivolt_shared::ProfileId> {
-        let g = self.state.read().ok()?;
-        match &g.service_state.as_ref()?.active_tuning {
-            ActiveTuningState::SessionActive { profile_id }
-            | ActiveTuningState::DailyActive { profile_id } => Some(profile_id.clone()),
-            _ => None,
         }
     }
 
@@ -1012,7 +1020,23 @@ pub(super) fn measurement_context(mock: bool) -> millivolt_shared::MeasurementCo
     millivolt_shared::MeasurementContext::current(identity)
 }
 
+const MOCK_ADAPTER: &str = "NVIDIA GeForce RTX 5070 Ti (Mock)";
+
 impl BenchEnv for ChannelEnv {
+    fn tuned_gpu_name(&self) -> Option<String> {
+        if self.core.mock_mode {
+            return Some(MOCK_ADAPTER.into());
+        }
+        self.core
+            .state
+            .read()
+            .ok()?
+            .tuner_status
+            .as_ref()?
+            .gpu_name
+            .clone()
+    }
+
     fn measurement_context(&self) -> millivolt_shared::MeasurementContext {
         measurement_context(self.core.mock_mode)
     }
@@ -1451,7 +1475,7 @@ fn run_mock_workload(
     if !send(WorkloadEvent::Ready {
         revision: scene.revision(),
         scene,
-        adapter: "NVIDIA GeForce RTX 5070 Ti (Mock)".into(),
+        adapter: MOCK_ADAPTER.into(),
         backend: "Mock".into(),
     }) {
         return;

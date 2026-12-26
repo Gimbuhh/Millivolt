@@ -27,19 +27,19 @@ pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
-    /// Trace · Glacial: near-black surfaces, ice-blue glass and ambient glow.
     #[default]
-    Glacial,
-    /// Charcoal surfaces with high-contrast text (the intermediate 1.5 Library palette).
-    Graphite,
-    /// Deep obsidian surfaces with electric cyan and mint, keeping the Glacial header.
-    Obsidian,
-    /// Pre-Glacial 1.0 visual style: obsidian Mica translucency, crisp cards and plain Tuning header.
-    Classic,
+    #[serde(
+        alias = "glacial",
+        alias = "graphite",
+        alias = "classic",
+        alias = "obsidian"
+    )]
+    Dark,
+    Light,
 }
 
 impl AppTheme {
-    pub const ALL: [Self; 4] = [Self::Glacial, Self::Graphite, Self::Obsidian, Self::Classic];
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 }
 
 /// User preference for CPU sensor backend tier.
@@ -164,9 +164,9 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub theme: AppTheme,
-    /// Optional theme override for the in-game overlay (`None` matches [`Self::theme`]).
-    #[serde(default)]
-    pub overlay_theme: Option<AppTheme>,
+    /// Read old files without relaxing the unknown-field check. Alpine ignores this override.
+    #[serde(default, rename = "overlay_theme", skip_serializing)]
+    pub legacy_overlay_theme: Option<AppTheme>,
     #[serde(default = "default_hotkeys")]
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
@@ -295,7 +295,7 @@ impl Default for AppSettings {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
             theme: AppTheme::default(),
-            overlay_theme: None,
+            legacy_overlay_theme: None,
             hotkeys: default_hotkeys(),
             overlay_shortcut: OverlayShortcut::default(),
             cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
@@ -344,9 +344,9 @@ impl AppSettings {
         }
     }
 
-    /// Theme applied to the in-game overlay (defaults to the app theme when unset).
+    /// The overlay always uses dark surfaces, including in light mode.
     pub fn effective_overlay_theme(&self) -> AppTheme {
-        self.overlay_theme.unwrap_or(self.theme)
+        AppTheme::Dark
     }
 
     /// Validate every field in [`AppSettings`].
@@ -700,6 +700,15 @@ pub enum WsErrorCode {
     ActionFailed,
 }
 
+/// Final result of a quick capture. An action acknowledgement only indicates acceptance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickCaptureResult {
+    Saved,
+    Cancelled,
+    Failed,
+}
+
 /// Outbound WebSocket messages pushed from the desktop backend to authenticated clients.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -739,6 +748,8 @@ pub enum WsServerMessage {
         /// v2: an in-game capture waiting to start or recording; `None` otherwise.
         #[serde(default)]
         capture: Option<CaptureIndicator>,
+        #[serde(default)]
+        capture_result: Option<QuickCaptureResult>,
         /// v2: the running job is a stress test.
         #[serde(default)]
         stress_active: bool,
@@ -766,7 +777,22 @@ mod tests {
     fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {
         use OverlayVisibilityMode::*;
         let legacy = AppSettings::from_json_str(r#"{"schema_version":1}"#).unwrap();
-        assert_eq!(legacy.theme, AppTheme::Glacial);
+        assert_eq!(legacy.theme, AppTheme::Dark);
+        for name in ["glacial", "graphite", "obsidian", "classic"] {
+            let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+            old["theme"] = name.into();
+            old["tuning_only"] = true.into();
+            old["overlay_theme"] = "graphite".into();
+            let migrated: AppSettings = serde_json::from_value(old).unwrap();
+            assert_eq!(migrated.theme, AppTheme::Dark);
+            assert!(migrated.tuning_only);
+            assert!(
+                serde_json::to_value(migrated)
+                    .unwrap()
+                    .get("overlay_theme")
+                    .is_none()
+            );
+        }
         for theme in AppTheme::ALL {
             let settings = AppSettings {
                 theme,

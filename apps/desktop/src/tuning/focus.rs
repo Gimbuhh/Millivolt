@@ -360,17 +360,15 @@ impl MainView {
         if let Some(mode) = mode {
             self.apply(profile, mode, cx);
         } else {
-            match self.core.save_custom_profile(profile) {
-                Ok(_) => {
-                    self.focus_curve = None;
-                    self.refresh(cx);
-                    self.show_notice("Saved to Custom profiles", cx);
-                }
-                Err(e) => {
-                    self.toast_error = Some(e);
-                    cx.notify();
-                }
-            }
+            self.background_action(
+                "save-focus",
+                cx,
+                move |core| core.save_custom_profile(profile),
+                |this, _, cx| {
+                    this.focus_curve = None;
+                    this.show_notice("Saved to Custom profiles", cx);
+                },
+            );
         }
     }
 
@@ -413,7 +411,7 @@ impl MainView {
             )
             .child(curve_canvas(data).size_full())
             .on_mouse_down(
-                MouseButton::Left,
+                gpui::MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     if let Some(e) = &mut this.focus_curve {
                         e.pointer(ev.position, axis, true, cx);
@@ -423,12 +421,12 @@ impl MainView {
             )
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if let Some(e) = &mut this.focus_curve {
-                    e.dragging &= ev.pressed_button == Some(MouseButton::Left);
+                    e.dragging &= ev.pressed_button == Some(gpui::MouseButton::Left);
                     e.pointer(ev.position, axis, e.dragging, cx);
                 }
             }))
             .on_mouse_up(
-                MouseButton::Left,
+                gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| {
                     if let Some(e) = &mut this.focus_curve {
                         e.dragging = false;
@@ -436,7 +434,7 @@ impl MainView {
                 }),
             )
             .on_mouse_up_out(
-                MouseButton::Left,
+                gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| {
                     if let Some(e) = &mut this.focus_curve {
                         e.dragging = false;

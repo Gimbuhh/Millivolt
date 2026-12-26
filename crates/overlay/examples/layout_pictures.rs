@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use millivolt_overlay::renderer::OffscreenHud;
 use millivolt_shared::{
-    AppTheme, BarStyle, CaptureIndicator, FrameRingBuffer, FrameSample, FrameStats, GraphYAxisMode,
+    BarStyle, CaptureIndicator, FrameRingBuffer, FrameSample, FrameStats, GraphYAxisMode,
     MockTelemetry, OverlayAnchor, OverlayBlockId, OverlayLayout, OverlayOrientation,
     SafeModeReason, SafetyState, TelemetrySnapshot, TelemetrySource, UndervoltIndicator,
 };
@@ -144,8 +144,6 @@ const COMMON: &[(&str, Change)] = &[
     ("opacity-100", |l| l.opacity = 1.0),
     ("size-75", |l| l.scale = 0.75),
     ("size-175", |l| l.scale = 1.75),
-    ("graphite", |l| l.theme = AppTheme::Graphite),
-    ("obsidian", |l| l.theme = AppTheme::Obsidian),
     ("fixed-range", |l| {
         l.sections.frametime_graph.y_axis = GraphYAxisMode::Fixed {
             min_ms: 0.0,

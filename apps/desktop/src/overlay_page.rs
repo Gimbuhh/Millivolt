@@ -3,8 +3,8 @@
 //! the less common options behind "More options". The preview mirrors `millivolt-overlay.exe`.
 
 use gpui::{
-    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, MouseButton, SharedString, div,
-    img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, IntoElement, SharedString, div, img,
+    prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
@@ -14,7 +14,7 @@ use millivolt_shared::{
 };
 
 use crate::overlay_preview::{
-    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_margins, preview_screen_size,
+    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, preview_margins, preview_screen_size,
 };
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
@@ -30,7 +30,7 @@ use crate::widgets::{
     segmented_full_width, select_trigger, switch,
 };
 
-const BUILT_IN_PRESETS: [&str; 2] = ["classic-compact", "top-bar"];
+const BUILT_IN_PRESETS: [&str; 3] = ["classic-compact", "top-bar", "minimal"];
 
 fn block_meta(id: OverlayBlockId) -> (&'static str, u32) {
     match id {
@@ -149,8 +149,7 @@ impl MainView {
                     Btn::Primary,
                     !bench_running,
                     cx.listener(|this, _, _, cx| {
-                        let result = this.core.set_tuning_only(false);
-                        this.local_result(result, cx);
+                        this.edit_settings(cx,move |core| core.set_tuning_only(false));
                     }),
                 ))
         } else {
@@ -179,8 +178,7 @@ impl MainView {
                     Btn::Secondary,
                     !bench_running,
                     cx.listener(|this, _, _, cx| {
-                        let result = this.core.set_tuning_only(true);
-                        this.local_result(result, cx);
+                        this.edit_settings(cx, move |core| core.set_tuning_only(true));
                     }),
                 ))
         };
@@ -321,9 +319,13 @@ impl MainView {
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(c(crate::theme::text_strong())))
                                         .child("Not a game?")
+                                        .tab_index(0)
+                                        .focus_visible(crate::widgets::focus_ring)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let r = this.core.ignore_game_exe(&exe);
-                                            this.local_result(r, cx);
+                                            let exe = exe.clone();
+                                            this.edit_settings(cx, move |core| {
+                                                core.ignore_game_exe(&exe)
+                                            });
                                         })),
                                 )
                             }),
@@ -443,6 +445,8 @@ impl MainView {
                             .border_color(white(0.0))
                             .cursor_pointer()
                             .hover(|s| s.border_color(white(0.35)).bg(ca(cyan(), 0.06)))
+                            .tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.patch_layout(cx, |d| d.anchor = anchor);
                             })),
@@ -461,21 +465,7 @@ impl MainView {
             .border_1()
             .border_color(line_strong())
             .overflow_hidden()
-            // Sky and ground of a stand-in game scene.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h_full()
-                    .bg(linear_gradient(
-                        145.,
-                        linear_color_stop(c(0x507EAC), 0.06),
-                        linear_color_stop(c(0xFFF3CF), 0.75),
-                    )),
-            )
-            .child(mountains().absolute().top_0().left_0().size_full())
+            .child(crate::alpine::landscape(3))
             .child(hud)
             .when(off, |d| {
                 d.child(
@@ -650,8 +640,10 @@ impl MainView {
                         .child(ico_hover(icons::RESET, 10.5, section(), c(text())))
                         .child(centered_text("Reset", 11.5, 20.))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let r = this.core.reset_overlay_preset(&reset_id);
-                            this.local_result(r, cx);
+                            let reset_id = reset_id.clone();
+                            this.edit_settings(cx, move |core| {
+                                core.reset_overlay_preset(&reset_id)
+                            });
                         })),
                 )
             })
@@ -726,8 +718,8 @@ impl MainView {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let r = this.core.select_overlay_preset(&id);
-                        this.local_result(r, cx);
+                        let id = id.clone();
+                        this.edit_settings(cx, move |core| core.select_overlay_preset(&id));
                     })),
             );
         }
@@ -756,8 +748,9 @@ impl MainView {
                     .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
                     .child(centered_text("+ Minimal", 12., 26.))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let result = this.core.update_overlay_layout(OverlayLayout::minimal());
-                        this.local_result(result, cx);
+                        this.edit_settings(cx, move |core| {
+                            core.update_overlay_layout(OverlayLayout::minimal())
+                        });
                     })),
             );
         }
@@ -771,18 +764,28 @@ impl MainView {
             return;
         };
         let name = field.read(cx).text().trim().to_string();
-        let Some(slug) = layout_slug(&name) else {
+        if name.is_empty() {
+            self.toast_error = Some("Enter a name for the layout.".into());
+            cx.notify();
             return;
-        };
+        }
+        let base = layout_slug(&name).unwrap_or_else(|| "preset".into());
+        let mut slug = base.clone();
+        let mut suffix = 2;
+        while self
+            .snapshot
+            .layouts
+            .iter()
+            .any(|layout| layout.preset_id == slug)
+        {
+            slug = format!("{base}-{suffix}");
+            suffix += 1;
+        }
         let mut copy = self.snapshot.active_layout.clone();
         copy.preset_id = slug;
         copy.name = name;
-        let r = self.core.update_overlay_layout(copy);
         self.save_copy_field = None;
-        if r.is_ok() {
-            self.show_notice("Layout saved", cx);
-        }
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| core.update_overlay_layout(copy));
     }
 
     // ------------------------------------------------------------------ metrics
@@ -1317,8 +1320,10 @@ impl MainView {
                         Btn::Secondary,
                         edited_built_in(layout),
                         cx.listener(move |this, _, _, cx| {
-                            let r = this.core.reset_overlay_preset(&active_id);
-                            this.local_result(r, cx);
+                            let active_id = active_id.clone();
+                            this.edit_settings(cx, move |core| {
+                                core.reset_overlay_preset(&active_id)
+                            });
                         }),
                     )
                 } else {
@@ -1328,8 +1333,10 @@ impl MainView {
                         Btn::Danger,
                         true,
                         cx.listener(move |this, _, _, cx| {
-                            let r = this.core.delete_overlay_layout(&active_id);
-                            this.local_result(r, cx);
+                            this.request_delete(
+                                crate::view::DeleteItem::Layout(active_id.clone()),
+                                cx,
+                            );
                         }),
                     )
                 },
@@ -1394,23 +1401,21 @@ impl MainView {
             }));
         for (i, (label, sel)) in options.into_iter().enumerate() {
             menu = menu.child(
-                menu_item(("monitor", i), label, sel == layout.monitor).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
+                menu_item(("monitor", i), label, sel == layout.monitor).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.display_menu_open = false;
                         this.patch_layout(cx, |d| d.monitor = sel);
-                    }),
-                ),
+                    },
+                )),
             );
         }
         dropdown(
-            select_trigger("display-picker", current, open).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+            select_trigger("display-picker", current, open).on_click(cx.listener(
+                move |this, _, _, cx| {
                     this.display_menu_open = !open;
                     cx.notify();
-                }),
-            ),
+                },
+            )),
             open,
             menu,
         )
@@ -1440,6 +1445,8 @@ fn stepper(
             .cursor_pointer()
             .hover(|s| s.bg(white(0.1)))
             .child(centered_label(glyph, 13., 24.))
+            .tab_index(0)
+            .focus_visible(crate::widgets::focus_ring)
             .on_click(cx.listener(move |this, _, _, cx| this.patch_layout(cx, |d| apply(d, dir))))
     };
     div()

@@ -181,6 +181,7 @@ fn wait_for_swapchain_slot(waitable: HANDLE, wake: HANDLE) -> bool {
 }
 
 fn main() {
+    millivolt_shared::log_privacy::install_panic_log("overlay");
     let _log_guard = init_logging();
     let version = env!("CARGO_PKG_VERSION");
 
@@ -198,6 +199,7 @@ fn main() {
                 }
                 other => {
                     error!(error = %other, "overlay pipe handshake failed");
+                    drop(_log_guard);
                     std::process::exit(2);
                 }
             }
@@ -216,6 +218,7 @@ fn main() {
                 code: OverlayErrorCode::Internal,
                 message: msg,
             });
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
@@ -228,6 +231,7 @@ fn main() {
                 code: OverlayErrorCode::Internal,
                 message: msg,
             });
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
@@ -240,6 +244,7 @@ fn main() {
                 code: OverlayErrorCode::GraphicsInitFailed,
                 message: err.to_string(),
             });
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
@@ -256,6 +261,7 @@ fn main() {
                 code: OverlayErrorCode::GraphicsInitFailed,
                 message: msg,
             });
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
@@ -269,6 +275,7 @@ fn main() {
                     code: OverlayErrorCode::GraphicsInitFailed,
                     message: err.to_string(),
                 });
+                drop(_log_guard);
                 std::process::exit(1);
             }
         },

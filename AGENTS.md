@@ -65,7 +65,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Auto-tune runs unattended, but its result waits for one click.** After a reboot mid-search it waits for **Resume**.
 - **Adaptive search is development-only.** Released versions use the default search.
 - **No contact with GitHub until the user asks** when **Install vetted updates automatically** is off.
-- **Global shortcuts never use bare function keys**, because `RegisterHotKey` takes the key from every app and games use them.
+- **New global shortcuts require a modifier for F1 through F12**, because `RegisterHotKey` takes the key from every app and games use them.
 - **The Stream Deck plugin's ID is permanent**, and the plugin has its own version sequence.
 
 ## Scope
@@ -76,7 +76,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Reference machine:** RTX 5070 Ti and Ryzen 7 9800X3D.
 - **Visual language:**
   - Logo: a geometric `mV` ligature.
-  - Palette: Trace Glacial uses near-black surfaces, ice blue for selection, mint (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
+  - Palette: Alpine uses neutral dark or ivory light surfaces, mint or forest green for selection and efficiency, amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
   - Icon states: Stock = slate outline, undervolt active = cyan/mint, benchmark running = amber dot, Safe Mode = coral dot.
 
 ## Upstream reference clones
@@ -124,9 +124,13 @@ What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardwa
 - **1.4.0** (2026-12-26): a smaller, steadier overlay that follows the game and its window; stricter service security, Safe Mode and Auto-tune; **Open logs folder**.
 - **1.4.1** (2026-12-26): safer recovery after interrupted tuning and tests, stale readings cleared, and fixes for overlay recovery, component rollback and installation.
 
+### In development
+
+- **1.5.0** includes measurement and profile fixes, settings and shortcut improvements, and Alpine with **Dark** and **Light** modes. Joint testing is pending.
+
 ### Later
 
-- **Layout tests for the app**, after v1.3.1: check pages at several window sizes and 100 to 200 % scaling, because layout bugs have reached releases (v1.2.3 fixed one).
+- Extend desktop layout tests to cover more populated states and individual control bounds.
 - **Not scheduled:** a separate guide for the README's details; Millivolt on winget; passive validation of profiles in real games and longer-term stability analytics (deferred from v1.2.0); upstream fixes for `minisign-verify` (its SLH-DSA code was new when adopted).
 - **Later, not planned:** community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
 - **Not decided:** a Microsoft Store edition. See docs/decisions.md for what to check before any work.

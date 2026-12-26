@@ -59,7 +59,7 @@ impl MainView {
         on_change: OnChange,
         on_release: Option<OnRelease>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let capture = self.slider_bounds.get(&key).cloned().unwrap_or_default();
         let pct = range.fraction(value);
         let value_at = move |this: &MainView, x: Pixels| -> Option<f32> {
@@ -69,6 +69,7 @@ impl MainView {
         };
 
         let mut track = div()
+            .id(("slider", key as usize))
             .relative()
             .flex_none()
             .w(px(150.))
@@ -110,7 +111,20 @@ impl MainView {
                 f(this, cx);
             }
         };
-        track = track
+        track = crate::widgets::tab_stop(track)
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                let next = match ev.keystroke.key.as_str() {
+                    "left" | "down" => value - range.step,
+                    "right" | "up" => value + range.step,
+                    "home" => range.min,
+                    "end" => range.max,
+                    _ => return,
+                };
+                this.dragging_slider = Some(key);
+                on_change(this, range.value_at(range.fraction(next)), cx);
+                release(this, cx);
+                cx.stop_propagation();
+            }))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -152,7 +166,7 @@ fn end_drag(dragging: &mut Option<SliderKey>, key: SliderKey) -> bool {
 }
 
 /// Slider plus a right-aligned value label, ready to drop into a row.
-pub fn with_value(track: Div, value: String) -> Div {
+pub fn with_value(track: gpui::Stateful<Div>, value: String) -> Div {
     div().flex().items_center().gap(px(10.)).child(track).child(
         div()
             .w(px(46.))

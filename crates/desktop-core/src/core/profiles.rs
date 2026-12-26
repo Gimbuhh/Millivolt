@@ -133,14 +133,11 @@ pub fn stress_evidence(
                 && r.context
                     .as_ref()
                     .is_some_and(|c| c.gpu_hash.as_deref().unwrap_or_default() == gpu_hash)
-                && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+                && (r.full_pass() || matches!(r.status, StressStatus::Failed { .. }))
         })
         .max_by_key(|r| r.created_unix_s)
         .map(|r| StressEvidence {
-            passed: r.status == StressStatus::Passed
-                && matches!(r.minutes, 10 | 30 | 60)
-                && r.elapsed_s == r.minutes * 60
-                && r.checks_passed > 0,
+            passed: r.full_pass(),
             at_unix_s: r.created_unix_s,
             imported: false,
         });
@@ -171,8 +168,6 @@ const MAX_BACKUP_LAYOUTS: usize = 64;
 #[derive(Debug, Serialize, Deserialize)]
 struct Preferences {
     theme: AppTheme,
-    #[serde(default)]
-    overlay_theme: Option<AppTheme>,
     hotkeys: HotkeyConfig,
     #[serde(default)]
     overlay_shortcut: OverlayShortcut,
@@ -198,7 +193,6 @@ impl Preferences {
         let built_in = built_in_overlay_presets();
         Self {
             theme: settings.theme,
-            overlay_theme: settings.overlay_theme,
             hotkeys: settings.hotkeys.clone(),
             overlay_shortcut: settings.overlay_shortcut,
             ignored_game_exes: settings.ignored_game_exes.clone(),
@@ -237,7 +231,6 @@ fn restore_preferences(
 ) -> PreferencesReport {
     let mut report = PreferencesReport::default();
     settings.theme = prefs.theme;
-    settings.overlay_theme = prefs.overlay_theme;
     settings.overlay_shortcut = prefs.overlay_shortcut;
     settings.profiles_view = prefs.profiles_view;
     settings.results_view = prefs.results_view;
@@ -247,7 +240,8 @@ fn restore_preferences(
         }
         match super::canonicalize_hotkey(&prefs.hotkeys.binding(action).cloned()) {
             Ok(Some(binding))
-                if settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
+                if super::bare_game_key(&binding)
+                    || settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
             {
                 report.shortcuts_skipped += 1
             }
@@ -285,7 +279,7 @@ fn restore_preferences(
 impl PreferencesReport {
     fn summary(&self) -> String {
         let mut text = format!(
-            "Restores the app and overlay themes, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
+            "Restores the light or dark mode preference, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
             count(self.layouts.len(), "overlay layout", "overlay layouts"),
             count(self.games_added, "ignored game", "ignored games"),
         );
@@ -545,7 +539,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// The same tuning: same card, curve and memory. Names and IDs don't matter.
 pub fn same_settings(a: &TuningProfile, b: &TuningProfile) -> bool {
-    a.gpu == b.gpu && a.curve == b.curve && a.memory == b.memory
+    a.same_tuning(b)
 }
 
 /// The saved custom profile with the same tuning as `profile`, if there is one.
@@ -915,7 +909,14 @@ pub(super) fn bound_history(settings: &mut AppSettings) {
         .profile_revisions
         .retain(|_| keep.next().unwrap_or(false));
     let excess = settings.portable_runs.len().saturating_sub(MAX_PROFILES);
-    settings.portable_runs.drain(..excess);
+    if excess > 0 {
+        settings.portable_runs.sort_by_key(|run| {
+            run.get("created_unix_s")
+                .and_then(|t| t.as_u64())
+                .unwrap_or_default()
+        });
+        settings.portable_runs.drain(..excess);
+    }
 }
 
 fn portable(mut run: AutoTuneRecord) -> AutoTuneRecord {
@@ -1011,9 +1012,7 @@ impl AppCore {
         validate_profile(&copy, None).map_err(|e| e.to_string())?;
         let mut settings = g.settings.clone();
         settings.custom_profiles.push(copy);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         drop(g);
         self.emit_state_changed();
@@ -1186,9 +1185,7 @@ impl AppCore {
         }
         settings.profile_revisions.push(before);
         bound_history(&mut settings);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         drop(g);
         self.emit_state_changed();
@@ -1201,14 +1198,25 @@ impl AppCore {
         }
         self.check_adaptive(p)?;
         let key = millivolt_shared::tuning_fingerprint(p);
-        if !self
-            .state
-            .read()
-            .map_err(|_| "Settings unavailable")?
-            .settings
-            .imported_settings
-            .contains(&key)
-        {
+        let (untested, imported_pass) = {
+            let g = self.state.read().map_err(|_| "Settings unavailable")?;
+            (
+                g.settings.imported_settings.contains(&key),
+                g.settings
+                    .imported_passes
+                    .iter()
+                    .any(|pass| pass.settings == key),
+            )
+        };
+        if !untested {
+            if daily && imported_pass {
+                let hash = self.card_hash().ok_or("Check the GPU first.")?;
+                if !stress_evidence(&self.stress_results(), &self.imported_passes(), p, &hash)
+                    .is_some_and(|e| e.passed)
+                {
+                    return Err(NEEDS_STRESS_PASS.into());
+                }
+            }
             return Ok(());
         }
         // A fresh install has no Stock curve to check imported settings against yet.
@@ -1335,10 +1343,10 @@ impl AppCore {
             g.settings.custom_profiles.push(profile.clone());
         }
         let starred = star_it && star(&mut g.settings, &profile.id, None);
-        let settings = g.settings.clone();
+        let saved = self.persist_live_settings(&g.settings);
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings)?;
+        saved?;
         Ok(if !star_it {
             if new {
                 format!("Saved {} to Custom profiles", profile.name)
@@ -1632,6 +1640,22 @@ impl AppCore {
             &verified,
             device.as_ref().map(|d| &d.reference),
         );
+        // An imported copy must not turn existing local tuning into untested settings.
+        let local: HashSet<_> = g
+            .settings
+            .custom_profiles
+            .iter()
+            .chain(&g.settings.profile_revisions)
+            .chain(
+                g.service_state
+                    .iter()
+                    .flat_map(|state| state.daily_profile.iter().chain(&state.session_profile)),
+            )
+            .map(millivolt_shared::tuning_fingerprint)
+            .collect();
+        settings
+            .imported_settings
+            .retain(|key| !local.contains(key) || g.settings.imported_settings.contains(key));
         report.out_of_bounds += skipped;
         let mut summary = report.preview(device.is_none());
         let mut notes = report.notes(device.is_none());
@@ -1668,17 +1692,17 @@ impl AppCore {
         if summary != reviewed {
             return Err("Profiles changed. Review the import again.".into());
         }
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         let Some(restored) = restored else {
             drop(g);
             self.emit_state_changed();
             return Ok(Merged::message(report.message(other_gpu.as_deref())));
         };
+        let mut failed_layouts = 0;
         for layout in &restored.layouts {
             if let Err(e) = self.paths.save_layout(layout) {
+                failed_layouts += 1;
                 tracing::warn!(error = %e, "couldn't save a restored overlay layout");
                 continue;
             }
@@ -1699,10 +1723,19 @@ impl AppCore {
             .unwrap_or_else(|| g.active_layout.clone());
         g.active_layout = live.clone();
         live.theme = g.settings.effective_overlay_theme();
+        let ignored = g.settings.ignored_game_exes.clone();
         drop(g);
+        if restored.games_added > 0 {
+            self.send_hub_control(super::HubControl::SetIgnoredGames(ignored));
+        }
         self.reapply_hotkeys();
         self.send_hub_control(super::HubControl::UpdateLayout(Box::new(live)));
         self.emit_state_changed();
+        if failed_layouts > 0 {
+            return Err(format!(
+                "Preferences restored, but {failed_layouts} overlay layouts could not be saved."
+            ));
+        }
         Ok(Merged::message(format!(
             "{} Your preferences are restored.",
             report.message(other_gpu.as_deref())

@@ -1,5 +1,5 @@
 //! Tuning page hero: displays the active profile's real Stock vs. tuned voltage/clock curve when
-//! a Stock reference curve is stored, or falls back to Trace Glacial's decorative wire ribbon
+//! a Stock reference curve is stored, or falls back to a decorative wire ribbon
 //! (which encodes no sensor values).
 
 use gpui::{
@@ -334,7 +334,7 @@ pub fn hero(
     let height = px(if compact { 68. } else { 88. });
     let size = match name.chars().count() {
         0..=18 if compact => 23.,
-        0..=18 => 29.,
+        0..=18 => 34.,
         19..=28 if compact => 20.,
         19..=28 => 24.,
         _ => 19.,
@@ -349,6 +349,7 @@ pub fn hero(
         .justify_center()
         .child(
             div()
+                .font_family("Georgia")
                 .text_size(px(size))
                 .line_height(px(size * 1.12))
                 .font_weight(FontWeight::MEDIUM)
@@ -379,7 +380,6 @@ pub fn hero(
         .min_h(height)
         .pt(px(if compact { 6. } else { 10. }))
         .pb(px(if compact { 10. } else { 14. }))
-        .border_t_1()
         .border_b_1()
         .border_color(line())
         .when(!has_curve, |d| d.child(wire(tuned).absolute().inset_0()))

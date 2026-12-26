@@ -71,6 +71,7 @@ enum WorkloadFault {
     /// A frame ran past the workload's frame timeout (no device loss, no driver reset).
     Stalled,
     BadChecksum,
+    EarlyFinish,
     Exit,
 }
 
@@ -223,6 +224,19 @@ impl World {
             self.state.last_driver_reset_unix_s = Some(self.now_ms / 1_000 + 2);
         }
         let t0 = self.now_ms;
+        if matches!(fault, Some(WorkloadFault::EarlyFinish)) {
+            self.schedule(
+                t0 + 5000,
+                Src::Workload,
+                BenchEvent::Workload(WorkloadEvent::Checksum { phase: 1, ok: true }),
+            );
+            self.schedule(
+                t0 + 5001,
+                Src::Workload,
+                BenchEvent::Workload(WorkloadEvent::Finished),
+            );
+            return;
+        }
         let fault_at = t0 + duration_ms / 2;
         let mut t = 0u64;
         while t < duration_ms {
@@ -276,6 +290,7 @@ impl World {
                     ok: false,
                 }),
             ),
+            Some(WorkloadFault::EarlyFinish) => unreachable!(),
             Some(WorkloadFault::Exit) => {
                 self.schedule(fault_at, Src::Workload, BenchEvent::WorkloadExited);
             }
@@ -1552,8 +1567,30 @@ fn a_game_on_a_virtual_display_says_why_it_cannot_be_captured() {
 }
 
 #[test]
+fn five_seconds_of_silence_discard_a_minute_capture() {
+    let h = Harness::new("silent-tail");
+    h.w().game_running = true;
+    h.w().hooks.push(Box::new(|p, w| {
+        if let BenchStep::Capturing { elapsed_s, .. } = p.step {
+            if elapsed_s >= 55 {
+                w.game_hung = true;
+            }
+            if elapsed_s == 60 {
+                w.schedule(w.now_ms, Src::External, BenchEvent::CaptureStop);
+            }
+        }
+    }));
+    let mut engine = h.engine();
+    let first_tick = h.w().now_ms + 300;
+    let _ = engine.next(first_tick);
+    let result = engine.measure_capture(Some(60), None, 0, None, true);
+    assert!(matches!(result,Ok(Measure::Discard(msg)) if msg.contains("stopped sending frames")));
+}
+
+#[test]
 fn quick_capture_saves_a_single_run_until_stopped() {
     let h = Harness::new("quick");
+    daily_prior(&h);
     h.w().game_running = true;
     h.w().hooks.push(Box::new(|p, w| {
         if let BenchStep::Capturing { elapsed_s, .. } = p.step
@@ -1571,7 +1608,7 @@ fn quick_capture_saves_a_single_run_until_stopped() {
     let mut engine = h.engine();
     let first_tick = h.w().now_ms + 300;
     let _ = engine.next(first_tick);
-    let out = engine.quick_capture(custom("daily-900", 900, 0));
+    let out = engine.quick_capture();
     let s = h.session(&out);
     assert_eq!(s.kind, SessionKind::QuickCapture);
     assert_eq!(s.results[0].runs.len(), 1);
@@ -1836,6 +1873,21 @@ fn stock_stress_test_uses_factory_settings_then_restores_daily() {
         w.calls.last().map(String::as_str),
         Some("apply:daily-900:Daily")
     );
+}
+
+#[test]
+fn one_check_and_early_finish_is_interrupted() {
+    let h = Harness::new("stress-short");
+    h.w()
+        .workload_script
+        .insert(("uv-875".into(), 1), WorkloadFault::EarlyFinish);
+    let outcome = h
+        .engine()
+        .start_stress(stress_def(custom("uv-875", 875, 0), 10), PriorTuning::Stock);
+    let r = stress_record(&h, &outcome);
+    assert!(matches!(r.status, StressStatus::Interrupted { .. }));
+    assert_eq!(r.elapsed_s, 5);
+    assert_eq!(r.checks_passed, 1);
 }
 
 #[test]
@@ -2223,6 +2275,9 @@ fn a_capture_counts_only_when_its_frames_cover_it() {
     assert!(frames_cover_capture(&even(7_500, 4.0), 30_000.0));
     // Frames stopped after 10 s (a hung game whose stats went stale).
     assert!(!frames_cover_capture(&even(2_500, 4.0), 30_000.0));
+    let mut duplicate = even(7500, 4.);
+    duplicate[1] = duplicate[0];
+    assert!(!frames_cover_capture(&duplicate, 30000.));
     // A 5 s hole in the middle.
     let mut gap = even(6_250, 4.0);
     gap[3_000].frametime_ms = 5_000.0;

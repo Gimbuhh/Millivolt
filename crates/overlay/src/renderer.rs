@@ -1162,44 +1162,18 @@ struct Palette {
 }
 
 impl Palette {
-    fn of(theme: AppTheme) -> Self {
-        match theme {
-            AppTheme::Glacial => Self {
-                background: hex(0x0C1017),
-                text: hex(0xE7EDF5),
-                secondary: hex(0xD0D7E2),
-                label: hex(0xC6CFDC),
-                gpu: hex(0x8EC5EE),
-                cpu: hex(0xB5A8E8),
-                voltage: hex(0xACD8FF),
-                slate: hex(0xA3AFC0),
-                graph: hex(0xADD9FA),
-                line: hex(0xDBEBFA),
-            },
-            AppTheme::Graphite => Self {
-                background: hex(0x181C22),
-                text: hex(0xE8ECF2),
-                secondary: hex(0xD1D6DE),
-                label: hex(0xC8CED8),
-                gpu: hex(0x92BBDC),
-                cpu: hex(0xB3AED2),
-                voltage: hex(0x76CFF8),
-                slate: hex(0xA5AEBB),
-                graph: hex(0xC2E0F5),
-                line: hex(0xEBF0F7),
-            },
-            AppTheme::Obsidian | AppTheme::Classic => Self {
-                background: hex(0x0E1014),
-                text: hex(0xE6EAF1),
-                secondary: hex(0xCDD3DD),
-                label: hex(0xC3CAD6),
-                gpu: hex(0x92BBDC),
-                cpu: hex(0xB3AED2),
-                voltage: hex(0xE0E6EF),
-                slate: hex(0xA0A9B7),
-                graph: hex(0xE2E8F2),
-                line: hex(0xEBF0FA),
-            },
+    fn of(_theme: AppTheme) -> Self {
+        Self {
+            background: hex(0x141414),
+            text: hex(0xE7EDF5),
+            secondary: hex(0xD0D7E2),
+            label: hex(0xC6CFDC),
+            gpu: hex(0x8EC5EE),
+            cpu: hex(0xB5A8E8),
+            voltage: hex(0x7FE6C0),
+            slate: hex(0xA3AFC0),
+            graph: hex(0xADD9FA),
+            line: hex(0xDBEBFA),
         }
     }
 

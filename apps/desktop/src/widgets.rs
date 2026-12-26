@@ -132,8 +132,9 @@ pub fn ico_hover(data: &'static [u8], size: f32, color: u32, hover: Hsla) -> Svg
 /// Large page title.
 pub fn page_header(title: &'static str) -> Div {
     div()
-        .text_size(px(19.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_family("Georgia")
+        .text_size(px(30.))
+        .font_weight(FontWeight::NORMAL)
         .text_color(c(text_strong()))
         .child(title)
 }
@@ -332,7 +333,7 @@ thread_local! {
 /// The switch track's colour, from off (`t = 0`) to on (`t = 1`).
 fn switch_track(t: f32) -> Hsla {
     let off: gpui::Rgba = white(0.13).into();
-    let on: gpui::Rgba = gpui::rgb(crate::theme::SWITCH_ON);
+    let on: gpui::Rgba = gpui::rgb(crate::theme::switch_on());
     gpui::Rgba {
         r: off.r + (on.r - off.r) * t,
         g: off.g + (on.g - off.g) * t,
@@ -348,7 +349,11 @@ fn switch_body(track: Div, t: f32) -> Div {
         div()
             .size(px(16.))
             .rounded_full()
-            .bg(c(text_strong()))
+            .bg(c(if t >= 0.5 {
+                crate::theme::palette().primary_text
+            } else {
+                text_strong()
+            }))
             .shadow_sm()
             .ml(px(2. + 16. * t)),
     )
@@ -1000,6 +1005,8 @@ pub fn select_trigger(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1072,6 +1079,8 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))

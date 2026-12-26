@@ -685,8 +685,7 @@ impl BenchEngine {
                     let elapsed = self.env.now_ms().saturating_sub(start);
                     if expected.next().is_some()
                         || !frames_seen
-                        || checks
-                            < duration_ms / millivolt_shared::STRESS_CHECK_INTERVAL_MS - minutes
+                        || checks < millivolt_shared::minimum_stress_checks(duration_ms, minutes)
                         || elapsed < u64::from(duration_ms)
                         || bandwidth && bandwidth_gbs.is_none()
                     {

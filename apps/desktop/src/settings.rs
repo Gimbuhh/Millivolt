@@ -79,7 +79,7 @@ pub enum RecorderKey {
 }
 
 /// Map a GPUI keystroke to the hotkey syntax `HotkeySpec::parse` accepts: a modifier plus a
-/// key, or a lone F1–F24.
+/// key, or a lone F13–F24.
 pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
     let key = ks.key.as_str();
     if key == "escape" {
@@ -95,7 +95,10 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
             && k.starts_with('f')
             && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) =>
         {
-            (k.to_uppercase(), true)
+            (
+                k.to_uppercase(),
+                k[1..].parse::<u32>().is_ok_and(|n| n >= 13),
+            )
         }
         k if k.len() == 1 && k.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
             (k.to_uppercase(), false)
@@ -108,7 +111,7 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
         "pagedown" => ("PageDown".into(), false),
         "space" => ("Space".into(), false),
         "tab" => ("Tab".into(), false),
-        "`" => ("`".into(), false),
+
         _ => return RecorderKey::Invalid,
     };
     let mut parts: Vec<String> = Vec::new();
@@ -204,7 +207,7 @@ impl MainView {
             }
             RecorderKey::Invalid => {
                 self.recorder_hint = Some(
-                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F1–F24).",
+                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F13–F24).",
                 );
             }
             RecorderKey::Combo(combo) => {
@@ -218,18 +221,7 @@ impl MainView {
                         owner,
                     });
                 } else {
-                    let r = self.core.update_hotkeys(with_hotkey(
-                        &hotkeys,
-                        action,
-                        Some(combo.clone()),
-                    ));
-                    if r.is_ok() {
-                        self.show_notice(
-                            format!("Shortcut saved: {}", combo.replace('+', " + ")),
-                            cx,
-                        );
-                    }
-                    self.local_result(r, cx);
+                    self.set_hotkey(action, Some(combo), cx);
                     return;
                 }
             }
@@ -239,9 +231,13 @@ impl MainView {
 
     fn set_hotkey(&mut self, action: HotkeyAction, combo: Option<String>, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let next = with_hotkey(&self.snapshot.settings.hotkeys, action, combo);
-        let r = self.core.update_hotkeys(next);
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| {
+            core.update_hotkeys(with_hotkey(
+                &core.snapshot().settings.hotkeys,
+                action,
+                combo,
+            ))
+        });
     }
 
     fn reset_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
@@ -262,19 +258,17 @@ impl MainView {
 
     fn move_hotkey(&mut self, conflict: PendingConflict, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let cfg = with_hotkey(&self.snapshot.settings.hotkeys, conflict.owner, None);
-        let r = self
-            .core
-            .update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)));
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| {
+            let cfg = with_hotkey(&core.snapshot().settings.hotkeys, conflict.owner, None);
+            core.update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)))
+        });
     }
 
     pub fn submit_pid(&mut self, cx: &mut Context<Self>) {
         match parse_manual_pid(self.pid_field.read(cx).text()) {
             Ok(pid) => {
                 self.pid_error = None;
-                let r = self.core.set_manual_pid(pid);
-                self.local_result(r, cx);
+                self.edit_settings(cx, move |core| core.set_manual_pid(pid));
             }
             Err(err) => {
                 self.pid_error = Some(err);
@@ -348,15 +342,36 @@ impl MainView {
             );
         }
         match tab {
-            SettingsTab::General => page
-                .child(section_label("Windows"))
-                .child(self.render_autostart(cx))
-                .child(section_label("Appearance"))
-                .child(self.render_appearance(cx))
-                .child(section_label("Backup and restore"))
-                .child(self.render_backup(cx))
-                .child(section_label("Help"))
-                .child(self.render_help(cx)),
+            SettingsTab::General => {
+                let left = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(section_label("Appearance"))
+                    .child(self.render_appearance(cx))
+                    .child(section_label("Windows"))
+                    .child(self.render_autostart(cx));
+                let right = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(section_label("Backup and restore"))
+                    .child(self.render_backup(cx))
+                    .child(section_label("Help"))
+                    .child(self.render_help(cx));
+                page.child(crate::alpine::banner(
+                    1,
+                    "Alpine",
+                    "Choose light or dark for Millivolt.",
+                ))
+                .child(if self.narrow {
+                    div().child(left).child(right)
+                } else {
+                    div().flex().gap(px(24.)).child(left).child(right)
+                })
+            }
             SettingsTab::Safety => {
                 page = page
                     .children(
@@ -435,81 +450,59 @@ impl MainView {
         let autostart = self.snapshot.autostart_enabled;
         grouped(vec![
             row(
-                "Open Millivolt when Windows starts",
-                Some("Starts the tray app. Applying the everyday profile is under Safety.".into()),
+                "Register Millivolt at sign-in",
+                Some(
+                    "Windows can still block the tray app. Everyday tuning is under Safety.".into(),
+                ),
                 switch(
                     "autostart",
                     autostart,
                     true,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.set_windows_autostart(!autostart);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_windows_autostart(!autostart));
                     }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Startup apps",
+                Some("Check whether Windows allows Millivolt to start.".into()),
+                button_sm(
+                    "windows-startup",
+                    "Open settings",
+                    Btn::Secondary,
+                    true,
+                    |_, _, cx| cx.open_url("ms-settings:startupapps"),
                 ),
             )
             .into_any_element(),
         ])
     }
 
+    pub fn mode_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
+        let view = cx.weak_entity();
+        segmented(
+            id,
+            &[
+                (AppTheme::Dark, "Dark".into()),
+                (AppTheme::Light, "Light".into()),
+            ],
+            self.snapshot.settings.theme,
+            true,
+            move |theme, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.edit_settings(cx, move |core| core.set_theme(theme))
+                });
+            },
+        )
+    }
+
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.snapshot.settings.theme;
-        let overlay_current = self.snapshot.settings.overlay_theme;
-        let app_view = cx.entity().downgrade();
-        let overlay_view = cx.entity().downgrade();
-        let app_options: Vec<(AppTheme, SharedString)> = AppTheme::ALL
-            .into_iter()
-            .map(|t| (t, crate::theme::theme_label(t).into()))
-            .collect();
-        // Classic shares the neutral smoked-glass Obsidian overlay palette, so Overlay theme
-        // omits the duplicate Classic choice (selecting Classic + Match app uses Obsidian).
-        let overlay_selected = match overlay_current {
-            Some(AppTheme::Classic) => Some(AppTheme::Obsidian),
-            other => other,
-        };
-        let mut overlay_options: Vec<(Option<AppTheme>, SharedString)> =
-            vec![(None, "Match app".into())];
-        overlay_options.extend(
-            [AppTheme::Glacial, AppTheme::Graphite, AppTheme::Obsidian]
-                .into_iter()
-                .map(|t| (Some(t), crate::theme::theme_label(t).into())),
-        );
-        grouped(vec![
-            row(
-                "App theme",
-                Some(crate::theme::theme_description(current).into()),
-                segmented(
-                    "settings-theme",
-                    &app_options,
-                    current,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = app_view.update(cx, |this, cx| {
-                            crate::theme::set_active_theme(theme);
-                            let r = this.core.set_theme(theme);
-                            this.local_result(r, cx);
-                        });
-                    },
-                ),
-            )
-            .into_any_element(),
-            row(
-                "Overlay theme",
-                Some(crate::theme::overlay_theme_description(overlay_selected).into()),
-                segmented(
-                    "settings-overlay-theme",
-                    &overlay_options,
-                    overlay_selected,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = overlay_view.update(cx, |this, cx| {
-                            let r = this.core.set_overlay_theme(theme);
-                            this.local_result(r, cx);
-                        });
-                    },
-                ),
-            )
-            .into_any_element(),
-        ])
+        crate::widgets::group().child(row(
+            "Appearance",
+            Some("The in-game overlay stays dark.".into()),
+            self.mode_toggle("settings-mode", cx),
+        ))
     }
 
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
@@ -686,6 +679,8 @@ impl MainView {
                 })
                 .when(!is_recording, |d| d.hover(|st| st.bg(white(0.05))))
                 .child(keys)
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.recording == Some(action) {
                         this.cancel_recording();
@@ -746,8 +741,9 @@ impl MainView {
                                     } else {
                                         OverlayShortcut::RestoreLast
                                     };
-                                    let result = this.core.set_overlay_shortcut(next);
-                                    this.local_result(result, cx);
+                                    this.edit_settings(cx, move |core| {
+                                        core.set_overlay_shortcut(next)
+                                    });
                                 }
                             });
                         },
@@ -768,12 +764,11 @@ impl MainView {
                                 checked,
                                 cx.listener(move |this, _, _, cx| {
                                     if !locked {
-                                        let result = this.core.set_overlay_shortcut(
-                                            OverlayShortcut::Cycle {
+                                        this.edit_settings(cx, move |core| {
+                                            core.set_overlay_shortcut(OverlayShortcut::Cycle {
                                                 skip: checked.then_some(mode),
-                                            },
-                                        );
-                                        this.local_result(result, cx);
+                                            })
+                                        });
                                     }
                                 }),
                             )
@@ -873,8 +868,7 @@ impl MainView {
                 ),
                 segmented("cpu-backend", &options, selected, true, move |backend, _, cx| {
                     entity.update(cx, |this, cx| {
-                        let r = this.core.set_cpu_sensor_backend(backend);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx,move |core| core.set_cpu_sensor_backend(backend));
                     });
                 }),
             )
@@ -921,8 +915,7 @@ impl MainView {
             enabled,
             !s.bench.running,
             cx.listener(move |this, _, _, cx| {
-                let result = this.core.set_tuning_only(!enabled);
-                this.local_result(result, cx);
+                this.edit_settings(cx, move |core| core.set_tuning_only(!enabled));
             }),
         );
         let tuning = div()
@@ -1002,9 +995,11 @@ impl MainView {
                             .group(ICO_HOST)
                             .hover(|st| st.bg(white(0.08)).text_color(c(text())))
                             .child(ico_hover(icons::X, 11., muted(), c(text())))
+                            .tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let r = this.core.unignore_game_exe(&target);
-                                this.local_result(r, cx);
+                                let target = target.clone();
+                                this.edit_settings(cx, move |core| core.unignore_game_exe(&target));
                             })),
                     ),
             );
@@ -1030,8 +1025,7 @@ impl MainView {
                     cx.listener(|this, _, _, cx| {
                         this.pid_field.update(cx, |f, cx| f.set_text("", cx));
                         this.pid_error = None;
-                        let r = this.core.set_manual_pid(None);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_manual_pid(None));
                     }),
                 ))
             });
@@ -1083,8 +1077,7 @@ impl MainView {
                     true,
                     move |mode, _, cx| {
                         entity.update(cx, |this, cx| {
-                            let r = this.core.set_ws_apply_mode(mode);
-                            this.local_result(r, cx);
+                            this.edit_settings(cx, move |core| core.set_ws_apply_mode(mode));
                         });
                     },
                 ),
@@ -1201,7 +1194,11 @@ mod tests {
         );
         assert_eq!(
             recorder_key(&ks("f10", Modifiers::default())),
-            RecorderKey::Combo("F10".into())
+            RecorderKey::Invalid
+        );
+        assert_eq!(
+            recorder_key(&ks("f13", Modifiers::default())),
+            RecorderKey::Combo("F13".into())
         );
         assert_eq!(
             recorder_key(&ks(
@@ -1245,7 +1242,7 @@ mod tests {
             platform: true,
             ..Default::default()
         };
-        for key in ["a", "7", "f24", "insert", "space", "tab", "`", "end"] {
+        for key in ["a", "7", "f24", "insert", "space", "tab", "end"] {
             let RecorderKey::Combo(combo) = recorder_key(&ks(key, mods)) else {
                 panic!("{key} should record");
             };

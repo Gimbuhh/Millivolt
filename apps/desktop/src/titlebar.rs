@@ -14,7 +14,7 @@ use crate::view::MainView;
 use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons};
 
 impl MainView {
-    pub fn render_titlebar(&self, window: &Window) -> Div {
+    pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let (status_label, status_dot) = status_pill(s);
         let maximized = window.is_maximized();
@@ -44,6 +44,7 @@ impl MainView {
             .flex_none()
             .flex()
             .flex_col()
+            .bg(crate::theme::sidebar_bg())
             .border_b_1()
             .border_color(line())
             .child(
@@ -101,6 +102,12 @@ impl MainView {
                                 )
                             }),
                     )
+                    .child(
+                        div()
+                            .debug_selector(|| "mode-toggle".into())
+                            .mr(px(14.))
+                            .child(self.mode_toggle("title-mode", cx)),
+                    )
                     .child(caption(
                         "cap-min",
                         WindowControlArea::Min,
@@ -141,6 +148,7 @@ impl MainView {
             .h(px(44.))
             .px(px(16.))
             .gap(px(9.))
+            .bg(crate::theme::sidebar_bg())
             .border_t_1()
             .border_color(line())
             .child(

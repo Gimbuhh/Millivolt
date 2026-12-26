@@ -201,6 +201,7 @@ pub struct StateSyncSummary {
     /// An in-game capture waiting to start or recording (Stream Deck capture key).
     #[serde(default)]
     pub capture: Option<CaptureIndicator>,
+    pub capture_result: Option<millivolt_shared::QuickCaptureResult>,
     /// The running job is a stress test (tray wording; `capture_active` is also set).
     #[serde(default)]
     pub stress_active: bool,
@@ -230,6 +231,7 @@ pub struct FavoriteEntry {
 /// Broadcast events pushed from [`AppCore`] to UI, tray, and WS clients.
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
+    ActionFailed(String),
     StateChanged(StateSyncSummary),
     Telemetry(Box<TelemetrySnapshot>),
     PresentModeChanged(OverlayPresentModeStatus),
@@ -620,6 +622,11 @@ impl AppCore {
             active_profile_label,
             capture_active,
             capture: self.bench_capture_indicator(),
+            capture_result: *self
+                .bench
+                .capture_result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             stress_active: capture_active
                 && self.bench.progress().kind == millivolt_shared::SessionKind::StressTest,
             safety,
@@ -640,20 +647,22 @@ impl AppCore {
         profile_groups(&g)
     }
 
-    /// Resolve a `ProfileId` against saved custom profiles or the vetted preset catalog.
-    /// Saves `settings.json`. A failure is logged and returned as a message for the UI (the
-    /// change stays active until Millivolt closes). Callers may hold the state lock, so this
-    /// never touches it.
+    /// Call while holding the state guard so an older snapshot cannot overtake a new one.
     fn persist_settings(&self, settings: &AppSettings) -> Result<(), String> {
         self.paths.save_settings(settings).map_err(|e| {
             warn!(error = %e, "couldn't save settings.json");
-            format!("The change works until Millivolt closes, but it couldn't be saved: {e}")
+            format!("Could not save settings. {e}")
         })
+    }
+
+    fn persist_live_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        self.persist_settings(settings)
+            .map_err(|e| format!("{e} The change is active until Millivolt closes."))
     }
 
     /// [`Self::persist_settings`] for actions that report no error (hotkeys, tray).
     fn persist_settings_logged(&self, settings: &AppSettings) {
-        let _ = self.persist_settings(settings);
+        let _ = self.persist_live_settings(settings);
     }
 
     /// Last remembered desktop window bounds, if any.
@@ -668,18 +677,11 @@ impl AppCore {
     /// Persist the desktop window's position, size, and maximized state when it changed.
     /// Does not emit a state-changed broadcast because nothing in the UI depends on it.
     pub fn save_window_bounds(&self, bounds: SavedWindowBounds) {
-        let settings = {
-            let mut g = match self.state.write() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if g.settings.window_bounds.as_ref() == Some(&bounds) {
-                return;
-            }
+        let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if g.settings.window_bounds.as_ref() != Some(&bounds) {
             g.settings.window_bounds = Some(bounds);
-            g.settings.clone()
-        };
-        self.persist_settings_logged(&settings);
+            self.persist_settings_logged(&g.settings);
+        }
     }
 
     fn persist_layout(&self, layout: &OverlayLayout) -> Result<(), String> {
@@ -694,22 +696,13 @@ impl AppCore {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // What the service applied wins over a saved profile with the same id, which may have
-        // been edited or deleted since (or never existed: a CLI apply).
         if let Some(applied) = g
             .service_state
             .as_ref()
-            .and_then(|s| match &s.active_tuning {
-                ActiveTuningState::SessionActive { profile_id: active } if active == profile_id => {
-                    s.session_profile
-                        .as_ref()
-                        .filter(|p| &p.id == profile_id)
-                        .cloned()
-                }
-                _ => None,
-            })
+            .and_then(ServiceState::applied_profile)
+            .filter(|p| &p.id == profile_id)
         {
-            return Some(applied);
+            return Some(applied.clone());
         }
         if let Some(custom) = g
             .settings
@@ -810,7 +803,15 @@ impl AppCore {
         validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
             message: e.to_string(),
         })?;
-        self.check_imported(&profile, mode == ApplyMode::Daily)
+        // A guarded restore may only return to the exact everyday profile the service
+        // still remembers. Keep all curve and memory checks, and the atomic revision guard.
+        let restoring = mode == ApplyMode::Daily
+            && matches!(
+                self.service.send(ServiceRequest::GetState)?,
+                ServiceResponse::State { state } if state.tuning_revision == expected_revision
+                    && !state.daily_paused && state.daily_profile.as_ref() == Some(&profile)
+            );
+        self.check_imported(&profile, mode == ApplyMode::Daily && !restoring)
             .map_err(|message| ServiceError::Validation { message })?;
         match self.service.send(ServiceRequest::ApplyProfileIfRevision {
             profile: Box::new(profile),
@@ -829,16 +830,30 @@ impl AppCore {
         }
     }
 
+    /// A shortcut requests the latest saved settings. A service-only profile can still be applied.
+    pub fn profile_for_apply(&self, id: &ProfileId) -> Option<TuningProfile> {
+        let saved = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .custom_profiles
+            .iter()
+            .find(|p| &p.id == id)
+            .cloned();
+        saved.or_else(|| self.resolve_profile(id))
+    }
+
     /// Apply a profile by `ProfileId` using the user's configured WS persistence mode.
     pub fn apply_profile_by_id_for_ws(
         &self,
         profile_id: &ProfileId,
     ) -> Result<ServiceState, ServiceError> {
-        let profile = self
-            .resolve_profile(profile_id)
-            .ok_or_else(|| ServiceError::Validation {
-                message: format!("unknown profile_id '{}'", profile_id.as_str()),
-            })?;
+        let profile =
+            self.profile_for_apply(profile_id)
+                .ok_or_else(|| ServiceError::Validation {
+                    message: format!("unknown profile_id '{}'", profile_id.as_str()),
+                })?;
         let mode = match self.state.read() {
             Ok(g) => g.settings.ws_apply_mode,
             Err(p) => p.into_inner().settings.ws_apply_mode,
@@ -1094,9 +1109,7 @@ impl AppCore {
             settings.custom_profiles.push(profile);
         }
         profiles::bound_history(&mut settings);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         let updated = settings.custom_profiles.clone();
         g.settings = settings;
         drop(g);
@@ -1137,10 +1150,10 @@ impl AppCore {
         let moved = g.settings.custom_profiles.remove(from);
         g.settings.custom_profiles.insert(to, moved);
         let updated = g.settings.custom_profiles.clone();
-        let settings_clone = g.settings.clone();
+        let saved = self.persist_live_settings(&g.settings);
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings_clone)?;
+        saved?;
         Ok(updated)
     }
 
@@ -1160,10 +1173,10 @@ impl AppCore {
             }
         }
         let updated = g.settings.custom_profiles.clone();
-        let settings_clone = g.settings.clone();
+        let saved = self.persist_live_settings(&g.settings);
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings_clone)?;
+        saved?;
         Ok(updated)
     }
 
@@ -1191,10 +1204,10 @@ impl AppCore {
             ));
         }
         let updated = g.settings.favorite_profiles.clone();
-        let settings_clone = g.settings.clone();
+        let saved = self.persist_live_settings(&g.settings);
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings_clone)?;
+        saved?;
         Ok(updated)
     }
 
@@ -1210,7 +1223,7 @@ impl AppCore {
                 .cloned()
                 .flatten(),
         }?;
-        self.resolve_profile(&id)
+        self.profile_for_apply(&id)
     }
 
     /// Apply the favorite in `slot` as the everyday profile, on a worker thread so the hotkey
@@ -1228,11 +1241,17 @@ impl AppCore {
             .spawn(move || {
                 if let Err(err) = core.apply_profile(profile, ApplyMode::Daily) {
                     warn!(error = %err, slot, "applying favorite profile failed");
+                    let _ = core.events_tx.send(CoreEvent::ActionFailed(format!(
+                        "Could not apply the favorite. {err}"
+                    )));
                 }
                 core.favorite_apply_running.store(false, Ordering::Release);
             });
         if let Err(err) = spawned {
             warn!(error = %err, "failed to spawn favorite apply thread");
+            let _ = self.events_tx.send(CoreEvent::ActionFailed(format!(
+                "Could not start applying the favorite. {err}"
+            )));
             self.favorite_apply_running.store(false, Ordering::Release);
         }
     }
@@ -1247,10 +1266,16 @@ impl AppCore {
             .spawn(move || {
                 if let Err(err) = core.reset_to_stock(GpuSelector::Index(0)) {
                     warn!(error = %err, "emergency reset to Stock failed");
+                    let _ = core.events_tx.send(CoreEvent::ActionFailed(format!(
+                        "Could not confirm Stock. {err}"
+                    )));
                 }
             });
         if let Err(err) = spawned {
             warn!(error = %err, "failed to spawn emergency reset thread");
+            let _ = self.events_tx.send(CoreEvent::ActionFailed(format!(
+                "Could not start the reset to Stock. {err}"
+            )));
         }
     }
 
@@ -1305,44 +1330,15 @@ impl AppCore {
     }
 
     pub fn set_theme(&self, theme: millivolt_shared::AppTheme) -> Result<(), String> {
-        let updated_layout = {
-            let mut g = self
-                .state
-                .write()
-                .map_err(|_| "state lock poisoned".to_string())?;
-            let mut settings = g.settings.clone();
-            settings.theme = theme;
-            self.persist_settings(&settings)?;
-            let next_overlay_theme = settings.effective_overlay_theme();
-            g.settings = settings;
-            let mut layout = g.active_layout.clone();
-            layout.theme = next_overlay_theme;
-            layout
-        };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(updated_layout)));
-        self.emit_state_changed();
-        Ok(())
-    }
-
-    pub fn set_overlay_theme(
-        &self,
-        theme: Option<millivolt_shared::AppTheme>,
-    ) -> Result<(), String> {
-        let updated_layout = {
-            let mut g = self
-                .state
-                .write()
-                .map_err(|_| "state lock poisoned".to_string())?;
-            let mut settings = g.settings.clone();
-            settings.overlay_theme = theme;
-            self.persist_settings(&settings)?;
-            let next_overlay_theme = settings.effective_overlay_theme();
-            g.settings = settings;
-            let mut layout = g.active_layout.clone();
-            layout.theme = next_overlay_theme;
-            layout
-        };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(updated_layout)));
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let mut settings = g.settings.clone();
+        settings.theme = theme;
+        self.persist_settings(&settings)?;
+        g.settings = settings;
+        drop(g);
         self.emit_state_changed();
         Ok(())
     }
@@ -1395,13 +1391,18 @@ impl AppCore {
     /// Show `layout` and save it.
     pub fn update_overlay_layout(&self, layout: OverlayLayout) -> Result<OverlayLayout, String> {
         self.show_overlay_layout(layout.clone())?;
-        let settings = {
-            let g = self.state.read().unwrap_or_else(|e| e.into_inner());
-            g.settings.clone()
-        };
-        self.persist_layout(&layout)?;
-        self.persist_settings(&settings)?;
+        self.persist_shown_layout(&layout)?;
         Ok(layout)
+    }
+
+    /// Save a preview without reapplying a stale slider position or recreating a deleted preset.
+    pub fn persist_shown_layout(&self, layout: &OverlayLayout) -> Result<(), String> {
+        let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if g.layouts.contains(layout) {
+            self.persist_layout(layout)?;
+            self.persist_live_settings(&g.settings)?;
+        }
+        Ok(())
     }
 
     /// Show `layout` without saving it.
@@ -1448,7 +1449,7 @@ impl AppCore {
                 .ok_or_else(|| format!("unknown overlay preset '{preset_id}'"))?;
             g.active_layout = found.clone();
             g.settings.active_overlay_preset_id = found.preset_id.clone();
-            save_error = self.persist_settings(&g.settings).err();
+            save_error = self.persist_live_settings(&g.settings).err();
             let mut live = found.clone();
             live.theme = g.settings.effective_overlay_theme();
             (found, live)
@@ -1491,7 +1492,7 @@ impl AppCore {
                     .unwrap_or_else(OverlayLayout::classic_compact);
                 g.active_layout = fallback.clone();
                 g.settings.active_overlay_preset_id = fallback.preset_id.clone();
-                save_error = self.persist_settings(&g.settings).err();
+                save_error = self.persist_live_settings(&g.settings).err();
                 let mut live = fallback;
                 live.theme = g.settings.effective_overlay_theme();
                 switched = Some(live);
@@ -1553,8 +1554,16 @@ impl AppCore {
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            for action in HotkeyAction::ALL {
+                if let Some(binding) = canonical.binding(action)
+                    && g.settings.hotkeys.binding(action) != Some(binding)
+                    && bare_game_key(binding)
+                {
+                    return Err("Add a modifier to F1 through F12.".into());
+                }
+            }
             g.settings.hotkeys = canonical;
-            save_error = self.persist_settings(&g.settings).err();
+            save_error = self.persist_live_settings(&g.settings).err();
         }
         let statuses = self.reapply_hotkeys();
         self.emit_state_changed();
@@ -1596,7 +1605,7 @@ impl AppCore {
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.cpu_sensor_backend = backend;
-            save_error = self.persist_settings(&g.settings).err();
+            save_error = self.persist_live_settings(&g.settings).err();
         }
         self.send_hub_control(HubControl::SetCpuBackend(backend));
         self.emit_state_changed();
@@ -1685,7 +1694,7 @@ impl AppCore {
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             edit(&mut g.settings.ignored_game_exes)?;
-            save_error = self.persist_settings(&g.settings).err();
+            save_error = self.persist_live_settings(&g.settings).err();
             g.settings.ignored_game_exes.clone()
         };
         self.send_hub_control(HubControl::SetIgnoredGames(updated.clone()));
@@ -1704,7 +1713,7 @@ impl AppCore {
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
             g.settings.ws_apply_mode = mode;
-            save_error = self.persist_settings(&g.settings).err();
+            save_error = self.persist_live_settings(&g.settings).err();
         }
         self.emit_state_changed();
         if let Some(e) = save_error {
@@ -2163,6 +2172,11 @@ fn unix_now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn bare_game_key(binding: &str) -> bool {
+    HotkeySpec::parse(binding)
+        .is_ok_and(|key| !key.modifiers.any() && (0x70..=0x7b).contains(&key.vk))
+}
+
 fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
     let Some(s) = raw else {
         return Ok(None);
@@ -2251,10 +2265,8 @@ fn undervolt_indicator_from_core(
         ActiveTuningState::Stock => (None, Some(UndervoltIndicator::Stock), safety),
         ActiveTuningState::SessionActive { profile_id }
         | ActiveTuningState::DailyActive { profile_id } => {
-            let ind = if let Some(ref daily) = state.daily_profile
-                && &daily.id == profile_id
-            {
-                indicator_from_curve(&daily.curve)
+            let ind = if let Some(applied) = state.applied_profile() {
+                indicator_from_curve(&applied.curve)
             } else if let Some(st) = tuner_status
                 && let Some((mv, _)) = st.tuning.operating_point()
             {
@@ -2372,25 +2384,13 @@ fn resolve_active_cap_mv(
         | ActiveTuningState::ApplyMismatch { profile_id, .. } => profile_id,
     };
 
-    if let Some(ref daily) = state.daily_profile
-        && &daily.id == profile_id
+    if let Some(active) = state
+        .applied_profile()
+        .or_else(|| custom_profiles.iter().find(|p| &p.id == profile_id))
     {
-        return match &daily.curve {
-            CurveSpec::Stock => None,
-            CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
-            CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
-                Some(*max_mv)
-            }
-        };
-    }
-
-    if let Some(custom) = custom_profiles.iter().find(|p| &p.id == profile_id) {
-        return match &custom.curve {
-            CurveSpec::Stock => None,
-            CurveSpec::Preset { preset_id } => Some(preset_id.definition().max_mv),
-            CurveSpec::AdaptiveV1 { max_mv, .. } | CurveSpec::Custom { max_mv, .. } => {
-                Some(*max_mv)
-            }
+        return match indicator_from_curve(&active.curve) {
+            UndervoltIndicator::CappedMv { mv } => Some(mv),
+            _ => None,
         };
     }
 
@@ -2853,7 +2853,12 @@ fn run_hub_loop(
                 let _ = tx.send(BenchEvent::Telemetry(Box::new(sample)));
             }
             let stalled = core.frames_stalled(&snap);
-            core.observe_gaming(snap.game.is_some(), stalled);
+            let playing = snap.game.as_ref().is_some_and(|game| {
+                game.virtual_display
+                    || (snap.frames.as_ref().is_some_and(|f| f.fps >= 20.)
+                        && snap.gpu.usage_pct.is_some_and(|usage| usage >= 30.))
+            });
+            core.observe_gaming(playing, stalled);
 
             // "In Games" shows the overlay only while the tracked game is actually in view:
             // focused, or on a monitor the focused window doesn't fill (see `game_in_front`). The
@@ -3108,8 +3113,7 @@ mod tests {
     #[test]
     fn recovered_files_are_shown_until_dismissed_in_app_and_service() {
         let (core, mock_svc, dir) = temp_core("file-recovery");
-        core.set_theme(millivolt_shared::AppTheme::Graphite)
-            .unwrap();
+        core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
         drop(core);
         std::fs::write(dir.join("settings.json"), []).unwrap();
         mock_svc.set_file_recovery(vec![FileRecovery {
@@ -3130,7 +3134,7 @@ mod tests {
         assert_eq!(core.snapshot().file_recovery.len(), 2);
         assert_eq!(
             core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Graphite
+            millivolt_shared::AppTheme::Light
         );
         core.dismiss_file_recovery().unwrap();
         assert!(core.snapshot().file_recovery.is_empty());
@@ -3194,7 +3198,18 @@ mod tests {
             max_mv: 895,
             mhz_at_max: Some(2800),
         };
-        core.save_custom_profile(profile).unwrap();
+        let mut applied = profile.clone();
+        applied.curve = CurveSpec::Custom {
+            max_mv: 880,
+            mhz_at_max: Some(2800),
+        };
+        core.apply_profile(applied.clone(), ApplyMode::Session)
+            .unwrap();
+        core.toggle_favorite(&profile.id).unwrap();
+        core.save_custom_profile(profile.clone()).unwrap();
+        assert_eq!(core.favorite_profile(0), Some(profile.clone()));
+        assert_eq!(core.resolve_profile(&profile.id), Some(applied));
+        assert_eq!(core.snapshot().active_cap_mv, Some(880));
         assert_eq!(core.snapshot().settings.profile_revisions.len(), 1);
         let entries: Vec<_> = core
             .ws_profile_groups()
@@ -3576,13 +3591,26 @@ mod tests {
     }
 
     #[test]
+    fn legacy_function_keys_survive_unrelated_edits() {
+        let (core, _svc, _dir) = temp_core("legacy-function");
+        let mut cfg = HotkeyConfig {
+            toggle_overlay: Some("F10".into()),
+            ..Default::default()
+        };
+        assert!(core.update_hotkeys(cfg.clone()).is_err());
+        core.state.write().unwrap().settings.hotkeys = cfg.clone();
+        cfg.cycle_overlay_preset = Some("F24".into());
+        core.update_hotkeys(cfg).unwrap();
+    }
+
+    #[test]
     fn duplicate_hotkeys_report_conflict_without_crashing() {
         let (core, _svc, dir) = temp_core("hotkey-dup");
         let statuses = core
             .update_hotkeys(HotkeyConfig {
                 toggle_overlay: Some("Ctrl+Shift+O".into()),
                 cycle_overlay_preset: Some("ctrl+shift+o".into()),
-                toggle_benchmark_capture: Some("F10".into()),
+                toggle_benchmark_capture: Some("F13".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -3850,46 +3878,20 @@ mod tests {
         let (core, svc, dir) = temp_core("theme-persist");
         assert_eq!(
             core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Glacial
+            millivolt_shared::AppTheme::Dark
         );
-        assert_eq!(core.snapshot().settings.overlay_theme, None);
+        core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
         assert_eq!(
             core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Glacial
+            millivolt_shared::AppTheme::Dark
         );
-
-        core.set_theme(millivolt_shared::AppTheme::Classic).unwrap();
-        assert_eq!(
-            core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Classic
-        );
-        assert_eq!(
-            core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Classic
-        );
-
-        core.set_overlay_theme(Some(millivolt_shared::AppTheme::Graphite))
-            .unwrap();
-        assert_eq!(
-            core.snapshot().settings.overlay_theme,
-            Some(millivolt_shared::AppTheme::Graphite)
-        );
-        assert_eq!(
-            core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Graphite
-        );
-
         let reloaded = AppCore::with_service(
             AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
             svc,
         );
         assert_eq!(
             reloaded.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Classic
-        );
-        assert_eq!(
-            reloaded.snapshot().settings.overlay_theme,
-            Some(millivolt_shared::AppTheme::Graphite)
+            millivolt_shared::AppTheme::Light
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

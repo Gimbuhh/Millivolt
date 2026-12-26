@@ -28,6 +28,15 @@ use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, whit
 use crate::tuning::{CustomForm, applied_profile, initial_preset_selection, preset_for_id};
 use crate::widgets::{Btn, banner, banner_text, button_sm};
 
+#[derive(Clone)]
+pub(crate) enum DeleteItem {
+    Profile(ProfileId),
+    Layout(String),
+    Benchmark(String),
+    Stress(String),
+    Search(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTab {
     Tuning,
@@ -74,7 +83,11 @@ pub struct MainView {
     pub confirm_pawnio: Option<crate::components::PawnIoChange>,
     /// Tuning page: **Capture** is waiting for confirmation, because adaptive profiles were made
     /// from the saved Stock curve.
+    pending_delete: Option<DeleteItem>,
+    history_task: Option<Task<()>>,
+    settings_tail: Option<futures::channel::oneshot::Receiver<()>>,
     pub confirm_capture: bool,
+    pub confirm_daily: Option<millivolt_shared::TuningProfile>,
     /// Short confirmation shown at the bottom of the window for a few seconds.
     pub notice: Option<SharedString>,
     notice_generation: u64,
@@ -99,6 +112,7 @@ pub struct MainView {
 
     /// The window is too narrow for two card columns (set on every render).
     pub narrow: bool,
+    pub wide: bool,
 
     // Settings page
     pub settings_tab: crate::settings::SettingsTab,
@@ -202,7 +216,15 @@ impl MainView {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                let _ = this.update(cx, |this, _| this.flush_window_bounds());
+                let _ = this.update(cx, |this, cx| {
+                    let bounds = this.last_window_bounds.borrow().clone();
+                    if let Some(bounds) = bounds {
+                        this.edit_settings(cx, move |core| {
+                            core.save_window_bounds(bounds);
+                            Ok(())
+                        });
+                    }
+                });
             }));
         });
 
@@ -230,12 +252,8 @@ impl MainView {
         let svc = snapshot.service_state.as_ref();
         let preset =
             initial_preset_selection(svc.map(|s| &s.active_tuning), &snapshot.vetted_presets);
-        let stress_records = core.stress_results();
-        let tune_history = core.auto_tune_history();
-        let mut bench = crate::benchmark::BenchForm::default();
-        bench.sessions = core.benchmark_sessions();
-
-        Self {
+        let mut view = Self {
+            history_task: None,
             core,
             tab: NavTab::Tuning,
             scroll_handles: std::array::from_fn(|_| ScrollHandle::new()),
@@ -246,7 +264,10 @@ impl MainView {
             toast_error: None,
             confirm_remove: None,
             confirm_pawnio: None,
+            pending_delete: None,
+            settings_tail: None,
             confirm_capture: false,
+            confirm_daily: None,
             notice: None,
             notice_generation: 0,
             focus: cx.focus_handle(),
@@ -272,22 +293,68 @@ impl MainView {
             overlay_advanced: false,
             display_menu_open: false,
             hud_preview: HudPreview::default(),
-            bench,
+            bench: crate::benchmark::BenchForm::default(),
             profile_import: None,
             tune_confirm: None,
             tune_goals: [true; 3],
-            tune_history,
+            tune_history: vec![],
             tune_history_open: false,
             expanded_tune_run: None,
             tune_curve_goal: 0,
-            stress: crate::stress::StressForm::new(stress_records),
+            stress: crate::stress::StressForm::new(vec![]),
             settings_tab: crate::settings::SettingsTab::default(),
             narrow: false,
+            wide: false,
             snapshot,
             last_window_bounds,
             bounds_save_task: None,
             _subscriptions: vec![bounds_obs, appearance, pid_submit],
-        }
+        };
+        view.reload_history(cx);
+        view
+    }
+
+    /// The latest refresh supersedes any outstanding disk read. Keep showing the previous
+    /// history until all three lists are ready, including comparisons on Tuning.
+    pub(crate) fn reload_history(&mut self, cx: &mut Context<Self>) {
+        self.bench.last_completed = self.snapshot.bench.completed_runs;
+        let core = self.core.clone();
+        let task = cx.background_spawn(async move {
+            (
+                core.benchmark_sessions(),
+                core.stress_results(),
+                core.auto_tune_history(),
+            )
+        });
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let (sessions, records, runs) = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.bench.sessions = sessions;
+                v.stress.records = records;
+                v.tune_history = runs;
+                if v.bench
+                    .viewing
+                    .as_ref()
+                    .is_some_and(|id| !v.bench.sessions.iter().any(|r| &r.id == id))
+                {
+                    v.bench.viewing = None;
+                }
+                if v.stress
+                    .viewing
+                    .as_ref()
+                    .is_some_and(|id| !v.stress.records.iter().any(|r| &r.id == id))
+                {
+                    v.stress.viewing = None;
+                }
+                if v.expanded_tune_run
+                    .as_ref()
+                    .is_some_and(|id| !v.tune_history.iter().any(|r| &r.id == id))
+                {
+                    v.expanded_tune_run = None;
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Persist the latest observed window bounds to `settings.json` (if any).
@@ -316,36 +383,78 @@ impl MainView {
         cx: &mut Context<Self>,
         action: impl FnOnce(&AppCore) -> Result<(), String> + Send + 'static,
     ) {
+        self.background_action(tag, cx, action, move |this, (), cx| {
+            if let Some(message) = ok {
+                this.show_notice(message, cx);
+            }
+        });
+    }
+
+    pub(crate) fn background_action<T: Send + 'static>(
+        &mut self,
+        tag: &'static str,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
         if self.busy.is_some() {
             return;
         }
         self.busy = Some(tag);
         self.toast_error = None;
         cx.notify();
-        let core = Arc::clone(&self.core);
-        let task = cx.background_spawn(async move { action(&core) });
+        self.queue_edit(cx, action, move |this, result, cx| {
+            this.busy = None;
+            match result {
+                Ok(value) => finish(this, value, cx),
+                Err(err) => {
+                    warn!(action=tag,error=%err,"action failed");
+                    this.toast_error = Some(err);
+                }
+            }
+        });
+    }
+
+    /// Serialize edits in click order. Each detached worker completes even if its page closes.
+    pub(crate) fn edit_settings<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+    ) {
+        self.queue_edit(cx, edit, |this, result, _| {
+            if let Err(message) = result {
+                this.toast_error = Some(message);
+            }
+        });
+    }
+
+    fn queue_edit<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+        finish: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) {
+        let (done, next) = futures::channel::oneshot::channel();
+        let prior = self.settings_tail.replace(next);
+        let core = self.core.clone();
+        let task = cx.background_spawn(async move {
+            if let Some(wait) = prior {
+                let _ = wait.await;
+            }
+            let result = edit(&core);
+            let _ = done.send(());
+            result
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = None;
-                match result {
-                    Ok(()) => {
-                        if let Some(msg) = ok {
-                            this.show_notice(msg, cx);
-                        }
-                    }
-                    Err(err) => {
-                        warn!(action = tag, error = %err, "action failed");
-                        this.toast_error = Some(err);
-                    }
-                }
+                finish(this, result, cx);
                 this.refresh(cx);
             });
         })
         .detach();
     }
 
-    /// Record the outcome of a quick local (non-service) backend call.
     pub fn local_result<T>(&mut self, result: Result<T, String>, cx: &mut Context<Self>) {
         self.toast_error = result.err();
         self.refresh(cx);
@@ -379,13 +488,36 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if self.recording.is_some() {
-            self.handle_recorder_key(&event.keystroke, cx);
+            let mut key = event.keystroke.clone();
+            if window.modifiers().shift
+                && let Some(digit) = millivolt_win32::hotkey::shifted_digit(&key.key)
+            {
+                key.key = digit.to_string();
+                key.modifiers.shift = true;
+            }
+            self.handle_recorder_key(&key, cx);
             cx.stop_propagation();
             return;
         }
         // Keyboard navigation: Tab and Shift+Tab move between controls; Enter or Space
         // clicks the focused one (GPUI's keyboard click).
         let ks = &event.keystroke;
+        if ks.key == "escape"
+            && (self.family_menu_open
+                || self.display_menu_open
+                || self.bench.history_menu_open
+                || self.pending_delete.is_some()
+                || self.confirm_daily.is_some())
+        {
+            self.family_menu_open = false;
+            self.display_menu_open = false;
+            self.bench.history_menu_open = false;
+            self.pending_delete = None;
+            self.confirm_daily = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -441,28 +573,23 @@ impl MainView {
         if next == self.snapshot.active_layout {
             return;
         }
-        let result = if self.dragging_slider.is_some() {
-            self.core.show_overlay_layout(next)
-        } else {
-            self.core.update_overlay_layout(next).map(|_| ())
-        };
-        if let Err(err) = result {
-            warn!(error = %err, "overlay layout update rejected");
+        match self.core.show_overlay_layout(next.clone()) {
+            Ok(()) if self.dragging_slider.is_none() => {
+                self.edit_settings(cx, move |core| core.persist_shown_layout(&next))
+            }
+            Ok(()) => (),
+            Err(err) => self.toast_error = Some(err),
         }
         self.refresh(cx);
     }
 
     pub fn save_active_layout(&mut self, cx: &mut Context<Self>) {
         let layout = self.snapshot.active_layout.clone();
-        if let Err(err) = self.core.update_overlay_layout(layout) {
-            warn!(error = %err, "couldn't save the overlay layout");
-        }
-        self.refresh(cx);
+        self.edit_settings(cx, move |core| core.persist_shown_layout(&layout));
     }
 
     pub fn set_overlay_mode(&mut self, mode: OverlayVisibilityMode, cx: &mut Context<Self>) {
-        self.core.set_overlay_visibility_mode(mode);
-        self.refresh(cx);
+        self.edit_settings(cx, move |core| Ok(core.set_overlay_visibility_mode(mode)));
     }
 
     pub fn scroll_tab_to_top(&self, tab: NavTab) {
@@ -480,6 +607,8 @@ impl MainView {
         self.confirm_remove = None;
         self.confirm_pawnio = None;
         self.confirm_capture = false;
+        self.pending_delete = None;
+        self.confirm_daily = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
@@ -497,14 +626,11 @@ impl MainView {
         if matches!(tab, NavTab::Components | NavTab::Settings) {
             self.core.refresh_stream_deck();
         }
-        if tab == NavTab::Benchmark {
-            self.load_bench_sessions();
-        }
-        if tab == NavTab::AutoTune {
-            self.load_tune_history();
-        }
-        if tab == NavTab::StressTest {
-            self.load_stress_records();
+        if matches!(
+            tab,
+            NavTab::Benchmark | NavTab::AutoTune | NavTab::StressTest
+        ) {
+            self.reload_history(cx);
         }
         cx.notify();
     }
@@ -532,28 +658,128 @@ impl MainView {
         else {
             return;
         };
-        self.run_action(
-            "undervolt",
-            Some("Everyday profile applied"),
-            cx,
-            move |core| {
-                core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
+        self.apply(profile, millivolt_shared::ApplyMode::Daily, cx);
     }
 
     /// Apply a starred profile as the everyday profile (sidebar quick-select).
     pub fn apply_favorite(&mut self, id: millivolt_shared::ProfileId, cx: &mut Context<Self>) {
-        let Some(profile) = self.core.resolve_profile(&id) else {
+        let Some(profile) = self.core.profile_for_apply(&id) else {
             return;
         };
-        self.run_action("favorite", None, cx, move |core| {
-            core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+        self.apply(profile, millivolt_shared::ApplyMode::Daily, cx);
+    }
+
+    pub(crate) fn request_delete(&mut self, item: DeleteItem, cx: &mut Context<Self>) {
+        self.pending_delete = Some(item);
+        cx.notify();
+    }
+
+    fn render_delete_warning(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let label = match self.pending_delete.as_ref()? {
+            DeleteItem::Profile(id) => format!("profile {} and its history", id.as_str()),
+            DeleteItem::Layout(id) => format!("layout {id}"),
+            DeleteItem::Benchmark(id) => format!("benchmark {id}"),
+            DeleteItem::Stress(id) => format!("stress test {id}"),
+            DeleteItem::Search(id) => format!("Auto-tune run {id}"),
+        };
+        Some(
+            banner(CORAL)
+                .mx(px(28.))
+                .mt(px(18.))
+                .child(banner_text(
+                    "Confirm deletion",
+                    format!("Delete {label}? This cannot be undone."),
+                    CORAL_SOFT,
+                ))
+                .child(button_sm(
+                    "delete-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.pending_delete = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "delete-confirm",
+                    "Delete",
+                    Btn::Danger,
+                    self.busy.is_none(),
+                    cx.listener(|this, _, _, cx| {
+                        let Some(item) = this.pending_delete.take() else {
+                            return;
+                        };
+                        this.background_action(
+                            "delete",
+                            cx,
+                            move |core| {
+                                match &item {
+                                    DeleteItem::Profile(id) => {
+                                        core.delete_custom_profile(id)?;
+                                    }
+                                    DeleteItem::Layout(id) => {
+                                        core.delete_overlay_layout(id)?;
+                                    }
+                                    DeleteItem::Benchmark(id) => {
+                                        core.delete_benchmark_session(id)?
+                                    }
+                                    DeleteItem::Stress(id) => core.delete_stress_result(id)?,
+                                    DeleteItem::Search(id) => core.delete_auto_tune_record(id)?,
+                                }
+                                Ok(item)
+                            },
+                            |this, item, cx| {
+                                match item {
+                                    DeleteItem::Benchmark(_)
+                                    | DeleteItem::Stress(_)
+                                    | DeleteItem::Search(_) => this.reload_history(cx),
+                                    _ => {}
+                                }
+                                this.show_notice("Deleted", cx);
+                            },
+                        );
+                    }),
+                )),
+        )
+    }
+
+    fn render_daily_warning(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let profile = self.confirm_daily.as_ref()?;
+        Some(
+            banner(CORAL)
+                .mx(px(28.))
+                .mt(px(18.))
+                .child(banner_text(
+                    "Stress test failed",
+                    format!(
+                        "{} failed on this card. Use these settings every day anyway?",
+                        profile.name
+                    ),
+                    CORAL_SOFT,
+                ))
+                .child(button_sm(
+                    "daily-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.confirm_daily = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "daily-confirm",
+                    "Use every day",
+                    Btn::Secondary,
+                    self.busy.is_none(),
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(profile) = this.confirm_daily.take() {
+                            this.apply_confirmed(profile, millivolt_shared::ApplyMode::Daily, cx);
+                        }
+                    }),
+                )),
+        )
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -609,6 +835,7 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme::set_active_theme(self.snapshot.settings.theme);
         // Sidebar, page padding and two 280 px cards need about 860 px.
+        self.wide = f32::from(window.viewport_size().width) >= 1200.;
         self.narrow = f32::from(window.viewport_size().width) < 860.;
         if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
             let frames = self.core.preview_frames();
@@ -651,10 +878,7 @@ impl Render for MainView {
             .font_family(crate::theme::ui_font())
             .text_color(c(text()))
             .flex_col()
-            .when_some(crate::theme::ambient_glow(), |d, glow| {
-                d.child(div().absolute().top_0().right_0().size_full().bg(glow))
-            })
-            .child(self.render_titlebar(window))
+            .child(self.render_titlebar(window, cx))
             .child(
                 div()
                     .flex()
@@ -671,25 +895,28 @@ impl Render for MainView {
                             .h_full()
                             // Pinned above the scrolling page, so an error from a button far
                             // down the page is seen where the user is.
+                            .children(self.render_delete_warning(cx))
+                            .children(self.render_daily_warning(cx))
                             .children(self.render_error(cx).map(|banner| {
                                 div()
                                     .flex_none()
                                     .px(px(28.))
                                     .pt(px(18.))
-                                    .child(div().max_w(px(760.)).mx_auto().child(banner))
+                                    .child(div().max_w(px(1080.)).mx_auto().child(banner))
                             }))
                             .children(self.render_file_recovery(cx).map(|banner| {
                                 div()
                                     .flex_none()
                                     .px(px(28.))
                                     .pt(px(18.))
-                                    .child(div().max_w(px(760.)).mx_auto().child(banner))
+                                    .child(div().max_w(px(1080.)).mx_auto().child(banner))
                             }))
                             .child(
                                 div()
                                     // One tracked scroll handle per page: switching tabs keeps
                                     // each page's own position without leaking offsets across tabs.
                                     .id(("main-scroll", self.tab as usize))
+                                    .debug_selector(|| "page-scroll".into())
                                     .track_scroll(&self.scroll_handles[self.tab as usize])
                                     .flex_1()
                                     .min_h_0()
@@ -697,7 +924,13 @@ impl Render for MainView {
                                     .px(px(28.))
                                     .pt(px(18.))
                                     .pb(px(32.))
-                                    .child(div().max_w(px(760.)).mx_auto().child(page)),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "page-body".into())
+                                            .max_w(px(1080.))
+                                            .mx_auto()
+                                            .child(page),
+                                    ),
                             )
                             .children(self.render_notice()),
                     ),
@@ -758,4 +991,115 @@ mod tests {
         );
         assert_eq!(short_gpu_name(None).as_ref(), "NVIDIA GPU");
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
+    use millivolt_desktop_core::{
+        core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
+    };
+    let root = std::env::temp_dir().join(format!("millivolt-layout-{}", std::process::id()));
+    let core = AppCore::with_service(
+        AppCoreConfig::headless_test(DesktopPaths::from_root(root.clone())),
+        Arc::new(MockServiceBridge::new()),
+    );
+    core.refresh_service_state(false);
+    let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        use millivolt_desktop_core::core::{
+            AutoTuneGoal as Goal, AutoTuneRecommendation, AutoTuneRecord,
+        };
+        let mut run = AutoTuneRecord {
+            context: None,
+            app_version: None,
+            schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+            id: "layout-test".into(),
+            created_unix_s: 1,
+            gpu_name: "Mock GPU".into(),
+            duration_s: Some(3600),
+            stock: Default::default(),
+            results: vec![],
+        };
+        run.stock.fps = 120.;
+        run.stock.watts = 250.;
+        for (i, goal) in [Goal::Efficiency, Goal::Balanced, Goal::Performance]
+            .into_iter()
+            .enumerate()
+        {
+            let profile = crate::tuning::preset_to_profile(&v.snapshot.vetted_presets[i]).unwrap();
+            let mut measured = run.stock;
+            measured.fps += i as f64;
+            measured.watts -= 20.;
+            v.snapshot.settings.custom_profiles.push(profile.clone());
+            run.results.push(AutoTuneRecommendation {
+                goals: vec![goal],
+                profile,
+                measured,
+            });
+        }
+        v.expanded_tune_run = Some(run.id.clone());
+        v.tune_history = vec![run];
+        cx.notify();
+    });
+    for mode in millivolt_shared::AppTheme::ALL {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            for (width, height) in [(900., 620.), (1200., 800.), (1920. / scale, 1040. / scale)] {
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                for page in [
+                    NavTab::Settings,
+                    NavTab::Overlay,
+                    NavTab::AutoTune,
+                    NavTab::Tuning,
+                    NavTab::Benchmark,
+                    NavTab::StressTest,
+                    NavTab::Components,
+                ] {
+                    view.update(cx, |v, cx| {
+                        v.snapshot.settings.theme = mode;
+                        v.tune_history_open = page == NavTab::AutoTune;
+                        v.snapshot.settings.results_view = if scale == 1.25 {
+                            millivolt_shared::CollectionView::List
+                        } else {
+                            millivolt_shared::CollectionView::Cards
+                        };
+                        v.tab = page;
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    for selector in ["mode-toggle", "selected-page"] {
+                        let bounds = cx
+                            .debug_bounds(selector)
+                            .expect("visible navigation control");
+                        assert!(
+                            bounds.left() >= px(0.)
+                                && bounds.top() >= px(0.)
+                                && bounds.right() <= px(width + 1.)
+                                && bounds.bottom() <= px(height + 1.)
+                                && bounds.size.width > px(0.)
+                                && bounds.size.height > px(0.),
+                            "{selector} at {width} x {height}: {bounds:?}"
+                        );
+                    }
+                    let scroll = cx
+                        .debug_bounds("page-scroll")
+                        .expect("visible page viewport");
+                    let body = cx.debug_bounds("page-body").expect("rendered page");
+                    assert!(
+                        scroll.size.height > px(0.)
+                            && body.size.height > px(0.)
+                            && body.size.width > px(0.)
+                            && body.left() >= scroll.left() - px(1.)
+                            && body.right() <= scroll.right() + px(1.)
+                            && scroll.right() <= px(width + 1.)
+                            && scroll.bottom() <= px(height + 1.),
+                        "{page:?} at {width} x {height}, {scale} scale: {scroll:?} {body:?}"
+                    );
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

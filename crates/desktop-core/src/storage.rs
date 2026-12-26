@@ -181,9 +181,15 @@ impl DesktopPaths {
         };
 
         // Loading can add and rename files, so the list comes first.
-        let files: Vec<PathBuf> = entries
+        let files: std::collections::BTreeSet<PathBuf> = entries
             .flatten()
-            .map(|e| e.path())
+            .map(|e| {
+                let mut path = e.path();
+                if path.extension().is_some_and(|ext| ext == "last-good") {
+                    path.set_extension("");
+                }
+                path
+            })
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
             .collect();
         for path in files {
@@ -409,6 +415,8 @@ mod tests {
         };
         assert_eq!(anchor(&paths), OverlayAnchor::BottomRight);
         assert_eq!(paths.file_recovery()[0].file, StateFileKind::OverlayLayout);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(anchor(&paths), OverlayAnchor::BottomRight);
         paths.delete_layout(&layout.preset_id).unwrap();
         assert_ne!(anchor(&paths), OverlayAnchor::BottomRight);
         let _ = fs::remove_dir_all(&dir);

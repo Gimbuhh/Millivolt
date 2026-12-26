@@ -49,6 +49,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Rust notices
+        run: python tools/rust_notices.py --check
+
       - name: Tests
         run: cargo test --locked --workspace
 

@@ -466,9 +466,6 @@ test("bundled SDK registers, authenticates without Origin, draws keys and dials,
     control("propertyInspectorDidDisappear");
     control("didReceiveSettings");
     assert.deepEqual(calls, ["subscribe_telemetry", "list_profiles", "list_profiles"]);
-    control("keyDown");
-    assert.equal((await read(host)).event, "showOk");
-    assert.deepEqual(calls, ["subscribe_telemetry", "list_profiles", "list_profiles", "reset_to_stock"]);
     // Buffer the final image and native feedback, which can arrive together.
     const events = on(host, "message");
     const feedback = async () => {
@@ -478,7 +475,17 @@ test("bundled SDK registers, authenticates without Origin, draws keys and dials,
         const msg = JSON.parse(raw.toString());
         return msg.event === "setImage" ? Buffer.from(msg.payload.image.split(",")[1], "base64").toString() : msg.event;
     };
+    control("keyDown");
+    assert.match(await feedback(), /Switching/);
+    let fixed = await feedback();
+    while (fixed.includes("Switching")) fixed = await feedback();
+    assert.match(fixed, /Stock/);
+    assert.match(fixed, /#34D399/);
+    assert.equal(await feedback(), "showOk");
+    assert.deepEqual(calls, ["subscribe_telemetry", "list_profiles", "list_profiles", "reset_to_stock"]);
     control("didReceiveSettings", false, true);
+    // The cycle key shows the current profile without the fixed key's active dot.
+    assert.doesNotMatch(await feedback(), /#34D399/);
     control("keyDown", false, true);
     control("keyDown", false, true);
     const firstFrame = await feedback();

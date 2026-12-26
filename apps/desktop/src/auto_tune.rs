@@ -602,11 +602,13 @@ impl MainView {
             Btn::Secondary,
             self.busy.is_none() && !is_saved,
             cx.listener(move |this, _, _, cx| {
-                match this.core.save_auto_tune_profile(&to_save) {
-                    Ok(message) => this.show_notice(message, cx),
-                    Err(e) => this.toast_error = Some(e),
-                }
-                this.refresh(cx);
+                let profile = to_save.clone();
+                this.background_action(
+                    "save-auto-profile",
+                    cx,
+                    move |core| core.save_auto_tune_profile(&profile),
+                    |this, message, cx| this.show_notice(message, cx),
+                );
             }),
         )
     }
@@ -631,14 +633,11 @@ impl MainView {
             .flex_col()
             .gap(px(10.))
             .child(
-                line_up()
-                    .child(
-                        title(heading)
-                            .h(px(22.))
-                            .line_height(crate::theme::cap_centered_line_height(19., 22.))
-                            .text_size(px(19.)),
-                    )
-                    .child(badge("Verification passed", mint())),
+                div().relative().overflow_hidden().rounded(px(9.)).bg(c(0x173434))
+                .child(crate::alpine::landscape(result.goals.first().copied().map_or(1,goal_display_rank)))
+                .child(div().relative().px(px(15.)).py(px(16.)).flex().flex_col().gap(px(4.)).text_color(c(0xffffff))
+                .child(div().font_family("Georgia").text_size(px(23.)).child(heading))
+                .child(div().text_size(px(12.)).child("Verification passed"))),
             )
             .child(note(detail))
             .child(settings(&result.profile))
@@ -782,12 +781,14 @@ impl MainView {
                 Err(e) => self.toast_error = Some(e),
             }
         } else {
-            match self.core.review_stability(old, symptom) {
-                Ok(review) => {
-                    self.tune_confirm = Some(Confirm::Reviewed(old.clone(), Box::new(review)));
+            let old = old.clone();
+            self.background_action("stability-review",cx,move |core| {
+                core.review_stability(&old,symptom).map(|review|(old,review))
+            },|this,(old,review),_| {
+                if matches!(&this.tune_confirm,Some(Confirm::Improve(profile)) if profile == &old) {
+                    this.tune_confirm=Some(Confirm::Reviewed(old,Box::new(review)));
                 }
-                Err(e) => self.toast_error = Some(e),
-            }
+            });
         }
         cx.notify();
     }
@@ -805,8 +806,7 @@ impl MainView {
             true,
             move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let r = this.core.set_results_view(v);
-                    this.local_result(r, cx);
+                    this.edit_settings(cx, move |core| core.set_results_view(v));
                 });
             },
         )
@@ -910,15 +910,6 @@ impl MainView {
             .when_some(self.import_preview_note(), |d, preview| d.child(preview))
     }
 
-    pub fn load_tune_history(&mut self) {
-        self.tune_history = self.core.auto_tune_history();
-        if let Some(id) = &self.expanded_tune_run
-            && !self.tune_history.iter().any(|r| &r.id == id)
-        {
-            self.expanded_tune_run = None;
-        }
-    }
-
     fn export_tune_record(&mut self, owner: isize, record: AutoTuneRecord, cx: &mut Context<Self>) {
         let suggested = self.core.default_auto_tune_record_export_path(&record);
         let record_id = record.id;
@@ -931,16 +922,6 @@ impl MainView {
                 this.export_result(this.core.export_auto_tune_record(&record_id, &path), cx)
             },
         );
-    }
-
-    fn delete_tune_record(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Err(e) = self.core.delete_auto_tune_record(&id) {
-            self.toast_error = Some(e);
-        } else {
-            self.show_notice("Removed past Auto-tune run", cx);
-        }
-        self.load_tune_history();
-        cx.notify();
     }
 
     /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
@@ -1009,6 +990,8 @@ impl MainView {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(crate::widgets::focus_ring)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.expanded_tune_run.as_deref() == Some(toggle_id.as_str()) {
                                 this.expanded_tune_run = None;
@@ -1067,7 +1050,10 @@ impl MainView {
                             icons::TRASH,
                             self.busy.is_none(),
                             cx.listener(move |this, _, _, cx| {
-                                this.delete_tune_record(delete_id.clone(), cx)
+                                this.request_delete(
+                                    crate::view::DeleteItem::Search(delete_id.clone()),
+                                    cx,
+                                )
                             }),
                         )),
                 );
@@ -1124,19 +1110,23 @@ impl MainView {
                         starred,
                         self.busy.is_none() && (starred || !favorites_full),
                         cx.listener(move |this, _, _, cx| {
-                            let res = match (&saved, starred) {
-                                (Some(sid), true) => this.core.toggle_favorite(sid).map(|_| None),
-                                _ => this
-                                    .core
-                                    .save_archived_auto_tune_favorite(&star_rec_id, index)
-                                    .map(Some),
-                            };
-                            match res {
-                                Ok(Some(message)) => this.show_notice(message, cx),
-                                Ok(None) => {}
-                                Err(e) => this.toast_error = Some(e),
-                            }
-                            this.refresh(cx);
+                            let star_rec_id = star_rec_id.clone();
+                            let saved = saved.clone();
+                            this.background_action(
+                                "favorite-result",
+                                cx,
+                                move |core| match (&saved, starred) {
+                                    (Some(sid), true) => core.toggle_favorite(sid).map(|_| None),
+                                    _ => core
+                                        .save_archived_auto_tune_favorite(&star_rec_id, index)
+                                        .map(Some),
+                                },
+                                |this, message, cx| {
+                                    if let Some(message) = message {
+                                        this.show_notice(message, cx)
+                                    }
+                                },
+                            );
                         }),
                     );
                     let actions = div().flex().gap(px(8.)).child(save_btn).child(fav_btn);
@@ -1425,7 +1415,7 @@ impl MainView {
                     this.tune_history_open = !this.tune_history_open;
                     this.scroll_tab_to_top(NavTab::AutoTune);
                     if this.tune_history_open {
-                        this.load_tune_history();
+                        this.reload_history(cx);
                         if this.expanded_tune_run.is_none() {
                             this.expanded_tune_run =
                                 this.tune_history.first().map(|r| r.id.clone());
@@ -1787,16 +1777,21 @@ impl MainView {
                         starred,
                         self.busy.is_none() && (starred || !favorites_full),
                         cx.listener(move |this, _, _, cx| {
-                            let result = match (&saved, starred) {
-                                (Some(id), true) => this.core.toggle_favorite(id).map(|_| None),
-                                _ => this.core.save_auto_tune_favorite(&to_favorite).map(Some),
-                            };
-                            match result {
-                                Ok(Some(message)) => this.show_notice(message, cx),
-                                Ok(None) => {}
-                                Err(e) => this.toast_error = Some(e),
-                            }
-                            this.refresh(cx);
+                            let to_favorite = to_favorite.clone();
+                            let saved = saved.clone();
+                            this.background_action(
+                                "favorite-result",
+                                cx,
+                                move |core| match (&saved, starred) {
+                                    (Some(id), true) => core.toggle_favorite(id).map(|_| None),
+                                    _ => core.save_auto_tune_favorite(&to_favorite).map(Some),
+                                },
+                                |this, message, cx| {
+                                    if let Some(message) = message {
+                                        this.show_notice(message, cx)
+                                    }
+                                },
+                            );
                         }),
                     );
                     let actions = div()
@@ -1847,13 +1842,15 @@ impl MainView {
                                 Btn::Secondary,
                                 self.busy.is_none(),
                                 cx.listener(|this, _, _, cx| {
-                                    match this.core.archive_current_auto_tune() {
-                                        Ok(message) => {
-                                            this.load_tune_history();
+                                    this.background_action(
+                                        "archive-tune",
+                                        cx,
+                                        |core| core.archive_current_auto_tune(),
+                                        |this, message, cx| {
+                                            this.reload_history(cx);
                                             this.show_notice(message, cx);
-                                        }
-                                        Err(e) => this.toast_error = Some(e),
-                                    }
+                                        },
+                                    );
                                     cx.notify();
                                 }),
                             ))

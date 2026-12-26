@@ -211,6 +211,9 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
         },
         UiEvent::Tray(_) => {}
         UiEvent::Core(event) => {
+            if matches!(event, CoreEvent::ActionFailed(_)) {
+                cx.update(|cx| open_main_window(shell, cx));
+            }
             if let CoreEvent::StateChanged(summary) = &event {
                 let mut sh = shell.borrow_mut();
                 if sh.tray_state != summary.tray_state {
@@ -224,6 +227,10 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
             let window = shell.borrow().window;
             if let Some(handle) = window {
                 let _ = handle.update(cx, |view, _window, cx| match event {
+                    CoreEvent::ActionFailed(message) => {
+                        view.toast_error = Some(message);
+                        cx.notify();
+                    }
                     CoreEvent::Telemetry(snap) => view.set_telemetry(*snap, cx),
                     CoreEvent::StateChanged(_)
                     | CoreEvent::PresentModeChanged(_)
@@ -264,6 +271,17 @@ fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut
     let started = Instant::now();
     let mica = millivolt_win32::dwm::supports_mica();
     let (display_id, window_bounds) = restored_window_options(core.window_bounds().as_ref(), cx);
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| Some(display.id()) == display_id)
+        .or_else(|| cx.primary_display());
+    let mut minimum = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    if let Some(display) = display {
+        let visible = display.visible_bounds().size;
+        minimum.width = minimum.width.min(visible.width);
+        minimum.height = minimum.height.min(visible.height);
+    }
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         display_id,
@@ -277,7 +295,7 @@ fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut
         } else {
             WindowBackgroundAppearance::Opaque
         },
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        window_min_size: Some(minimum),
         focus: true,
         // Created hidden: GPUI would otherwise show the HWND before the backdrop is set and the
         // first frame is drawn, and for a few frames it is see-through. `activate_window`

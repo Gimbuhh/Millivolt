@@ -182,6 +182,8 @@ impl MainView {
                                 .when(!running, |d| {
                                     d.cursor_pointer()
                                         .hover(|s| s.bg(ca(st_color, 0.06)))
+                                        .tab_index(0)
+                                        .focus_visible(crate::widgets::focus_ring)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_stress_for(id.clone(), cx)
                                         }))
