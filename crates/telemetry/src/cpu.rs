@@ -122,7 +122,7 @@ impl<C: Clock> PipeServiceCpuClient<C> {
 
 impl<C: Clock> ServiceCpuClient for PipeServiceCpuClient<C> {
     fn read_cpu_sensors(&self) -> Option<CpuSensorReading> {
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         let mut guard = self.conn.lock().ok()?;
 
         if guard.stream.is_none() {

@@ -108,14 +108,14 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
     /// Remember when the per-frame stream last delivered frames for the tracked game.
     fn note_frames(&mut self, delivered: bool) {
         if delivered {
-            self.last_frame_ms = Some(self.clock.now_unix_ms());
+            self.last_frame_ms = Some(self.clock.monotonic_ms());
         }
     }
 
     /// True once the tracked game has delivered no frame for [`FRAME_STALL_MS`].
     fn frames_stalled(&self) -> bool {
         self.last_frame_ms
-            .is_some_and(|t| self.clock.now_unix_ms().saturating_sub(t) > FRAME_STALL_MS)
+            .is_some_and(|t| self.clock.monotonic_ms().saturating_sub(t) > FRAME_STALL_MS)
     }
 
     /// Pause (release the session and unload the DLL) or resume (reconnect on the next poll).
@@ -164,7 +164,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         if self.connected {
             return true;
         }
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         if now_ms < self.next_connect_attempt_ms {
             return false;
         }
@@ -209,7 +209,7 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         self.probed_pid = None;
         self.active_swapchain = None;
         self.last_frame_ms = None;
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         let delay = RECONNECT_BACKOFF_MS[0];
         self.backoff_step = 1;
         self.next_connect_attempt_ms = now_ms.saturating_add(delay);
@@ -236,14 +236,14 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
                 self.probed_pid = None;
                 self.tracked_pid = Some(new_pid);
                 self.active_swapchain = None;
-                self.last_frame_ms = Some(self.clock.now_unix_ms());
+                self.last_frame_ms = Some(self.clock.monotonic_ms());
                 return true;
             }
             match self.backend.start_tracking(new_pid) {
                 Ok(()) => {
                     self.tracked_pid = Some(new_pid);
                     self.active_swapchain = None;
-                    self.last_frame_ms = Some(self.clock.now_unix_ms());
+                    self.last_frame_ms = Some(self.clock.monotonic_ms());
                 }
                 Err(PresentMonError::SessionDropped(reason)) => {
                     self.handle_session_drop(reason);

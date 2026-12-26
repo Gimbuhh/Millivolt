@@ -24,9 +24,15 @@ pub trait Clock: Send + Sync {
     fn now_unix_ms(&self) -> u64 {
         self.now_unix_s().saturating_mul(1_000)
     }
+
+    /// Monotonic milliseconds for elapsed intervals, immune to wall-clock adjustments.
+    fn monotonic_ms(&self) -> u64 {
+        self.now_unix_ms()
+    }
 }
 
-/// Real wall-clock implementation backed by `std::time::SystemTime`.
+/// Real wall-clock implementation backed by `std::time::SystemTime`, with monotonic intervals
+/// backed by `std::time::Instant`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
@@ -43,6 +49,12 @@ impl Clock for SystemClock {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(0)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = EPOCH.get_or_init(std::time::Instant::now);
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 

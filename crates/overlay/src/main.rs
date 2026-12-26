@@ -290,6 +290,7 @@ fn main() {
     let clock = Arc::new(SystemClock);
     let mut scheduler = RenderScheduler::new(clock, &layout, false);
     let mut snapshot: Option<TelemetrySnapshot> = None;
+    let mut last_snapshot_at: Option<Instant> = None;
     let mut ring = FrameRingBuffer::default();
     let mut ring_pid: Option<u32> = None;
     let mut graph_cursor = GraphCursor::default();
@@ -412,6 +413,7 @@ fn main() {
                             graph_cursor.reset();
                         }
                         snapshot = Some(*snap);
+                        last_snapshot_at = Some(Instant::now());
                         scheduler.mark_dirty();
                     }
                     OverlayCommand::FrameBatch { batch, history } => {
@@ -496,11 +498,35 @@ fn main() {
             }
         }
 
+        const STALE_TELEMETRY_TIMEOUT: Duration = Duration::from_secs(5);
+        if snapshot.is_some()
+            && last_snapshot_at.is_some_and(|t| t.elapsed() >= STALE_TELEMETRY_TIMEOUT)
+        {
+            snapshot = None;
+            last_snapshot_at = None;
+            ring.clear();
+            ring_pid = None;
+            graph_cursor.reset();
+            scheduler.mark_dirty();
+        }
+
+        let stale_wait_ms = if scheduler.is_visible() {
+            last_snapshot_at.map(|t| {
+                STALE_TELEMETRY_TIMEOUT
+                    .saturating_sub(t.elapsed())
+                    .as_millis()
+                    .clamp(1, u128::from(u32::MAX)) as u32
+            })
+        } else {
+            None
+        };
+
         let longest_wait = if wanted {
             stacking.longest_wait_ms().unwrap_or(INFINITE)
         } else {
             INFINITE
-        };
+        }
+        .min(stale_wait_ms.unwrap_or(INFINITE));
         let following = scheduler.is_visible()
             && game_moved_at.is_some_and(|moved| moved.elapsed() < FOLLOW_FOR);
         match scheduler.evaluate() {

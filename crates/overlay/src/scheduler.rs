@@ -77,7 +77,7 @@ impl<C: Clock> RenderScheduler<C> {
 
     /// Record that a frame was just presented at the current clock time.
     pub fn record_presented(&mut self) {
-        self.last_present_ms = Some(self.clock.now_unix_ms());
+        self.last_present_ms = Some(self.clock.monotonic_ms());
         self.dirty = false;
     }
 
@@ -95,7 +95,7 @@ impl<C: Clock> RenderScheduler<C> {
         };
 
         let period_ms = (1_000u64 / u64::from(self.effective_hz.max(1))).max(1);
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         let next_due = last_ms.saturating_add(period_ms);
 
         if now_ms >= next_due {
@@ -166,6 +166,44 @@ mod tests {
         assert_eq!(sched.evaluate(), ScheduleDecision::WaitMs(400));
 
         clock.advance_ms(400);
+        assert_eq!(sched.evaluate(), ScheduleDecision::PresentNow);
+    }
+
+    #[test]
+    fn wall_clock_step_back_never_freezes_scheduler() {
+        struct SkewClock {
+            wall_ms: std::sync::atomic::AtomicU64,
+            mono_ms: std::sync::atomic::AtomicU64,
+        }
+        impl Clock for SkewClock {
+            fn now_unix_s(&self) -> u64 {
+                self.wall_ms.load(std::sync::atomic::Ordering::SeqCst) / 1_000
+            }
+            fn now_unix_ms(&self) -> u64 {
+                self.wall_ms.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            fn monotonic_ms(&self) -> u64 {
+                self.mono_ms.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+        let clock = Arc::new(SkewClock {
+            wall_ms: std::sync::atomic::AtomicU64::new(10_000_000),
+            mono_ms: std::sync::atomic::AtomicU64::new(1_000),
+        });
+        let layout = OverlayLayout::classic_compact();
+        let mut sched = RenderScheduler::new(Arc::clone(&clock), &layout, true);
+        sched.mark_dirty();
+        assert_eq!(sched.evaluate(), ScheduleDecision::PresentNow);
+        sched.record_presented();
+
+        // Wall clock steps back 1 hour while monotonic time advances 20 ms.
+        clock
+            .wall_ms
+            .store(10_000_000 - 3_600_000, std::sync::atomic::Ordering::SeqCst);
+        clock
+            .mono_ms
+            .store(1_020, std::sync::atomic::Ordering::SeqCst);
+        sched.mark_dirty();
         assert_eq!(sched.evaluate(), ScheduleDecision::PresentNow);
     }
 }

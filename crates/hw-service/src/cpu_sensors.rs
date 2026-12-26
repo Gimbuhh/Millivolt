@@ -430,7 +430,7 @@ impl<C: Clock> PawnIoCpuSensorReader<C> {
 
 impl<C: Clock> PrivilegedCpuSensorReader for PawnIoCpuSensorReader<C> {
     fn read_sensors(&self) -> CpuSensorReading {
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         let Ok(mut state) = self.state.lock() else {
             return CpuSensorReading {
                 pawnio_active: false,
