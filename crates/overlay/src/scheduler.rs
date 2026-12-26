@@ -25,7 +25,7 @@ pub struct RenderScheduler<C: Clock> {
     visible: bool,
     effective_hz: u32,
     dirty: bool,
-    last_present_ms: Option<u64>,
+    last_slot_ms: Option<u64>,
 }
 
 impl<C: Clock> RenderScheduler<C> {
@@ -35,7 +35,7 @@ impl<C: Clock> RenderScheduler<C> {
             visible,
             effective_hz: layout.effective_visible_hz(),
             dirty: visible,
-            last_present_ms: None,
+            last_slot_ms: None,
         }
     }
 
@@ -53,7 +53,7 @@ impl<C: Clock> RenderScheduler<C> {
         if self.visible {
             self.dirty = true;
             // Allow an immediate redraw on layout/preset switch.
-            self.last_present_ms = None;
+            self.last_slot_ms = None;
         }
     }
 
@@ -63,7 +63,7 @@ impl<C: Clock> RenderScheduler<C> {
             self.visible = visible;
             self.dirty = visible;
             if visible {
-                self.last_present_ms = None;
+                self.last_slot_ms = None;
             }
         }
     }
@@ -77,8 +77,18 @@ impl<C: Clock> RenderScheduler<C> {
 
     /// Record that a frame was just presented at the current clock time.
     pub fn record_presented(&mut self) {
-        self.last_present_ms = Some(self.clock.monotonic_ms());
+        let now = self.clock.monotonic_ms();
+        let period = self.period_ms();
+        // Keep the cadence anchored across late wakes, skipping any missed slots.
+        self.last_slot_ms = Some(match self.last_slot_ms {
+            Some(last) if now.saturating_sub(last) >= period => now - (now - last) % period,
+            _ => now,
+        });
         self.dirty = false;
+    }
+
+    fn period_ms(&self) -> u64 {
+        (1_000u64 / u64::from(self.effective_hz.max(1))).max(1)
     }
 
     /// Decide whether to sleep indefinitely, wait for the next cadence tick, or present now.
@@ -90,11 +100,11 @@ impl<C: Clock> RenderScheduler<C> {
             return ScheduleDecision::SleepUntilEvent;
         }
 
-        let Some(last_ms) = self.last_present_ms else {
+        let Some(last_ms) = self.last_slot_ms else {
             return ScheduleDecision::PresentNow;
         };
 
-        let period_ms = (1_000u64 / u64::from(self.effective_hz.max(1))).max(1);
+        let period_ms = self.period_ms();
         let now_ms = self.clock.monotonic_ms();
         let next_due = last_ms.saturating_add(period_ms);
 
@@ -151,6 +161,11 @@ mod tests {
         clock.advance_ms(11);
         assert_eq!(sched.evaluate(), ScheduleDecision::PresentNow);
         sched.record_presented();
+
+        clock.advance_ms(39);
+        sched.record_presented();
+        sched.mark_dirty();
+        assert_eq!(sched.evaluate(), ScheduleDecision::WaitMs(9));
 
         // Hide the frametime graph -> cadence drops to 2 Hz (500 ms period).
         layout.sections.frametime_graph.enabled = false;

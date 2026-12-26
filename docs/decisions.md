@@ -161,3 +161,10 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 - **Every GitHub Action is pinned to a full commit SHA** (2026-12-22), GitHub's own included, because a tag can be moved to other code. `Swatinem/rust-cache` used to run in the release job that can write to the repository. The repository setting **Require actions to be pinned to a full-length commit SHA** enforces it.
 - **Decisions live in this file** (2026-12-23). They were the largest part of `AGENTS.md`, which every agent loads in full in every session. `AGENTS.md` keeps the few that matter most.
 - **`AGENTS.md` was trimmed on 2026-12-11 and became part of the repository.** Architecture and verified facts live only in docs/; the milestone-by-milestone history stays with the maintainer.
+
+## v1.5.0 desktop decisions
+
+- New global shortcuts require a modifier for F1 through F12. Bare F13 through F24 are allowed. Keep existing bindings so upgrades do not disrupt established shortcuts.
+- The active label and voltage describe the service copy. Favorites and Stream Deck apply the latest saved settings.
+- Ask before using settings every day after a matching stress failure on this card. A warning cannot replace a required import pass. An imported pass survives driver updates but a later matching failure takes precedence.
+- Track gaming time only from 20 FPS and 30 % GPU usage to avoid counting low-rate desktop windows. Keep virtual-display detection separate. The sign-in switch manages registration and links to Windows Startup apps for overrides.

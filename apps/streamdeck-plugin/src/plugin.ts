@@ -19,7 +19,7 @@ function finishSwitch(change: Switch, success: boolean) {
     const { control } = change;
     if (visible.get(control.action.id) !== control || !control.action.isKey()) return;
     draw(control);
-    if (!client.state || control.settings.profileMode !== "cycle") return;
+    if (!client.state) return;
     if (success) void control.action.showOk();
     else void control.action.showAlert();
 }
@@ -54,7 +54,7 @@ function draw(control: Control) {
         }
         const image = key(kind(action), settings, client.state, client.groups, client.snapshot,
             control.title, control.samples,
-            pending?.control === control && settings.profileMode === "cycle" ? pending.frame : undefined);
+            pending?.control === control ? pending.frame : undefined);
         if (image === control.last) return;
         control.last = image;
         void action.setImage("data:image/svg+xml;base64," + Buffer.from(image).toString("base64"));
@@ -139,12 +139,16 @@ deck.actions.onDialRotate(({ action, payload }) => rotate(action, payload.ticks)
 deck.actions.onKeyDown<Settings>(({ action, payload }) => {
     const actionKind = kind(action);
     if (actionKind === "sensor") return rotate(action, 1);
-    if (actionKind === "profile" && (pending || payload.settings.profileMode === "current")) return;
+    if (actionKind === "profile" && payload.settings.profileMode === "current") return;
     const request = client.state && command(actionKind, payload.settings, client.state, client.groups);
     if (!request && pausedByTuningOnly(actionKind, payload.settings, client.state)) return;
     if (!request) return void action.showAlert();
     const control = visible.get(action.id);
-    if (control && payload.settings.profileMode === "cycle" &&
+    if (pending && actionKind === "profile") {
+        if (request.action !== "reset_to_stock" || pending.target === null) return;
+        finishSwitch(pending, false);
+    }
+    if (control &&
         (request.action === "apply_profile" || request.action === "reset_to_stock")) {
         const change = startSwitch(control, request.action === "apply_profile" ? request.profile_id : null);
         client.send(request, ok => {

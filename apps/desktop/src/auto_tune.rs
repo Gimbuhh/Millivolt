@@ -782,12 +782,14 @@ impl MainView {
                 Err(e) => self.toast_error = Some(e),
             }
         } else {
-            match self.core.review_stability(old, symptom) {
-                Ok(review) => {
-                    self.tune_confirm = Some(Confirm::Reviewed(old.clone(), Box::new(review)));
+            let old = old.clone();
+            self.background_action("stability-review",cx,move |core| {
+                core.review_stability(&old,symptom).map(|review|(old,review))
+            },|this,(old,review),_| {
+                if matches!(&this.tune_confirm,Some(Confirm::Improve(profile)) if profile == &old) {
+                    this.tune_confirm=Some(Confirm::Reviewed(old,Box::new(review)));
                 }
-                Err(e) => self.toast_error = Some(e),
-            }
+            });
         }
         cx.notify();
     }
@@ -805,8 +807,7 @@ impl MainView {
             true,
             move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let r = this.core.set_results_view(v);
-                    this.local_result(r, cx);
+                    this.edit_settings(cx, move |core| core.set_results_view(v));
                 });
             },
         )
@@ -933,16 +934,6 @@ impl MainView {
         );
     }
 
-    fn delete_tune_record(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Err(e) = self.core.delete_auto_tune_record(&id) {
-            self.toast_error = Some(e);
-        } else {
-            self.show_notice("Removed past Auto-tune run", cx);
-        }
-        self.load_tune_history();
-        cx.notify();
-    }
-
     /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
     /// comparison cards and Stock vs Target clock curve, with Save/Favorite and Export/Delete.
     fn tune_past_runs(&self, cx: &mut Context<Self>) -> Div {
@@ -1009,6 +1000,8 @@ impl MainView {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(crate::widgets::focus_ring)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.expanded_tune_run.as_deref() == Some(toggle_id.as_str()) {
                                 this.expanded_tune_run = None;
@@ -1067,7 +1060,10 @@ impl MainView {
                             icons::TRASH,
                             self.busy.is_none(),
                             cx.listener(move |this, _, _, cx| {
-                                this.delete_tune_record(delete_id.clone(), cx)
+                                this.request_delete(
+                                    crate::view::DeleteItem::Search(delete_id.clone()),
+                                    cx,
+                                )
                             }),
                         )),
                 );

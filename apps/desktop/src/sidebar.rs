@@ -409,6 +409,8 @@ impl MainView {
             overlay_label
                 .id("quick-overlay-tuning-only")
                 .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(|this, _, _, cx| this.switch_tab(NavTab::Overlay, cx)))
                 .into_any_element()
         } else {
@@ -570,6 +572,8 @@ impl MainView {
                     d.hover(|s| s.text_color(c(crate::theme::text_soft())))
                 })
                 .child(label)
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.trend_metric = m;
                     this.trend_hover = None;

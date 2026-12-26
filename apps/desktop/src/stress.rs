@@ -314,7 +314,7 @@ impl MainView {
     fn stress_profile(&self) -> Option<TuningProfile> {
         match &self.stress.target {
             StressTarget::Stock => Some(millivolt_desktop_core::core::stock_profile()),
-            StressTarget::Profile(id) => self.core.resolve_profile(id),
+            StressTarget::Profile(id) => self.core.profile_for_apply(id),
             StressTarget::Everyday => self
                 .snapshot
                 .service_state
@@ -366,7 +366,7 @@ impl MainView {
             .stress
             .records
             .iter()
-            .any(|r| r.profile.id == daily.id && r.status == StressStatus::Passed);
+            .any(|r| r.profile.same_tuning(&daily) && r.full_pass());
         let dismissed = self.stress.offer_dismissed_for.as_ref() == Some(&daily.id);
         let running = self.snapshot.bench.running;
         let failed = failed_test_of(&daily, &self.stress.records).is_some();
@@ -458,22 +458,7 @@ impl MainView {
     }
 
     fn set_daily_from_stress(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
-        self.run_action(
-            "stress-daily",
-            Some("Saved as your everyday profile"),
-            cx,
-            move |core| {
-                core.apply_profile(profile, ApplyMode::Daily)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
-    }
-
-    fn delete_stress(&mut self, id: String, cx: &mut Context<Self>) {
-        let result = self.core.delete_stress_result(&id);
-        self.load_stress_records();
-        self.local_result(result, cx);
+        self.apply(profile, ApplyMode::Daily, cx);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -929,11 +914,11 @@ impl MainView {
                 ),
             );
         }
-        let daily_id = self
+        let daily = self
             .snapshot
             .service_state
             .as_ref()
-            .and_then(|s| s.daily_profile.as_ref().map(|p| p.id.clone()));
+            .and_then(|s| s.daily_profile.clone());
         let shown = self
             .stress
             .viewing
@@ -942,7 +927,7 @@ impl MainView {
         let mut list = div().flex().flex_col().gap(px(8.));
         for r in records {
             let expanded = shown.as_deref() == Some(r.id.as_str());
-            list = list.child(self.render_stress_record(&r, expanded, daily_id.as_ref(), cx));
+            list = list.child(self.render_stress_record(&r, expanded, daily.as_ref(), cx));
         }
         out = out.child(list);
         out
@@ -952,7 +937,7 @@ impl MainView {
         &mut self,
         r: &StressRecord,
         expanded: bool,
-        daily_id: Option<&ProfileId>,
+        daily: Option<&TuningProfile>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (badge_text, badge_color) = verdict_badge(&r.status);
@@ -993,8 +978,8 @@ impl MainView {
                     ),
             );
         let can_use = !r.profile.is_stock()
-            && r.status == StressStatus::Passed
-            && daily_id != Some(&r.profile.id);
+            && r.full_pass()
+            && !daily.is_some_and(|p| p.same_tuning(&r.profile));
         if can_use {
             let profile = r.profile.clone();
             header = header.child(button_sm(
@@ -1022,7 +1007,9 @@ impl MainView {
                 SharedString::from(format!("stress-delete-{id}")),
                 icons::TRASH,
                 true,
-                cx.listener(move |this, _, _, cx| this.delete_stress(delete_id.clone(), cx)),
+                cx.listener(move |this, _, _, cx| {
+                    this.request_delete(crate::view::DeleteItem::Stress(delete_id.clone()), cx)
+                }),
             ));
         }
 
@@ -1039,6 +1026,8 @@ impl MainView {
             .when(!expanded, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(white(0.035)))
+                    .tab_index(0)
+                    .focus_visible(crate::widgets::focus_ring)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.stress.viewing = Some(select_id.clone());
                         cx.notify();

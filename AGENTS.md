@@ -65,7 +65,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Auto-tune runs unattended, but its result waits for one click.** After a reboot mid-search it waits for **Resume**.
 - **Adaptive search is development-only.** Released versions use the default search.
 - **No contact with GitHub until the user asks** when **Install vetted updates automatically** is off.
-- **Global shortcuts never use bare function keys**, because `RegisterHotKey` takes the key from every app and games use them.
+- **New global shortcuts require a modifier for F1 through F12**, because `RegisterHotKey` takes the key from every app and games use them.
 - **The Stream Deck plugin's ID is permanent**, and the plugin has its own version sequence.
 
 ## Scope

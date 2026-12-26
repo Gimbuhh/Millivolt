@@ -62,6 +62,7 @@ const LIGHT_BURST: Duration = Duration::from_millis(30);
 const LIGHT_GAP: Duration = Duration::from_millis(20);
 
 fn main() {
+    millivolt_shared::log_privacy::install_panic_log("workload");
     let code = match run() {
         Ok(()) => 0,
         Err(code) => code,
@@ -149,13 +150,10 @@ fn run() -> Result<(), i32> {
         }
         Some(_) => return Err(2),
     };
-    let gpu = match Gpu::new(WORKLOAD_SEED, &expected).and_then(|gpu| gpu.with_scene(scene)) {
-        Ok(g) => g,
-        Err(message) => {
-            let _ = send(&WorkloadEvent::Error { message });
-            return Err(2);
-        }
-    };
+    let gpu = Gpu::new(WORKLOAD_SEED, &expected)
+        .map_err(GpuFailure::Error)
+        .and_then(|gpu| gpu.with_scene(scene))
+        .map_err(fail)?;
     send(&WorkloadEvent::Ready {
         revision: scene.revision(),
         scene,
@@ -292,6 +290,15 @@ impl<'a> Runner<'a> {
             match commands.try_recv() {
                 Ok(Some(cmd)) => {
                     self.drain()?;
+                    if matches!(cmd, WorkloadCommand::Measure { .. })
+                        && self.gpu.read_errors().map_err(fail)? != 0
+                    {
+                        send(&WorkloadEvent::Checksum {
+                            phase: 0,
+                            ok: false,
+                        })?;
+                        return Ok(None);
+                    }
                     return Ok(Some(cmd));
                 }
                 Ok(None) | Err(TryRecvError::Disconnected) => return Ok(None),

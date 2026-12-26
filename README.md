@@ -24,17 +24,21 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers **v1.4.1**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
+> This guide covers the **v1.5.0 development branch**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
 
 ---
 
 ## Getting started
+
+Install Millivolt, start with a gentle preset and use **Try until reboot**. Run a stress test before choosing **Use every day**. You can always return to **Stock**. See [Troubleshooting](#troubleshooting) if the app cannot reach the service or show frame data.
 
 ### Requirements
 
 - **OS:** Windows 11, or Windows 10 22H2 (64-bit)
 - **GPU:** A desktop NVIDIA graphics card supported by [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt)
 - **Laptops:** Switchable graphics are best effort
+
+The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Hardware testing uses an RTX 5070 Ti. Check the memory type when choosing a family.
 
 ### Install
 
@@ -55,7 +59,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 2. Click **Try until reboot** and play a game you know well. Use **Benchmark** to compare FPS, 1% lows, power and temperature against **Stock**.
 3. When you’re happy with a profile, click **Use every day**. Millivolt normally reapplies it at sign-in and after a driver reload. If the graphics driver resets during everyday use, Millivolt goes back to Stock and keeps the profile saved until you turn **Undervolt** on again. **Track record** shows gaming time and crashes.
 
-> **Quick reset to Stock:** Click **Reset to Stock** (or switch **Undervolt** off in the sidebar) to pause your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck, `millivolt-cli reset` or an **Emergency reset to Stock** shortcut you assign under **Settings** → **Controls** (it works in games, in Safe Mode and with **Tuning only** on). **Settings** → **Safety** shows what is **Active now** and what happens at the **Next boot**. If your everyday profile crashes repeatedly, **Safe Mode** pauses automatic tuning and explains why until you review it.
+> **Quick reset to Stock:** Click **Reset to Stock** (or switch **Undervolt** off in the sidebar) to pause your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck, PowerShell (`& "$env:ProgramFiles\Millivolt\millivolt-cli.exe" reset`) or an **Emergency reset to Stock** shortcut you assign under **Settings** → **Controls** (it works in games, in Safe Mode and with **Tuning only** on). **Settings** → **Safety** shows what is **Active now** and what happens at the **Next boot**. If your everyday profile crashes repeatedly, **Safe Mode** pauses automatic tuning and explains why until you review it.
 >
 > **Driver updates:** When the NVIDIA driver version changes, Millivolt says so on **Tuning** and suggests a stress test, because profiles and results were checked on the earlier driver.
 
@@ -129,6 +133,8 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 ---
 
 ## In-game overlay
+
+Use borderless or windowed mode. The overlay cannot appear over an exclusive fullscreen game.
 
 ![Classic Compact and the slim bar shown together over Glacier Station in Cold Current](docs/images/overlay.webp)
 
@@ -236,6 +242,18 @@ Uninstalling resets your GPU to **Stock**. On **Uninstall options**, everything 
 - To remove the Stream Deck plugin, open **Stream Deck → Preferences → Plugins**, right-click **Millivolt** and choose **Uninstall**. Your Stream Deck profiles stay untouched.
 
 ---
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| The app cannot reach the service | Check the Millivolt service in Windows Services. Use **Open logs folder** in **Settings** for details. |
+| No FPS or overlay | Turn off **Tuning only**, check PresentMon and use a borderless or windowed game. In-game benchmark capture requires a physical display. |
+| The display goes black after applying a profile | Once the desktop responds, choose **Reset to Stock**. Leave automatic tuning paused while you review the failure. |
+| A settings file was recovered | Review the restored profile before turning **Undervolt** back on. |
+| The app does not open at sign-in | Enable registration in Millivolt, then check **Startup apps** in Windows Settings. |
+
+In PowerShell, run `& "$env:ProgramFiles\Millivolt\millivolt-cli.exe" --help` for commands. With `auto-apply set`, omitted settings keep their current values. For example, `auto-apply set --on-resume false` disables resume without changing the sign-in delay.
 
 ## Under the hood
 

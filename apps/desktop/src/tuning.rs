@@ -5,8 +5,8 @@
 mod focus;
 pub(crate) use focus::FocusCurve;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, MouseButton, SharedString,
-    Subscription, div, prelude::*, px, relative,
+    AnyElement, Context, Div, Entity, FontWeight, IntoElement, SharedString, Subscription, div,
+    prelude::*, px, relative,
 };
 use millivolt_desktop_core::core::{
     DesktopStateSnapshot, VettedPresetDto, free_profile_id, taken_profile_ids,
@@ -176,25 +176,47 @@ impl MainView {
         let reapply = editing
             .as_ref()
             .and_then(|id| edit_apply_mode(&self.snapshot, id));
-        match self.core.save_custom_profile(profile.clone()) {
-            Ok(_) => {
-                self.custom_form = None;
-                self.refresh(cx);
+        self.background_action(
+            "save-profile",
+            cx,
+            move |core| {
+                core.save_custom_profile(profile.clone())?;
+                Ok(profile)
+            },
+            move |this, profile, cx| {
+                this.custom_form = None;
                 match reapply {
-                    Some(mode) => self.apply(profile, mode, cx),
-                    None => self.show_notice("Profile saved", cx),
+                    Some(mode) => this.apply(profile, mode, cx),
+                    None => this.show_notice("Profile saved", cx),
                 }
-            }
-            Err(err) => {
-                if let Some(form) = self.custom_form.as_mut() {
-                    form.error = Some(err);
-                }
-                cx.notify();
-            }
-        }
+            },
+        );
     }
 
-    fn apply(&mut self, profile: TuningProfile, mode: ApplyMode, cx: &mut Context<Self>) {
+    pub(crate) fn apply(
+        &mut self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_daily = None;
+        if mode == ApplyMode::Daily
+            && !profile.is_stock()
+            && self.stress_evidence(&profile).is_some_and(|e| !e.passed)
+        {
+            self.confirm_daily = Some(profile);
+            cx.notify();
+            return;
+        }
+        self.apply_confirmed(profile, mode, cx);
+    }
+
+    pub(crate) fn apply_confirmed(
+        &mut self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+        cx: &mut Context<Self>,
+    ) {
         let ok = match mode {
             ApplyMode::Session => "Applied until you reboot",
             ApplyMode::Daily if profile.is_stock() => "Everyday profile turned off",
@@ -328,15 +350,14 @@ impl MainView {
             "Import",
             cx,
             |this, path, cx| {
-                match this.core.preview_import(&path) {
-                    Ok(preview) => {
-                        // The summary stays next to **Confirm import** until the user decides.
-                        this.toast_error = None;
+                this.background_action(
+                    "preview-import",
+                    cx,
+                    move |core| core.preview_import(&path),
+                    |this, preview, _| {
                         this.profile_import = Some(preview);
-                    }
-                    Err(e) => this.toast_error = Some(e),
-                }
-                this.refresh(cx);
+                    },
+                );
             },
         );
     }
@@ -437,11 +458,12 @@ impl MainView {
                         self.busy.is_none(),
                         cx.listener(|this, _, _, cx| {
                             if let Some(preview) = this.profile_import.take() {
-                                match this.core.confirm_import(preview) {
-                                    Ok(message) => this.show_notice(message, cx),
-                                    Err(e) => this.toast_error = Some(e),
-                                }
-                                this.refresh(cx);
+                                this.background_action(
+                                    "import",
+                                    cx,
+                                    move |core| core.confirm_import(preview),
+                                    |this, message, cx| this.show_notice(message, cx),
+                                );
                             }
                         }),
                     ))
@@ -1463,8 +1485,8 @@ impl MainView {
                 star_id.is_some() && (starred || !favorites_full),
                 cx.listener(move |this, _, _, cx| {
                     if let Some(id) = &star_id {
-                        let r = this.core.toggle_favorite(id);
-                        this.local_result(r, cx);
+                        let id = id.clone();
+                        this.edit_settings(cx, move |core| core.toggle_favorite(&id));
                     }
                 }),
             ));
@@ -1513,14 +1535,11 @@ impl MainView {
                     short_family_label(fam).to_string(),
                     *fam == active_family,
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.selected_family = Some(pick.clone());
-                        this.family_menu_open = false;
-                        cx.notify();
-                    }),
-                ),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_family = Some(pick.clone());
+                    this.family_menu_open = false;
+                    cx.notify();
+                })),
             );
         }
         let picker = dropdown(
@@ -1530,13 +1549,10 @@ impl MainView {
                 open,
             )
             // Mouse-down (not click) so it pairs with the menu's click-outside close.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.family_menu_open = !open;
-                    cx.notify();
-                }),
-            ),
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.family_menu_open = !open;
+                cx.notify();
+            })),
             open,
             menu,
         );
@@ -1697,7 +1713,11 @@ impl MainView {
         // The edit form and the index of the card it edits.
         let mut card_form: Option<(usize, AnyElement)> = None;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
-            let is_active = active_id.as_ref() == Some(&profile.id);
+            let is_active = active_id.as_ref() == Some(&profile.id)
+                && s.service_state
+                    .as_ref()
+                    .and_then(|state| state.applied_profile())
+                    .is_some_and(|active| active.same_tuning(profile));
             let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
             let p_export = profile.clone();
             let (p_try_now, p_daily_now) = (profile.clone(), profile.clone());
@@ -1834,8 +1854,8 @@ impl MainView {
                     starred,
                     starred || !favorites_full,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.toggle_favorite(&star_id);
-                        this.local_result(r, cx);
+                        let star_id = star_id.clone();
+                        this.edit_settings(cx, move |core| core.toggle_favorite(&star_id));
                     }),
                 ))
                 .child(icon_button_md(
@@ -1868,8 +1888,10 @@ impl MainView {
                     icons::TRASH,
                     !is_active,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.delete_custom_profile(&delete_id);
-                        this.local_result(r, cx);
+                        this.request_delete(
+                            crate::view::DeleteItem::Profile(delete_id.clone()),
+                            cx,
+                        );
                     }),
                 ));
             let (control, card_tools) = if cards_view {
@@ -1911,8 +1933,11 @@ impl MainView {
                         })
                         .on_drop(cx.listener(
                             move |this, dragged: &DraggedProfile, _, cx| {
-                                let r = this.core.reorder_custom_profile(&dragged.0, &drop_id);
-                                this.local_result(r, cx);
+                                let source = dragged.0.clone();
+                                let drop_id = drop_id.clone();
+                                this.edit_settings(cx, move |core| {
+                                    core.reorder_custom_profile(&source, &drop_id)
+                                });
                             },
                         ))
                     })
@@ -1958,8 +1983,11 @@ impl MainView {
                     .py(px(10.))
                     .drag_over::<DraggedProfile>(|style, _, _, _| style.bg(ca(cyan(), 0.08)))
                     .on_drop(cx.listener(move |this, dragged: &DraggedProfile, _, cx| {
-                        let r = this.core.reorder_custom_profile(&dragged.0, &drop_id);
-                        this.local_result(r, cx);
+                        let source = dragged.0.clone();
+                        let drop_id = drop_id.clone();
+                        this.edit_settings(cx, move |core| {
+                            core.reorder_custom_profile(&source, &drop_id)
+                        });
                     }))
                     .child(reorder_grip(profile))
                     .child(
@@ -2090,8 +2118,7 @@ impl MainView {
             true,
             move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let r = this.core.set_profiles_view(v);
-                    this.local_result(r, cx);
+                    this.edit_settings(cx, move |core| core.set_profiles_view(v));
                 });
             },
         )
@@ -2197,7 +2224,14 @@ impl MainView {
     pub(crate) fn improve_stability(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
         // Switching tabs clears any open confirmation, so open the screen afterwards.
         self.switch_tab(NavTab::AutoTune, cx);
-        self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
+        if matches!(
+            self.core.auto_tune_state(),
+            millivolt_desktop_core::core::AutoTuneState::Idle
+        ) {
+            self.tune_confirm = Some(crate::auto_tune::Confirm::Improve(profile));
+        } else {
+            self.show_notice("Finish or dismiss the current search first.", cx);
+        }
         cx.notify();
     }
 
@@ -2986,6 +3020,20 @@ pub fn resolve_profile_title(id: Option<&ProfileId>, s: &DesktopStateSnapshot) -
     };
     if let Some(p) = preset_for_id(&s.vetted_presets, id.as_str()) {
         return human_preset_name(p);
+    }
+    if let Some(active) = s
+        .service_state
+        .as_ref()
+        .and_then(|state| state.applied_profile())
+        .filter(|p| {
+            &p.id == id
+                && s.settings
+                    .custom_profiles
+                    .iter()
+                    .any(|saved| &saved.id == id && !saved.same_tuning(p))
+        })
+    {
+        return format!("{} (earlier settings)", active.name);
     }
     if let Some(p) = s.settings.custom_profiles.iter().find(|p| &p.id == id) {
         return p.name.clone();

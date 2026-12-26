@@ -240,12 +240,12 @@ enum SafeModeAction {
 enum AutoApplyAction {
     /// Update auto-apply settings stored in hw-service.
     Set {
+        #[arg(long, num_args=0..=1, default_missing_value="true")]
+        enabled: Option<bool>,
         #[arg(long)]
-        enabled: bool,
-        #[arg(long, default_value_t = 20)]
-        delay: u32,
-        #[arg(long, default_value_t = true)]
-        on_resume: bool,
+        delay: Option<u32>,
+        #[arg(long, num_args=0..=1, default_missing_value="true")]
+        on_resume: Option<bool>,
     },
     /// Cancel a pending logon/resume auto-apply countdown once.
     SkipNext,
@@ -406,11 +406,21 @@ fn execute_with_client<C: ServiceClient>(
                     delay,
                     on_resume,
                 },
-        } => ServiceRequest::SetAutoApply {
-            enabled: *enabled,
-            logon_delay_s: *delay,
-            on_resume: *on_resume,
-        },
+        } => {
+            if enabled.is_none() && delay.is_none() && on_resume.is_none() {
+                bail!("Specify --enabled, --delay or --on-resume.");
+            }
+            let current = match client.send(ServiceRequest::GetState)? {
+                ServiceResponse::State { state } => state.auto_apply,
+                ServiceResponse::Error { error } => bail!("{error}"),
+                _ => bail!("Could not read the current auto-apply settings."),
+            };
+            ServiceRequest::SetAutoApply {
+                enabled: enabled.unwrap_or(current.enabled),
+                logon_delay_s: delay.unwrap_or(current.logon_delay_s),
+                on_resume: on_resume.unwrap_or(current.on_resume),
+            }
+        }
         Command::AutoApply {
             action: AutoApplyAction::SkipNext,
         } => ServiceRequest::SkipNextAutoApply,
@@ -969,6 +979,21 @@ mod tests {
         StorageHealth,
     };
     use millivolt_telemetry::FrameRingBuffer;
+
+    #[test]
+    fn auto_apply_accepts_explicit_false_without_defaulting_other_flags() {
+        let cli = Cli::parse_from(["millivolt-cli", "auto-apply", "set", "--on-resume", "false"]);
+        assert!(matches!(
+            cli.command,
+            Command::AutoApply {
+                action: AutoApplyAction::Set {
+                    enabled: None,
+                    delay: None,
+                    on_resume: Some(false)
+                }
+            }
+        ));
+    }
 
     #[test]
     fn cli_apply_builds_typed_request_and_uses_mock_client() {

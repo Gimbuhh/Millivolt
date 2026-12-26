@@ -123,6 +123,10 @@ pub const CHANGED_ELSEWHERE: &str = "The card's settings were changed outside Mi
 
 /// Clock, boot time, progress sink and the single ordered event stream.
 pub trait BenchEnv: Send {
+    /// Model reported by the tuner for GPU 0.
+    fn tuned_gpu_name(&self) -> Option<String> {
+        None
+    }
     fn measurement_context(&self) -> millivolt_shared::MeasurementContext {
         millivolt_shared::MeasurementContext::current(None)
     }
@@ -507,7 +511,22 @@ impl BenchEngine {
 
     /// A single capture of the current settings (hotkey / WS without a queue). Runs until
     /// `CaptureStop` (at least 10 s) or 10 minutes.
-    pub fn quick_capture(&mut self, profile: TuningProfile) -> BenchOutcome {
+    pub fn quick_capture(&mut self) -> BenchOutcome {
+        let initial = match self.service.state() {
+            Ok(state) => state,
+            Err(e) => return self.refuse(format!("Could not read the active tuning. {e}")),
+        };
+        let profile = match initial.active_tuning {
+            ActiveTuningState::Stock => stock_profile(),
+            _ => match initial.applied_profile() {
+                Some(profile) => profile.clone(),
+                None => {
+                    return self.refuse(
+                        "Cannot confirm the active profile. Check Tuning before capturing.".into(),
+                    );
+                }
+            },
+        };
         let now_s = self.now_s();
         let mut session = BenchSession {
             context: Some(self.env.measurement_context()),
@@ -547,11 +566,7 @@ impl BenchEngine {
         };
         self.publish();
         let started = now_s;
-        let baseline_reset = self
-            .service
-            .state()
-            .ok()
-            .and_then(|s| s.last_driver_reset_unix_s);
+        let baseline_reset = initial.last_driver_reset_unix_s;
         let measured = match self.measure_capture(
             None,
             Some(QUICK_CAPTURE_MAX_S),
@@ -577,6 +592,21 @@ impl BenchEngine {
                 {
                     session.results[0].unstable = Some(UnstableReason::DriverReset);
                 } else {
+                    match self.service.verify() {
+                        Ok(check)
+                            if check.matched
+                                && check.tuning_revision == initial.tuning_revision
+                                && check.active == initial.active_tuning => {}
+                        Ok(_) => {
+                            return self.refuse(
+                                "Tuning changed during capture. The run was discarded.".into(),
+                            );
+                        }
+                        Err(e) => {
+                            return self
+                                .refuse(format!("Could not verify tuning after capture. {e}"));
+                        }
+                    }
                     session.gpu_name = self.last.as_ref().map(|s| s.gpu.name.clone());
                     let run_id = format!("p0-r1-{started}");
                     if let Err(e) = self.commit(&mut session, 0, 1, &run_id, started, m) {
@@ -939,11 +969,23 @@ impl BenchEngine {
                 self.measure_capture(def.capture_s, None, started, baseline_reset, false)?
             }
             BenchMode::Workload => {
+                let gpu = self.expected_adapter()?;
+                if run
+                    .session
+                    .gpu_name
+                    .as_ref()
+                    .is_some_and(|prior| !prior.trim().eq_ignore_ascii_case(gpu.trim()))
+                {
+                    return Err(Stop::Pause(
+                        "The graphics card changed. Start a new queue.".into(),
+                    ));
+                }
+                run.session.gpu_name = Some(gpu.clone());
                 let m = self.measure_workload(
                     def.scene,
                     def.workload,
                     &mut run.session.workload_adapter,
-                    None,
+                    Some(&gpu),
                     self.config.warmup_max_ms,
                 );
                 self.workload.kill();
@@ -976,6 +1018,9 @@ impl BenchEngine {
         self.wait_quietly(POST_RUN_SETTLE_MS)?;
         if self.driver_reset_since(started, baseline_reset)? {
             return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+        }
+        if crate::analysis::incompatible_game(&run.session, measured.game_exe.as_deref()) {
+            return Err(Stop::Pause("This queue already contains another game. Resume with the original game or start a new queue.".into()));
         }
         match self.check_tuning(&profile, Some(owned_rev)) {
             Ok(Readback::Same) => {}
@@ -1411,6 +1456,14 @@ impl BenchEngine {
     // Measurements
     // -----------------------------------------------------------------------------------------
 
+    fn expected_adapter(&self) -> Result<String, Stop> {
+        self.env
+            .tuned_gpu_name()
+            .or_else(|| self.last.as_ref().map(|snap| snap.gpu.name.clone()))
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| Stop::Pause("Cannot confirm which graphics card to test.".into()))
+    }
+
     /// Mode A: wait for the user's trigger, then record the tracked game's frames + telemetry.
     fn measure_capture(
         &mut self,
@@ -1462,6 +1515,10 @@ impl BenchEngine {
         let mut frames = Vec::new();
         let mut telemetry = Vec::new();
         let mut game_closed = false;
+        // Batch receipt and the capture deadline use the same monotonic clock.
+        // Presentation timestamps have their own origin.
+        let mut last_batch = t0;
+        let mut gap = false;
         self.progress.step = BenchStep::Capturing {
             elapsed_s: 0,
             total_s: capture_s,
@@ -1476,7 +1533,12 @@ impl BenchEngine {
             let wake = deadline.unwrap_or(u64::MAX).min(now + 1_000);
             match self.next(wake)? {
                 Some(BenchEvent::Frames(batch)) if batch.pid == pid => {
-                    frames.extend(batch.samples);
+                    if !batch.samples.is_empty() {
+                        let received = self.env.now_ms();
+                        gap |= received.saturating_sub(last_batch) > MAX_CAPTURE_GAP_MS as u64;
+                        last_batch = received;
+                        frames.extend(batch.samples);
+                    }
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
                     let elapsed = self.env.sample_ms(&snap).saturating_sub(t0);
@@ -1533,7 +1595,10 @@ impl BenchEngine {
             ));
         }
         let elapsed_ms = self.env.now_ms().saturating_sub(t0) as f64;
-        if !frames_cover_capture(&frames, elapsed_ms) {
+        if gap
+            || self.env.now_ms().saturating_sub(last_batch) > MAX_CAPTURE_GAP_MS as u64
+            || !frames_cover_capture(&frames, elapsed_ms)
+        {
             return Ok(Measure::Discard(
                 "The game stopped sending frames during the capture (paused, minimized or hung), so that run was discarded.".into(),
             ));
@@ -2107,6 +2172,15 @@ pub const MIN_CAPTURE_COVERAGE: f64 = 0.8;
 /// [`MAX_CAPTURE_GAP_MS`] and frame times adding up to most of its length (a game that stopped
 /// presenting, or whose frames stopped arriving, would otherwise score on a fraction of it).
 fn frames_cover_capture(frames: &[FrameSample], elapsed_ms: f64) -> bool {
+    if frames
+        .iter()
+        .any(|f| !f.t_ms.is_finite() || !f.frametime_ms.is_finite() || f.frametime_ms <= 0.)
+        || frames.windows(2).any(|w| {
+            w[1].t_ms <= w[0].t_ms || w[1].t_ms - w[0].t_ms > f64::from(MAX_CAPTURE_GAP_MS)
+        })
+    {
+        return false;
+    }
     let longest = frames
         .iter()
         .map(|f| f.frametime_ms)

@@ -332,8 +332,7 @@ impl MainView {
                             Btn::Secondary,
                             true,
                             cx.listener(|this, _, _, cx| {
-                                let r = this.core.acknowledge_driver();
-                                this.local_result(r, cx);
+                                this.edit_settings(cx,move |core| core.acknowledge_driver());
                             }),
                         )),
                 )
@@ -347,9 +346,7 @@ impl MainView {
             row(
                 "Back up settings",
                 Some(
-                    "Saves profiles, favorites, revisions, Auto-tune history, themes, overlay \
-                     layouts and shortcuts to a file you choose. Automatic tuning and Safe Mode \
-                     aren't included."
+                    "Saves profiles, favorites, revisions, Auto-tune history, themes, layouts, shortcuts and ignored games. Leaves out automatic tuning, Safe Mode, local verification, Stream Deck apply mode, Tuning only, window position and service state."
                         .into(),
                 ),
                 button_sm(
@@ -416,14 +413,14 @@ impl MainView {
             "Restore",
             cx,
             |this, path, cx| {
-                match this.core.preview_import(&path) {
-                    Ok(preview) => {
-                        this.toast_error = None;
+                this.background_action(
+                    "preview-import",
+                    cx,
+                    move |core| core.preview_import(&path),
+                    |this, preview, _| {
                         this.profile_import = Some(preview);
-                    }
-                    Err(e) => this.toast_error = Some(e),
-                }
-                cx.notify();
+                    },
+                );
             },
         );
     }

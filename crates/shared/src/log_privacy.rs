@@ -67,6 +67,37 @@ impl<W: Write> Write for LogWriter<W> {
     }
 }
 
+/// Keep the latest panic location even when asynchronous logging cannot flush.
+/// Do not record user input, full paths, panic payloads or process arguments.
+pub fn install_panic_log(program: &'static str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(base)
+        .join("Millivolt")
+        .join("logs");
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(location) = info.location() {
+            let source = location
+                .file()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("unknown");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                dir.join(format!("{program}-panic.log")),
+                format!(
+                    "{program} {} panicked at {source}:{}\n",
+                    crate::APP_VERSION,
+                    location.line()
+                ),
+            );
+        }
+        previous(info);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

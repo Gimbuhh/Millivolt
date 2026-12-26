@@ -627,7 +627,7 @@ fn passed_stress(core: &AppCore, p: &TuningProfile, id: &str, driver: &str) {
             scene: millivolt_shared::WorkloadScene::ColdCurrent,
             status: millivolt_shared::StressStatus::Passed,
             elapsed_s: 600,
-            checks_passed: 1,
+            checks_passed: 120,
             gpu_name: None,
             workload_adapter: None,
             minutes_log: vec![],
@@ -680,6 +680,13 @@ fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
         to.check_imported(untested_here, false).unwrap_err(),
         NEEDS_REFERENCE
     );
+
+    failed_stress(&to, tested_here, "stress-later", 5000);
+    assert_eq!(
+        to.check_imported(tested_here, true).unwrap_err(),
+        NEEDS_STRESS_PASS
+    );
+    assert!(to.check_imported(tested_here, false).is_ok());
 
     // Another card: the pass doesn't match, so both stay imported.
     let mut other = parse(&raw).unwrap();
@@ -814,6 +821,9 @@ fn only_a_complete_pass_on_this_card_unlocks_imported_settings() {
         restore_status: millivolt_shared::RestoreStatus::None,
         baseline_driver_reset_unix_s: None,
     };
+    core.bench.store.save_stress(&record).unwrap();
+    assert!(core.check_imported(&p, true).is_err());
+    record.checks_passed = 110;
     core.bench.store.save_stress(&record).unwrap();
     core.check_imported(&p, true).unwrap();
     let mut later = record.clone();
@@ -1013,7 +1023,10 @@ fn profile_history_and_imported_runs_stay_bounded() {
         profile_revisions: (0..MAX_PROFILES + 40)
             .map(|i| profile(&format!("p{}", i % 60), "P", 800 + i as u32 % 200, 2700))
             .collect(),
-        portable_runs: (0..MAX_PROFILES + 7).map(serde_json::Value::from).collect(),
+        portable_runs: (0..MAX_PROFILES + 7)
+            .rev()
+            .map(|t| serde_json::json!({"created_unix_s": t}))
+            .collect(),
         ..Default::default()
     };
     bound_history(&mut settings);
@@ -1024,7 +1037,10 @@ fn profile_history_and_imported_runs_stay_bounded() {
     }
     assert!(counts.values().all(|&n| n <= MAX_REVISIONS_PER_PROFILE));
     assert_eq!(settings.portable_runs.len(), MAX_PROFILES);
-    assert_eq!(settings.portable_runs[0], serde_json::Value::from(7));
+    assert_eq!(
+        settings.portable_runs[0]["created_unix_s"],
+        serde_json::Value::from(7)
+    );
 }
 
 #[test]

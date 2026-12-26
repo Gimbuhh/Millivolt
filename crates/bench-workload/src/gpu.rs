@@ -375,7 +375,7 @@ impl Gpu {
         })
     }
 
-    pub fn with_scene(self, scene: millivolt_shared::WorkloadScene) -> Result<Self, String> {
+    pub fn with_scene(self, scene: millivolt_shared::WorkloadScene) -> Result<Self, GpuFailure> {
         self.with_scene_at(scene, LIGHT_DIVISOR)
     }
 
@@ -384,12 +384,12 @@ impl Gpu {
         mut self,
         scene: millivolt_shared::WorkloadScene,
         light_divisor: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, GpuFailure> {
         if scene != millivolt_shared::WorkloadScene::Classic {
             let bytes = crate::cold_current::load(&include_bytes!("cold_current/passage.ccz")[..])
-                .map_err(|e| format!("Cannot unpack Cold Current: {e}"))?;
-            let baked =
-                crate::cold_current::Scene::decode(&bytes).ok_or("Invalid Cold Current scene")?;
+                .map_err(|e| GpuFailure::Error(format!("Cannot unpack Cold Current: {e}")))?;
+            let baked = crate::cold_current::Scene::decode(&bytes)
+                .ok_or_else(|| GpuFailure::Error("Invalid Cold Current scene".into()))?;
             let light = light_size(light_divisor);
             self.route = Some(crate::cold_current::Renderer::new(
                 &self.device,
@@ -398,8 +398,7 @@ impl Gpu {
                 wgpu::TextureFormat::Rgba8Unorm,
             ));
             self.light_view = Some(picture(&self.device, "light target", light));
-            self.health()
-                .map_err(|e| format!("Cannot start Cold Current: {e:?}"))?;
+            self.health()?;
         }
         Ok(self)
     }

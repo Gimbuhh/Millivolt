@@ -700,6 +700,15 @@ pub enum WsErrorCode {
     ActionFailed,
 }
 
+/// Final result of a quick capture. An action acknowledgement only indicates acceptance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickCaptureResult {
+    Saved,
+    Cancelled,
+    Failed,
+}
+
 /// Outbound WebSocket messages pushed from the desktop backend to authenticated clients.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -739,6 +748,8 @@ pub enum WsServerMessage {
         /// v2: an in-game capture waiting to start or recording; `None` otherwise.
         #[serde(default)]
         capture: Option<CaptureIndicator>,
+        #[serde(default)]
+        capture_result: Option<QuickCaptureResult>,
         /// v2: the running job is a stress test.
         #[serde(default)]
         stress_active: bool,

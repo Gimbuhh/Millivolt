@@ -28,6 +28,15 @@ use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, whit
 use crate::tuning::{CustomForm, applied_profile, initial_preset_selection, preset_for_id};
 use crate::widgets::{Btn, banner, banner_text, button_sm};
 
+#[derive(Clone)]
+pub(crate) enum DeleteItem {
+    Profile(ProfileId),
+    Layout(String),
+    Benchmark(String),
+    Stress(String),
+    Search(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTab {
     Tuning,
@@ -74,7 +83,10 @@ pub struct MainView {
     pub confirm_pawnio: Option<crate::components::PawnIoChange>,
     /// Tuning page: **Capture** is waiting for confirmation, because adaptive profiles were made
     /// from the saved Stock curve.
+    pending_delete: Option<DeleteItem>,
+    settings_tail: Option<futures::channel::oneshot::Receiver<()>>,
     pub confirm_capture: bool,
+    pub confirm_daily: Option<millivolt_shared::TuningProfile>,
     /// Short confirmation shown at the bottom of the window for a few seconds.
     pub notice: Option<SharedString>,
     notice_generation: u64,
@@ -246,7 +258,10 @@ impl MainView {
             toast_error: None,
             confirm_remove: None,
             confirm_pawnio: None,
+            pending_delete: None,
+            settings_tail: None,
             confirm_capture: false,
+            confirm_daily: None,
             notice: None,
             notice_generation: 0,
             focus: cx.focus_handle(),
@@ -316,6 +331,20 @@ impl MainView {
         cx: &mut Context<Self>,
         action: impl FnOnce(&AppCore) -> Result<(), String> + Send + 'static,
     ) {
+        self.background_action(tag, cx, action, move |this, (), cx| {
+            if let Some(message) = ok {
+                this.show_notice(message, cx);
+            }
+        });
+    }
+
+    pub(crate) fn background_action<T: Send + 'static>(
+        &mut self,
+        tag: &'static str,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
         if self.busy.is_some() {
             return;
         }
@@ -329,11 +358,7 @@ impl MainView {
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 match result {
-                    Ok(()) => {
-                        if let Some(msg) = ok {
-                            this.show_notice(msg, cx);
-                        }
-                    }
+                    Ok(value) => finish(this, value, cx),
                     Err(err) => {
                         warn!(action = tag, error = %err, "action failed");
                         this.toast_error = Some(err);
@@ -345,7 +370,35 @@ impl MainView {
         .detach();
     }
 
-    /// Record the outcome of a quick local (non-service) backend call.
+    /// Serialize edits in click order. Each detached worker completes even if its page closes.
+    pub(crate) fn edit_settings<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+    ) {
+        let (done, next) = futures::channel::oneshot::channel();
+        let prior = self.settings_tail.replace(next);
+        let core = self.core.clone();
+        let task = cx.background_spawn(async move {
+            if let Some(wait) = prior {
+                let _ = wait.await;
+            }
+            let result = edit(&core).map(|_| ());
+            let _ = done.send(());
+            result
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(message) = result {
+                    this.toast_error = Some(message);
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn local_result<T>(&mut self, result: Result<T, String>, cx: &mut Context<Self>) {
         self.toast_error = result.err();
         self.refresh(cx);
@@ -379,13 +432,36 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if self.recording.is_some() {
-            self.handle_recorder_key(&event.keystroke, cx);
+            let mut key = event.keystroke.clone();
+            if window.modifiers().shift
+                && let Some(digit) = millivolt_win32::hotkey::shifted_digit(&key.key)
+            {
+                key.key = digit.to_string();
+                key.modifiers.shift = true;
+            }
+            self.handle_recorder_key(&key, cx);
             cx.stop_propagation();
             return;
         }
         // Keyboard navigation: Tab and Shift+Tab move between controls; Enter or Space
         // clicks the focused one (GPUI's keyboard click).
         let ks = &event.keystroke;
+        if ks.key == "escape"
+            && (self.family_menu_open
+                || self.display_menu_open
+                || self.bench.history_menu_open
+                || self.pending_delete.is_some()
+                || self.confirm_daily.is_some())
+        {
+            self.family_menu_open = false;
+            self.display_menu_open = false;
+            self.bench.history_menu_open = false;
+            self.pending_delete = None;
+            self.confirm_daily = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -480,6 +556,8 @@ impl MainView {
         self.confirm_remove = None;
         self.confirm_pawnio = None;
         self.confirm_capture = false;
+        self.pending_delete = None;
+        self.confirm_daily = None;
         if tab != NavTab::Overlay {
             self.hud_preview.release(cx);
         }
@@ -532,28 +610,128 @@ impl MainView {
         else {
             return;
         };
-        self.run_action(
-            "undervolt",
-            Some("Everyday profile applied"),
-            cx,
-            move |core| {
-                core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
+        self.apply(profile, millivolt_shared::ApplyMode::Daily, cx);
     }
 
     /// Apply a starred profile as the everyday profile (sidebar quick-select).
     pub fn apply_favorite(&mut self, id: millivolt_shared::ProfileId, cx: &mut Context<Self>) {
-        let Some(profile) = self.core.resolve_profile(&id) else {
+        let Some(profile) = self.core.profile_for_apply(&id) else {
             return;
         };
-        self.run_action("favorite", None, cx, move |core| {
-            core.apply_profile(profile, millivolt_shared::ApplyMode::Daily)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+        self.apply(profile, millivolt_shared::ApplyMode::Daily, cx);
+    }
+
+    pub(crate) fn request_delete(&mut self, item: DeleteItem, cx: &mut Context<Self>) {
+        self.pending_delete = Some(item);
+        cx.notify();
+    }
+
+    fn render_delete_warning(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let label = match self.pending_delete.as_ref()? {
+            DeleteItem::Profile(id) => format!("profile {} and its history", id.as_str()),
+            DeleteItem::Layout(id) => format!("layout {id}"),
+            DeleteItem::Benchmark(id) => format!("benchmark {id}"),
+            DeleteItem::Stress(id) => format!("stress test {id}"),
+            DeleteItem::Search(id) => format!("Auto-tune run {id}"),
+        };
+        Some(
+            banner(CORAL)
+                .mx(px(28.))
+                .mt(px(18.))
+                .child(banner_text(
+                    "Confirm deletion",
+                    format!("Delete {label}? This cannot be undone."),
+                    CORAL_SOFT,
+                ))
+                .child(button_sm(
+                    "delete-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.pending_delete = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "delete-confirm",
+                    "Delete",
+                    Btn::Danger,
+                    self.busy.is_none(),
+                    cx.listener(|this, _, _, cx| {
+                        let Some(item) = this.pending_delete.take() else {
+                            return;
+                        };
+                        this.background_action(
+                            "delete",
+                            cx,
+                            move |core| {
+                                match &item {
+                                    DeleteItem::Profile(id) => {
+                                        core.delete_custom_profile(id)?;
+                                    }
+                                    DeleteItem::Layout(id) => {
+                                        core.delete_overlay_layout(id)?;
+                                    }
+                                    DeleteItem::Benchmark(id) => {
+                                        core.delete_benchmark_session(id)?
+                                    }
+                                    DeleteItem::Stress(id) => core.delete_stress_result(id)?,
+                                    DeleteItem::Search(id) => core.delete_auto_tune_record(id)?,
+                                }
+                                Ok(item)
+                            },
+                            |this, item, cx| {
+                                match item {
+                                    DeleteItem::Benchmark(_) => this.load_bench_sessions(),
+                                    DeleteItem::Stress(_) => this.load_stress_records(),
+                                    DeleteItem::Search(_) => this.load_tune_history(),
+                                    _ => {}
+                                }
+                                this.show_notice("Deleted", cx);
+                            },
+                        );
+                    }),
+                )),
+        )
+    }
+
+    fn render_daily_warning(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let profile = self.confirm_daily.as_ref()?;
+        Some(
+            banner(CORAL)
+                .mx(px(28.))
+                .mt(px(18.))
+                .child(banner_text(
+                    "Stress test failed",
+                    format!(
+                        "{} failed on this card. Use these settings every day anyway?",
+                        profile.name
+                    ),
+                    CORAL_SOFT,
+                ))
+                .child(button_sm(
+                    "daily-cancel",
+                    "Cancel",
+                    Btn::Secondary,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.confirm_daily = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button_sm(
+                    "daily-confirm",
+                    "Use every day",
+                    Btn::Secondary,
+                    self.busy.is_none(),
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(profile) = this.confirm_daily.take() {
+                            this.apply_confirmed(profile, millivolt_shared::ApplyMode::Daily, cx);
+                        }
+                    }),
+                )),
+        )
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -671,6 +849,8 @@ impl Render for MainView {
                             .h_full()
                             // Pinned above the scrolling page, so an error from a button far
                             // down the page is seen where the user is.
+                            .children(self.render_delete_warning(cx))
+                            .children(self.render_daily_warning(cx))
                             .children(self.render_error(cx).map(|banner| {
                                 div()
                                     .flex_none()
@@ -690,6 +870,7 @@ impl Render for MainView {
                                     // One tracked scroll handle per page: switching tabs keeps
                                     // each page's own position without leaking offsets across tabs.
                                     .id(("main-scroll", self.tab as usize))
+                                    .debug_selector(|| "page-scroll".into())
                                     .track_scroll(&self.scroll_handles[self.tab as usize])
                                     .flex_1()
                                     .min_h_0()
@@ -697,7 +878,13 @@ impl Render for MainView {
                                     .px(px(28.))
                                     .pt(px(18.))
                                     .pb(px(32.))
-                                    .child(div().max_w(px(760.)).mx_auto().child(page)),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "page-body".into())
+                                            .max_w(px(760.))
+                                            .mx_auto()
+                                            .child(page),
+                                    ),
                             )
                             .children(self.render_notice()),
                     ),
@@ -758,4 +945,55 @@ mod tests {
         );
         assert_eq!(short_gpu_name(None).as_ref(), "NVIDIA GPU");
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
+    use millivolt_desktop_core::{
+        core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
+    };
+    let root = std::env::temp_dir().join(format!("millivolt-layout-{}", std::process::id()));
+    let core = AppCore::with_service(
+        AppCoreConfig::headless_test(DesktopPaths::from_root(root.clone())),
+        Arc::new(MockServiceBridge::new()),
+    );
+    core.refresh_service_state(false);
+    let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        cx.simulate_scale_factor_change(scale);
+        for (width, height) in [(900., 620.), (1920. / scale, 1040. / scale)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for page in [
+                NavTab::Settings,
+                NavTab::Overlay,
+                NavTab::AutoTune,
+                NavTab::Tuning,
+                NavTab::Benchmark,
+                NavTab::StressTest,
+                NavTab::Components,
+            ] {
+                view.update(cx, |v, cx| {
+                    v.tab = page;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let scroll = cx
+                    .debug_bounds("page-scroll")
+                    .expect("visible page viewport");
+                let body = cx.debug_bounds("page-body").expect("rendered page");
+                assert!(
+                    scroll.size.height > px(0.)
+                        && body.size.height > px(0.)
+                        && body.size.width > px(0.)
+                        && body.left() >= scroll.left() - px(1.)
+                        && body.right() <= scroll.right() + px(1.)
+                        && scroll.right() <= px(width + 1.)
+                        && scroll.bottom() <= px(height + 1.),
+                    "{page:?} at {width} x {height}, {scale} scale: {scroll:?} {body:?}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

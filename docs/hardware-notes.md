@@ -334,3 +334,7 @@ A temporary desktop-core harness used isolated settings, simulated telemetry and
 ### M13 installer checks (2026-12-20)
 
 The [M13 candidate](hardware-records.md#m13-software-validation) passed the automated offline Windows Sandbox fresh install, upgrade and default removal checks. This covers the packaged service, five executables and both Stream Deck packages. It does not exercise a live GPU or an online PresentMon install.
+
+## Desktop shortcuts and sign-in
+
+GPUI for Windows 0.3.0 clears Shift when translating a shifted key in `get_keystroke_key` (`gpui_platform_windows/src/keyboard.rs`). For a physically held Shift, [VkKeyScanW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-vkkeyscanw) returns the layout-specific virtual key in the low byte, or -1 on failure. Only digit virtual keys are mapped. [Windows Settings URIs](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings) lists `ms-settings:startupapps` for Startup apps. Millivolt reports its Run registration separately and leaves any Windows override alone.

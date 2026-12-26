@@ -69,6 +69,7 @@ fn main() {
 
     let paths = DesktopPaths::default_user_dir();
     let _log_guard = init_logging(&paths);
+    millivolt_shared::log_privacy::install_panic_log("desktop");
 
     let primary = match single_instance::acquire(SINGLE_INSTANCE_ID) {
         Ok(SingleInstance::Primary(p)) => p,

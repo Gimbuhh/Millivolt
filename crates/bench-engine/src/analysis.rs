@@ -95,8 +95,35 @@ pub fn historical_fps_delta_pct(
     Some(100.0 * (fps(new)? / fps(old)? - 1.0))
 }
 
+/// Old sessions may contain different games, or lack an executable altogether.
+/// Retain individual runs but never compare them or reuse stale conclusions.
+pub(crate) fn incompatible_game(session: &BenchSession, candidate: Option<&str>) -> bool {
+    if session.definition.mode != BenchMode::GameCapture {
+        return false;
+    }
+    let mut game = candidate;
+    for run in session.results.iter().flat_map(|r| &r.runs) {
+        let Some(exe) = run.game_exe.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return true;
+        };
+        if game.is_some_and(|g| !g.eq_ignore_ascii_case(exe)) {
+            return true;
+        }
+        game = Some(exe);
+    }
+    false
+}
+
 /// Recomputes every summary, the noise threshold and all regression flags.
 pub fn analyze_session(session: &mut BenchSession) {
+    if incompatible_game(session, None) {
+        session.analysis = Default::default();
+        for result in &mut session.results {
+            result.summary = None;
+            result.flags.clear();
+        }
+        return;
+    }
     for result in &mut session.results {
         result.summary = summarize(result);
         result.flags.clear();
@@ -472,6 +499,26 @@ mod tests {
         b = a.clone();
         b.results[0].runs[1].metrics.interference = true;
         assert_eq!(delta(&b), None);
+    }
+
+    #[test]
+    fn mixed_games_preserve_only_raw_results() {
+        let mut s = session(vec![with_runs(
+            profile("stock", CurveSpec::Stock, MemorySpec::Stock),
+            vec![run(100., 250., 2800.), run(110., 251., 2800.)],
+        )]);
+        s.definition.mode = BenchMode::GameCapture;
+        for r in &mut s.results[0].runs {
+            r.game_exe = Some("Game.exe".into());
+        }
+        assert!(!incompatible_game(&s, Some("GAME.EXE")));
+        assert!(incompatible_game(&s, Some("other.exe")));
+        analyze_session(&mut s);
+        assert!(s.results[0].summary.is_some());
+        s.results[0].runs[1].game_exe = Some("other.exe".into());
+        analyze_session(&mut s);
+        assert!(s.results[0].summary.is_none());
+        assert_eq!(s.results[0].runs.len(), 2);
     }
 
     #[test]

@@ -1000,6 +1000,8 @@ pub fn select_trigger(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1072,6 +1074,8 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))

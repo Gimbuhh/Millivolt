@@ -238,6 +238,7 @@ mod tests {
             active_profile_label: profile.map(|(_, label)| label.to_string()),
             capture_active: false,
             capture: None,
+            capture_result: None,
             stress_active: false,
             safety,
             tray_state: TrayVisualState::Stock,

@@ -127,9 +127,7 @@ impl AppCore {
             },
         );
         reports.truncate(100);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         Ok(())
     }
@@ -456,6 +454,18 @@ impl AppCore {
         };
         if new {
             self.save_custom_profile(selected.clone())?;
+        }
+        // Only a recommendation just verified against the live device can clear this gate.
+        let key = millivolt_shared::tuning_fingerprint(&selected);
+        {
+            let mut g = self.state.write().map_err(|_| "Settings unavailable")?;
+            let mut settings = g.settings.clone();
+            settings.imported_settings.retain(|k| k != &key);
+            settings.imported_passes.retain(|pass| pass.settings != key);
+            if settings != g.settings {
+                self.persist_settings(&settings)?;
+                g.settings = settings;
+            }
         }
         service
             .apply(&selected, ApplyMode::Daily)

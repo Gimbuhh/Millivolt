@@ -5,8 +5,8 @@
 //! desktop backend and keeps going while the window is closed.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Stateful, Window,
+    div, prelude::*, px,
 };
 use millivolt_desktop_core::core::BenchExportFormat;
 use millivolt_shared::{
@@ -432,7 +432,10 @@ impl MainView {
             .and_then(|v| v.daily_profile.clone())
             .filter(|d| !d.is_stock() && !is_preset(d))
         {
-            out.push((daily, true));
+            let saved = s.settings.custom_profiles.iter().find(|p| p.id == daily.id);
+            if saved.is_none_or(|p| p.same_tuning(&daily)) {
+                out.push((daily, true));
+            }
         }
         for p in &s.settings.custom_profiles {
             if !p.is_stock() && !is_preset(p) && !out.iter().any(|(o, _)| o.id == p.id) {
@@ -461,7 +464,7 @@ impl MainView {
             .bench
             .selected
             .iter()
-            .filter_map(|id| self.core.resolve_profile(id))
+            .filter_map(|id| self.core.profile_for_apply(id))
             .collect();
         let def = BenchQueueDefinition {
             mode: self
@@ -513,16 +516,7 @@ impl MainView {
     }
 
     fn set_daily_from_bench(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
-        self.run_action(
-            "bench-daily",
-            Some("Saved as your everyday profile"),
-            cx,
-            move |core| {
-                core.apply_profile(profile, ApplyMode::Daily)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
+        self.apply(profile, ApplyMode::Daily, cx);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1190,6 +1184,8 @@ impl MainView {
                 .gap(px(10.))
                 .cursor_pointer()
                 .group(ICO_HOST)
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, _, cx| on_toggle_presets(this, !open, cx)))
                 .child(div().flex_1().min_w_0().child(goal_header(
                     icons::BOLT,
@@ -1263,7 +1259,7 @@ impl MainView {
             return crate::tuning::human_preset_name(p);
         }
         self.core
-            .resolve_profile(id)
+            .profile_for_apply(id)
             .map_or_else(|| id.as_str().to_string(), |p| p.name)
     }
 
@@ -1299,32 +1295,31 @@ impl MainView {
                 this.bench.history_menu_open = false;
                 cx.notify();
             }));
-        for (i, s) in sessions.iter().take(12).enumerate() {
+        let mut history = div()
+            .id("benchmark-history-scroll")
+            .max_h(px(320.))
+            .overflow_y_scroll();
+        for (i, s) in sessions.iter().enumerate() {
             let id = s.id.clone();
-            menu = menu.child(
-                menu_item(("bench-history", i), session_title(s), s.id == viewing_id)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.bench.viewing = Some(id.clone());
-                            this.bench.chart_profile = 0;
-                            this.bench.history_menu_open = false;
-                            cx.notify();
-                        }),
-                    ),
-            );
-        }
-        let picker = dropdown(
-            select_trigger("bench-history-picker", session_title(&session), open)
-                .max_w(px(420.))
-                // Mouse-down (not click) so it pairs with the menu's click-outside close.
-                .on_mouse_down(
-                    MouseButton::Left,
+            history = history.child(
+                menu_item(("bench-history", i), session_title(s), s.id == viewing_id).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.bench.history_menu_open = !open;
+                        this.bench.viewing = Some(id.clone());
+                        this.bench.chart_profile = 0;
+                        this.bench.history_menu_open = false;
                         cx.notify();
                     }),
                 ),
+            );
+        }
+        menu = menu.child(history);
+        let picker = dropdown(
+            select_trigger("bench-history-picker", session_title(&session), open)
+                .max_w(px(420.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.bench.history_menu_open = !open;
+                    cx.notify();
+                })),
             open,
             menu,
         );
@@ -1429,10 +1424,10 @@ impl MainView {
                     Btn::Danger,
                     !running_this && !paused_this,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.delete_benchmark_session(&delete_id);
-                        this.bench.viewing = None;
-                        this.local_result(r, cx);
-                        this.load_bench_sessions();
+                        this.request_delete(
+                            crate::view::DeleteItem::Benchmark(delete_id.clone()),
+                            cx,
+                        );
                     }),
                 )),
         )
@@ -1768,12 +1763,31 @@ impl MainView {
         let cached =
             matches!(&self.bench.chart_cache, Some((s, r, _)) if *s == session.id && *r == run_id);
         if !cached {
-            let frames = self
-                .core
-                .benchmark_run_samples(&session.id, &run_id)
-                .map(|s| s.frames)
-                .unwrap_or_default();
-            self.bench.chart_cache = Some((session.id.clone(), run_id, frames));
+            let session_id = session.id.clone();
+            self.bench.chart_cache = Some((session_id.clone(), run_id.clone(), Vec::new()));
+            let core = self.core.clone();
+            let task = cx.background_spawn(async move {
+                let samples = core.benchmark_run_samples(&session_id, &run_id);
+                (session_id, run_id, samples)
+            });
+            cx.spawn(async move |this, cx| {
+                let (session_id, run_id, result) = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((s, r, frames)) = &mut this.bench.chart_cache
+                        && *s == session_id
+                        && *r == run_id
+                    {
+                        match result {
+                            Some(samples) => *frames = samples.frames,
+                            None => {
+                                this.toast_error = Some("Could not load the frame chart.".into())
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         let frames = self
             .bench

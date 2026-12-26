@@ -273,6 +273,28 @@ pub struct ServiceState {
     pub tdr_monitoring_error: Option<String>,
 }
 
+impl ServiceState {
+    /// The service snapshot owns the applied settings, even after a saved profile is edited.
+    pub fn applied_profile(&self) -> Option<&TuningProfile> {
+        let (id, profile) = match &self.active_tuning {
+            ActiveTuningState::SessionActive { profile_id } => {
+                (profile_id, self.session_profile.as_ref()?)
+            }
+            ActiveTuningState::DailyActive { profile_id } => {
+                (profile_id, self.daily_profile.as_ref()?)
+            }
+            ActiveTuningState::Stock | ActiveTuningState::ApplyMismatch { .. } => return None,
+        };
+        (&profile.id == id).then_some(profile)
+    }
+}
+
+impl TuningProfile {
+    pub fn same_tuning(&self, other: &Self) -> bool {
+        self.gpu == other.gpu && self.curve == other.curve && self.memory == other.memory
+    }
+}
+
 /// Running totals of what the safety system saw while one Daily profile was active.
 /// Unlike the 24 h counters behind Safe Mode, these are never reset by time or by leaving Safe
 /// Mode; they start again only when the profile's settings change (see [`tuning_fingerprint`]).

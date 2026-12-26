@@ -79,7 +79,7 @@ pub enum RecorderKey {
 }
 
 /// Map a GPUI keystroke to the hotkey syntax `HotkeySpec::parse` accepts: a modifier plus a
-/// key, or a lone F1–F24.
+/// key, or a lone F13–F24.
 pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
     let key = ks.key.as_str();
     if key == "escape" {
@@ -95,7 +95,10 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
             && k.starts_with('f')
             && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) =>
         {
-            (k.to_uppercase(), true)
+            (
+                k.to_uppercase(),
+                k[1..].parse::<u32>().is_ok_and(|n| n >= 13),
+            )
         }
         k if k.len() == 1 && k.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
             (k.to_uppercase(), false)
@@ -108,7 +111,7 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
         "pagedown" => ("PageDown".into(), false),
         "space" => ("Space".into(), false),
         "tab" => ("Tab".into(), false),
-        "`" => ("`".into(), false),
+
         _ => return RecorderKey::Invalid,
     };
     let mut parts: Vec<String> = Vec::new();
@@ -204,7 +207,7 @@ impl MainView {
             }
             RecorderKey::Invalid => {
                 self.recorder_hint = Some(
-                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F1–F24).",
+                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F13–F24).",
                 );
             }
             RecorderKey::Combo(combo) => {
@@ -240,8 +243,7 @@ impl MainView {
     fn set_hotkey(&mut self, action: HotkeyAction, combo: Option<String>, cx: &mut Context<Self>) {
         self.pending_conflict = None;
         let next = with_hotkey(&self.snapshot.settings.hotkeys, action, combo);
-        let r = self.core.update_hotkeys(next);
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| core.update_hotkeys(next));
     }
 
     fn reset_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
@@ -435,16 +437,29 @@ impl MainView {
         let autostart = self.snapshot.autostart_enabled;
         grouped(vec![
             row(
-                "Open Millivolt when Windows starts",
-                Some("Starts the tray app. Applying the everyday profile is under Safety.".into()),
+                "Register Millivolt at sign-in",
+                Some(
+                    "Windows can still block the tray app. Everyday tuning is under Safety.".into(),
+                ),
                 switch(
                     "autostart",
                     autostart,
                     true,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.set_windows_autostart(!autostart);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_windows_autostart(!autostart));
                     }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Startup apps",
+                Some("Check whether Windows allows Millivolt to start.".into()),
+                button_sm(
+                    "windows-startup",
+                    "Open settings",
+                    Btn::Secondary,
+                    true,
+                    |_, _, cx| cx.open_url("ms-settings:startupapps"),
                 ),
             )
             .into_any_element(),
@@ -485,8 +500,7 @@ impl MainView {
                     move |theme, _, cx| {
                         let _ = app_view.update(cx, |this, cx| {
                             crate::theme::set_active_theme(theme);
-                            let r = this.core.set_theme(theme);
-                            this.local_result(r, cx);
+                            this.edit_settings(cx, move |core| core.set_theme(theme));
                         });
                     },
                 ),
@@ -502,8 +516,7 @@ impl MainView {
                     true,
                     move |theme, _, cx| {
                         let _ = overlay_view.update(cx, |this, cx| {
-                            let r = this.core.set_overlay_theme(theme);
-                            this.local_result(r, cx);
+                            this.edit_settings(cx, move |core| core.set_overlay_theme(theme));
                         });
                     },
                 ),
@@ -686,6 +699,8 @@ impl MainView {
                 })
                 .when(!is_recording, |d| d.hover(|st| st.bg(white(0.05))))
                 .child(keys)
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.recording == Some(action) {
                         this.cancel_recording();
@@ -746,8 +761,9 @@ impl MainView {
                                     } else {
                                         OverlayShortcut::RestoreLast
                                     };
-                                    let result = this.core.set_overlay_shortcut(next);
-                                    this.local_result(result, cx);
+                                    this.edit_settings(cx, move |core| {
+                                        core.set_overlay_shortcut(next)
+                                    });
                                 }
                             });
                         },
@@ -873,8 +889,7 @@ impl MainView {
                 ),
                 segmented("cpu-backend", &options, selected, true, move |backend, _, cx| {
                     entity.update(cx, |this, cx| {
-                        let r = this.core.set_cpu_sensor_backend(backend);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx,move |core| core.set_cpu_sensor_backend(backend));
                     });
                 }),
             )
@@ -921,8 +936,7 @@ impl MainView {
             enabled,
             !s.bench.running,
             cx.listener(move |this, _, _, cx| {
-                let result = this.core.set_tuning_only(!enabled);
-                this.local_result(result, cx);
+                this.edit_settings(cx, move |core| core.set_tuning_only(!enabled));
             }),
         );
         let tuning = div()
@@ -1002,9 +1016,11 @@ impl MainView {
                             .group(ICO_HOST)
                             .hover(|st| st.bg(white(0.08)).text_color(c(text())))
                             .child(ico_hover(icons::X, 11., muted(), c(text())))
+                            .tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let r = this.core.unignore_game_exe(&target);
-                                this.local_result(r, cx);
+                                let target = target.clone();
+                                this.edit_settings(cx, move |core| core.unignore_game_exe(&target));
                             })),
                     ),
             );
@@ -1083,8 +1099,7 @@ impl MainView {
                     true,
                     move |mode, _, cx| {
                         entity.update(cx, |this, cx| {
-                            let r = this.core.set_ws_apply_mode(mode);
-                            this.local_result(r, cx);
+                            this.edit_settings(cx, move |core| core.set_ws_apply_mode(mode));
                         });
                     },
                 ),
@@ -1201,7 +1216,11 @@ mod tests {
         );
         assert_eq!(
             recorder_key(&ks("f10", Modifiers::default())),
-            RecorderKey::Combo("F10".into())
+            RecorderKey::Invalid
+        );
+        assert_eq!(
+            recorder_key(&ks("f13", Modifiers::default())),
+            RecorderKey::Combo("F13".into())
         );
         assert_eq!(
             recorder_key(&ks(
@@ -1245,7 +1264,7 @@ mod tests {
             platform: true,
             ..Default::default()
         };
-        for key in ["a", "7", "f24", "insert", "space", "tab", "`", "end"] {
+        for key in ["a", "7", "f24", "insert", "space", "tab", "end"] {
             let RecorderKey::Combo(combo) = recorder_key(&ks(key, mods)) else {
                 panic!("{key} should record");
             };
