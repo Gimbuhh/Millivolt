@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.4.0 - Unreleased
+## v1.4.0 - 2026-12-26
 
 Millivolt v1.4.0 makes the overlay smaller, steadier and quicker to follow your game, and hardens service security, tuning safety and status reporting.
 
