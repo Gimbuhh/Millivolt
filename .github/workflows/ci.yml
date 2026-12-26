@@ -37,12 +37,8 @@ jobs:
         run: |
           npm.cmd ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { throw "npm ci" }
-          npm.cmd run check
-          if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks" }
-          npm.cmd run pack
-          if ($LASTEXITCODE -ne 0) { throw "Plugin packaging failed" }
-          npm.cmd run pack:profile
-          if ($LASTEXITCODE -ne 0) { throw "Profile packaging failed" }
+          npm.cmd run check:pack
+          if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks or packaging failed" }
 
       - name: Format
         run: cargo fmt --all --check

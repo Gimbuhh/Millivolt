@@ -59,13 +59,11 @@ The Stream Deck gates run in CI and in the installer build. To run them separate
 ```powershell
 Push-Location apps/streamdeck-plugin
 npm.cmd ci --ignore-scripts
-npm.cmd run check
-npm.cmd run pack
-npm.cmd run pack:profile
+npm.cmd run check:pack
 Pop-Location
 ```
 
-`check` runs TypeScript, ESLint, the build and Node tests against mock loopback servers. `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
+`check:pack` runs TypeScript, ESLint, one build and Node tests against mock loopback servers, then packages both variants. Use `check` for the checks alone. For a fresh build of just one package, `pack` writes the plugin to `dist/` and `pack:profile` writes the combined package to `dist/with-profile/`.
 
 **Plugin version.** Both manifests and the desktop update check read `apps/streamdeck-plugin/version.txt`. The first public plugin is `1.0.0.0`. Increase the four-part version when shipping plugin changes, independently of Cargo. Check both packed manifests before release. Stream Deck skips equal or older versions, so a tester on `1.0.0.12` keeps that preview. Use a clean Windows account to test the first public package.
 

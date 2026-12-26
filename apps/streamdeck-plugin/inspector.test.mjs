@@ -1,9 +1,20 @@
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
 const read = file => readFileSync("dist/io.github.gimbuhh.millivolt.sdPlugin/" + file, "utf8");
+test("only the combined plugin installs the starter profile", () => {
+    const dir = "dist/with-profile/io.github.gimbuhh.millivolt.sdPlugin/";
+    const file = "Millivolt.streamDeckProfile";
+    const { Profiles, ...base } = JSON.parse(readFileSync(dir + "manifest.json", "utf8"));
+    assert.deepEqual(base, JSON.parse(read("manifest.json")));
+    assert.equal(Profiles.length, 1);
+    assert.equal(Profiles[0].Name + ".streamDeckProfile", file);
+    assert.equal(Profiles[0].AutoInstall, true);
+    assert.equal(existsSync("dist/io.github.gimbuhh.millivolt.sdPlugin/" + file), false);
+    assert.deepEqual(readFileSync(dir + file), readFileSync("profiles/" + file));
+});
 test("plugin includes the complete Lit license for the inspector", () => {
     const license = readFileSync("vendor/LIT-LICENSE.txt", "utf8").trim();
     assert.ok(license.startsWith("BSD 3-Clause License"));
