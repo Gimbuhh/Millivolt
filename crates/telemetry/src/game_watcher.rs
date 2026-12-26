@@ -54,6 +54,7 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "t3-code.exe",
     "notepad.exe",
     "notepad++.exe",
+    "obsidian.exe",
     // Browsers, comms, streaming, launchers, overlays
     "msedge.exe",
     "chrome.exe",
@@ -66,6 +67,7 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "slack.exe",
     "teams.exe",
     "ms-teams.exe",
+    "teamspeak.exe",
     "telegram.exe",
     "spotify.exe",
     "vlc.exe",
@@ -749,6 +751,9 @@ mod tests {
             "operagx.exe",
             "teams.exe",
             "ms-teams.exe",
+            // Until v1.3.1 the prefixes `obs` and `teams` covered these two by chance.
+            "Obsidian.exe",
+            "TeamSpeak.exe",
         ] {
             mock.set_fg(Some(win(2001, app)));
             assert!(
