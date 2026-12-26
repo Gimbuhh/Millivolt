@@ -65,6 +65,12 @@ struct Checkpoint {
     baseline: Baseline,
     history: Vec<Event>,
     pending: Option<Trial>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_started_unix_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_reset_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_boot_time_unix_s: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -288,6 +294,9 @@ impl Job {
             baseline,
             history: vec![],
             pending: None,
+            pending_started_unix_s: None,
+            pending_reset_before: None,
+            pending_boot_time_unix_s: None,
         };
         let search = saved.replay(&saved.device)?;
         write_json_atomic(&path, &saved)?;
@@ -306,6 +315,18 @@ impl Job {
         store: &BenchStore,
         device: &Device,
         service: &dyn BenchService,
+    ) -> Result<Option<Self>, Error> {
+        Self::recover_with_boot(store, device, service, None)
+    }
+
+    /// Call on startup with a freshly checked device identity and current Windows boot time.
+    /// Classifies an interrupted pending trial as `Evidence::Unstable` if a driver reset or
+    /// unexpected restart (hang) occurred, rather than treating every interruption as `Skipped`.
+    pub fn recover_with_boot(
+        store: &BenchStore,
+        device: &Device,
+        service: &dyn BenchService,
+        boot_time_unix_s: Option<u64>,
     ) -> Result<Option<Self>, Error> {
         let path = store.root().join("auto-tune.json");
         if !Self::exists(store)? {
@@ -348,7 +369,7 @@ impl Job {
             reset_before: None,
             started_unix_s: 0,
         };
-        job.pause(service)?;
+        job.recover_pending(service, boot_time_unix_s)?;
         if changed {
             return Err(if unread {
                 Error::Unread
@@ -357,6 +378,49 @@ impl Job {
             });
         }
         Ok(Some(job))
+    }
+
+    fn recover_pending(
+        &mut self,
+        service: &dyn BenchService,
+        current_boot_s: Option<u64>,
+    ) -> Result<(), Error> {
+        self.paused = true;
+        let Some(trial) = self.saved.pending.clone() else {
+            return Ok(());
+        };
+        let state = self.release(service, &trial)?;
+        let rebooted = self
+            .saved
+            .pending_boot_time_unix_s
+            .zip(current_boot_s)
+            .is_some_and(|(a, b)| a.abs_diff(b) > crate::engine::SAME_BOOT_TOLERANCE_S);
+        let unstable = if rebooted {
+            state.previous_boot_clean != Some(true)
+        } else if state.previous_boot_clean == Some(false)
+            && self.saved.pending_boot_time_unix_s.is_none()
+        {
+            true
+        } else if let Some(started) = self.saved.pending_started_unix_s {
+            crate::engine::driver_reset_occurred(
+                state.last_driver_reset_unix_s,
+                started,
+                self.saved.pending_reset_before,
+            )
+        } else {
+            false
+        };
+        let event = if unstable {
+            tracing::info!(
+                rebooted,
+                previous_boot_clean = ?state.previous_boot_clean,
+                "interrupted auto-tune trial classified as unstable"
+            );
+            Event::Completed(trial, Evidence::Unstable)
+        } else {
+            Event::Skipped(trial)
+        };
+        self.commit_event(event)
     }
 
     pub(crate) fn ruled_out(&self, profile: &TuningProfile) -> bool {
@@ -372,8 +436,10 @@ impl Job {
             return true;
         }
         self.saved.history.iter().any(|event| match event {
-            Event::Skipped(t) | Event::Completed(t, Evidence::Unstable) => {
+            Event::Skipped(t) => tuning_fingerprint(&t.profile) == tuning_fingerprint(profile),
+            Event::Completed(t, Evidence::Unstable) => {
                 tuning_fingerprint(&t.profile) == tuning_fingerprint(profile)
+                    || profile_at_least_as_hard_as(profile, &t.profile)
             }
             _ => false,
         })
@@ -425,6 +491,9 @@ impl Job {
     fn commit_event(&mut self, event: Event) -> Result<(), Error> {
         let mut next = self.saved.clone();
         next.pending = None;
+        next.pending_started_unix_s = None;
+        next.pending_reset_before = None;
+        next.pending_boot_time_unix_s = None;
         next.history.push(event);
         let search = next.replay(&self.saved.device)?;
         write_json_atomic(&self.path, &next)?;
@@ -439,6 +508,25 @@ impl Job {
         service: &dyn BenchService,
         started_unix_s: u64,
     ) -> Result<Trial, Error> {
+        self.begin_with_boot_opt(service, started_unix_s, None)
+    }
+
+    /// Persist the exact trial and Windows boot time before the service can touch the card.
+    pub fn begin_with_boot(
+        &mut self,
+        service: &dyn BenchService,
+        started_unix_s: u64,
+        boot_time_unix_s: u64,
+    ) -> Result<Trial, Error> {
+        self.begin_with_boot_opt(service, started_unix_s, Some(boot_time_unix_s))
+    }
+
+    fn begin_with_boot_opt(
+        &mut self,
+        service: &dyn BenchService,
+        started_unix_s: u64,
+        boot_time_unix_s: Option<u64>,
+    ) -> Result<Trial, Error> {
         let Decision::Test(trial) = self.search.decision().clone() else {
             return Err(Error::NotReady);
         };
@@ -450,6 +538,9 @@ impl Job {
         self.reset_before = state.last_driver_reset_unix_s;
         let mut next = self.saved.clone();
         next.pending = Some(trial.clone());
+        next.pending_started_unix_s = Some(started_unix_s);
+        next.pending_reset_before = state.last_driver_reset_unix_s;
+        next.pending_boot_time_unix_s = boot_time_unix_s;
         write_json_atomic(&self.path, &next)?;
         self.saved = next;
         if let Err(e) = service.apply(&trial.profile, ApplyMode::Session) {
@@ -495,6 +586,9 @@ impl Job {
         self.paused = true;
         let mut next = self.saved.clone();
         next.pending = None;
+        next.pending_started_unix_s = None;
+        next.pending_reset_before = None;
+        next.pending_boot_time_unix_s = None;
         let search = next.replay(&self.saved.device)?;
         write_json_atomic(&self.path, &next)?;
         self.saved = next;
@@ -615,4 +709,39 @@ impl Job {
         self.paused = false;
         Ok(())
     }
+}
+
+/// True when `prior` is a Custom curve that is at least as demanding as `failed`
+/// (same or lower voltage, same or higher clock, and same or higher memory offset).
+fn profile_at_least_as_hard_as(prior: &TuningProfile, failed: &TuningProfile) -> bool {
+    use millivolt_shared::{CurveSpec, MemorySpec};
+    let (
+        CurveSpec::Custom {
+            max_mv: prior_mv,
+            mhz_at_max: prior_mhz,
+        },
+        CurveSpec::Custom {
+            max_mv: failed_mv,
+            mhz_at_max: failed_mhz,
+        },
+    ) = (&prior.curve, &failed.curve)
+    else {
+        return false;
+    };
+    let clock_at_least_as_hard = match (prior_mhz, failed_mhz) {
+        (Some(p), Some(f)) => p >= f,
+        (None, None) => true,
+        _ => false,
+    };
+    let mem_at_least_as_hard = match (prior.memory, failed.memory) {
+        (MemorySpec::Stock, MemorySpec::Stock) => true,
+        (MemorySpec::OffsetMhz(p), MemorySpec::Stock) => p >= 0,
+        (MemorySpec::Stock, MemorySpec::OffsetMhz(f)) => 0 >= f,
+        (MemorySpec::OffsetMhz(p), MemorySpec::OffsetMhz(f)) => p >= f,
+        (MemorySpec::OffsetPct(p), MemorySpec::Stock) => p >= 0.0,
+        (MemorySpec::Stock, MemorySpec::OffsetPct(f)) => 0.0 >= f,
+        (MemorySpec::OffsetPct(p), MemorySpec::OffsetPct(f)) => p >= f,
+        _ => false,
+    };
+    *prior_mv <= *failed_mv && clock_at_least_as_hard && mem_at_least_as_hard
 }

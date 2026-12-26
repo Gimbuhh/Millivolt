@@ -42,14 +42,18 @@ export function connectLocal(file: unknown) {
     });
 }
 
+export const STALE_TELEMETRY_MS = 5_000;
+
 export class Client {
     state?: State;
     snapshot?: Snapshot;
     groups: Group[] = [];
+    staleMs = STALE_TELEMETRY_MS;
     private socket?: WebSocket;
     private delay = 500;
     private pending: ((ok: boolean) => void)[] = [];
     private retry?: NodeJS.Timeout;
+    private staleTimer?: NodeJS.Timeout;
     private stopped = false;
     changed: (event: "state" | "telemetry" | "profiles" | "offline") => void = () => {};
 
@@ -71,10 +75,14 @@ export class Client {
     stop() {
         this.stopped = true;
         clearTimeout(this.retry);
+        clearTimeout(this.staleTimer);
+        this.staleTimer = undefined;
         this.socket?.terminate();
     }
 
     private disconnected(path: string) {
+        clearTimeout(this.staleTimer);
+        this.staleTimer = undefined;
         this.socket = this.state = this.snapshot = undefined;
         this.groups = [];
         for (const done of this.pending.splice(0)) done(false);
@@ -119,6 +127,14 @@ export class Client {
             case "telemetry":
                 this.snapshot = msg.snapshot;
                 if (this.state?.tuning_only) this.snapshot.frames = null;
+                clearTimeout(this.staleTimer);
+                this.staleTimer = setTimeout(() => {
+                    this.staleTimer = undefined;
+                    if (this.snapshot !== undefined) {
+                        this.snapshot = undefined;
+                        this.changed("telemetry");
+                    }
+                }, this.staleMs);
                 this.changed("telemetry");
                 break;
             case "profile_list":

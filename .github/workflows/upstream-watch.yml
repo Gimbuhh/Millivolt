@@ -1,9 +1,9 @@
 # Daily check of the upstream projects Millivolt installs (see DEVELOPMENT.md, "Keeping Components Up to Date & Releasing").
 #
-# New releases are downloaded, hash- and signature-checked, and proposed as ONE pull request on
-# the fixed branch `bot/upstream-manifest` (updated in place on later runs). Nothing is trusted
-# until a human reviews and merges it and signs the manifest offline with
-# tools/publish-manifest.ps1; this workflow never sees the signing key.
+# Split into two jobs: `check` compiles and runs the manifest tool with read-only permissions,
+# and `propose` uses only GitHub's own actions to open or update ONE pull request on
+# `bot/upstream-manifest`. Nothing is trusted until a human reviews and merges it and signs the
+# manifest offline with tools/publish-manifest.ps1; this workflow never sees the signing key.
 #
 # Repository setting needed once: Settings -> Actions -> General -> Workflow permissions ->
 # "Allow GitHub Actions to create and approve pull requests".
@@ -15,21 +15,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: upstream-watch
   cancel-in-progress: false
 
 jobs:
-  watch:
+  check:
     runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      BRANCH: bot/upstream-manifest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -37,43 +40,92 @@ jobs:
 
       - name: Check upstream releases
         shell: powershell
-        run: ./tools/update-manifest.ps1 -Write -SummaryPath "$env:RUNNER_TEMP\upstream-summary.md"
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "upstream-proposal"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          ./tools/update-manifest.ps1 -Write `
+            -SummaryPath (Join-Path $stage "upstream-summary.md") `
+            -StatusPath (Join-Path $stage "upstream-status.json")
+          Copy-Item components-manifest.json (Join-Path $stage "components-manifest.json") -Force
+
+      - name: Upload proposal artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-proposal
+          path: ${{ runner.temp }}\upstream-proposal
+          retention-days: 3
+
+  propose:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: bot/upstream-manifest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download proposal artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-proposal
+          path: ${{ runner.temp }}\upstream-proposal
 
       - name: Open or update the pull request
         shell: powershell
         run: |
-          Get-Content "$env:RUNNER_TEMP\upstream-summary.md" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $stage = Join-Path $env:RUNNER_TEMP "upstream-proposal"
+          $summaryPath = Join-Path $stage "upstream-summary.md"
+          $statusPath = Join-Path $stage "upstream-status.json"
+          $manifestPath = Join-Path $stage "components-manifest.json"
+
+          Get-Content $summaryPath | Add-Content $env:GITHUB_STEP_SUMMARY
+          Copy-Item $manifestPath components-manifest.json -Force
+
           git diff --quiet -- components-manifest.json
-          if ($LASTEXITCODE -eq 0) { Write-Host "No new upstream releases."; exit 0 }
+          if ($LASTEXITCODE -ne 0) {
+            # Already proposed (same component versions on the open branch)? Leave it alone
+            # instead of pushing a new timestamp every day.
+            function Get-Versions($json) { ($json | ConvertFrom-Json).components | ForEach-Object { "$($_.id)=$($_.version)" } | Sort-Object }
+            $open = git ls-remote --heads origin "refs/heads/$env:BRANCH"
+            if ($LASTEXITCODE -ne 0) { throw "could not list the branches on origin" }
+            $alreadyProposed = $false
+            if ($open) {
+              git fetch -q --depth 1 origin $env:BRANCH
+              if ($LASTEXITCODE -ne 0) { throw "could not fetch $env:BRANCH" }
+              $proposed = Get-Versions ((git show "FETCH_HEAD:components-manifest.json") -join "`n")
+              $now = Get-Versions (Get-Content components-manifest.json -Raw)
+              if (-not (Compare-Object $proposed $now)) {
+                Write-Host "Already proposed on $env:BRANCH."
+                $alreadyProposed = $true
+              }
+            }
+            if (-not $alreadyProposed) {
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git switch -c $env:BRANCH
+              git add components-manifest.json
+              git commit -m "chore(manifest): propose new upstream releases"
+              git push --force origin $env:BRANCH
+              if ($LASTEXITCODE -ne 0) { throw "push failed" }
 
-          # Already proposed (same component versions on the open branch)? Then leave it alone
-          # instead of pushing a new timestamp every day.
-          function Get-Versions($json) { ($json | ConvertFrom-Json).components | ForEach-Object { "$($_.id)=$($_.version)" } | Sort-Object }
-          # Ask first: a missing branch makes git fetch write to stderr, and with stderr redirected
-          # Windows PowerShell stops the script on it.
-          $open = git ls-remote --heads origin "refs/heads/$env:BRANCH"
-          if ($LASTEXITCODE -ne 0) { throw "could not list the branches on origin" }
-          if ($open) {
-            git fetch -q --depth 1 origin $env:BRANCH
-            if ($LASTEXITCODE -ne 0) { throw "could not fetch $env:BRANCH" }
-            $proposed = Get-Versions ((git show "FETCH_HEAD:components-manifest.json") -join "`n")
-            $now = Get-Versions (Get-Content components-manifest.json -Raw)
-            if (-not (Compare-Object $proposed $now)) { Write-Host "Already proposed on $env:BRANCH."; exit 0 }
-          }
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c $env:BRANCH
-          git add components-manifest.json
-          git commit -m "chore(manifest): propose new upstream releases"
-          git push --force origin $env:BRANCH
-          if ($LASTEXITCODE -ne 0) { throw "push failed" }
-
-          $title = "Vet new upstream releases"
-          $existing = gh pr list --head $env:BRANCH --state open --json number --jq ".[0].number"
-          if ($existing) {
-            gh pr edit $existing --title $title --body-file "$env:RUNNER_TEMP\upstream-summary.md"
+              $title = "Vet new upstream releases"
+              $existing = gh pr list --head $env:BRANCH --state open --json number --jq ".[0].number"
+              if ($existing) {
+                gh pr edit $existing --title $title --body-file $summaryPath
+              } else {
+                gh pr create --base main --head $env:BRANCH --title $title --body-file $summaryPath
+              }
+              if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }
+            }
           } else {
-            gh pr create --base main --head $env:BRANCH --title $title --body-file "$env:RUNNER_TEMP\upstream-summary.md"
+            Write-Host "No new upstream releases."
           }
-          if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }
+
+          $status = Get-Content $statusPath -Raw | ConvertFrom-Json
+          if ([int]$status.problems -gt 0) {
+            throw "Upstream watch encountered $($status.problems) problem(s); see the job summary."
+          }

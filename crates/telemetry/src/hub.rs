@@ -125,6 +125,7 @@ where
     virtual_frames: Option<VirtualDisplayFrames>,
     /// The tracked game, while it is on a virtual display (see [`Self::update_virtual_display`]).
     virtual_display_pid: Option<u32>,
+    presentmon_was_connected: bool,
     tuning_only: bool,
     service_paused: bool,
     active_game: Option<WatchedGame>,
@@ -222,6 +223,7 @@ where
             pending_batches: Vec::new(),
             virtual_frames: None,
             virtual_display_pid: None,
+            presentmon_was_connected: false,
             tuning_only: false,
             service_paused: false,
             active_game: None,
@@ -244,6 +246,10 @@ where
         if pid.is_none() {
             self.active_game = None;
         }
+    }
+
+    pub fn override_pid(&self) -> Option<u32> {
+        self.watcher.override_pid()
     }
 
     /// Replace the user's "Not a game" list; drops the tracked game at once if it is now listed.
@@ -310,7 +316,7 @@ where
     /// Fast-path frame drain for up-to-60 Hz frametime graph streaming without polling NVML/CPU.
     pub fn poll_frames_only(&mut self) -> Option<FrameBatch> {
         let batch = match (self.virtual_display_pid, &mut self.virtual_frames) {
-            (Some(pid), Some(frames)) => frames.poll(pid, self.clock.now_unix_ms())?,
+            (Some(pid), Some(frames)) => frames.poll(pid, self.clock.monotonic_ms())?,
             _ => self.presentmon.consume_frames_only()?,
         };
         self.keep_frames(&batch);
@@ -409,7 +415,7 @@ where
             self.unseen_candidate = None;
             return false;
         }
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         match self.unseen_candidate {
             Some((seen, since_ms)) if seen == pid => {
                 now_ms.saturating_sub(since_ms) >= UNSEEN_GAME_DWELL_MS
@@ -424,7 +430,7 @@ where
     /// Look at the focused app, which isn't the tracked game: its frame rate, if it has one. Its
     /// frames are kept with the candidate.
     fn look_at(&mut self, app: &WatchedGame) -> Option<f32> {
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
         let sample = self.presentmon.probe_candidate(app.pid);
         let candidate = match self.probe_candidate.take() {
             Some(candidate) if candidate.game.pid == app.pid => candidate,
@@ -454,7 +460,7 @@ where
     pub fn is_looking_for_game(&self) -> bool {
         self.probe_candidate
             .as_ref()
-            .is_some_and(|c| c.worth_a_close_look(self.clock.now_unix_ms()))
+            .is_some_and(|c| c.worth_a_close_look(self.clock.monotonic_ms()))
     }
 
     /// Look once more at the app that the last snapshot found in focus, without reading any
@@ -496,11 +502,24 @@ where
             return self.active_game.clone();
         }
 
-        // 2. If PresentMon Service is unavailable, fall back to foreground watcher directly.
+        // 2. If PresentMon Service is unavailable, keep the currently tracked game as long as
+        //    its process is still alive (TEL-8), falling back to the watcher only when there is
+        //    no live tracked game.
         if !self.presentmon.is_connected() {
+            self.presentmon_was_connected = false;
             self.probe_candidate = None;
+            if let Some(ref active) = self.active_game {
+                if self.watcher.is_process_alive(active.pid) {
+                    return self.active_game.clone();
+                }
+                self.active_game = None;
+            }
             self.active_game = self.watcher.poll();
             return self.active_game.clone();
+        }
+        if !self.presentmon_was_connected {
+            self.presentmon_was_connected = true;
+            self.clear_frames();
         }
 
         // 3. Drop active game immediately if its process exited.
@@ -620,7 +639,7 @@ where
         let mut pm_out = self.presentmon.poll(target_pid);
         self.update_virtual_display(target_pid, pm_out.frames.is_some());
         if let (Some(pid), Some(frames)) = (self.virtual_display_pid, &mut self.virtual_frames) {
-            let now_ms = self.clock.now_unix_ms();
+            let now_ms = self.clock.monotonic_ms();
             pm_out.batch = frames.poll(pid, now_ms);
             pm_out.frames = frames.stats(now_ms);
             pm_out.graphics_api = frames.graphics_api();
@@ -1479,6 +1498,23 @@ mod tests {
             hub.poll_snapshot();
             hub.poll_frames_only();
             assert!(client.0.lock().unwrap().reads.is_empty());
+        }
+
+        #[test]
+        fn brief_presentmon_disconnect_keeps_live_tracked_game() {
+            let (mut hub, _desktop, _clock) = setup(false);
+            hub.active_game = Some(WatchedGame {
+                pid: 19920,
+                exe_name: "Game.exe".into(),
+            });
+            // Force PresentMon disconnected while the tracked game process is still alive.
+            hub.set_presentmon_paused(true);
+            let snap = hub.poll_snapshot();
+            assert_eq!(
+                snap.game.as_ref().map(|g| g.pid),
+                Some(19920),
+                "losing PresentMon while the game is still alive must not drop it"
+            );
         }
     }
 }

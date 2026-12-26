@@ -250,6 +250,11 @@ mod tests {
             prior: PriorTuning::Stock,
             boot_time_unix_s: 0,
             started_unix_s: 0,
+            prior_revision: None,
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: millivolt_shared::RestoreStatus::None,
+            baseline_driver_reset_unix_s: None,
         }
     }
 

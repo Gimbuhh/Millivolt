@@ -344,7 +344,9 @@ fn interruption_matrix_never_promotes_a_pending_result() {
             job.begin(&service, BOOT).unwrap();
             match boundary {
                 "applied" => (),
-                "restored" => service.reset_to_stock().unwrap(),
+                "restored" => {
+                    service.reset_to_stock().unwrap();
+                }
                 "write-failed" => {
                     let _blocked = block_writes(&path);
                     assert!(matches!(
@@ -767,4 +769,93 @@ fn a_checkpoint_from_before_the_faster_search_resumes_with_its_own_rules() {
     assert!(!t.settle_early);
     assert_eq!(t.profile, next.profile);
     assert_eq!(t.stress(), Some((1, StressCycle::Full)));
+}
+
+#[test]
+fn unexpected_reboot_or_driver_reset_during_pending_trial_is_classified_as_unstable() {
+    // TUNE-4: unexpected reboot (hang) classifies the interrupted trial as Evidence::Unstable
+    // rather than consuming the skip budget as Event::Skipped.
+    let (h, service, device, mut job) = fixture();
+    let trial = job.begin_with_boot(&service, BOOT + 10, BOOT).unwrap();
+    drop(job);
+    // Simulate unexpected reboot (different boot time, previous_boot_clean = Some(false)).
+    h.reboot_world(BOOT + 86_400, Some(false));
+    let recovered = Job::recover_with_boot(&h.store, &device, &service, Some(BOOT + 86_400))
+        .unwrap()
+        .unwrap();
+    assert!(
+        recovered.ruled_out(&trial.profile),
+        "trial that hung the PC must be ruled out"
+    );
+    assert!(
+        !recovered.budget_exhausted(),
+        "classified hang must be Evidence::Unstable, not a skip"
+    );
+    let saved_json = std::fs::read_to_string(h.dir.join("auto-tune.json")).unwrap();
+    assert!(
+        saved_json.contains("Unstable"),
+        "expected Evidence::Unstable in checkpoint history, got: {saved_json}"
+    );
+    assert!(
+        !saved_json.contains("Skipped"),
+        "classified hang must not be stored as Skipped"
+    );
+
+    // Same boot with a driver reset since the trial started also classifies as Unstable.
+    let (h2, service2, device2, mut job2) = fixture();
+    let _trial2 = job2.begin_with_boot(&service2, BOOT + 10, BOOT).unwrap();
+    drop(job2);
+    h2.w().state.last_driver_reset_unix_s = Some(BOOT + 15);
+    let _recovered2 = Job::recover_with_boot(&h2.store, &device2, &service2, Some(BOOT))
+        .unwrap()
+        .unwrap();
+    let saved_json2 = std::fs::read_to_string(h2.dir.join("auto-tune.json")).unwrap();
+    assert!(saved_json2.contains("Unstable"), "{saved_json2}");
+    assert!(!saved_json2.contains("Skipped"), "{saved_json2}");
+}
+
+#[test]
+fn ruled_out_rejects_custom_prior_harder_than_confirmed_failure() {
+    // TUNE-6: a Custom prior with lower voltage, higher clock, or higher memory offset than a
+    // confirmed failure must never be restored.
+    let (_h, service, _device, mut job) = fixture();
+    let failed = job.begin(&service, BOOT).unwrap();
+    job.finish(&service, &failed, Evidence::Unstable).unwrap();
+    let millivolt_shared::CurveSpec::Custom {
+        max_mv: failed_mv,
+        mhz_at_max: failed_mhz,
+    } = failed.profile.curve
+    else {
+        panic!("expected custom trial curve");
+    };
+    let harder = TuningProfile {
+        id: ProfileId::new("harder-prior").unwrap(),
+        name: "Harder".into(),
+        description: String::new(),
+        gpu: GpuSelector::Index(0),
+        curve: millivolt_shared::CurveSpec::Custom {
+            max_mv: failed_mv - 25,
+            mhz_at_max: failed_mhz.map(|m| m + 30),
+        },
+        memory: millivolt_shared::MemorySpec::OffsetMhz(500),
+    };
+    assert!(
+        job.ruled_out(&harder),
+        "prior harder than a confirmed failure must be ruled out"
+    );
+    let easier = TuningProfile {
+        id: ProfileId::new("easier-prior").unwrap(),
+        name: "Easier".into(),
+        description: String::new(),
+        gpu: GpuSelector::Index(0),
+        curve: millivolt_shared::CurveSpec::Custom {
+            max_mv: failed_mv + 50,
+            mhz_at_max: failed_mhz,
+        },
+        memory: millivolt_shared::MemorySpec::Stock,
+    };
+    assert!(
+        !job.ruled_out(&easier),
+        "prior strictly easier than the confirmed failure may still be restored"
+    );
 }

@@ -1,8 +1,19 @@
 //! Named-pipe connection loop enforcing `Hello` handshake, audit logging, and framing limits.
 
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Maximum concurrent client handler threads accepted by the service pipe.
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+
+struct ActiveConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 use millivolt_shared::{
     Clock, FrameCaptureState, FramingError, GameFrames, GpuTuner, PROTOCOL_VERSION,
@@ -223,6 +234,7 @@ pub fn run_pipe_server<T, C, A, E>(
         Ok(g) => (Some(g.cpu_reader()), g.frame_captures()),
         Err(_) => (None, None),
     };
+    let active_connections = Arc::new(AtomicUsize::new(0));
     info!(pipe = pipe_name, "named-pipe server listening");
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -230,6 +242,24 @@ pub fn run_pipe_server<T, C, A, E>(
                 if shutdown.load(Ordering::SeqCst) {
                     break;
                 }
+                let prev = active_connections.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_CONCURRENT_CONNECTIONS {
+                    active_connections.fetch_sub(1, Ordering::AcqRel);
+                    warn!(
+                        limit = MAX_CONCURRENT_CONNECTIONS,
+                        "rejected named-pipe connection: concurrent connection limit reached"
+                    );
+                    let _ = write_frame(
+                        &mut conn,
+                        &ServiceResponse::Error {
+                            error: ServiceError::Internal {
+                                message: "service busy: too many concurrent connections".into(),
+                            },
+                        },
+                    );
+                    continue;
+                }
+                let guard = ActiveConnectionGuard(Arc::clone(&active_connections));
                 let identity = conn.identity().clone();
                 let engine_ref = Arc::clone(&engine);
                 let cpu_ref = cpu_reader.clone();
@@ -237,6 +267,7 @@ pub fn run_pipe_server<T, C, A, E>(
                 // Handle each client on a short-lived worker thread so one slow client
                 // cannot stall the accept loop.
                 std::thread::spawn(move || {
+                    let _conn_guard = guard;
                     serve_connection_inner(
                         &mut conn,
                         &identity,

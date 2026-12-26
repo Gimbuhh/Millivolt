@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use millivolt_shared::{TdrEvent, TdrEventKind, TdrEventSource};
 use windows::Win32::System::EventLog::{
     EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION, EvtClose, EvtRender, EvtRenderEventXml, EvtSubscribe,
-    EvtSubscribeActionDeliver, EvtSubscribeToFutureEvents,
+    EvtSubscribeActionDeliver, EvtSubscribeActionError, EvtSubscribeToFutureEvents,
 };
 use windows::core::PCWSTR;
 
@@ -97,6 +97,7 @@ fn extract_event_id(xml: &str) -> Option<u32> {
 
 struct SubscriptionContext {
     queue: Arc<Mutex<VecDeque<TdrEvent>>>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 // SAFETY: Win32 Event Log callback invoked on an OS threadpool thread for each matching event.
@@ -107,12 +108,26 @@ unsafe extern "system" fn evt_callback(
     context: *const c_void,
     event: EVT_HANDLE,
 ) -> u32 {
-    if action != EvtSubscribeActionDeliver || context.is_null() {
+    if context.is_null() {
         return 0;
     }
 
     // SAFETY: `context` is valid while subscription is open (`EvtClose` drains callbacks before drop).
     let ctx = unsafe { &*(context as *const SubscriptionContext) };
+
+    if action == EvtSubscribeActionError {
+        if let Ok(mut err) = ctx.last_error.lock() {
+            *err = Some(format!(
+                "Windows Event Log subscription reported error code {}",
+                event.0
+            ));
+        }
+        return 0;
+    }
+
+    if action != EvtSubscribeActionDeliver {
+        return 0;
+    }
 
     let mut used = 0u32;
     let mut prop_count = 0u32;
@@ -171,11 +186,12 @@ pub struct WindowsTdrWatcher {
     handle: EVT_HANDLE,
     ctx_ptr: *mut SubscriptionContext,
     queue: Arc<Mutex<VecDeque<TdrEvent>>>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
-// SAFETY: `EVT_HANDLE` is closed only once in `Drop`; `queue` is `Arc<Mutex<...>>`.
+// SAFETY: `EVT_HANDLE` is closed only once in `Drop`; `queue` and `last_error` are `Arc<Mutex<...>>`.
 unsafe impl Send for WindowsTdrWatcher {}
-// SAFETY: Shared references only access `self.queue` (synchronized by `Mutex`).
+// SAFETY: Shared references only access synchronized `Mutex` fields.
 unsafe impl Sync for WindowsTdrWatcher {}
 
 impl WindowsTdrWatcher {
@@ -183,8 +199,10 @@ impl WindowsTdrWatcher {
         let channel = to_wide_str("System");
         let query = to_wide_str(TDR_EVENT_XPATH);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let last_error = Arc::new(Mutex::new(None));
         let ctx_box = Box::new(SubscriptionContext {
             queue: Arc::clone(&queue),
+            last_error: Arc::clone(&last_error),
         });
         let ctx_ptr = Box::into_raw(ctx_box);
 
@@ -207,6 +225,7 @@ impl WindowsTdrWatcher {
                 handle,
                 ctx_ptr,
                 queue,
+                last_error,
             }),
             Err(e) => {
                 // SAFETY: Subscription was never created, so reclaim `ctx_ptr` immediately.
@@ -227,6 +246,63 @@ impl TdrEventSource for WindowsTdrWatcher {
         match self.queue.lock() {
             Ok(mut q) => q.drain(..).collect(),
             Err(_) => Vec::new(),
+        }
+    }
+
+    fn monitoring_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+/// Production TDR source that surfaces subscription failures and supports event-driven recovery.
+pub struct RecoverableTdrWatcher {
+    inner: Mutex<Result<WindowsTdrWatcher, String>>,
+}
+
+impl RecoverableTdrWatcher {
+    pub fn new() -> Self {
+        let initial = WindowsTdrWatcher::start().map_err(|e| e.to_string());
+        Self {
+            inner: Mutex::new(initial),
+        }
+    }
+}
+
+impl Default for RecoverableTdrWatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TdrEventSource for RecoverableTdrWatcher {
+    fn drain_events(&self) -> Vec<TdrEvent> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Ok(watcher) => watcher.drain_events(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn monitoring_error(&self) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Ok(watcher) => watcher.monitoring_error(),
+            Err(err) => Some(err.clone()),
+        }
+    }
+
+    fn try_recover(&self) -> Result<(), String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match WindowsTdrWatcher::start() {
+            Ok(watcher) => {
+                *guard = Ok(watcher);
+                Ok(())
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                *guard = Err(msg.clone());
+                Err(msg)
+            }
         }
     }
 }

@@ -260,6 +260,9 @@ impl OverlaySupervisor {
         if let Some(ref mut proc) = self.proc {
             while let Ok(ev) = proc.events_rx.try_recv() {
                 match ev {
+                    OverlayEvent::Ready { .. } => {
+                        self.last_error = None;
+                    }
                     OverlayEvent::Error { code, message } => {
                         warn!(?code, %message, "overlay reported error");
                         self.last_error = Some(format!("{code:?}: {message}"));

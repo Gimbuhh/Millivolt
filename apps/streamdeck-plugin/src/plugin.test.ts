@@ -523,3 +523,33 @@ test("bundled SDK registers, authenticates without Origin, draws keys and dials,
     const [first] = await once(again, "message");
     assert.equal(JSON.parse(first.toString()).action, "subscribe_telemetry");
 });
+
+test("client clears stale telemetry readings when snapshots stop arriving", async () => {
+    const api = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const dir = mkdtempSync(join(tmpdir(), "mv-sd-stale-"));
+    const apiPath = join(dir, "api.json");
+    const token = "a".repeat(64);
+    const client = new Client();
+    client.staleMs = 50;
+    const events: { event: string; hasSnapshot: boolean }[] = [];
+    client.changed = event => events.push({ event, hasSnapshot: client.snapshot !== undefined });
+    try {
+        await once(api, "listening");
+        const port = (api.address() as { port: number }).port;
+        writeFileSync(apiPath, JSON.stringify({ port, token, protocol_version: 2 }));
+        const connected = once(api, "connection");
+        await client.start(apiPath);
+        const [socket] = await connected;
+        socket.send(JSON.stringify({ type: "telemetry", snapshot: { gpu: { temp_c: 62 } } }));
+        await new Promise(resolve => setTimeout(resolve, 15));
+        assert.equal((client.snapshot?.gpu as Record<string, number | null> | undefined)?.temp_c, 62);
+        await new Promise(resolve => setTimeout(resolve, 80));
+        assert.equal(client.snapshot, undefined);
+        assert.ok(events.some(e => e.event === "telemetry" && !e.hasSnapshot));
+    } finally {
+        client.stop();
+        for (const s of api.clients) s.terminate();
+        api.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

@@ -61,6 +61,8 @@ struct World {
     /// The card warms 0.1 °C a second for this long after each workload start, reaching 60 °C.
     warm_up_ms: Option<u64>,
     workload_started_ms: u64,
+    /// When `Some`, `check_driver_recovery_protection` fails with this reason (Decision 5).
+    recovery_protection_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -116,6 +118,8 @@ impl World {
                 daily_paused: false,
                 daily_paused_by_reset: false,
                 file_recovery: Vec::new(),
+                tuning_revision: 1,
+                tdr_monitoring_error: None,
             },
             applied: stock_profile(),
             calls: Vec::new(),
@@ -134,6 +138,7 @@ impl World {
             legacy_workload: false,
             warm_up_ms: None,
             workload_started_ms: 0,
+            recovery_protection_error: None,
         }
     }
 
@@ -390,6 +395,14 @@ impl BenchEnv for MockEnv {
             _ => {}
         }
     }
+
+    fn check_driver_recovery_protection(&self) -> Result<(), String> {
+        let w = self.0.lock().unwrap();
+        if let Some(ref err) = w.recovery_protection_error {
+            return Err(err.clone());
+        }
+        Ok(())
+    }
 }
 
 impl BenchService for MockService {
@@ -403,7 +416,7 @@ impl BenchService for MockService {
         Ok(w.state.clone())
     }
 
-    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError> {
+    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<u64, ServiceError> {
         let mut w = self.0.lock().unwrap();
         if matches!(w.state.safety, SafetyState::SafeMode { .. }) {
             return Err(ServiceError::SafeModeActive);
@@ -425,16 +438,49 @@ impl BenchService for MockService {
                 profile_id: profile.id.clone(),
             }
         };
-        Ok(())
+        w.state.tuning_revision = w.state.tuning_revision.saturating_add(1);
+        Ok(w.state.tuning_revision)
     }
 
-    fn reset_to_stock(&self) -> Result<(), ServiceError> {
+    fn apply_if_revision(
+        &self,
+        profile: &TuningProfile,
+        mode: ApplyMode,
+        expected_revision: u64,
+    ) -> Result<u64, ServiceError> {
+        {
+            let w = self.0.lock().unwrap();
+            if w.state.tuning_revision != expected_revision {
+                return Err(ServiceError::StaleTuningRevision {
+                    expected: expected_revision,
+                    current: w.state.tuning_revision,
+                });
+            }
+        }
+        self.apply(profile, mode)
+    }
+
+    fn reset_to_stock(&self) -> Result<u64, ServiceError> {
         let mut w = self.0.lock().unwrap();
         w.calls.push("reset".into());
         w.applied = stock_profile();
         w.state.session_profile = None;
         w.state.active_tuning = ActiveTuningState::Stock;
-        Ok(())
+        w.state.tuning_revision = w.state.tuning_revision.saturating_add(1);
+        Ok(w.state.tuning_revision)
+    }
+
+    fn reset_to_stock_if_revision(&self, expected_revision: u64) -> Result<u64, ServiceError> {
+        {
+            let w = self.0.lock().unwrap();
+            if w.state.tuning_revision != expected_revision {
+                return Err(ServiceError::StaleTuningRevision {
+                    expected: expected_revision,
+                    current: w.state.tuning_revision,
+                });
+            }
+        }
+        self.reset_to_stock()
     }
 
     fn capture_reference_curve(&self) -> Result<(), ServiceError> {
@@ -467,6 +513,7 @@ impl BenchService for MockService {
             matched,
             detail: (!matched).then(|| "reverted to stock".into()),
             active: w.state.active_tuning.clone(),
+            tuning_revision: w.state.tuning_revision,
         })
     }
 }
@@ -694,6 +741,7 @@ fn daily_prior(h: &Harness) -> PriorTuning {
     w.state.active_tuning = ActiveTuningState::DailyActive {
         profile_id: daily.id.clone(),
     };
+    w.state.tuning_revision = w.state.tuning_revision.saturating_add(1);
     w.applied = daily.clone();
     PriorTuning::Daily {
         profile_id: daily.id,
@@ -942,6 +990,7 @@ fn reset_from_outside(w: &mut World) {
     w.state.session_profile = None;
     w.applied = stock_profile();
     w.state.active_tuning = ActiveTuningState::Stock;
+    w.state.tuning_revision = w.state.tuning_revision.saturating_add(1);
 }
 
 #[test]
@@ -1066,10 +1115,12 @@ fn failed_state_read_never_reapplies_failed_settings() {
     let failed = h.w().applied.clone();
     h.w().state.active_tuning = ActiveTuningState::Stock;
     h.w().fail_next_state = true;
-    let (notice, _) = h
-        .engine()
-        .restore_unless_failed(&prior, BOOT, &[&failed], "failed", None);
+    let rev = h.w().state.tuning_revision;
+    let (notice, _, status, _) =
+        h.engine()
+            .restore_owned(&prior, BOOT, Some(rev), false, &[&failed], "failed");
     assert!(notice.is_some());
+    assert_eq!(status, RestoreStatus::Pending);
     assert!(h.w().calls.is_empty());
 }
 
@@ -1210,7 +1261,19 @@ fn interrupted_queue(h: &Harness, runs: u32, interrupt_at: usize) -> String {
             })
         })
         .collect();
-    let w = h.w();
+    let mut w = h.w();
+    let tested = session.results[plan[interrupt_at].profile_index]
+        .profile
+        .clone();
+    w.applied = tested.clone();
+    w.state.session_profile = (!tested.is_stock()).then(|| tested.clone());
+    w.state.active_tuning = if tested.is_stock() {
+        ActiveTuningState::Stock
+    } else {
+        ActiveTuningState::SessionActive {
+            profile_id: tested.id.clone(),
+        }
+    };
     h.store
         .save_queue(&QueueFile {
             schema_version: BENCH_SCHEMA_VERSION,
@@ -1224,7 +1287,12 @@ fn interrupted_queue(h: &Harness, runs: u32, interrupt_at: usize) -> String {
                 run_id: "p1-r1-1".into(),
                 started_unix_s: w.now_ms / 1_000 - 30,
                 boot_time_unix_s: w.boot_time,
+                baseline_driver_reset_unix_s: None,
             }),
+            prior_revision: Some(w.state.tuning_revision),
+            last_owned_revision: Some(w.state.tuning_revision),
+            ownership_lost: false,
+            restore_status: RestoreStatus::None,
         })
         .unwrap();
     drop(w);
@@ -1936,6 +2004,7 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
     let prior = daily_prior(&h);
     let daily = h.w().state.daily_profile.clone().unwrap();
     let started = h.w().now_ms / 1_000;
+    let rev = h.w().state.tuning_revision;
     let rec = millivolt_shared::StressRecord {
         app_version: None,
         context: None,
@@ -1956,6 +2025,11 @@ fn an_interrupted_failed_test_of_the_everyday_profile_leaves_the_card_at_stock()
         prior,
         boot_time_unix_s: BOOT,
         started_unix_s: started,
+        prior_revision: Some(rev),
+        last_owned_revision: Some(rev),
+        ownership_lost: false,
+        restore_status: RestoreStatus::None,
+        baseline_driver_reset_unix_s: None,
     };
     h.store.save_stress(&rec).unwrap();
     {
@@ -2072,6 +2146,7 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
         // A test the app never finished, as `start_stress` leaves it on disk.
         let p = custom("uv-875", 875, 0);
         let started = h.w().now_ms / 1_000;
+        let rev = h.w().state.tuning_revision;
         let mut rec = millivolt_shared::StressRecord {
             app_version: None,
             context: None,
@@ -2092,6 +2167,11 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
             prior,
             boot_time_unix_s: BOOT,
             started_unix_s: started,
+            prior_revision: Some(rev),
+            last_owned_revision: Some(rev),
+            ownership_lost: false,
+            restore_status: RestoreStatus::None,
+            baseline_driver_reset_unix_s: None,
         };
         h.store.save_stress(&rec).unwrap();
         {
@@ -2203,6 +2283,145 @@ fn older_results_and_ready_messages_mean_classic() {
     old.as_object_mut().unwrap().remove("scene");
     let record: millivolt_shared::StressRecord = serde_json::from_value(old).unwrap();
     assert_eq!(record.scene, WorkloadScene::Classic);
+}
+
+#[test]
+fn manual_reset_to_identical_settings_supersedes_restore_and_finish_keeps_results() {
+    let h = Harness::new("m2-manual-reset-identical");
+    let prior = daily_prior(&h);
+    let daily = h.w().state.daily_profile.clone().unwrap();
+    // During run 1 (Stock), simulate a manual Reset to Stock from outside the benchmark:
+    // settings stay Stock, but tuning_revision advances.
+    let reset_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reset_flag = Arc::clone(&reset_done);
+    h.w().hooks.push(Box::new(move |p, w| {
+        if matches!(p.step, BenchStep::Measuring { phase: 2, .. })
+            && !reset_flag.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            w.state.active_tuning = ActiveTuningState::Stock;
+            w.state.session_profile = None;
+            w.state.tuning_revision = w.state.tuning_revision.saturating_add(1);
+        }
+    }));
+    let def = workload_def(1, vec![custom("uv", 875, 0)]);
+    let out = h.engine().start_queue(def, prior);
+    assert!(matches!(out, BenchOutcome::Paused { .. }), "{out:?}");
+    let q = h.store.load_queue().unwrap().unwrap();
+    assert!(q.ownership_lost, "manual reset must mark ownership_lost");
+    assert_eq!(q.restore_status, RestoreStatus::Superseded);
+    assert_eq!(h.w().state.active_tuning, ActiveTuningState::Stock);
+
+    // Finish here must keep results and must NOT re-apply the prior Daily profile.
+    h.w().calls.clear();
+    let fin = h.engine().discard_paused();
+    assert!(matches!(fin, BenchOutcome::Aborted { .. }), "{fin:?}");
+    assert!(
+        h.w().calls.is_empty(),
+        "Finish here after lost ownership must not touch the GPU, got: {:?}",
+        h.w().calls
+    );
+    assert_eq!(h.w().state.active_tuning, ActiveTuningState::Stock);
+    assert!(h.store.load_queue().unwrap().is_none());
+    assert_ne!(h.w().applied.id, daily.id);
+}
+
+#[test]
+fn legacy_queue_without_ownership_revision_is_never_auto_restored() {
+    let h = Harness::new("m2-legacy-queue");
+    let prior = daily_prior(&h);
+    let id = interrupted_queue(&h, 1, 0);
+    let mut q = h.store.load_queue().unwrap().unwrap();
+    q.prior = prior;
+    q.last_owned_revision = None;
+    q.prior_revision = None;
+    h.store.save_queue(&q).unwrap();
+
+    h.w().state.active_tuning = ActiveTuningState::Stock;
+    h.w().calls.clear();
+    let state = h.w().state.clone();
+    let rec = recover_interrupted(&h.store, Some(&state), BOOT)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !rec.needs_restore,
+        "legacy queue without ownership revision must never auto-restore"
+    );
+    let q2 = h.store.load_queue().unwrap().unwrap();
+    assert_eq!(q2.restore_status, RestoreStatus::Unnecessary);
+    let _ = h.engine().restore_paused();
+    assert!(
+        h.w().calls.is_empty(),
+        "restore_paused must not apply anything for legacy queue"
+    );
+    assert!(h.store.load_session(&id).is_ok());
+}
+
+#[test]
+fn invalid_saved_queue_is_quarantined_without_losing_completed_results() {
+    let h = Harness::new("m2-invalid-queue");
+    let id = interrupted_queue(&h, 1, 0);
+    let mut q = h.store.load_queue().unwrap().unwrap();
+    q.cursor = q.plan.len() + 5;
+    h.store.save_queue(&q).unwrap();
+
+    let state = h.w().state.clone();
+    let rec = recover_interrupted(&h.store, Some(&state), BOOT).unwrap();
+    assert!(rec.is_none(), "invalid queue must not be recovered");
+    assert!(
+        h.store.load_queue().unwrap().is_none(),
+        "invalid queue.json must be moved aside"
+    );
+    assert!(
+        h.store.root().join("queue.json.corrupt").exists(),
+        "damaged queue.json must be preserved as queue.json.corrupt"
+    );
+    assert!(
+        h.store.load_session(&id).is_ok(),
+        "completed session results must remain intact"
+    );
+}
+
+#[test]
+fn pending_restore_retries_after_service_outage_and_clears_queue() {
+    let h = Harness::new("m2-pending-restore");
+    let prior = daily_prior(&h);
+    let daily = h.w().state.daily_profile.clone().unwrap();
+    // Simulate service outage right when the queue attempts to restore at the end.
+    h.w().hooks.push(Box::new(|p, w| {
+        if matches!(p.step, BenchStep::Restoring) {
+            w.fail_next_state = true;
+        }
+    }));
+    let def = workload_def(1, vec![custom("uv", 875, 0)]);
+    let out = h.engine().start_queue(def, prior);
+    assert!(matches!(out, BenchOutcome::Completed { .. }), "{out:?}");
+    // Queue must stay on disk with RestoreStatus::Pending because the service was unreachable.
+    let q = h
+        .store
+        .load_queue()
+        .unwrap()
+        .expect("queue must remain pending when restore could not reach service");
+    assert_eq!(q.restore_status, RestoreStatus::Pending);
+
+    // Service comes back: startup recovery sees the pending restore, and restore_paused completes it.
+    h.w().hooks.clear();
+    h.w().fail_next_state = false;
+    let state = h.w().state.clone();
+    let rec = recover_interrupted(&h.store, Some(&state), BOOT)
+        .unwrap()
+        .unwrap();
+    assert!(rec.needs_restore);
+    let _ = h.engine().restore_paused();
+    assert_eq!(
+        h.w().state.active_tuning,
+        ActiveTuningState::DailyActive {
+            profile_id: daily.id
+        }
+    );
+    assert!(
+        h.store.load_queue().unwrap().is_none(),
+        "queue.json must be cleared once pending restore confirms"
+    );
 }
 
 #[path = "auto_tune/recovery_tests.rs"]

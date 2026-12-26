@@ -46,6 +46,18 @@ pub enum ServiceRequest {
     ResetToStock {
         gpu: GpuSelector,
     },
+    /// Apply `profile` only if the service's `tuning_revision` still equals `expected_revision`.
+    ApplyProfileIfRevision {
+        profile: Box<TuningProfile>,
+        mode: ApplyMode,
+        expected_revision: u64,
+    },
+    /// Reset `gpu` to Stock only if the service's `tuning_revision` still equals
+    /// `expected_revision`.
+    ResetToStockIfRevision {
+        gpu: GpuSelector,
+        expected_revision: u64,
+    },
     CaptureReferenceCurve {
         gpu: GpuSelector,
     },
@@ -118,7 +130,9 @@ impl ServiceRequest {
         matches!(
             self,
             Self::ApplyProfile { .. }
+                | Self::ApplyProfileIfRevision { .. }
                 | Self::ResetToStock { .. }
+                | Self::ResetToStockIfRevision { .. }
                 | Self::CaptureReferenceCurve { .. }
                 | Self::SkipNextAutoApply
                 | Self::SetAutoApply { .. }
@@ -218,6 +232,8 @@ pub enum ServiceError {
     ComponentNotServiceManaged { component: ComponentId },
     #[error("component operation failed: {message}")]
     ComponentFailed { message: String },
+    #[error("tuning changed since revision {expected} (current revision is {current})")]
+    StaleTuningRevision { expected: u64, current: u64 },
     #[error("internal error: {message}")]
     Internal { message: String },
 }

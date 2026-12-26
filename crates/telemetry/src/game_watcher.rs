@@ -402,23 +402,25 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
 
     /// Advance the watcher state machine and return the currently tracked target, if any.
     pub fn poll(&mut self) -> Option<WatchedGame> {
-        let now_ms = self.clock.now_unix_ms();
+        let now_ms = self.clock.monotonic_ms();
 
-        // 1. Manual PID override takes full precedence.
+        // 1. Manual PID override takes full precedence while the process is alive; once it
+        //    exits, clear the override so automatic game detection resumes.
         if let Some(pid) = self.manual_override_pid {
             if !self.provider.is_process_alive(pid) {
+                self.manual_override_pid = None;
                 self.active = None;
-                return None;
+            } else {
+                let same_active = self.active.as_ref().is_some_and(|a| a.pid == pid);
+                if !same_active {
+                    let exe_name = self
+                        .provider
+                        .query_process_name(pid)
+                        .unwrap_or_else(|| format!("pid-{pid}"));
+                    self.active = Some(WatchedGame { pid, exe_name });
+                }
+                return self.active.clone();
             }
-            let same_active = self.active.as_ref().is_some_and(|a| a.pid == pid);
-            if !same_active {
-                let exe_name = self
-                    .provider
-                    .query_process_name(pid)
-                    .unwrap_or_else(|| format!("pid-{pid}"));
-                self.active = Some(WatchedGame { pid, exe_name });
-            }
-            return self.active.clone();
         }
 
         // 2. If the currently active process exited, drop it immediately (no grace delay).
@@ -761,5 +763,29 @@ mod tests {
                 "{app} should remain excluded"
             );
         }
+    }
+
+    #[test]
+    fn exited_manual_pid_clears_itself_and_resumes_automatic_detection() {
+        let clock = Arc::new(MockClock::new(1_000));
+        let mock = Arc::new(MockForeground::default());
+        let mut watcher = GameWatcher::new(
+            Arc::clone(&mock),
+            Arc::clone(&clock),
+            GameWatcherConfig {
+                dwell_ms: 0,
+                ..Default::default()
+            },
+        );
+        mock.set_fg(Some(win(5000, "ManualApp.exe")));
+        watcher.set_override_pid(Some(5000));
+        assert_eq!(watcher.poll().map(|g| g.pid), Some(5000));
+
+        // Process 5000 exits while game 6000 is in the foreground.
+        mock.kill_pid(5000);
+        mock.set_fg(Some(win(6000, "EldenRing.exe")));
+        let next = watcher.poll();
+        assert_eq!(watcher.override_pid(), None);
+        assert_eq!(next.map(|g| g.pid), Some(6000));
     }
 }

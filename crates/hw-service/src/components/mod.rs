@@ -129,12 +129,16 @@ struct MgrState {
     last_checked_unix_s: Option<u64>,
     /// `cpu-sensors-pending.json`: the PawnIO modules wait for a restart.
     cpu_sensors_pending: Option<CpuSensorsPending>,
+    /// Versions whose automatic install failed; skipped until a newer manifest, service restart,
+    /// or manual install (CMP-8).
+    failed_auto_versions: HashMap<ComponentId, String>,
 }
 
 struct Inner {
     cfg: ComponentManagerConfig,
     deps: ComponentDeps,
     settings_recovery: Option<FileRecovery>,
+    settings_lock: Mutex<()>,
     state: Mutex<MgrState>,
 }
 
@@ -151,6 +155,7 @@ impl RealComponentManager {
             cfg,
             deps,
             settings_recovery,
+            settings_lock: Mutex::new(()),
             state: Mutex::new(MgrState {
                 settings,
                 cpu_sensors_pending,
@@ -251,13 +256,10 @@ impl ComponentManager for RealComponentManager {
     }
 
     fn set_auto_update(&self, enabled: bool) -> Result<(), ServiceError> {
-        let settings = ComponentSettings {
-            auto_update: enabled,
-            ..lock(&self.inner.state).settings.clone()
-        };
-        save_settings(self.inner.root(), &settings).map_err(failed)?;
+        self.inner
+            .update_settings(|s| s.auto_update = enabled)
+            .map_err(failed)?;
         info!(enabled, "automatic component updates setting changed");
-        lock(&self.inner.state).settings = settings;
         Ok(())
     }
 
@@ -501,29 +503,42 @@ impl Inner {
         ok
     }
 
+    /// Atomically read-modify-save-update `state\components\settings.json` under `settings_lock`
+    /// so concurrent callers (`set_auto_update`, `remember_user_choice`) cannot overwrite each other (CMP-16).
+    fn update_settings(&self, mutate: impl FnOnce(&mut ComponentSettings)) -> Result<(), String> {
+        let _guard = self
+            .settings_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut settings = lock(&self.state).settings.clone();
+        let before = settings.clone();
+        mutate(&mut settings);
+        if settings == before {
+            return Ok(());
+        }
+        save_settings(self.root(), &settings)?;
+        lock(&self.state).settings = settings;
+        Ok(())
+    }
+
     /// A rollback declines the vetted version for automatic updates; installing by hand takes
     /// the decline back.
     fn remember_user_choice(&self, operation: ComponentOperation, id: ComponentId) {
         let vetted = self.vetted_entry(id).ok().map(|e| e.version);
-        let mut settings = lock(&self.state).settings.clone();
-        let before = settings.clone();
-        settings.declined.retain(|d| d.component != id);
-        if operation == ComponentOperation::Rollback
-            && let Some(version) = vetted
-        {
-            info!(component = ?id, %version, "rolled back by hand; automatic updates skip this version");
-            settings.declined.push(DeclinedVersion {
-                component: id,
-                version,
-            });
-        }
-        if settings == before {
-            return;
-        }
-        if let Err(e) = save_settings(self.root(), &settings) {
+        if let Err(e) = self.update_settings(|settings| {
+            settings.declined.retain(|d| d.component != id);
+            if operation == ComponentOperation::Rollback
+                && let Some(ref version) = vetted
+            {
+                info!(component = ?id, %version, "rolled back by hand; automatic updates skip this version");
+                settings.declined.push(DeclinedVersion {
+                    component: id,
+                    version: version.clone(),
+                });
+            }
+        }) {
             warn!(error = %e, "couldn't save the component settings");
         }
-        lock(&self.state).settings = settings;
     }
 
     /// After a check: install vetted updates of [`AUTO_UPDATE_COMPONENTS`] that are
@@ -531,7 +546,10 @@ impl Inner {
     /// Millivolt installer so it is one click away. Never touches PresentMon or the PawnIO
     /// driver, and never runs the Millivolt installer (it needs UAC).
     fn run_auto_updates(&self) {
-        let settings = lock(&self.state).settings.clone();
+        let (settings, failed_auto) = {
+            let st = lock(&self.state);
+            (st.settings.clone(), st.failed_auto_versions.clone())
+        };
         if !settings.auto_update {
             return;
         }
@@ -545,10 +563,10 @@ impl Inner {
                 overview.status(*id).is_some_and(|s| {
                     s.state == ComponentState::UpdateAvailable
                         && s.installed_version.is_some()
-                        && !s
-                            .vetted_version
-                            .as_deref()
-                            .is_some_and(|v| settings.is_declined(*id, v))
+                        && !s.vetted_version.as_deref().is_some_and(|v| {
+                            settings.is_declined(*id, v)
+                                || failed_auto.get(id).is_some_and(|fv| fv == v)
+                        })
                 })
             })
             .filter(|id| *id != ComponentId::PawnIoModules || driver_present)
@@ -560,16 +578,29 @@ impl Inner {
         if let Some(app) = overview.status(ComponentId::MillivoltApp)
             && app.state == ComponentState::UpdateAvailable
             && app.vetted_version != app_staged
+            && !app.vetted_version.as_deref().is_some_and(|v| {
+                failed_auto
+                    .get(&ComponentId::MillivoltApp)
+                    .is_some_and(|fv| fv == v)
+            })
         {
             due.push(ComponentId::MillivoltApp);
         }
         for id in due {
+            // Re-check auto_update before each item so turning it off takes effect immediately (CMP-16).
+            if !lock(&self.state).settings.auto_update {
+                return;
+            }
             if self.begin(ComponentOperation::Install, Some(id)).is_err() {
                 // Something else started meanwhile; the next check picks this up.
                 return;
             }
+            let vetted_ver = self.vetted_entry(id).ok().map(|e| e.version);
             info!(component = ?id, "installing a vetted update automatically");
-            self.run(ComponentOperation::Install, Some(id), true);
+            let ok = self.run(ComponentOperation::Install, Some(id), true);
+            if !ok && let Some(v) = vetted_ver {
+                lock(&self.state).failed_auto_versions.insert(id, v);
+            }
         }
     }
 
@@ -710,25 +741,33 @@ impl Inner {
         let manifest = verify_signed_manifest_with_any(body, signature, &self.cfg.public_keys)
             .map_err(|e| e.to_string())?;
         let root = self.root().to_path_buf();
-        let floor = load_manifest_meta(&root).map(|m| m.highest_accepted_version);
+        let meta = load_manifest_meta(&root);
+        let floor = meta.as_ref().map(|m| m.highest_accepted_version);
         let current = {
             let st = lock(&self.state);
             st.accepted.as_ref().map(|a| a.manifest.manifest_version)
         };
         let effective = current.max(floor);
+        let body_sha = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(body))
+        };
         let mut same_content_resigned = false;
         if effective == Some(manifest.manifest_version) {
             let stored = std::fs::read(accepted_manifest_path(&root)).ok();
-            if stored.as_deref() == Some(body) {
-                if current == Some(manifest.manifest_version) {
+            let hash_matches = meta
+                .as_ref()
+                .and_then(|m| m.accepted_body_sha256.as_deref())
+                == Some(body_sha.as_str());
+            if stored.as_deref() == Some(body) || hash_matches {
+                if current == Some(manifest.manifest_version) && stored.as_deref() == Some(body) {
                     return Ok(format!(
                         "Manifest v{} is already the newest",
                         manifest.manifest_version
                     ));
                 }
-                // The stored copy has exactly these bytes but its signature no longer verifies
-                // (the signing keys changed, e.g. dev key -> release keys). Identical content is
-                // not a rollback, so adopt it with this valid signature.
+                // Identical content (or matching recorded SHA-256 after a missing/damaged body)
+                // is not a rollback, so adopt and heal it with this valid signature (CMP-1).
                 same_content_resigned = true;
             }
         }
@@ -748,12 +787,14 @@ impl Inner {
                 schema_version: RECORDS_SCHEMA_VERSION,
                 source,
                 highest_accepted_version: manifest.manifest_version,
+                accepted_body_sha256: Some(body_sha),
             },
         )?;
         let version = manifest.manifest_version;
         let mut st = lock(&self.state);
         st.accepted = Some(Accepted { manifest, source });
         st.manifest_error = None;
+        st.failed_auto_versions.clear();
         Ok(format!("Accepted manifest v{version}"))
     }
 
@@ -865,7 +906,10 @@ impl Inner {
             }
         };
         if result.is_ok() {
-            lock(&self.state).unhealthy.remove(&id);
+            let mut st = lock(&self.state);
+            st.unhealthy.remove(&id);
+            st.failed_auto_versions.remove(&id);
+            drop(st);
             if id == ComponentId::PawnIoModules {
                 self.set_cpu_sensors_pending(None);
             }
@@ -878,8 +922,6 @@ impl Inner {
     /// a restart, the modules wait for it (`cpu-sensors-pending.json`, see
     /// `resume_pending_install`).
     fn do_install_cpu_sensors(&self) -> Result<String, String> {
-        // A new attempt replaces an earlier one that waited for a restart.
-        self.set_cpu_sensors_pending(None);
         let mut messages = Vec::new();
         if !self.pawnio_driver_works() {
             self.set_activity_component(ComponentId::PawnIoDriver);
@@ -898,6 +940,7 @@ impl Inner {
             messages.push(driver);
         }
         self.set_activity_component(ComponentId::PawnIoModules);
+        // `do_install(PawnIoModules)` clears `cpu-sensors-pending.json` once modules succeed (CMP-7).
         messages.push(self.do_install(ComponentId::PawnIoModules)?);
         Ok(messages.join("; "))
     }
@@ -1171,11 +1214,9 @@ impl Inner {
                 )
             }
             None => {
-                let path = records::modules_record_path(&root);
-                if path.exists() {
-                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-                }
-                Ok(())
+                // Remove both the active record and its `.last-good` backup copy so a failed
+                // first install never resurrects from backup (A:M4.2).
+                records::remove_modules_record(&root)
             }
         }
     }
@@ -1295,6 +1336,9 @@ impl Inner {
         uninstaller: PawnIoSetup,
         installer: PawnIoSetup,
     ) -> Result<bool, String> {
+        // Verify BOTH setups before removing the working driver (A:M4.1).
+        self.verify_staged(uninstaller.exe, uninstaller.sha256, uninstaller.publisher)?;
+        self.verify_staged(installer.exe, installer.sha256, installer.publisher)?;
         let old = display_version(installed);
         let new_version = installer.version;
         self.set_phase(InstallPhase::Removing, None);
@@ -1419,6 +1463,17 @@ impl Inner {
     fn install_presentmon(&self, entry: &ComponentEntry, staged: &Path) -> Result<String, String> {
         let sha = entry.artifacts[0].sha256.clone();
         let publisher = entry.authenticode_publisher.clone();
+        // Skip re-running the MSI when the vetted (or newer) version is already installed and healthy (OPS-13).
+        if let Some(installed) = self.deps.probe.presentmon_installed()
+            && compare_versions(&installed.version, &entry.version) != std::cmp::Ordering::Less
+            && self.presentmon_health().is_ok()
+        {
+            self.record_installer(|r| &mut r.presentmon_service, Self::installer_ref(entry))?;
+            return Ok(format!(
+                "PresentMon {} is already installed and running",
+                installed.version
+            ));
+        }
         self.set_phase(InstallPhase::Installing, None);
         // Silent install verified live (`/i <msi> /qn /norestart`, exit 0). The MSI stops/restarts PresentMonSharedService itself; the
         // desktop pauses its PresentMon client while this runs and otherwise reconnects with backoff.
@@ -1489,7 +1544,7 @@ impl Inner {
     fn do_rollback(&self, id: ComponentId) -> Result<String, String> {
         self.ensure_storage_healthy()?;
         self.set_phase(InstallPhase::RollingBack, None);
-        match id {
+        let result = match id {
             ComponentId::SimpleNvidiaUndervolt => self.rollback_tuner(),
             ComponentId::PawnIoModules => self.rollback_modules(),
             ComponentId::PawnIoDriver => self.rollback_pawnio_driver(),
@@ -1497,7 +1552,11 @@ impl Inner {
             ComponentId::MillivoltApp | ComponentId::StreamDeckPlugin => {
                 Err(format!("{} cannot be rolled back here", id.display_name()))
             }
+        };
+        if result.is_ok() {
+            lock(&self.state).unhealthy.remove(&id);
         }
+        result
     }
 
     fn rollback_tuner(&self) -> Result<String, String> {
@@ -1554,29 +1613,65 @@ impl Inner {
         self.set_phase(InstallPhase::StoppingDependants, None);
         self.deps.dependants.suspend_pawnio();
         let moved = (|| -> Result<(), String> {
+            let mut moved_to_swap: Vec<String> = Vec::new();
+            let mut moved_to_active: Vec<String> = Vec::new();
+            let undo = |moved_to_active: &[String], moved_to_swap: &[String]| {
+                for name in moved_to_active {
+                    let _ = std::fs::rename(active.join(name), prev.join(name));
+                }
+                for name in moved_to_swap {
+                    let _ = std::fs::rename(swap.join(name), active.join(name));
+                }
+            };
             for name in record.active.files.keys() {
                 let from = active.join(name);
                 if from.is_file() {
-                    std::fs::rename(&from, swap.join(name)).map_err(|e| e.to_string())?;
+                    if let Err(e) = std::fs::rename(&from, swap.join(name)) {
+                        undo(&moved_to_active, &moved_to_swap);
+                        return Err(e.to_string());
+                    }
+                    moved_to_swap.push(name.clone());
                 }
             }
             for name in previous.files.keys() {
-                std::fs::rename(prev.join(name), active.join(name)).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::rename(prev.join(name), active.join(name)) {
+                    undo(&moved_to_active, &moved_to_swap);
+                    return Err(e.to_string());
+                }
+                moved_to_active.push(name.clone());
             }
             for name in record.active.files.keys() {
                 let from = swap.join(name);
-                if from.is_file() {
-                    std::fs::rename(&from, prev.join(name)).map_err(|e| e.to_string())?;
+                if from.is_file()
+                    && let Err(e) = std::fs::rename(&from, prev.join(name))
+                {
+                    // Restore any files already moved to prev back into swap, then undo.
+                    for moved_name in record.active.files.keys() {
+                        if prev.join(moved_name).is_file() && !swap.join(moved_name).is_file() {
+                            let _ = std::fs::rename(prev.join(moved_name), swap.join(moved_name));
+                        }
+                    }
+                    undo(&moved_to_active, &moved_to_swap);
+                    return Err(e.to_string());
                 }
             }
-            save_modules_record(
+            if let Err(e) = save_modules_record(
                 &root,
                 &ModulesRecord {
                     schema_version: RECORDS_SCHEMA_VERSION,
                     active: previous.clone(),
                     previous: Some(record.active.clone()),
                 },
-            )
+            ) {
+                for name in record.active.files.keys() {
+                    if prev.join(name).is_file() {
+                        let _ = std::fs::rename(prev.join(name), swap.join(name));
+                    }
+                }
+                undo(&moved_to_active, &moved_to_swap);
+                return Err(e);
+            }
+            Ok(())
         })();
         self.deps.dependants.resume_pawnio();
         let _ = std::fs::remove_dir_all(&swap);
@@ -1676,6 +1771,7 @@ impl Inner {
         self.verify_staged(&path, &prev.sha256, prev.authenticode_publisher.as_deref())?;
         // The PresentMon MSI refuses in-place downgrades (`AllowDowngrades="no"`,
         // PresentMon.wxs:25-28), so remove the installed product first.
+        let mut reboot = false;
         if let Some(installed) = self.deps.probe.presentmon_installed() {
             if !is_msi_product_code(&installed.product_code) {
                 return Err(format!(
@@ -1694,11 +1790,21 @@ impl Inner {
                 ],
                 INSTALLER_TIMEOUT,
             )?;
+            if code == 1618 {
+                return Err(
+                    "Another Windows installer is already running. Wait for it to finish, then try again."
+                        .into(),
+                );
+            }
             if !matches!(code, 0 | EXIT_UNKNOWN_PRODUCT | EXIT_REBOOT_REQUIRED) {
                 return Err(format!("PresentMon uninstall exited with code {code}"));
             }
+            if code == EXIT_REBOOT_REQUIRED {
+                lock(&self.state).pending_reboot = true;
+                reboot = true;
+            }
         }
-        self.run_vetted_installer(
+        reboot |= self.run_vetted_installer(
             "PresentMon installer",
             Path::new(MSIEXEC),
             &[
@@ -1710,6 +1816,22 @@ impl Inner {
             (&path, &prev.sha256, prev.authenticode_publisher.as_deref()),
         )?;
         self.swap_installer_record(|r| &mut r.presentmon_service)?;
+        if reboot {
+            return Ok(format!(
+                "Rolled back PresentMon to {}; restart Windows to finish",
+                prev.version
+            ));
+        }
+        self.set_phase(InstallPhase::SmokeTest, None);
+        if let Err(e) = self.presentmon_health() {
+            lock(&self.state)
+                .unhealthy
+                .insert(ComponentId::PresentMonService, e.clone());
+            return Err(format!(
+                "PresentMon {} rolled back but failed its check: {e}",
+                prev.version
+            ));
+        }
         Ok(format!("Rolled back PresentMon to {}", prev.version))
     }
 

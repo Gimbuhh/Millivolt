@@ -521,3 +521,46 @@ fn settled_verification_passes_after_three_minutes() {
             .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 60, .. }))
     );
 }
+
+#[test]
+fn auto_tune_pauses_before_trial_when_driver_recovery_protection_is_unavailable() {
+    let (h, device) = ready();
+    h.w().recovery_protection_error =
+        Some("Driver-recovery protection is not running, so Auto-tune paused for safety.".into());
+    let err = start(&h, &device).unwrap_err();
+    assert!(
+        matches!(err, TuneError::Paused(ref msg) if msg.contains("Driver-recovery protection")),
+        "expected pause naming driver-recovery protection, got: {err:?}"
+    );
+    assert!(
+        h.w().applied.is_stock(),
+        "no trial profile should be applied when driver-recovery protection is unavailable"
+    );
+}
+
+#[test]
+fn startup_problem_keeps_trial_queued_without_counting_against_setting() {
+    // TUNE-5: a workload startup failure (Stop::Pause) must not record Event::Skipped against
+    // the trial; it retries once and then leaves the trial queued for Resume.
+    let (h, device) = ready();
+    let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&failed_once);
+    h.w().hooks.push(Box::new(move |p, w| {
+        if matches!(p.step, BenchStep::Stressing { total_s: 45, .. })
+            && p.profile_name.as_deref() != Some("Stock")
+            && !flag.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            // Force launch_workload to return Stop::Pause by marking legacy_workload = true
+            // for the first trial's workload starts.
+            w.legacy_workload = true;
+        }
+    }));
+    let err = start(&h, &device).unwrap_err();
+    assert!(matches!(err, TuneError::Paused(_)), "{err:?}");
+    let saved_json = std::fs::read_to_string(h.dir.join("auto-tune.json")).unwrap();
+    assert!(
+        !saved_json.contains("Skipped"),
+        "workload startup error must not record Skipped against the setting: {saved_json}"
+    );
+    assert!(h.w().applied.is_stock());
+}

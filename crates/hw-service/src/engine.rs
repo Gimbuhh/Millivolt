@@ -78,7 +78,7 @@ enum PendingApplyReason {
 /// A read-back due after a display-driver reload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ReloadCheck {
-    at_unix_s: u64,
+    at_s: u64,
     retries_left: u8,
 }
 
@@ -94,8 +94,17 @@ impl DisplayReloadSource for NoDisplayReloads {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PendingAutoApply {
     reason: PendingApplyReason,
-    trigger_at_unix_s: u64,
+    trigger_at_s: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TdrRetry {
+    at_s: u64,
+    backoff_s: u64,
+}
+
+const TDR_RETRY_INITIAL_S: u64 = 5;
+const TDR_RETRY_MAX_S: u64 = 60;
 
 /// Track records kept for earlier Daily profiles (newest first).
 const MAX_TRACK_ENTRIES: usize = 16;
@@ -127,17 +136,27 @@ pub struct ServiceEngine<T, C, A, E> {
     pending_auto_apply: Option<PendingAutoApply>,
     /// True once the first post-boot console logon has been handled.
     first_logon_handled: bool,
-    /// If `Some(ts)`, `applying.lock` will be removed on `tick()` once `now >= ts`.
-    pending_lock_clear_at_unix_s: Option<u64>,
-    /// Timestamp of last counted TDR incident for 30 s burst debouncing.
-    last_tdr_counted_unix_s: Option<u64>,
+    /// If `Some(ts)`, `applying.lock` will be removed on `tick()` once `monotonic_s() >= ts`.
+    pending_lock_clear_at_s: Option<u64>,
+    /// Monotonic time and event timestamp of last counted TDR incident for 30 s burst debouncing.
+    last_tdr_counted: Option<(u64, u64)>,
     /// When to ask the Component Manager for a (rate-limited) manifest check. Set only by
     /// events: service start, console logon, resume.
-    pending_update_check_at_unix_s: Option<u64>,
+    pending_update_check_at_s: Option<u64>,
     /// Benchmark crash signals (`system-events.json`), reported in `ServiceState`.
     system_events: SystemEventsRecord,
     /// A reference curve for GPU 0 is stored (reported in `ServiceState`).
     reference_curve_stored: bool,
+    /// True once clean shutdown has started: stops admitting new tuning work and ticks.
+    stopping: bool,
+    /// Monotonic counter advanced on every accepted tuning change and across restarts.
+    tuning_revision: u64,
+    /// Bounded retry schedule when driver-reset monitoring is unavailable.
+    tdr_retry: Option<TdrRetry>,
+    /// Automatic apply deferred while driver-reset monitoring was unavailable (Decision 2).
+    deferred_auto_apply: Option<PendingApplyReason>,
+    /// Last monitoring error logged so transitions log once without spam.
+    last_tdr_error_logged: Option<String>,
 }
 
 impl<T, C, A, E> ServiceEngine<T, C, A, E>
@@ -258,6 +277,9 @@ where
         }
         let system_events = storage.load_system_events().unwrap_or_default();
 
+        let mono_now = clock
+            .awake_ms()
+            .map_or_else(|| clock.now_unix_s(), |ms| ms / 1_000);
         let mut engine = Self {
             tuner,
             clock,
@@ -279,17 +301,22 @@ where
             applied_tuning: None,
             pending_auto_apply: None,
             first_logon_handled: false,
-            pending_lock_clear_at_unix_s: None,
+            pending_lock_clear_at_s: None,
             session_profile: None,
-            last_tdr_counted_unix_s: None,
-            pending_update_check_at_unix_s: Some(
-                now.saturating_add(UPDATE_CHECK_DELAY_AFTER_START_S),
+            last_tdr_counted: None,
+            pending_update_check_at_s: Some(
+                mono_now.saturating_add(UPDATE_CHECK_DELAY_AFTER_START_S),
             ),
             system_events: SystemEventsRecord {
                 schema_version: STATE_SCHEMA_VERSION,
                 ..system_events
             },
             reference_curve_stored: curve.is_some(),
+            stopping: false,
+            tuning_revision: 1,
+            tdr_retry: None,
+            deferred_auto_apply: None,
+            last_tdr_error_logged: None,
         };
         if tripped_safe_mode {
             engine.reset_for_safety(DRIVER_RELOAD_RETRIES);
@@ -351,6 +378,13 @@ where
         self.cpu_reader = cpu_reader;
     }
 
+    /// Monotonic sleep-excluding seconds for deadlines and debounce windows.
+    fn monotonic_s(&self) -> u64 {
+        self.clock
+            .awake_ms()
+            .map_or_else(|| self.clock.now_unix_s(), |ms| ms / 1_000)
+    }
+
     /// Snapshot of current service state for `GetState`.
     pub fn state(&self) -> ServiceState {
         let storage = self.acl.verify_storage_health();
@@ -361,8 +395,8 @@ where
                 profile: sm.profile.clone(),
             }
         } else if let Some(pending) = self.pending_auto_apply {
-            let now = self.clock.now_unix_s();
-            let left = pending.trigger_at_unix_s.saturating_sub(now);
+            let now = self.monotonic_s();
+            let left = pending.trigger_at_s.saturating_sub(now);
             SafetyState::AutoApplyPending {
                 seconds_left: u32::try_from(left).unwrap_or(u32::MAX),
             }
@@ -397,6 +431,8 @@ where
                 && self.daily.paused_by_reset
                 && self.daily.profile.is_some(),
             file_recovery: self.daily.file_recovery.clone(),
+            tuning_revision: self.tuning_revision,
+            tdr_monitoring_error: self.tdr.monitoring_error(),
         }
     }
 
@@ -434,7 +470,6 @@ where
             return;
         }
 
-        let now = self.clock.now_unix_s();
         let delay = u64::from(self.daily.auto_apply.logon_delay_s);
         if delay == 0 {
             self.execute_scheduled_daily_apply(PendingApplyReason::FirstConsoleLogon);
@@ -443,9 +478,10 @@ where
                 delay_s = delay,
                 "scheduled Daily profile auto-apply after console logon"
             );
+            let mono = self.monotonic_s();
             self.pending_auto_apply = Some(PendingAutoApply {
                 reason: PendingApplyReason::FirstConsoleLogon,
-                trigger_at_unix_s: now.saturating_add(delay),
+                trigger_at_s: mono.saturating_add(delay),
             });
         }
     }
@@ -454,6 +490,9 @@ where
     /// was active and `on_resume` is enabled.
     pub fn on_power_resume(&mut self) {
         self.schedule_update_check(UPDATE_CHECK_DELAY_AFTER_RESUME_S);
+        if self.stopping {
+            return;
+        }
         if self.journal.safe_mode.is_some() {
             info!("skipping resume re-apply because Safe Mode is active");
             return;
@@ -469,14 +508,14 @@ where
             return;
         }
 
-        let now = self.clock.now_unix_s();
+        let mono = self.monotonic_s();
         info!(
             delay_s = RESUME_REAPPLY_DELAY_S,
             "scheduled Daily profile re-apply after sleep/resume"
         );
         self.pending_auto_apply = Some(PendingAutoApply {
             reason: PendingApplyReason::PowerResume,
-            trigger_at_unix_s: now.saturating_add(RESUME_REAPPLY_DELAY_S),
+            trigger_at_s: mono.saturating_add(RESUME_REAPPLY_DELAY_S),
         });
     }
 
@@ -503,10 +542,7 @@ where
             Err(e) if check.retries_left > 0 => {
                 warn!(error = %e, retries_left = check.retries_left, "driver reload: read-back failed; trying again");
                 self.reload_check = Some(ReloadCheck {
-                    at_unix_s: self
-                        .clock
-                        .now_unix_s()
-                        .saturating_add(DRIVER_RELOAD_RETRY_S),
+                    at_s: self.monotonic_s().saturating_add(DRIVER_RELOAD_RETRY_S),
                     retries_left: check.retries_left - 1,
                 });
                 return;
@@ -591,7 +627,7 @@ where
         if !self.safety_reset_allowed() {
             return;
         }
-        self.pending_lock_clear_at_unix_s = None;
+        self.pending_lock_clear_at_s = None;
         let _ = self.storage.remove_applying_lock();
         self.advance_daily_uptime();
         self.try_safety_reset(check.retries_left);
@@ -631,10 +667,7 @@ where
             Err(e) if retries_left > 0 => {
                 warn!(error = %e, retries_left, "safety reset to stock failed; trying again");
                 self.crash_reset = Some(ReloadCheck {
-                    at_unix_s: self
-                        .clock
-                        .now_unix_s()
-                        .saturating_add(DRIVER_RELOAD_RETRY_S),
+                    at_s: self.monotonic_s().saturating_add(DRIVER_RELOAD_RETRY_S),
                     retries_left: retries_left - 1,
                 });
             }
@@ -646,9 +679,12 @@ where
 
     /// Ask for a components manifest check `delay_s` from now (keeps an earlier pending one).
     fn schedule_update_check(&mut self, delay_s: u64) {
-        let at = self.clock.now_unix_s().saturating_add(delay_s);
-        self.pending_update_check_at_unix_s = Some(
-            self.pending_update_check_at_unix_s
+        if self.stopping {
+            return;
+        }
+        let at = self.monotonic_s().saturating_add(delay_s);
+        self.pending_update_check_at_s = Some(
+            self.pending_update_check_at_s
                 .map_or(at, |existing| existing.min(at)),
         );
     }
@@ -684,6 +720,11 @@ where
 
     /// Handle `SERVICE_CONTROL_PRESHUTDOWN` / `SERVICE_CONTROL_SHUTDOWN`.
     pub fn on_clean_shutdown(&mut self) {
+        self.stopping = true;
+        self.pending_auto_apply = None;
+        self.crash_reset = None;
+        self.reload_check = None;
+        self.pending_update_check_at_s = None;
         self.advance_daily_uptime();
         if let Some(ref mut run) = self.journal.active_run {
             run.clean_shutdown = true;
@@ -696,7 +737,7 @@ where
         // A clean stop or shutdown inside the post-apply settle window (e.g. the installer
         // stopping the service seconds after an apply) is not a crash: read-back already
         // succeeded, so the lock must not be counted as an unclean stop at the next start.
-        if self.pending_lock_clear_at_unix_s.take().is_some() {
+        if self.pending_lock_clear_at_s.take().is_some() {
             if let Err(e) = self.storage.remove_applying_lock() {
                 error!(error = %e, "failed to remove applying.lock on clean shutdown");
             } else {
@@ -708,21 +749,73 @@ where
     /// Periodic 1-second tick driving uptime accounting, apply-lock settle removal,
     /// TDR event draining/debouncing, and scheduled logon/resume auto-apply.
     pub fn tick(&mut self) {
+        if self.stopping {
+            return;
+        }
         let now = self.clock.now_unix_s();
+        let mono = self.monotonic_s();
 
         // 1. Advance Daily-profile uptime and check 8 h clean reset.
         self.advance_daily_uptime();
 
         // 2. Clear applying.lock once the 15 s post-readback settle elapses.
-        if let Some(clear_at) = self.pending_lock_clear_at_unix_s
-            && now >= clear_at
+        if let Some(clear_at) = self.pending_lock_clear_at_s
+            && mono >= clear_at
         {
             if let Err(e) = self.storage.remove_applying_lock() {
                 warn!(error = %e, "failed to remove applying.lock after settle");
             } else {
                 info!("removed applying.lock after 15s settle");
             }
-            self.pending_lock_clear_at_unix_s = None;
+            self.pending_lock_clear_at_s = None;
+        }
+
+        // 2a. Check driver-reset monitoring health and recover with bounded backoff (Decision 2).
+        if let Some(err) = self.tdr.monitoring_error() {
+            if self.last_tdr_error_logged.as_deref() != Some(err.as_str()) {
+                warn!(error = %err, "driver-reset monitoring unavailable; pausing automatic everyday apply");
+                self.last_tdr_error_logged = Some(err);
+            }
+            if let Some(pending) = self.pending_auto_apply.take() {
+                self.deferred_auto_apply = Some(pending.reason);
+            }
+            match self.tdr_retry {
+                None => {
+                    self.tdr_retry = Some(TdrRetry {
+                        at_s: mono.saturating_add(TDR_RETRY_INITIAL_S),
+                        backoff_s: TDR_RETRY_INITIAL_S,
+                    });
+                }
+                Some(retry) if mono >= retry.at_s => match self.tdr.try_recover() {
+                    Ok(()) => {
+                        info!("driver-reset monitoring recovered");
+                        self.tdr_retry = None;
+                        self.last_tdr_error_logged = None;
+                        if let Some(reason) = self.deferred_auto_apply.take() {
+                            self.execute_scheduled_daily_apply(reason);
+                        }
+                    }
+                    Err(retry_err) => {
+                        let next_backoff = retry.backoff_s.saturating_mul(2).min(TDR_RETRY_MAX_S);
+                        self.tdr_retry = Some(TdrRetry {
+                            at_s: mono.saturating_add(next_backoff),
+                            backoff_s: next_backoff,
+                        });
+                        if self.last_tdr_error_logged.as_deref() != Some(retry_err.as_str()) {
+                            warn!(error = %retry_err, next_retry_s = next_backoff, "driver-reset monitoring recovery failed");
+                            self.last_tdr_error_logged = Some(retry_err);
+                        }
+                    }
+                },
+                Some(_) => {}
+            }
+        } else if self.last_tdr_error_logged.is_some() || self.tdr_retry.is_some() {
+            info!("driver-reset monitoring is healthy again");
+            self.tdr_retry = None;
+            self.last_tdr_error_logged = None;
+            if let Some(reason) = self.deferred_auto_apply.take() {
+                self.execute_scheduled_daily_apply(reason);
+            }
         }
 
         // 3. Drain TDR events. Every event updates the benchmark signal
@@ -755,13 +848,14 @@ where
                         info!(kind = ?ev.kind, event_ts, since, "ignoring TDR event from before the Daily profile became active");
                         continue;
                     }
-                    if let Some(last_ts) = self.last_tdr_counted_unix_s
+                    if let Some((last_mono, last_ts)) = self.last_tdr_counted
+                        && mono.saturating_sub(last_mono) < TDR_DEBOUNCE_S
                         && event_ts.saturating_sub(last_ts) < TDR_DEBOUNCE_S
                     {
                         info!(kind = ?ev.kind, "debounced duplicate TDR event within 30s window");
                         continue;
                     }
-                    self.last_tdr_counted_unix_s = Some(event_ts);
+                    self.last_tdr_counted = Some((mono, event_ts));
                     self.pending_auto_apply = None;
                     counted = true;
                     if let Err(e) = self.update_daily(|next| {
@@ -794,7 +888,7 @@ where
                         // The curve survives a driver reset, so the settings that crashed would
                         // stay on the card.
                         self.crash_reset = Some(ReloadCheck {
-                            at_unix_s: now,
+                            at_s: mono,
                             retries_left: DRIVER_RELOAD_RETRIES,
                         });
                     }
@@ -810,7 +904,7 @@ where
 
         // 3a. Take the settings that crashed off the card.
         if let Some(check) = self.crash_reset
-            && now >= check.at_unix_s
+            && mono >= check.at_s
         {
             self.crash_reset = None;
             self.reset_after_crash(check);
@@ -823,12 +917,12 @@ where
                 "NVIDIA display adapter arrived (driver reload); reading the curve back"
             );
             self.reload_check = Some(ReloadCheck {
-                at_unix_s: now.saturating_add(DRIVER_RELOAD_SETTLE_S),
+                at_s: mono.saturating_add(DRIVER_RELOAD_SETTLE_S),
                 retries_left: DRIVER_RELOAD_RETRIES,
             });
         }
         if let Some(check) = self.reload_check
-            && now >= check.at_unix_s
+            && mono >= check.at_s
         {
             self.reload_check = None;
             self.handle_driver_reload(check);
@@ -836,7 +930,7 @@ where
 
         // 4. Fire pending logon/resume auto-apply when countdown reaches zero.
         if let Some(pending) = self.pending_auto_apply
-            && now >= pending.trigger_at_unix_s
+            && mono >= pending.trigger_at_s
         {
             self.pending_auto_apply = None;
             self.execute_scheduled_daily_apply(pending.reason);
@@ -847,16 +941,16 @@ where
         //    sensors install that waited for a restart goes first (it needs the PawnIO driver
         //    running, which a restart brings). While that install or any other operation runs,
         //    the check stays pending and runs on the first tick after it finishes.
-        if let Some(at) = self.pending_update_check_at_unix_s
-            && now >= at
+        if let Some(at) = self.pending_update_check_at_s
+            && mono >= at
         {
             if !matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
-                self.pending_update_check_at_unix_s = None;
+                self.pending_update_check_at_s = None;
                 info!("skipping the components manifest check because storage is not healthy");
             } else {
                 self.components.resume_pending_install();
                 if self.components.activity().is_none() {
-                    self.pending_update_check_at_unix_s = None;
+                    self.pending_update_check_at_s = None;
                     self.components.check_if_due();
                 }
             }
@@ -942,6 +1036,18 @@ where
         request: ServiceRequest,
         is_active_console_session: bool,
     ) -> ServiceResponse {
+        if request.is_mutating() && self.stopping {
+            warn!(
+                ?request,
+                "rejected mutating request during service shutdown"
+            );
+            return ServiceResponse::Error {
+                error: ServiceError::Internal {
+                    message: "Millivolt service is shutting down".into(),
+                },
+            };
+        }
+
         if request.is_mutating() && !is_active_console_session {
             warn!(
                 ?request,
@@ -992,26 +1098,31 @@ where
             ServiceRequest::ApplyProfile { profile, mode } => {
                 self.handle_apply_profile(profile, mode)
             }
-            ServiceRequest::ResetToStock { gpu } => {
-                validate_gpu_selector(gpu).map_err(validation_err)?;
-                self.require_healthy_storage()?;
-                self.pending_auto_apply = None;
-                self.pending_lock_clear_at_unix_s = None;
-                let _ = self.storage.remove_applying_lock();
-                self.reset_to_confirmed_stock(gpu)?;
-                self.close_daily_run_cleanly()?;
-                // Also when a driver reset paused it: Stock is now the user's own choice.
-                if self.daily.profile.is_some()
-                    && (!self.daily.paused || self.daily.paused_by_reset)
-                {
-                    self.update_daily(|next| {
-                        next.paused = true;
-                        next.paused_by_reset = false;
-                    })?;
+            ServiceRequest::ApplyProfileIfRevision {
+                profile,
+                mode,
+                expected_revision,
+            } => {
+                if self.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: self.tuning_revision,
+                    });
                 }
-                Ok(ServiceResponse::Ok {
-                    state: Box::new(self.state()),
-                })
+                self.handle_apply_profile(*profile, mode)
+            }
+            ServiceRequest::ResetToStock { gpu } => self.handle_reset_to_stock(gpu),
+            ServiceRequest::ResetToStockIfRevision {
+                gpu,
+                expected_revision,
+            } => {
+                if self.tuning_revision != expected_revision {
+                    return Err(ServiceError::StaleTuningRevision {
+                        expected: expected_revision,
+                        current: self.tuning_revision,
+                    });
+                }
+                self.handle_reset_to_stock(gpu)
             }
             ServiceRequest::CaptureReferenceCurve { gpu } => {
                 validate_gpu_selector(gpu).map_err(validation_err)?;
@@ -1073,32 +1184,39 @@ where
             }
             ServiceRequest::EnterSafeMode => {
                 self.pending_auto_apply = None;
-                self.pending_lock_clear_at_unix_s = None;
-                let _ = self.storage.remove_applying_lock();
                 let profile = self.daily.profile.as_ref().map(|p| p.id.clone());
                 self.reset_for_safety(DRIVER_RELOAD_RETRIES);
+                if matches!(self.active_tuning, ActiveTuningState::Stock) {
+                    self.pending_lock_clear_at_s = None;
+                    let _ = self.storage.remove_applying_lock();
+                }
                 self.close_daily_run_cleanly()?;
-                self.journal.safe_mode = Some(PersistedSafeMode {
+                let mut next_journal = self.journal.clone();
+                next_journal.safe_mode = Some(PersistedSafeMode {
                     reason: SafeModeReason::Manual,
                     profile,
                     entered_at_unix_s: self.clock.now_unix_s(),
                 });
-                self.storage.save_journal(&self.journal)?;
+                self.storage.save_journal(&next_journal)?;
+                self.journal = next_journal;
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
                 })
             }
             ServiceRequest::ClearSafeMode => {
+                self.require_healthy_storage()?;
                 if self.journal.safe_mode.is_some() {
                     self.pending_auto_apply = None;
                     self.update_daily(|next| next.paused = true)?;
                     self.reset_to_confirmed_stock(millivolt_shared::GpuSelector::Index(0))?;
                 }
-                self.journal.safe_mode = None;
-                self.journal.incidents.clear();
-                self.journal.clean_streak_daily_s = 0;
-                self.last_tdr_counted_unix_s = None;
-                self.storage.save_journal(&self.journal)?;
+                let mut next_journal = self.journal.clone();
+                next_journal.safe_mode = None;
+                next_journal.incidents.clear();
+                next_journal.clean_streak_daily_s = 0;
+                self.storage.save_journal(&next_journal)?;
+                self.journal = next_journal;
+                self.last_tdr_counted = None;
                 Ok(ServiceResponse::Ok {
                     state: Box::new(self.state()),
                 })
@@ -1168,6 +1286,29 @@ where
         }
     }
 
+    fn handle_reset_to_stock(
+        &mut self,
+        gpu: millivolt_shared::GpuSelector,
+    ) -> Result<ServiceResponse, ServiceError> {
+        validate_gpu_selector(gpu).map_err(validation_err)?;
+        self.require_healthy_storage()?;
+        self.pending_auto_apply = None;
+        self.reset_to_confirmed_stock(gpu)?;
+        self.pending_lock_clear_at_s = None;
+        let _ = self.storage.remove_applying_lock();
+        self.close_daily_run_cleanly()?;
+        // Also when a driver reset paused it: Stock is now the user's own choice.
+        if self.daily.profile.is_some() && (!self.daily.paused || self.daily.paused_by_reset) {
+            self.update_daily(|next| {
+                next.paused = true;
+                next.paused_by_reset = false;
+            })?;
+        }
+        Ok(ServiceResponse::Ok {
+            state: Box::new(self.state()),
+        })
+    }
+
     fn handle_apply_profile(
         &mut self,
         profile: TuningProfile,
@@ -1197,7 +1338,7 @@ where
             let status = self.reset_to_confirmed_stock(profile.gpu)?;
             // A Stock baseline can start while the previous Daily apply is settling.
             self.storage.remove_applying_lock()?;
-            self.pending_lock_clear_at_unix_s = None;
+            self.pending_lock_clear_at_s = None;
             self.close_daily_run_cleanly()?;
             if mode == ApplyMode::Daily {
                 self.update_daily(|next| {
@@ -1223,19 +1364,33 @@ where
                 // apply still in its settle window was already confirmed by its read-back, so its
                 // lock goes too: a crash under the Session profile must not count against it.
                 self.storage.remove_applying_lock()?;
-                self.pending_lock_clear_at_unix_s = None;
+                self.pending_lock_clear_at_s = None;
+                let prev_state = self.active_tuning.clone();
+                let prev_applied = self.applied_tuning.clone();
+                let prev_session = self.session_profile.clone();
                 self.close_daily_run_cleanly()?;
-                // A failed tuner call may have written the curve before losing
-                // its read-back. The previous state is no longer trustworthy.
-                let res = self.apply_validated(&profile).inspect_err(|error| {
-                    self.set_active_tuning(
-                        ActiveTuningState::ApplyMismatch {
-                            profile_id: profile.id.clone(),
-                            detail: error.to_string(),
-                        },
-                        None,
-                    );
-                })?;
+                let res = match self.apply_validated(&profile) {
+                    Ok(res) => res,
+                    Err(error) => {
+                        if matches!(error, ServiceError::ApplyMismatch { .. })
+                            || !self.reconcile_unchanged_after_failed_apply(
+                                profile.gpu,
+                                &prev_state,
+                                prev_applied.as_ref(),
+                                prev_session.as_ref(),
+                            )
+                        {
+                            self.set_active_tuning(
+                                ActiveTuningState::ApplyMismatch {
+                                    profile_id: profile.id.clone(),
+                                    detail: error.to_string(),
+                                },
+                                None,
+                            );
+                        }
+                        return Err(error);
+                    }
+                };
                 if res.readback_matched {
                     self.session_profile = Some(profile.clone());
                     self.set_active_tuning(
@@ -1302,6 +1457,14 @@ where
         if self.journal.safe_mode.is_some() {
             return;
         }
+        if self.tdr.monitoring_error().is_some() {
+            self.deferred_auto_apply = Some(reason);
+            warn!(
+                ?reason,
+                "deferred scheduled Daily auto-apply because driver-reset monitoring is unavailable"
+            );
+            return;
+        }
         if let Err(e) = self.require_healthy_storage() {
             error!(?reason, error = %e, "refused scheduled Daily auto-apply due to insecure storage");
             return;
@@ -1350,72 +1513,188 @@ where
         }
     }
 
+    /// Read the GPU once after a failed apply: if it still carries the previous confirmed state,
+    /// keep that state (and reopen the Daily run if it was DailyActive) instead of marking a
+    /// mismatch for an error that never touched the card.
+    fn reconcile_unchanged_after_failed_apply(
+        &mut self,
+        gpu: millivolt_shared::GpuSelector,
+        prev_state: &ActiveTuningState,
+        prev_applied: Option<&TuningDocument>,
+        prev_session: Option<&TuningProfile>,
+    ) -> bool {
+        let Ok(status) = self.tuner.status(gpu) else {
+            return false;
+        };
+        match prev_state {
+            ActiveTuningState::Stock if status.is_stock => {
+                self.set_active_tuning(ActiveTuningState::Stock, None);
+                true
+            }
+            ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. }
+                if !status.is_stock =>
+            {
+                let Some(applied) = prev_applied else {
+                    return false;
+                };
+                if self
+                    .verify_recorded(prev_session, applied, &status.tuning)
+                    .is_err()
+                {
+                    return false;
+                }
+                if let ActiveTuningState::DailyActive { profile_id } = prev_state {
+                    let now = self.clock.now_unix_s();
+                    self.accounted_awake_s = self.clock.awake_ms().map(|ms| ms / 1_000);
+                    self.journal.active_run = Some(ActiveDailyRun {
+                        profile_id: profile_id.clone(),
+                        active_since_unix_s: now,
+                        last_accounted_unix_s: now,
+                        clean_shutdown: false,
+                    });
+                    let _ = self.storage.save_journal(&self.journal);
+                }
+                self.session_profile = prev_session.cloned();
+                self.set_active_tuning(prev_state.clone(), Some(applied.clone()));
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn apply_daily_internal(
         &mut self,
         profile: &TuningProfile,
         persist_daily_profile: bool,
     ) -> Result<millivolt_shared::TunerApplyResult, ServiceError> {
-        let now = self.clock.now_unix_s();
+        let reference = self.storage.load_reference_curve(profile.gpu).into_value();
+        validate_profile(profile, reference.as_ref()).map_err(validation_err)?;
+
+        let before_apply_ts = self.clock.now_unix_s();
+        let prev_state = self.active_tuning.clone();
+        let prev_applied = self.applied_tuning.clone();
+        let prev_session = self.session_profile.clone();
 
         // Write applying.lock immediately before invoking the tuner.
         self.storage.write_applying_lock(&ApplyingLock {
             schema_version: STATE_SCHEMA_VERSION,
             profile_id: profile.id.clone(),
-            started_at_unix_s: now,
+            started_at_unix_s: before_apply_ts,
         })?;
 
         let apply_res = match self.apply_validated(profile) {
             Ok(res) => res,
             Err(e) => {
-                let _ = self.storage.remove_applying_lock();
-                self.pending_lock_clear_at_unix_s = None;
+                let tdr_during_apply = self.check_tdr_during_daily_apply(profile, before_apply_ts);
                 let _ = self.close_daily_run_cleanly();
-                self.set_active_tuning(
-                    ActiveTuningState::ApplyMismatch {
-                        profile_id: profile.id.clone(),
-                        detail: format!("apply failed: {e}"),
-                    },
-                    None,
-                );
+                if tdr_during_apply
+                    || (!matches!(e, ServiceError::ApplyMismatch { .. })
+                        && self.reconcile_unchanged_after_failed_apply(
+                            profile.gpu,
+                            &prev_state,
+                            prev_applied.as_ref(),
+                            prev_session.as_ref(),
+                        ))
+                {
+                    self.pending_lock_clear_at_s = None;
+                    let _ = self.storage.remove_applying_lock();
+                } else {
+                    self.set_active_tuning(
+                        ActiveTuningState::ApplyMismatch {
+                            profile_id: profile.id.clone(),
+                            detail: format!("apply failed: {e}"),
+                        },
+                        None,
+                    );
+                    if !matches!(e, ServiceError::ApplyMismatch { .. })
+                        && self.reset_to_confirmed_stock(profile.gpu).is_ok()
+                    {
+                        self.pending_lock_clear_at_s = None;
+                        let _ = self.storage.remove_applying_lock();
+                    }
+                }
                 return Err(e);
             }
         };
 
         if !apply_res.readback_matched {
-            let _ = self.storage.remove_applying_lock();
-            self.pending_lock_clear_at_unix_s = None;
+            let tdr_during_apply = self.check_tdr_during_daily_apply(profile, before_apply_ts);
             let _ = self.close_daily_run_cleanly();
             let detail = apply_res
                 .mismatch_detail
                 .unwrap_or_else(|| "read-back curve did not match applied curve".into());
-            self.set_active_tuning(
-                ActiveTuningState::ApplyMismatch {
-                    profile_id: profile.id.clone(),
-                    detail: detail.clone(),
-                },
-                None,
-            );
+            if !tdr_during_apply {
+                self.pending_lock_clear_at_s = None;
+                let _ = self.storage.remove_applying_lock();
+                self.set_active_tuning(
+                    ActiveTuningState::ApplyMismatch {
+                        profile_id: profile.id.clone(),
+                        detail: detail.clone(),
+                    },
+                    None,
+                );
+            }
             return Err(ServiceError::ApplyMismatch { detail });
         }
 
-        if persist_daily_profile {
-            self.update_daily(|next| {
-                next.profile = Some(profile.clone());
-                next.paused = false;
-            })?;
-        }
-
         let after_now = self.clock.now_unix_s();
-        self.accounted_awake_s = self.clock.awake_ms().map(|ms| ms / 1_000);
-        self.journal.active_run = Some(ActiveDailyRun {
-            profile_id: profile.id.clone(),
-            active_since_unix_s: after_now,
-            last_accounted_unix_s: after_now,
-            clean_shutdown: false,
-        });
-        Self::ensure_track_entry(&mut self.journal, profile, after_now, true);
-        self.storage.save_journal(&self.journal)?;
+        let after_mono = self.monotonic_s();
 
+        // Stage and persist daily + journal before committing DailyActive. If a durable write
+        // fails after the GPU was already tuned, pause automatic applies in memory and attempt a
+        // confirmed Stock reset so the card never stays tuned while state says Stock.
+        let save_result = (|| -> Result<RunJournal, ServiceError> {
+            if persist_daily_profile {
+                self.update_daily(|next| {
+                    next.profile = Some(profile.clone());
+                    next.paused = false;
+                })?;
+            }
+            let mut next_journal = self.journal.clone();
+            next_journal.active_run = Some(ActiveDailyRun {
+                profile_id: profile.id.clone(),
+                active_since_unix_s: before_apply_ts,
+                last_accounted_unix_s: after_now,
+                clean_shutdown: false,
+            });
+            Self::ensure_track_entry(&mut next_journal, profile, after_now, true);
+            self.storage.save_journal(&next_journal)?;
+            Ok(next_journal)
+        })();
+
+        let next_journal = match save_result {
+            Ok(journal) => journal,
+            Err(save_err) => {
+                self.pending_auto_apply = None;
+                self.daily.paused = true;
+                self.set_active_tuning(
+                    ActiveTuningState::ApplyMismatch {
+                        profile_id: profile.id.clone(),
+                        detail: format!("failed to persist applied everyday profile: {save_err}"),
+                    },
+                    None,
+                );
+                match self.reset_to_confirmed_stock(profile.gpu) {
+                    Ok(_) => {
+                        self.pending_lock_clear_at_s = None;
+                        let _ = self.storage.remove_applying_lock();
+                        return Err(save_err);
+                    }
+                    Err(reset_err) => {
+                        // Keep applying.lock on disk as a recovery marker for the next start.
+                        return Err(ServiceError::Persistence {
+                            message: format!(
+                                "{save_err}; rollback to Stock also failed: {reset_err}"
+                            ),
+                        });
+                    }
+                }
+            }
+        };
+
+        self.journal = next_journal;
+        self.last_tdr_counted = None;
+        self.accounted_awake_s = self.clock.awake_ms().map(|ms| ms / 1_000);
         self.set_active_tuning(
             ActiveTuningState::DailyActive {
                 profile_id: profile.id.clone(),
@@ -1423,9 +1702,67 @@ where
             Some(apply_res.applied_tuning.clone()),
         );
         // Keep applying.lock for the 15 s settle window, then delete on tick().
-        self.pending_lock_clear_at_unix_s = Some(after_now.saturating_add(APPLY_LOCK_SETTLE_S));
+        self.pending_lock_clear_at_s = Some(after_mono.saturating_add(APPLY_LOCK_SETTLE_S));
 
         Ok(apply_res)
+    }
+
+    /// Check whether a display-driver reset occurred while an everyday apply was running.
+    fn check_tdr_during_daily_apply(
+        &mut self,
+        profile: &TuningProfile,
+        before_apply_ts: u64,
+    ) -> bool {
+        let now = self.clock.now_unix_s();
+        let mono = self.monotonic_s();
+        let events = self.tdr.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+        self.record_last_driver_reset(&events, now);
+        let mut counted = false;
+        let mut tripped = false;
+        for ev in events {
+            let event_ts = if ev.timestamp_unix_s > 0 {
+                ev.timestamp_unix_s
+            } else {
+                now
+            };
+            if event_ts < before_apply_ts {
+                continue;
+            }
+            self.last_tdr_counted = Some((mono, event_ts));
+            self.pending_auto_apply = None;
+            counted = true;
+            if let Err(e) = self.update_daily(|next| {
+                next.paused = true;
+                next.paused_by_reset = true;
+            }) {
+                self.daily.paused = true;
+                self.daily.paused_by_reset = true;
+                error!(error = %e, "could not persist reset suspension after apply TDR");
+            }
+            warn!(kind = ?ev.kind, profile = %profile.id, "counted display-driver reset during everyday profile apply");
+            if Self::record_incident_in_journal(
+                &mut self.journal,
+                IncidentKind::DriverReset,
+                event_ts,
+                Some(profile.id.clone()),
+                Some(profile),
+            ) {
+                tripped = true;
+                break;
+            }
+        }
+        if tripped {
+            self.handle_safe_mode_trip();
+        } else if counted {
+            if let Err(e) = self.storage.save_journal(&self.journal) {
+                error!(error = %e, "failed to save journal after apply TDR event");
+            }
+            self.reset_for_safety(DRIVER_RELOAD_RETRIES);
+        }
+        counted
     }
 
     /// Sets the active tuning and persists it for a later service restart in the same boot.
@@ -1483,6 +1820,7 @@ where
         if !keeps_session_profile {
             self.session_profile = None;
         }
+        self.tuning_revision = self.tuning_revision.saturating_add(1);
         self.active_tuning = state;
         self.applied_tuning = applied;
         self.persist_active_tuning();
@@ -1494,6 +1832,7 @@ where
             active_tuning: self.active_tuning.clone(),
             applied_tuning: self.applied_tuning.clone(),
             session_profile: self.session_profile.clone(),
+            tuning_revision: self.tuning_revision,
         };
         if let Err(e) = self.storage.save_active_tuning(&record) {
             warn!(error = %e, "failed to persist active-tuning.json");
@@ -1509,31 +1848,41 @@ where
     /// journal again, so crashes after the restart still count.
     pub fn on_service_start(&mut self, first_start_this_boot: bool) {
         self.record_service_start_events(first_start_this_boot);
+        let loaded = self.storage.load_active_tuning();
+        let prev_rev = match &loaded {
+            Loaded::Current(r) | Loaded::Restored(r, _) => r.tuning_revision,
+            Loaded::Missing | Loaded::Lost(_) => 0,
+        };
+        // Advance past any previously persisted revision so a restart never reuses an old owner token.
+        self.tuning_revision = self.tuning_revision.max(prev_rev.saturating_add(1));
         if first_start_this_boot {
             self.persist_active_tuning();
             return;
         }
         // The read-back below decides whether a record, also a restored one, is still true.
-        let record = match self.storage.load_active_tuning() {
+        let record = match loaded {
             Loaded::Current(record) | Loaded::Restored(record, _) => record,
             Loaded::Missing => return,
-            Loaded::Lost(_) => match self.daily.profile.as_ref() {
+            Loaded::Lost(_) => {
+                let profile_id = self
+                    .daily
+                    .profile
+                    .as_ref()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| ProfileId::new("unknown").expect("fixed profile ID"));
                 // The card may still carry a curve. Say so unless the read-back shows stock.
-                Some(profile) => ActiveTuningRecord {
+                ActiveTuningRecord {
                     schema_version: STATE_SCHEMA_VERSION,
                     active_tuning: ActiveTuningState::ApplyMismatch {
-                        profile_id: profile.id.clone(),
+                        profile_id,
                         detail: "what was applied before the service restart could not be read"
                             .into(),
                     },
                     applied_tuning: None,
                     session_profile: None,
-                },
-                None => {
-                    self.persist_active_tuning();
-                    return;
+                    tuning_revision: self.tuning_revision,
                 }
-            },
+            }
         };
         let profile_id = match &record.active_tuning {
             ActiveTuningState::Stock => {
@@ -1544,13 +1893,17 @@ where
             | ActiveTuningState::DailyActive { profile_id }
             | ActiveTuningState::ApplyMismatch { profile_id, .. } => profile_id.clone(),
         };
-        if self.journal.safe_mode.is_some() {
-            // Entering Safe Mode resets the GPU to stock.
-            self.persist_active_tuning();
-            return;
-        }
         if let Err(e) = self.require_healthy_storage() {
             warn!(error = %e, "not reading back the GPU after the restart (storage is not healthy)");
+            self.set_active_tuning(
+                ActiveTuningState::ApplyMismatch {
+                    profile_id,
+                    detail: format!(
+                        "could not verify GPU settings after restart (storage unhealthy): {e}"
+                    ),
+                },
+                None,
+            );
             return;
         }
         let gpu = self
@@ -1562,14 +1915,43 @@ where
         let status = match self.tuner.status(gpu) {
             Ok(status) => status,
             Err(e) => {
-                warn!(error = %e, "read-back after the service restart failed; showing stock");
-                self.persist_active_tuning();
+                warn!(error = %e, "read-back after the service restart failed; keeping state unconfirmed and scheduling retry");
+                self.set_active_tuning(
+                    ActiveTuningState::ApplyMismatch {
+                        profile_id,
+                        detail: format!("read-back after the service restart failed: {e}"),
+                    },
+                    None,
+                );
+                if self.journal.safe_mode.is_some() {
+                    self.crash_reset = Some(ReloadCheck {
+                        at_s: self.monotonic_s().saturating_add(DRIVER_RELOAD_RETRY_S),
+                        retries_left: DRIVER_RELOAD_RETRIES,
+                    });
+                } else {
+                    self.reload_check = Some(ReloadCheck {
+                        at_s: self.monotonic_s().saturating_add(DRIVER_RELOAD_RETRY_S),
+                        retries_left: DRIVER_RELOAD_RETRIES,
+                    });
+                }
                 return;
             }
         };
         if status.is_stock {
             info!(profile_id = %profile_id, "the GPU went back to stock while the service was stopped");
-            self.persist_active_tuning();
+            self.set_active_tuning(ActiveTuningState::Stock, None);
+            return;
+        }
+        if self.journal.safe_mode.is_some() {
+            warn!(profile_id = %profile_id, "Safe Mode is on after restart, but the GPU is not at Stock; resetting");
+            self.set_active_tuning(
+                ActiveTuningState::ApplyMismatch {
+                    profile_id,
+                    detail: "Safe Mode is on, but the GPU was not at Stock after restart".into(),
+                },
+                None,
+            );
+            self.reset_for_safety(DRIVER_RELOAD_RETRIES);
             return;
         }
         let confirmed = match (&record.active_tuning, &record.applied_tuning) {
@@ -1609,9 +1991,11 @@ where
     fn handle_safe_mode_trip(&mut self) {
         error!("Safe Mode tripped; resetting GPU to stock and halting auto-apply");
         self.pending_auto_apply = None;
-        self.pending_lock_clear_at_unix_s = None;
-        let _ = self.storage.remove_applying_lock();
         self.reset_for_safety(DRIVER_RELOAD_RETRIES);
+        if matches!(self.active_tuning, ActiveTuningState::Stock) {
+            self.pending_lock_clear_at_s = None;
+            let _ = self.storage.remove_applying_lock();
+        }
         self.journal.active_run = None;
         if let Err(e) = self.storage.save_journal(&self.journal) {
             error!(error = %e, "failed to persist Safe Mode state to journal.json");
@@ -3105,7 +3489,7 @@ mod tests {
                 .handle_request(ServiceRequest::ApplyProfile { profile, mode }, true);
             assert!(matches!(response, ServiceResponse::ApplyResult { .. }));
         }
-        assert!(h.engine.pending_lock_clear_at_unix_s.is_none());
+        assert!(h.engine.pending_lock_clear_at_s.is_none());
         assert!(h.engine.journal.active_run.is_none());
         h.reboot();
         let state = h.engine.state();
@@ -3657,5 +4041,313 @@ mod tests {
             h.engine.state().active_tuning,
             ActiveTuningState::DailyActive { .. }
         ));
+    }
+
+    #[test]
+    fn non_gpu_zero_tuning_requests_are_rejected() {
+        let mut h = TestHarness::new();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(1),
+            },
+            true,
+        );
+        assert!(matches!(
+            resp,
+            ServiceResponse::Error {
+                error: ServiceError::Validation { .. }
+            }
+        ));
+        let mut p = daily_uv_profile();
+        p.gpu = GpuSelector::Index(1);
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: p,
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(
+            resp,
+            ServiceResponse::Error {
+                error: ServiceError::Validation { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn reset_to_stock_keeps_applying_lock_until_reset_confirms() {
+        let mut h = TestHarness::new();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        let lock_path = h.state_dir.join("applying.lock");
+        assert!(lock_path.exists());
+
+        h.tuner.set_next_reset_leaves_tuned();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::Error { .. }));
+        assert!(
+            lock_path.exists(),
+            "applying.lock must remain when reset did not confirm Stock"
+        );
+    }
+
+    #[test]
+    fn second_crash_within_30s_after_re_enabling_everyday_still_trips_safe_mode() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        let t1 = h.clock.now_unix_s();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: t1,
+            kind: TdrEventKind::Display4101,
+        });
+        h.engine.tick();
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+        assert!(matches!(h.engine.state().safety, SafetyState::Normal));
+
+        // User turns Undervolt back on 5 seconds later, and it crashes again 5 seconds later.
+        h.clock.advance_secs(5);
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        h.clock.advance_secs(5);
+        let t2 = h.clock.now_unix_s();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: t2,
+            kind: TdrEventKind::Display4101,
+        });
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::SafeMode { .. }
+        ));
+    }
+
+    #[test]
+    fn wall_clock_step_back_does_not_stall_countdown_or_debounce() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        h.reboot();
+
+        h.engine.on_session_logon();
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::AutoApplyPending { seconds_left: 20 }
+        ));
+        // Wall clock jumps back 1 hour while monotonic time advances 20 seconds.
+        h.clock
+            .set_unix_s(h.clock.now_unix_s().saturating_sub(3600));
+        h.clock.advance_secs(20);
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
+    }
+
+    #[test]
+    fn driver_reset_during_everyday_apply_is_counted_and_pauses_daily() {
+        let mut h = TestHarness::new();
+        let ts = h.clock.now_unix_s();
+        h.tdr.push(TdrEvent {
+            timestamp_unix_s: ts,
+            kind: TdrEventKind::Display4101,
+        });
+        h.tuner.set_next_apply_error(ServiceError::TunerFailed {
+            message: "driver reset".into(),
+        });
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: daily_uv_profile(),
+                mode: ApplyMode::Daily,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::Error { .. }));
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+    }
+
+    #[test]
+    fn shutdown_rejects_mutating_requests_and_stops_ticks() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        assert!(matches!(
+            resp,
+            ServiceResponse::Error {
+                error: ServiceError::Internal { .. }
+            }
+        ));
+        // Ticks after shutdown must not trigger work or mutate state.
+        let calls_before = h.tuner.calls().len();
+        h.clock.advance_secs(120);
+        h.engine.tick();
+        assert_eq!(h.tuner.calls().len(), calls_before);
+    }
+
+    #[test]
+    fn same_boot_restart_with_failed_readback_sets_mismatch_and_schedules_retry() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.tuner.fail_next_status_calls(1);
+        h.restart_service(false);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { .. }
+        ));
+        assert!(h.engine.reload_check.is_some());
+    }
+
+    #[test]
+    fn same_boot_restart_with_lost_active_record_and_no_daily_checks_hardware() {
+        let mut h = TestHarness::new();
+        let mut session = daily_uv_profile();
+        session.id = ProfileId::new("sess-1").unwrap();
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfile {
+                profile: session,
+                mode: ApplyMode::Session,
+            },
+            true,
+        );
+        assert!(matches!(resp, ServiceResponse::ApplyResult { .. }));
+        // Corrupt both active-tuning.json and its backup copy so it loads as Lost.
+        std::fs::write(h.state_dir.join("active-tuning.json"), b"{").unwrap();
+        let _ = std::fs::remove_file(h.state_dir.join("active-tuning.json.last-good"));
+        h.restart_service(false);
+        assert!(
+            matches!(
+                h.engine.state().active_tuning,
+                ActiveTuningState::ApplyMismatch { .. }
+            ),
+            "must not claim Stock when hardware is still tuned and record was lost"
+        );
+    }
+
+    #[test]
+    fn monitoring_failure_pauses_auto_apply_keeps_reset_and_resumes_on_recovery() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.engine.on_clean_shutdown();
+        h.reboot();
+
+        // Monitoring fails before logon: auto-apply pauses, Reset to Stock still works.
+        h.tdr
+            .set_monitoring_error(Some("Event Log unavailable".into()), false);
+        h.engine.on_session_logon();
+        h.clock.advance_secs(25);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(h.engine.state().tdr_monitoring_error.is_some());
+        assert!(matches!(
+            h.engine.handle_request(
+                ServiceRequest::ResetToStock {
+                    gpu: GpuSelector::Index(0)
+                },
+                true
+            ),
+            ServiceResponse::Ok { .. }
+        ));
+        // Clear paused so we can test resume of deferred auto-apply upon recovery.
+        h.engine.daily.paused = false;
+        h.engine.deferred_auto_apply = Some(PendingApplyReason::FirstConsoleLogon);
+
+        // Recovery succeeds on retry and resumes automation cleanly.
+        h.tdr
+            .set_monitoring_error(Some("Event Log unavailable".into()), true);
+        h.clock.advance_secs(60);
+        h.engine.tick();
+        assert_eq!(h.engine.state().tdr_monitoring_error, None);
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
+    }
+
+    #[test]
+    fn ownership_revision_advances_and_rejects_stale_restore_without_touching_gpu() {
+        let mut h = TestHarness::new();
+        let rev0 = h.engine.state().tuning_revision;
+
+        // Manual reset even at Stock advances the revision.
+        let resp = h.engine.handle_request(
+            ServiceRequest::ResetToStock {
+                gpu: GpuSelector::Index(0),
+            },
+            true,
+        );
+        let ServiceResponse::Ok { state } = resp else {
+            panic!("expected Ok");
+        };
+        assert!(state.tuning_revision > rev0);
+        let rev1 = state.tuning_revision;
+
+        // Apply Session profile advances revision again.
+        let resp = h.engine.handle_request(
+            ServiceRequest::ApplyProfileIfRevision {
+                profile: Box::new(daily_uv_profile()),
+                mode: ApplyMode::Session,
+                expected_revision: rev1,
+            },
+            true,
+        );
+        let ServiceResponse::ApplyResult { state, .. } = resp else {
+            panic!("expected ApplyResult");
+        };
+        let rev2 = state.tuning_revision;
+        assert!(rev2 > rev1);
+
+        // Stale restore using rev1 must be rejected without calling the tuner.
+        let calls_before = h.tuner.calls().len();
+        let stale = h.engine.handle_request(
+            ServiceRequest::ResetToStockIfRevision {
+                gpu: GpuSelector::Index(0),
+                expected_revision: rev1,
+            },
+            true,
+        );
+        assert!(matches!(
+            stale,
+            ServiceResponse::Error {
+                error: ServiceError::StaleTuningRevision {
+                    expected,
+                    current,
+                }
+            } if expected == rev1 && current == rev2
+        ));
+        assert_eq!(h.tuner.calls().len(), calls_before);
+
+        // Matching revision succeeds.
+        let ok = h.engine.handle_request(
+            ServiceRequest::ResetToStockIfRevision {
+                gpu: GpuSelector::Index(0),
+                expected_revision: rev2,
+            },
+            true,
+        );
+        assert!(matches!(ok, ServiceResponse::Ok { .. }));
     }
 }

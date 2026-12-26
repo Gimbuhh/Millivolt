@@ -15,25 +15,30 @@
          PawnIO module files are re-hashed from the new archive).
     If anything changed, `manifest_version` is bumped once.
 
-    The result is a PROPOSAL. It is not trusted until a human has read the upstream changes
-   , merged it, and signed it offline with tools\publish-manifest.ps1. The
+    The result is a PROPOSAL. It is not trusted until a human has read the upstream changes,
+    merged it, and signed it offline with tools\publish-manifest.ps1. The
     existing .minisig no longer matches after a change, so the installer build refuses the
     manifest until it is signed again.
 
     Used by .github/workflows/upstream-watch.yml (daily) and runnable locally (needs `gh` and
-    cargo). Exits 0 whether or not anything changed; see -SummaryPath for what happened.
+    cargo). Exits 0 whether or not anything changed; see -SummaryPath and -StatusPath for what
+    happened.
 
 .PARAMETER Write
     Write the changes to the manifest. Without it, only reports what would change.
 
 .PARAMETER SummaryPath
     Markdown summary of the run (used as the pull request body).
+
+.PARAMETER StatusPath
+    Optional JSON file recording `{ "changes": N, "problems": M }` for CI failure reporting.
 #>
 [CmdletBinding()]
 param(
     [switch]$Write,
     [string]$Manifest,
     [string]$SummaryPath,
+    [string]$StatusPath,
     [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "millivolt-upstream")
 )
 
@@ -44,7 +49,7 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if (-not $Manifest) { $Manifest = Join-Path $Root "components-manifest.json" }
 
 # Upstream sources. The Authenticode signer comes from the current manifest entry, so there is
-# one place to change it .
+# one place to change it.
 $Upstreams = @(
     @{ Id = "simple_nvidia_undervolt"; Repo = "vuplea/simple-nvidia-undervolt"; Asset = '^simple-nvidia-undervolt\.exe$' },
     @{ Id = "present_mon_service";     Repo = "GameTechDev/PresentMon";         Asset = '^PresentMon-v[0-9.]+\.msi$' },
@@ -78,8 +83,26 @@ try {
         $entry = $current.components | Where-Object { $_.id -eq $u.Id } | Select-Object -First 1
         if (-not $entry) { $problems.Add("$($u.Id): not in the manifest"); continue }
 
-        $release = gh api "repos/$($u.Repo)/releases/latest" | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0) { $problems.Add("$($u.Repo): GitHub API request failed"); continue }
+        $rawRelease = $null
+        $apiOk = $false
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $rawRelease = (& gh api "repos/$($u.Repo)/releases/latest" 2>&1) -join "`n"
+                $code = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
+            if ($code -eq 0) { $apiOk = $true; break }
+            if ($attempt -eq 1) { Start-Sleep -Seconds 2 }
+        }
+        if (-not $apiOk) { $problems.Add("$($u.Repo): GitHub API request failed"); continue }
+        try {
+            $release = $rawRelease | ConvertFrom-Json
+        } catch {
+            $problems.Add("$($u.Repo): could not parse GitHub API response"); continue
+        }
         $latest = ConvertTo-Version $release.tag_name
         $vetted = ConvertTo-Version $entry.version
         if (-not $latest) { $problems.Add("$($u.Repo): unrecognised tag '$($release.tag_name)'"); continue }
@@ -100,8 +123,15 @@ try {
         $dir = Join-Path $WorkDir "$($u.Id)-$version"
         if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        gh release download $release.tag_name -R $u.Repo -p $asset.name -D $dir
-        if ($LASTEXITCODE -ne 0) { $problems.Add("$($u.Id) ${version}: download failed"); continue }
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & gh release download $release.tag_name -R $u.Repo -p $asset.name -D $dir 2>&1 | Out-Null
+            $dlCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+        if ($dlCode -ne 0) { $problems.Add("$($u.Id) ${version}: download failed"); continue }
         $file = Join-Path $dir $asset.name
 
         $sha = Get-Sha256 $file
@@ -177,3 +207,7 @@ $text = $summary -join "`n"
 Write-Host ""
 Write-Host $text
 if ($SummaryPath) { Set-Content -Path $SummaryPath -Value $text -Encoding UTF8 }
+if ($StatusPath) {
+    @{ changes = $changes.Count; problems = $problems.Count } | ConvertTo-Json -Compress |
+        Set-Content -Path $StatusPath -Encoding UTF8
+}

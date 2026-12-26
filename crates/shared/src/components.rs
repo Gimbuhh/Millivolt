@@ -823,7 +823,9 @@ pub fn derive_component_state(
         };
     };
     let min = entry.effective_min_version(manifest);
-    let needs_newer_app = compare_versions(running_millivolt_version, min) == Ordering::Less;
+    // Raising min_millivolt_version must never hide the Millivolt app update itself (CMP-9).
+    let needs_newer_app = id != ComponentId::MillivoltApp
+        && compare_versions(running_millivolt_version, min) == Ordering::Less;
     match installed {
         None if needs_newer_app => ComponentState::RequiresNewerMillivolt {
             min_version: min.to_string(),

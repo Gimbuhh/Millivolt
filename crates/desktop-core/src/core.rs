@@ -270,6 +270,7 @@ struct MutableState {
     overlay_error: Option<String>,
     present_mode: OverlayPresentModeStatus,
     telemetry: Option<TelemetrySnapshot>,
+    telemetry_received_at: Option<Instant>,
     gpu_trend: GpuTrend,
     /// Recent frame times of the tracked game (what the overlay graph draws), for the preview.
     preview_frames: FrameRingBuffer,
@@ -390,6 +391,9 @@ impl AppCore {
         let mut gaming = GamingTracker::load(config.paths.data.join(TRACK_RECORD_FILE));
         config.paths.note_file_recovery(gaming.take_recovery());
         let file_recovery = config.paths.file_recovery();
+        let mut settings = settings;
+        // Transient PID override never persists across restarts (TEL-6 / CORE-5).
+        settings.manual_pid = None;
         let core = Arc::new_cyclic(|weak: &std::sync::Weak<Self>| Self {
             on_hotkey: {
                 let weak = weak.clone();
@@ -420,6 +424,7 @@ impl AppCore {
                 overlay_error: None,
                 present_mode: OverlayPresentModeStatus::default(),
                 telemetry: None,
+                telemetry_received_at: None,
                 gpu_trend: GpuTrend::default(),
                 preview_frames: FrameRingBuffer::default(),
                 presentmon_status: PresentMonStatus::default(),
@@ -796,6 +801,34 @@ impl AppCore {
         }
     }
 
+    fn apply_profile_if_revision_unchecked(
+        &self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+        expected_revision: u64,
+    ) -> Result<ServiceState, ServiceError> {
+        validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
+            message: e.to_string(),
+        })?;
+        self.check_imported(&profile, mode == ApplyMode::Daily)
+            .map_err(|message| ServiceError::Validation { message })?;
+        match self.service.send(ServiceRequest::ApplyProfileIfRevision {
+            profile: Box::new(profile),
+            mode,
+            expected_revision,
+        })? {
+            ServiceResponse::ApplyResult { result, state } => {
+                self.update_service_cache(*state.clone(), Some(result.verified_status));
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ApplyProfileIfRevision response: {other:?}"),
+            }),
+        }
+    }
+
     /// Apply a profile by `ProfileId` using the user's configured WS persistence mode.
     pub fn apply_profile_by_id_for_ws(
         &self,
@@ -882,6 +915,28 @@ impl AppCore {
             ServiceResponse::Error { error } => Err(error),
             other => Err(ServiceError::Internal {
                 message: format!("unexpected ResetToStock response: {other:?}"),
+            }),
+        }
+    }
+
+    fn reset_to_stock_if_revision_unchecked(
+        &self,
+        gpu: GpuSelector,
+        expected_revision: u64,
+    ) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::ResetToStockIfRevision {
+            gpu,
+            expected_revision,
+        })? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.refresh_tuner_status_only(gpu);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ResetToStockIfRevision response: {other:?}"),
             }),
         }
     }
@@ -1552,7 +1607,6 @@ impl AppCore {
     }
 
     pub fn set_manual_pid(&self, pid: Option<u32>) -> Result<(), String> {
-        let save_error;
         if let Some(0) = pid {
             return Err("PID must be greater than 0".into());
         }
@@ -1561,15 +1615,35 @@ impl AppCore {
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            // Kept in memory only (TEL-6 / CORE-5) so a stale PID never blocks detection after restart.
             g.settings.manual_pid = pid;
-            save_error = self.persist_settings(&g.settings).err();
         }
         self.send_hub_control(HubControl::SetManualPid(pid));
         self.emit_state_changed();
-        if let Some(e) = save_error {
-            return Err(e);
-        }
         Ok(())
+    }
+
+    /// Clear cached telemetry once no fresh snapshot has arrived for 5 seconds (TEL-2),
+    /// so the app never shows frozen readings as live when the telemetry worker stalls.
+    pub(crate) fn expire_stale_telemetry(&self) {
+        const TELEMETRY_STALE_TIMEOUT: Duration = Duration::from_secs(5);
+        let expired = if let Ok(mut g) = self.state.write() {
+            if g.telemetry.is_some()
+                && g.telemetry_received_at
+                    .is_some_and(|at| at.elapsed() >= TELEMETRY_STALE_TIMEOUT)
+            {
+                g.telemetry = None;
+                g.telemetry_received_at = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if expired {
+            self.emit_state_changed();
+        }
     }
 
     /// Mark an executable as "Not a game": automatic detection skips it from now on, and if it
@@ -1921,6 +1995,7 @@ impl AppCore {
                         thread::sleep(Duration::from_millis(100));
                     }
                     report_hub_stall(&mut reported_stall);
+                    core_svc.expire_stale_telemetry();
                     core_svc.refresh_service_state(false);
                     core_svc.recover_stress_if_needed();
                     core_svc.restore_paused_queue_if_needed();
@@ -2448,6 +2523,24 @@ const GAME_LOOK_PERIOD: Duration = Duration::from_millis(50);
 /// milliseconds; a driver call can block much longer while the driver resets.
 const HUB_STALL_REPORT_MS: u64 = 15_000;
 
+/// Feed the same frame batch to both the overlay and the desktop app's preview graph (OVL-11 / TEL-13),
+/// clearing the preview ring when the tracked process changes.
+fn push_graph_batch(
+    core: &AppCore,
+    overlay: &mut OverlaySupervisor,
+    preview_pid: &mut Option<u32>,
+    batch: &FrameBatch,
+) {
+    if let Ok(mut g) = core.state.write() {
+        if *preview_pid != Some(batch.pid) {
+            g.preview_frames.clear();
+            *preview_pid = Some(batch.pid);
+        }
+        g.preview_frames.push_slice(&batch.samples);
+    }
+    overlay.send_frame_batch(batch);
+}
+
 /// Logs the step the telemetry worker is stuck in, once per stall, and when it moves on.
 fn report_hub_stall(reported: &mut Option<Stage>) {
     match HUB_STAGE.stalled(HUB_STALL_REPORT_MS) {
@@ -2558,13 +2651,13 @@ fn run_hub_loop(
     let mut next_frame = Instant::now();
     let mut next_game_look: Option<Instant> = None;
     let mut pending_ctrl: Option<HubControl> = None;
+    let mut preview_frames_pid: Option<u32> = None;
 
     while !stop.load(Ordering::Relaxed) {
         // A running benchmark gets every snapshot (4 Hz) and every frame batch, whatever the
         // overlay shows.
         HUB_STAGE.enter(Stage::Controls);
         let bench_tx = core.bench_sender();
-        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 
         // 1. Process control updates and instant hotkey wakeups from AppCore.
         let mut vis_dirty = false;
@@ -2693,6 +2786,8 @@ fn run_hub_loop(
         }
 
         let now = Instant::now();
+        // Compute graph_streaming after step 1 control/visibility updates (TEL-13).
+        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 
         // 4. Slow telemetry snapshot (2-4 Hz).
         if now >= next_snapshot {
@@ -2717,7 +2812,7 @@ fn run_hub_loop(
                         let _ = tx.send(BenchEvent::Frames(batch.clone()));
                     }
                     if graph_streaming {
-                        overlay.send_frame_batch(&batch);
+                        push_graph_batch(&core, &mut overlay, &mut preview_frames_pid, &batch);
                     }
                 }
                 (s, hub.presentmon_status())
@@ -2826,11 +2921,23 @@ fn run_hub_loop(
                 g.gpu_trend.push(&snap);
                 if snap.game.is_none() {
                     g.preview_frames.clear();
+                    preview_frames_pid = None;
                 }
                 // The first GPU name (or a new one) can change the Stream Deck's preset list.
                 let gpu_changed = g.telemetry.as_ref().map(|t| &t.gpu.name) != Some(&snap.gpu.name);
                 g.telemetry = Some(snap.clone());
+                g.telemetry_received_at = Some(Instant::now());
+                // If GameWatcher cleared an exited manual PID, reflect that in the UI state.
+                let mut manual_pid_cleared = false;
+                if let Some(hub) = live_hub.as_ref()
+                    && g.settings.manual_pid.is_some()
+                    && hub.override_pid().is_none()
+                {
+                    g.settings.manual_pid = None;
+                    manual_pid_cleared = true;
+                }
                 pm_state_changed = gpu_changed
+                    || manual_pid_cleared
                     || std::mem::discriminant(&g.presentmon_status)
                         != std::mem::discriminant(&pm_status);
                 g.presentmon_status = pm_status;
@@ -2914,10 +3021,7 @@ fn run_hub_loop(
                     let _ = tx.send(BenchEvent::Frames(batch.clone()));
                 }
                 if graph_streaming {
-                    if let Ok(mut g) = core.state.write() {
-                        g.preview_frames.push_slice(&batch.samples);
-                    }
-                    overlay.send_frame_batch(&batch);
+                    push_graph_batch(&core, &mut overlay, &mut preview_frames_pid, &batch);
                 }
             }
             let frame_hz = if graph_streaming {

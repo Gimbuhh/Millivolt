@@ -5,7 +5,6 @@
 //! times out or retries: a driver call that never returns cannot be cancelled from user mode.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A step of one telemetry worker pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +56,12 @@ pub struct StageMark {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = EPOCH.get_or_init(std::time::Instant::now);
+    // Start at 1 ms so `since != 0` always distinguishes a busy step from an uninitialized mark.
+    u64::try_from(start.elapsed().as_millis())
+        .unwrap_or(u64::MAX - 1)
+        .saturating_add(1)
 }
 
 impl StageMark {

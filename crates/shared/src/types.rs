@@ -264,6 +264,13 @@ pub struct ServiceState {
     /// State files that were restored from their copy or lost, until the user dismisses it.
     #[serde(default)]
     pub file_recovery: Vec<crate::state_file::FileRecovery>,
+    /// Monotonic counter advanced on every accepted tuning change (and across service restarts)
+    /// so automated restores can detect intervening user actions atomically.
+    #[serde(default)]
+    pub tuning_revision: u64,
+    /// `Some(reason)` when Windows Event Log driver-reset monitoring is unavailable.
+    #[serde(default)]
+    pub tdr_monitoring_error: Option<String>,
 }
 
 /// Running totals of what the safety system saw while one Daily profile was active.

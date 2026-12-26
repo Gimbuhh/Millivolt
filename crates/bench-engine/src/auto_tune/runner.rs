@@ -148,8 +148,13 @@ impl BenchEngine {
                 None
             }
             _ => Some(
-                Job::recover(&self.store, device, &*self.service)?
-                    .ok_or(recovery::Error::NotReady)?,
+                Job::recover_with_boot(
+                    &self.store,
+                    device,
+                    &*self.service,
+                    Some(self.env.boot_time_unix_s()),
+                )?
+                .ok_or(recovery::Error::NotReady)?,
             ),
         };
         if let Some(job) = &saved
@@ -200,17 +205,29 @@ impl BenchEngine {
             && let Some((profile, mode)) = prior
             && !improving_prior
             && same_boot(boot, self.env.boot_time_unix_s())
-            && !saved.as_ref().is_some_and(|job| job.ruled_out(&profile))
         {
-            let current = recovery::confirmed_stock(&*self.service)?;
-            if mode == ApplyMode::Session
-                || (!current.daily_paused && current.daily_profile.as_ref() == Some(&profile))
-            {
-                self.progress.step = BenchStep::Restoring;
-                self.publish();
-                if let Err(e) = self.service.apply(&profile, mode) {
-                    self.service.reset_to_stock()?;
-                    return Err(e.into());
+            if saved.as_ref().is_some_and(|job| job.ruled_out(&profile)) {
+                warn!(
+                    profile = %profile.id,
+                    "not restoring previous profile because Auto-tune confirmed instability at or above those settings; leaving card at stock"
+                );
+            } else {
+                let current = recovery::confirmed_stock(&*self.service)?;
+                if mode == ApplyMode::Session
+                    || (!current.daily_paused && current.daily_profile.as_ref() == Some(&profile))
+                {
+                    self.progress.step = BenchStep::Restoring;
+                    self.publish();
+                    if let Err(e) =
+                        self.service
+                            .apply_if_revision(&profile, mode, current.tuning_revision)
+                        && !matches!(e, ServiceError::StaleTuningRevision { .. })
+                    {
+                        let _ = self
+                            .service
+                            .reset_to_stock_if_revision(current.tuning_revision);
+                        return Err(e.into());
+                    }
                 }
             }
         }
@@ -318,16 +335,23 @@ impl BenchEngine {
         };
         while matches!(job.decision(), Decision::Test(_)) {
             self.drain_pending()?;
+            // Decision 5: require confirmed driver-recovery protection before starting each trial.
+            if let Err(reason) = self.env.check_driver_recovery_protection() {
+                job.pause(&*self.service)?;
+                return Err(TuneError::Paused(reason));
+            }
+            let baseline_reset = self.service.state()?.last_driver_reset_unix_s;
             let began_s = self.now_s();
-            let trial = job.begin(&*self.service, began_s)?;
+            let trial =
+                job.begin_with_boot(&*self.service, began_s, self.env.boot_time_unix_s())?;
             self.env
                 .tuning_trial(Some(&trial), job.memory_limit(), job.verified());
             self.progress.profile_name = Some(trial.profile.name.clone());
             self.progress.fps = None;
             self.progress.run_number += 1;
-            // An incomplete measurement says nothing about the settings. Measure again once
-            // while the trial is still applied, so an unattended run pauses only when the
-            // problem repeats.
+            // An incomplete measurement or workload startup problem says nothing about the
+            // settings. Measure again once while the trial is still applied, so an unattended
+            // run pauses only when the problem repeats, and keep the trial queued on startup errors.
             let mut measured_again = false;
             let evidence = loop {
                 self.incomplete = None;
@@ -358,14 +382,38 @@ impl BenchEngine {
                         job.stop(&*self.service)?;
                         return Err(TuneError::Stopped);
                     }
-                    Err(stop) => {
+                    Err(Stop::Pause(reason)) => {
+                        if !measured_again
+                            && !self
+                                .driver_reset_since(began_s, baseline_reset)
+                                .unwrap_or(true)
+                            && self
+                                .service
+                                .state()
+                                .is_ok_and(|state| job.still_running(&state))
+                        {
+                            info!(
+                                %reason,
+                                "auto-tune trial startup/infrastructure problem: trying again once"
+                            );
+                            measured_again = true;
+                            continue;
+                        }
+                        // Startup/infrastructure problems do not count against the setting:
+                        // keep the trial queued (unless a driver reset occurred).
+                        job.stop(&*self.service)?;
+                        return Err(TuneError::Paused(reason));
+                    }
+                    Err(stop @ Stop::Changed) => {
                         job.pause(&*self.service)?;
                         return Err(stop.into());
                     }
                 };
                 if matches!(evidence, Evidence::Inconclusive)
                     && !measured_again
-                    && !self.driver_reset_since(began_s).unwrap_or(true)
+                    && !self
+                        .driver_reset_since(began_s, baseline_reset)
+                        .unwrap_or(true)
                     && self
                         .service
                         .state()
@@ -380,7 +428,9 @@ impl BenchEngine {
             // A failed setting usually resets the driver, which the service may report only
             // after the workload ended.
             let failed = matches!(evidence, Evidence::Unstable)
-                || self.driver_reset_since(began_s).unwrap_or(true);
+                || self
+                    .driver_reset_since(began_s, baseline_reset)
+                    .unwrap_or(true);
             if let Err(error) = job.finish(&*self.service, &trial, evidence) {
                 // A failed state query can leave the pending trial applied.
                 // Retry cleanup and preserve the checkpoint if still unreachable.

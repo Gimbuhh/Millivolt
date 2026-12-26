@@ -173,7 +173,8 @@ pub struct AppSettings {
     pub overlay_shortcut: OverlayShortcut,
     #[serde(default)]
     pub cpu_sensor_backend: CpuSensorBackendPreference,
-    #[serde(default)]
+    /// Transient manual PID override; kept readable for older settings.json files but never written.
+    #[serde(default, skip_serializing)]
     pub manual_pid: Option<u32>,
     /// Persistence mode used when WebSocket clients invoke `apply_profile`.
     /// Defaults to `Session` (safest: nothing persists).

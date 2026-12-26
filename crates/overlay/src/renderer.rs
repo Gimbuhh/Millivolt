@@ -17,7 +17,7 @@ use millivolt_shared::{
     OverlayOrientation, TelemetrySnapshot,
 };
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
@@ -51,8 +51,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_DEVICE_REMOVED,
-    DXGI_ERROR_DEVICE_RESET, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_DEVICE_HUNG,
+    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
     IDXGISwapChain2,
@@ -79,7 +80,12 @@ pub enum RenderError {
 impl RenderError {
     pub(crate) fn from_win(err: windows::core::Error) -> Self {
         let code = err.code();
-        if code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET {
+        if code == DXGI_ERROR_DEVICE_REMOVED
+            || code == DXGI_ERROR_DEVICE_RESET
+            || code == DXGI_ERROR_DEVICE_HUNG
+            || code == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+            || code == D2DERR_RECREATE_TARGET
+        {
             Self::DeviceLost(err.to_string())
         } else {
             Self::Graphics(err.to_string())
@@ -148,7 +154,6 @@ pub struct HudFrame<'a> {
 /// Owns the D3D11 device, DXGI composition swapchain and DirectComposition tree; drawing is
 /// delegated to its [`HudPainter`].
 pub struct DCompRenderer {
-    hwnd: HWND,
     _d3d_device: ID3D11Device,
     dcomp_device: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
@@ -856,7 +861,6 @@ impl DCompRenderer {
             dcomp_device.Commit().map_err(RenderError::from_win)?;
 
             Ok(Self {
-                hwnd,
                 _d3d_device: d3d_device,
                 dcomp_device,
                 _dcomp_target: dcomp_target,
@@ -902,10 +906,20 @@ impl DCompRenderer {
         Ok(())
     }
 
-    /// Recreate the full D3D11/DXGI/DirectComposition/D2D stack after `DXGI_ERROR_DEVICE_REMOVED`.
-    pub fn recreate(&mut self) -> Result<(), RenderError> {
-        let replacement = Self::new(self.hwnd, self.canvas, Rc::clone(&self.painter.fonts))?;
-        *self = replacement;
+    /// Recreate the full D3D11/DXGI/DirectComposition/D2D stack in place after device loss.
+    ///
+    /// Drops the old renderer *before* creating the replacement so its `IDCompositionTarget` is
+    /// unbound from `hwnd`; otherwise `CreateTargetForHwnd` fails with
+    /// `DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED` (OVL-3). Uses `canvas` directly so a failed
+    /// resize recreates at the new size rather than the stale one.
+    pub fn recreate_in_place(
+        slot: &mut Option<Self>,
+        hwnd: HWND,
+        canvas: Canvas,
+        fonts: Rc<Fonts>,
+    ) -> Result<(), RenderError> {
+        *slot = None;
+        *slot = Some(Self::new(hwnd, canvas, fonts)?);
         Ok(())
     }
 }
@@ -1356,6 +1370,23 @@ mod tests {
             layout.anchor = anchor;
             let shell = bar_shell(&layout, 400.0, surface, 1.0);
             assert_eq!((shell.left, shell.right), (left, right), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn device_loss_hresults_map_to_recreateable_error() {
+        for hr in [
+            DXGI_ERROR_DEVICE_REMOVED,
+            DXGI_ERROR_DEVICE_RESET,
+            DXGI_ERROR_DEVICE_HUNG,
+            DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+            D2DERR_RECREATE_TARGET,
+        ] {
+            let err = RenderError::from_win(windows::core::Error::from_hresult(hr));
+            assert!(
+                matches!(err, RenderError::DeviceLost(_)),
+                "HRESULT {hr:?} must map to RenderError::DeviceLost, got {err:?}"
+            );
         }
     }
 }

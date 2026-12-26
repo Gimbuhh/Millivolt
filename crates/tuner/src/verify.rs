@@ -140,6 +140,13 @@ pub fn verify_readback_matches(
         return Err("applied core curve reverted to stock on read-back".into());
     }
 
+    if applied.curve.is_empty() && readback.curve.iter().any(|p| p.offset != 0) {
+        return Err(
+            "expected stock core curve for memory-only profile, but read back non-zero core offset(s)"
+                .into(),
+        );
+    }
+
     let readback_by_mv: HashMap<u32, i32> =
         readback.curve.iter().map(|p| (p.mv, p.offset)).collect();
 
@@ -339,5 +346,28 @@ mod tests {
         let mut bad_mem = applied.clone();
         bad_mem.memory_offset = 0;
         assert!(verify_readback_matches(&applied, &bad_mem).is_err());
+    }
+
+    #[test]
+    fn memory_only_readback_rejects_leftover_core_curve() {
+        let applied = TuningDocument {
+            doc_type: Some("tuning".into()),
+            format_version: Some(1),
+            app_version: Some("1.0.11".into()),
+            saved_at: None,
+            gpu_name: Some("RTX 5070 Ti".into()),
+            gpu_pci_ids: None,
+            memory_offset: 1000,
+            curve: Vec::new(),
+        };
+        assert!(verify_readback_matches(&applied, &applied).is_ok());
+
+        let mut leftover = applied.clone();
+        leftover.curve.push(CurvePoint {
+            mv: 900,
+            offset: 120,
+            mhz: Some(2700),
+        });
+        assert!(verify_readback_matches(&applied, &leftover).is_err());
     }
 }

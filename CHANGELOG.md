@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.4.1 - 2026-12-26
+
+Millivolt v1.4.1 hardens GPU state tracking, test restoration, telemetry, overlay recovery, component rollbacks and the installer so every surface stays accurate when something fails.
+
+### Safety and recovery
+
+- **Driver-reset monitoring health**: If Windows driver-reset monitoring stops working, Millivolt pauses automatic everyday applies, shows a warning under **Settings** → **Safety**, keeps **Reset to Stock** available, and resumes once monitoring recovers.
+- **Safer tuning state and crash counting**: The service refuses tuning changes for cards other than the first GPU, rolls back to confirmed Stock if saving an everyday profile fails, checks hardware state on same-boot restarts instead of assuming Stock, and counts driver resets accurately across clock changes and shutdowns.
+- **No duplicate commands**: A lost reply between the app and the service no longer sends a profile change twice.
+
+### Benchmarks, stress tests and Auto-tune
+
+- **Manual changes always win**: Benchmarks and stress tests now check a service-issued change counter before restoring settings, so a manual **Reset to Stock** or profile switch (even to identical settings) is never overwritten by **Finish here** or recovery. Pending restores survive service outages and retry safely.
+- **Driver-recovery protection**: Stress tests now use the same offscreen keepalive process as Auto-tune to help the graphics driver recover cleanly after a reset, while built-in benchmarks stay unchanged for score comparability. Auto-tune confirms this protection is running before each trial and pauses with a reason if it is unavailable.
+- **Smarter Auto-tune recovery**: Hard hangs (unexpected restarts) and driver resets during an Auto-tune trial now count as instability rather than skipped trials, workload start-up errors keep the trial queued without counting against the setting, and Auto-tune never restores a previous custom profile harder than one that failed.
+- **Safer saved queues**: Unstable benchmark results save before the post-reset idle wait, and damaged saved queues are set aside without losing completed results.
+
+### Overlay and telemetry
+
+- **No frozen readings**: When sensor readings stop arriving for 5 seconds, the desktop app, overlay and Stream Deck plugin clear the old values instead of showing them as live.
+- **Recovers after a driver reset**: The overlay and the **Overlay** page preview recreate their renderers in place after a graphics driver reset, and the overlay and preview frame-time graphs stay in sync.
+- **Steadier clocks and game tracking**: Overlay timing and sensor intervals ignore Windows wall-clock step-backs, a brief PresentMon disconnect keeps the running game tracked, and **Track a specific game** stays in memory only and clears automatically when that process exits.
+
+### Components and installer
+
+- **Safer component rollbacks and updates**: Failed PawnIO module rollbacks keep the working modules, PawnIO driver rollbacks check both setups before uninstalling, a failed first module install stays removed, damaged component lists heal from a matching signed copy, and **Updates** clears **Needs attention** after a successful rollback.
+- **Cleaner upgrades and silent installs**: Setup stops before replacing files if Millivolt or its service cannot close, writes the uninstaller before service setup and restarts an existing service on failure, skips redundant PresentMon reinstalls when healthy, requires x64 Windows 10 22H2 or Windows 11, and no longer blocks silent installs on message boxes.
+
 ## v1.4.0 - 2026-12-26
 
 Millivolt v1.4.0 makes the overlay smaller, steadier and quicker to follow your game, and hardens service security, tuning safety and status reporting.

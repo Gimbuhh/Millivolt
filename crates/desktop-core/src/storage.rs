@@ -266,11 +266,17 @@ mod tests {
         let paths = DesktopPaths::from_root(dir.clone());
 
         let settings = AppSettings {
+            tuning_only: true,
             manual_pid: Some(1234),
             ..AppSettings::default()
         };
         paths.save_settings(&settings).unwrap();
-        assert_eq!(paths.load_settings().manual_pid, Some(1234));
+        let loaded_settings = paths.load_settings();
+        assert!(loaded_settings.tuning_only);
+        assert_eq!(
+            loaded_settings.manual_pid, None,
+            "manual_pid is transient and must not persist across restarts"
+        );
 
         let mut layout = OverlayLayout::classic_compact();
         layout.anchor = OverlayAnchor::BottomRight;
@@ -424,11 +430,11 @@ mod tests {
         assert_eq!(mock.logs_dir(), real.logs_dir());
 
         let settings = AppSettings {
-            manual_pid: Some(42),
+            tuning_only: true,
             ..AppSettings::default()
         };
         mock.save_settings(&settings).unwrap();
-        assert_eq!(mock.load_settings().manual_pid, Some(42));
+        assert!(mock.load_settings().tuning_only);
         assert!(!real.settings_path().exists());
 
         let _ = fs::remove_dir_all(&dir);

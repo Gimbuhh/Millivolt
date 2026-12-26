@@ -40,7 +40,6 @@ use millivolt_win32::display_reload::DisplayReloadWatcher;
 use millivolt_win32::power::WindowsClock;
 use millivolt_win32::process::current_session_id;
 use millivolt_win32::service::{ServiceControlEvent, run_windows_service};
-use millivolt_win32::tdr::WindowsTdrWatcher;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -341,6 +340,7 @@ fn run_engine_loop<T, C, A, E>(
     E: TdrEventSource + 'static,
 {
     let shutdown = Arc::new(AtomicBool::new(false));
+    let (tick_stop_tx, tick_stop_rx) = mpsc::channel::<()>();
 
     let pipe_engine = Arc::clone(&engine);
     let pipe_shutdown = Arc::clone(&shutdown);
@@ -352,8 +352,9 @@ fn run_engine_loop<T, C, A, E>(
     let tick_shutdown = Arc::clone(&shutdown);
     let tick_thread = std::thread::spawn(move || {
         while !tick_shutdown.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_secs(1));
-            if tick_shutdown.load(Ordering::SeqCst) {
+            if tick_stop_rx.recv_timeout(Duration::from_secs(1)).is_ok()
+                || tick_shutdown.load(Ordering::SeqCst)
+            {
                 break;
             }
             if let Ok(mut guard) = tick_engine.lock() {
@@ -405,22 +406,20 @@ fn run_engine_loop<T, C, A, E>(
     }
 
     shutdown.store(true, Ordering::SeqCst);
+    let _ = tick_stop_tx.send(());
     let _ = tick_thread.join();
     // Pipe listener may be blocked in ConnectNamedPipe; exit promptly after marking clean_shutdown.
     drop(pipe_thread);
 }
 
 fn build_real_tdr_source() -> Arc<dyn TdrEventSource> {
-    match WindowsTdrWatcher::start() {
-        Ok(w) => {
-            info!("subscribed to System Event Log TDR watcher (Display 4101 + nvlddmkm 13/14/153)");
-            Arc::new(w)
-        }
-        Err(e) => {
-            warn!(error = %e, "EvtSubscribe TDR watcher failed to start; continuing with empty TDR source");
-            Arc::new(MockTdrEvents::new())
-        }
+    let watcher = millivolt_win32::tdr::RecoverableTdrWatcher::new();
+    if let Some(err) = watcher.monitoring_error() {
+        warn!(error = %err, "EvtSubscribe TDR watcher failed to start; automatic apply paused until monitoring recovers");
+    } else {
+        info!("subscribed to System Event Log TDR watcher (Display 4101 + nvlddmkm 13/14/153)");
     }
+    Arc::new(watcher)
 }
 
 /// Display-driver reload notifications. Without them a reload still shows in the app's read-back,

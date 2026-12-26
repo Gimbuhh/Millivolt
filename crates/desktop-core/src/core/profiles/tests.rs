@@ -634,6 +634,11 @@ fn passed_stress(core: &AppCore, p: &TuningProfile, id: &str, driver: &str) {
             prior: millivolt_shared::PriorTuning::Stock,
             boot_time_unix_s: 0,
             started_unix_s: 1,
+            prior_revision: None,
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: millivolt_shared::RestoreStatus::None,
+            baseline_driver_reset_unix_s: None,
         })
         .unwrap();
 }
@@ -803,6 +808,11 @@ fn only_a_complete_pass_on_this_card_unlocks_imported_settings() {
         prior: millivolt_shared::PriorTuning::Stock,
         boot_time_unix_s: 0,
         started_unix_s: 1,
+        prior_revision: None,
+        last_owned_revision: None,
+        ownership_lost: false,
+        restore_status: millivolt_shared::RestoreStatus::None,
+        baseline_driver_reset_unix_s: None,
     };
     core.bench.store.save_stress(&record).unwrap();
     core.check_imported(&p, true).unwrap();

@@ -198,28 +198,43 @@ impl MainView {
                 mint()
             }
         };
-        Some(
-            crate::widgets::group()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(18.))
-                .px(px(16.))
-                .py(px(14.))
-                .child(summary_cell(
-                    "Active now",
-                    now.clone(),
-                    now_detail,
-                    tone(&now),
-                ))
-                .child(div().w(px(1.)).self_stretch().bg(line_strong()))
-                .child(summary_cell(
-                    "Next boot",
-                    next.clone(),
-                    next_detail,
-                    tone(&next),
-                )),
-        )
+        let summary_card = crate::widgets::group()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(18.))
+            .px(px(16.))
+            .py(px(14.))
+            .child(summary_cell(
+                "Active now",
+                now.clone(),
+                now_detail,
+                tone(&now),
+            ))
+            .child(div().w(px(1.)).self_stretch().bg(line_strong()))
+            .child(summary_cell(
+                "Next boot",
+                next.clone(),
+                next_detail,
+                tone(&next),
+            ));
+        if let Some(ref reason) = svc.tdr_monitoring_error {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(banner(AMBER).child(banner_text(
+                        "Driver-reset monitoring is unavailable",
+                        format!(
+                            "{reason}. Automatic everyday apply is paused until monitoring recovers. Reset to Stock still works."
+                        ),
+                        AMBER_TEXT,
+                    )))
+                    .child(summary_card),
+            );
+        }
+        Some(summary_card)
     }
 
     /// Safe Mode: why it is on, what happens at sign-in, and how to leave it.
@@ -445,6 +460,8 @@ mod tests {
             daily_paused: false,
             daily_paused_by_reset: false,
             file_recovery: Vec::new(),
+            tuning_revision: 1,
+            tdr_monitoring_error: None,
         }
     }
 

@@ -18,6 +18,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## Tuning, safety and the service
 
+- **Unavailable driver-reset monitoring pauses automatic apply** (2026-12-26, v1.4.1). When the Windows Event Log subscription fails to start or reports an error, the service exposes `tdr_monitoring_error`, warns in **Settings** > **Safety**, pauses scheduled everyday auto-apply, leaves any current profile untouched, and keeps **Reset to Stock** available. Monitoring retries with bounded backoff (5 s to 60 s) and resumes deferred automation once healthy, respecting user settings and Safe Mode.
 - **A restored everyday profile or crash history waits for the user** (2026-12-23, v1.3.1). The copy can miss the last change, and the damage often comes from the freeze an unstable undervolt caused. The card stays at Stock until the user turns **Undervolt** on. Rejected: applying the restored profile at sign-in.
 - **One driver reset puts the card back to Stock** (2026-12-21, v1.2.4). Since v1.2.0 a counted reset only paused the everyday profile, but the curve survives a driver reset, so the settings that crashed stayed on the card until a second reset turned on Safe Mode. Now the first one resets to confirmed Stock and **Tuning** says why **Undervolt** is off. Two resets still turn on Safe Mode.
 - **Adaptive profiles are rebuilt, not restored with their Stock curve** (2026-12-21, v1.2.4). A new capture, also after a Windows reinstall, makes them unusable. **Rebuild** makes them again from the saved curve and asks for a new stress test. Rejected: carrying the Stock curve in exports, because the SYSTEM service would then generate curves from a file.
@@ -25,7 +26,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **The tuner is not ported.** simple-nvidia-undervolt runs as a pinned, hash-checked tool from the service in Session 0, always with `--no-persist --no-elevate`. The service is the only persistence, so upstream's own logon task can never bypass Safe Mode.
 - **1.0 tunes GPU 0 only.**
-  - *Still true:* one GPU is supported.
+  - *Still true (2026-12-26, v1.4.1):* `MAX_GPU_INDEX = 0`. The service rejects tuning requests targeting any GPU other than GPU 0 until per-GPU tuning state exists, so a request for another index cannot misreport card 0 as Stock.
 - **The service starts automatically, not delayed.** With delayed start, a reboot left the app waiting about 2 minutes and the service missed the sign-in event.
 - **"Reset GPU to Stock" is a taskbar jump list task**, so the Start menu lists only "Millivolt".
 
@@ -74,6 +75,8 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 - **An interrupted benchmark restores the previous tuning as soon as it's found.** A killed app once left the tested profile applied until Resume.
 - **The stress test stays a simple screen.** It got a game-like part and says plainly that games can find what it misses. On the reference card, unstable profiles failed within seconds of heavy load, but one that passed 60 minutes still hung a game at medium clocks, which a wider sweep of the same shader didn't reproduce. Auto-tune handles margins its own way.
 - **A failed stress test never puts the failed settings back.** The card is left at stock instead, and the Tuning page offers **Turn off everyday profile**.
+- **Stress tests get driver-recovery protection; benchmarks stay unchanged** (2026-12-26, v1.4.1). Stress tests run the same offscreen keepalive process as Auto-tune so a driver reset recovers lightly instead of escalating to a full card reset. Built-in benchmarks keep running without the keepalive so scores stay comparable across releases.
+- **Auto-tune requires confirmed driver-recovery protection before each trial** (2026-12-26, v1.4.1). Before starting a trial, Auto-tune checks that the keepalive process started and is still running; if it is unavailable, the search pauses with an explanation instead of running an unprotected trial.
 
 ## Profiles and exports
 

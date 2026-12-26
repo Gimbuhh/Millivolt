@@ -260,7 +260,7 @@ fn main() {
         }
     };
 
-    let mut renderer =
+    let mut renderer = Some(
         match DCompRenderer::new(window.hwnd(), placement.canvas(), Rc::clone(&fonts)) {
             Ok(r) => r,
             Err(err) => {
@@ -271,7 +271,8 @@ fn main() {
                 });
                 std::process::exit(1);
             }
-        };
+        },
+    );
 
     emit_stdout_event(&OverlayEvent::Ready {
         width: placement.width,
@@ -290,6 +291,7 @@ fn main() {
     let clock = Arc::new(SystemClock);
     let mut scheduler = RenderScheduler::new(clock, &layout, false);
     let mut snapshot: Option<TelemetrySnapshot> = None;
+    let mut last_snapshot_at: Option<Instant> = None;
     let mut ring = FrameRingBuffer::default();
     let mut ring_pid: Option<u32> = None;
     let mut graph_cursor = GraphCursor::default();
@@ -412,6 +414,7 @@ fn main() {
                             graph_cursor.reset();
                         }
                         snapshot = Some(*snap);
+                        last_snapshot_at = Some(Instant::now());
                         scheduler.mark_dirty();
                     }
                     OverlayCommand::FrameBatch { batch, history } => {
@@ -496,11 +499,35 @@ fn main() {
             }
         }
 
+        const STALE_TELEMETRY_TIMEOUT: Duration = Duration::from_secs(5);
+        if snapshot.is_some()
+            && last_snapshot_at.is_some_and(|t| t.elapsed() >= STALE_TELEMETRY_TIMEOUT)
+        {
+            snapshot = None;
+            last_snapshot_at = None;
+            ring.clear();
+            ring_pid = None;
+            graph_cursor.reset();
+            scheduler.mark_dirty();
+        }
+
+        let stale_wait_ms = if scheduler.is_visible() {
+            last_snapshot_at.map(|t| {
+                STALE_TELEMETRY_TIMEOUT
+                    .saturating_sub(t.elapsed())
+                    .as_millis()
+                    .clamp(1, u128::from(u32::MAX)) as u32
+            })
+        } else {
+            None
+        };
+
         let longest_wait = if wanted {
             stacking.longest_wait_ms().unwrap_or(INFINITE)
         } else {
             INFINITE
-        };
+        }
+        .min(stale_wait_ms.unwrap_or(INFINITE));
         let following = scheduler.is_visible()
             && game_moved_at.is_some_and(|moved| moved.elapsed() < FOLLOW_FOR);
         match scheduler.evaluate() {
@@ -518,14 +545,17 @@ fn main() {
                 wait_for_next_look(&wake, ms.min(longest_wait), following);
             }
             ScheduleDecision::PresentNow => {
-                if !wait_for_swapchain_slot(renderer.waitable_handle(), wake.raw()) {
+                let Some(active_renderer) = renderer.as_mut() else {
+                    break;
+                };
+                if !wait_for_swapchain_slot(active_renderer.waitable_handle(), wake.raw()) {
                     // Woken early by pipe/window message or timeout — loop back to handle messages.
                     continue;
                 }
                 let present_local_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
                 let present_head_ms =
-                    graph_cursor.step(present_local_ms, renderer.graph_margin_ms());
-                match renderer.render_frame(HudFrame {
+                    graph_cursor.step(present_local_ms, active_renderer.graph_margin_ms());
+                match active_renderer.render_frame(HudFrame {
                     layout: &layout,
                     snapshot: snapshot.as_ref(),
                     ring: &ring,
@@ -542,12 +572,17 @@ fn main() {
                         scheduler.record_presented();
                     }
                     Err(RenderError::DeviceLost(detail)) => {
-                        warn!(detail = %detail, "DXGI device lost; recreating renderer");
+                        warn!(detail = %detail, "DXGI device lost; recreating renderer in place");
                         emit_stdout_event(&OverlayEvent::Error {
                             code: OverlayErrorCode::GraphicsDeviceLost,
                             message: detail,
                         });
-                        if let Err(rec_err) = renderer.recreate() {
+                        if let Err(rec_err) = DCompRenderer::recreate_in_place(
+                            &mut renderer,
+                            window.hwnd(),
+                            placement.canvas(),
+                            Rc::clone(&fonts),
+                        ) {
                             error!(error = %rec_err, "renderer recreation failed");
                             emit_stdout_event(&OverlayEvent::Error {
                                 code: OverlayErrorCode::GraphicsInitFailed,
@@ -555,6 +590,12 @@ fn main() {
                             });
                             break;
                         }
+                        emit_stdout_event(&OverlayEvent::Ready {
+                            width: placement.width,
+                            height: placement.height,
+                            dpi: placement.dpi,
+                            monitor_index: placement.monitor_index,
+                        });
                         scheduler.mark_dirty();
                     }
                     Err(RenderError::Graphics(detail)) => {
@@ -598,11 +639,11 @@ fn move_window(
 #[allow(clippy::too_many_arguments)]
 fn apply_geometry_update(
     window: &OverlayWindow,
-    renderer: &mut DCompRenderer,
+    renderer: &mut Option<DCompRenderer>,
     layout: &OverlayLayout,
     dpi_override: Option<u32>,
     game_area: Option<WindowedArea>,
-    fonts: &Fonts,
+    fonts: &Rc<Fonts>,
     pixel_shift: (f32, f32),
     current: &mut WindowPlacement,
 ) -> bool {
@@ -617,9 +658,18 @@ fn apply_geometry_update(
         *current = next;
         return false;
     }
-    if let Err(err) = renderer.resize(next.canvas()) {
-        warn!(error = %err, "swapchain resize failed; attempting recreate");
-        if let Err(rec) = renderer.recreate() {
+    let resize_res = match renderer.as_mut() {
+        Some(r) => r.resize(next.canvas()),
+        None => Err(RenderError::DeviceLost("renderer absent".into())),
+    };
+    if let Err(err) = resize_res {
+        warn!(error = %err, "swapchain resize failed; attempting in-place recreate");
+        if let Err(rec) = DCompRenderer::recreate_in_place(
+            renderer,
+            window.hwnd(),
+            next.canvas(),
+            Rc::clone(fonts),
+        ) {
             error!(error = %rec, "renderer recreate failed after resize");
             return false;
         }

@@ -227,10 +227,32 @@ pub(super) fn capture_indicator(p: &BenchProgress) -> Option<CaptureIndicator> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum JobPower {
     Normal,
     Workload,
+    Stress,
     AutoTune,
+}
+
+impl JobPower {
+    fn needs_keepalive(self) -> bool {
+        // Decision 4: stress tests and Auto-tune get driver-recovery protection;
+        // regular benchmarks stay unchanged to preserve score comparability.
+        matches!(self, Self::Stress | Self::AutoTune)
+    }
+}
+
+/// Ensures the benchmark job slot is always released when the worker thread exits,
+/// even if the job panics.
+struct JobSlotGuard {
+    core: Arc<AppCore>,
+}
+
+impl Drop for JobSlotGuard {
+    fn drop(&mut self) {
+        self.core.finish_bench_job();
+    }
 }
 
 impl AppCore {
@@ -346,7 +368,7 @@ impl AppCore {
             Ok(None) => {}
             Err(e) => warn!(error = %e, "couldn't recover the interrupted benchmark queue"),
         }
-        if self.bench.store.running_stress().is_some() {
+        if self.bench.store.stress_needing_recovery().is_some() {
             self.bench.stress_recovery.store(true, Ordering::SeqCst);
         }
     }
@@ -361,7 +383,7 @@ impl AppCore {
         let started = self.spawn_recovery_job(SessionKind::StressTest, move |engine| {
             let outcome = engine.recover_stress();
             if matches!(outcome, BenchOutcome::Refused(_))
-                && core.bench.store.running_stress().is_some()
+                && core.bench.store.stress_needing_recovery().is_some()
             {
                 core.bench.stress_recovery.store(true, Ordering::SeqCst);
             }
@@ -405,9 +427,12 @@ impl AppCore {
     pub fn start_stress_test(self: &Arc<Self>, def: StressDefinition) -> Result<(), String> {
         def.validate().map_err(|e| e.to_string())?;
         let prior = self.prior_tuning();
-        self.spawn_checked_job(SessionKind::StressTest, false, move |engine| {
-            engine.start_stress(def, prior)
-        })
+        self.spawn_job(
+            SessionKind::StressTest,
+            false,
+            JobPower::Stress,
+            move |engine| engine.start_stress(def, prior),
+        )
     }
 
     pub fn resume_benchmark(self: &Arc<Self>) -> Result<(), String> {
@@ -600,6 +625,9 @@ impl AppCore {
                 EngineConfig::default().warmup_max_ms
             },
         };
+        let keepalive_state: Arc<Mutex<Result<Option<Keepalive>, String>>> =
+            Arc::new(Mutex::new(Ok(None)));
+        let needs_keepalive = power.needs_keepalive() && !self.mock_mode;
         let mut engine = BenchEngine::new(
             Box::new(CoreBenchService {
                 core: Arc::clone(self),
@@ -607,6 +635,8 @@ impl AppCore {
             Box::new(ChannelEnv {
                 rx,
                 core: Arc::clone(self),
+                keepalive: Arc::clone(&keepalive_state),
+                require_keepalive: matches!(power, JobPower::AutoTune) && !self.mock_mode,
             }),
             workload,
             self.bench.store.clone(),
@@ -623,15 +653,17 @@ impl AppCore {
             ..Default::default()
         });
         let core = Arc::clone(self);
-        // A failed Auto-tune trial resets the graphics driver on purpose. The driver recovered
-        // lightly while another process kept the card busy, and otherwise escalated to a full
-        // card reset that could stall until a Windows restart (hardware-notes, "Driver recovery
-        // after a failed trial"). The keepalive does that without a window, so the displays may
-        // sleep; the PC may not.
-        let auto_tune = matches!(power, JobPower::AutoTune) && !self.mock_mode;
+        // A failed Auto-tune trial or stress test can reset the graphics driver. The driver
+        // recovered lightly while another process kept the card busy, and otherwise escalated to a
+        // full card reset that could stall until a Windows restart (hardware-notes, "Driver
+        // recovery after a failed trial"). The keepalive does that without a window, so the
+        // displays may sleep; the PC may not.
         let spawned = thread::Builder::new()
             .name("millivolt-bench".into())
             .spawn(move || {
+                let _slot_guard = JobSlotGuard {
+                    core: Arc::clone(&core),
+                };
                 let _awake = (!core.mock_mode && !matches!(power, JobPower::Normal))
                     .then(|| {
                         millivolt_win32::power::PowerRequest::new(
@@ -641,11 +673,18 @@ impl AppCore {
                         .inspect_err(|e| warn!(error = %e, "couldn't keep the PC awake"))
                     })
                     .transpose();
-                let _keepalive = auto_tune.then(Keepalive::start).flatten();
+                if needs_keepalive {
+                    let started = Keepalive::start();
+                    if let Ok(mut g) = keepalive_state.lock() {
+                        *g = started.map(Some);
+                    }
+                }
                 let outcome = job(&mut engine);
                 info!(?outcome, "benchmark job ended");
                 drop(engine);
-                core.finish_bench_job();
+                if let Ok(mut g) = keepalive_state.lock() {
+                    *g = Ok(None);
+                }
             });
         if let Err(e) = spawned {
             self.bench.active.store(false, Ordering::SeqCst);
@@ -849,7 +888,7 @@ impl BenchService for CoreBenchService {
         }
     }
 
-    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError> {
+    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<u64, ServiceError> {
         if self.core.bench.stock_requested.load(Ordering::SeqCst) {
             return Err(ServiceError::Validation {
                 message: "Reset GPU to Stock was chosen".into(),
@@ -857,10 +896,26 @@ impl BenchService for CoreBenchService {
         }
         self.core
             .apply_profile_unchecked(profile.clone(), mode)
-            .map(|_| ())
+            .map(|st| st.tuning_revision)
     }
 
-    fn reset_to_stock(&self) -> Result<(), ServiceError> {
+    fn apply_if_revision(
+        &self,
+        profile: &TuningProfile,
+        mode: ApplyMode,
+        expected_revision: u64,
+    ) -> Result<u64, ServiceError> {
+        if self.core.bench.stock_requested.load(Ordering::SeqCst) {
+            return Err(ServiceError::Validation {
+                message: "Reset GPU to Stock was chosen".into(),
+            });
+        }
+        self.core
+            .apply_profile_if_revision_unchecked(profile.clone(), mode, expected_revision)
+            .map(|st| st.tuning_revision)
+    }
+
+    fn reset_to_stock(&self) -> Result<u64, ServiceError> {
         // Benchmarks, stress tests and Auto-tune return the card to Stock in Session mode so
         // they never pause the user's saved everyday profile across reboots. Only Safe Mode
         // falls back to the explicit ResetToStock escape hatch.
@@ -868,11 +923,26 @@ impl BenchService for CoreBenchService {
             .core
             .apply_profile_unchecked(millivolt_bench_engine::stock_profile(), ApplyMode::Session)
         {
-            Ok(_) => Ok(()),
+            Ok(st) => Ok(st.tuning_revision),
             Err(ServiceError::SafeModeActive) => self
                 .core
                 .reset_to_stock_unchecked(GpuSelector::Index(0))
-                .map(|_| ()),
+                .map(|st| st.tuning_revision),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn reset_to_stock_if_revision(&self, expected_revision: u64) -> Result<u64, ServiceError> {
+        match self.core.apply_profile_if_revision_unchecked(
+            millivolt_bench_engine::stock_profile(),
+            ApplyMode::Session,
+            expected_revision,
+        ) {
+            Ok(st) => Ok(st.tuning_revision),
+            Err(ServiceError::SafeModeActive) => self
+                .core
+                .reset_to_stock_if_revision_unchecked(GpuSelector::Index(0), expected_revision)
+                .map(|st| st.tuning_revision),
             Err(err) => Err(err),
         }
     }
@@ -893,12 +963,14 @@ impl BenchService for CoreBenchService {
                 state,
             } => {
                 let active = state.active_tuning.clone();
+                let tuning_revision = state.tuning_revision;
                 self.core.update_service_cache(*state, None);
                 self.core.emit_state_changed();
                 Ok(TuningCheck {
                     matched,
                     detail,
                     active,
+                    tuning_revision,
                 })
             }
             ServiceResponse::Error { error } => Err(error),
@@ -923,6 +995,8 @@ pub(super) fn capture_ms() -> u64 {
 struct ChannelEnv {
     rx: Receiver<BenchEvent>,
     core: Arc<AppCore>,
+    keepalive: Arc<Mutex<Result<Option<Keepalive>, String>>>,
+    require_keepalive: bool,
 }
 
 pub(super) fn measurement_context(mock: bool) -> millivolt_shared::MeasurementContext {
@@ -980,6 +1054,31 @@ impl BenchEnv for ChannelEnv {
 
     fn publish(&mut self, progress: &BenchProgress) {
         self.core.on_bench_progress(progress.clone());
+    }
+
+    fn check_driver_recovery_protection(&self) -> Result<(), String> {
+        if !self.require_keepalive {
+            return Ok(());
+        }
+        let mut guard = self
+            .keepalive
+            .lock()
+            .map_err(|_| "Driver-recovery protection state is unavailable.".to_string())?;
+        match &mut *guard {
+            Ok(Some(k)) => {
+                if k.is_alive() {
+                    Ok(())
+                } else {
+                    Err("Driver-recovery protection stopped running, so Auto-tune paused for safety. Restart Millivolt and choose Resume.".into())
+                }
+            }
+            Ok(None) => Err(
+                "Driver-recovery protection is not running, so Auto-tune paused for safety.".into(),
+            ),
+            Err(reason) => Err(format!(
+                "Driver-recovery protection couldn't start ({reason}), so Auto-tune paused for safety."
+            )),
+        }
     }
 }
 
@@ -1078,8 +1177,8 @@ struct Keepalive {
 }
 
 impl Keepalive {
-    fn start() -> Option<Self> {
-        let exe = find_bench_exe()?;
+    fn start() -> Result<Self, String> {
+        let exe = find_bench_exe().ok_or_else(|| "millivolt-bench.exe not found".to_string())?;
         let job = KillOnCloseJob::new().ok();
         let mut child = Command::new(&exe)
             .arg(millivolt_shared::WorkloadScene::KEEPALIVE_ARG)
@@ -1088,17 +1187,23 @@ impl Keepalive {
             .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .inspect_err(|e| warn!(error = %e, "couldn't start the Auto-tune keepalive"))
-            .ok()?;
+            .map_err(|e| {
+                warn!(error = %e, "couldn't start the Auto-tune keepalive");
+                e.to_string()
+            })?;
         if let Some(ref j) = job {
             let _ = j.assign_child(&child);
         }
-        info!(pid = child.id(), "Auto-tune keepalive started");
-        Some(Self {
+        info!(pid = child.id(), "driver-recovery keepalive started");
+        Ok(Self {
             stdin: child.stdin.take(),
             child,
             _job: job,
         })
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 }
 

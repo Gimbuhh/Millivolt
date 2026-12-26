@@ -28,6 +28,9 @@ impl Clock for WindowsClock {
     fn now_unix_ms(&self) -> u64 {
         SystemClock.now_unix_ms()
     }
+    fn monotonic_ms(&self) -> u64 {
+        SystemClock.monotonic_ms()
+    }
 
     fn awake_ms(&self) -> Option<u64> {
         let mut ticks = 0;
