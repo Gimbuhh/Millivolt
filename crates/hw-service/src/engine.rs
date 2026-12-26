@@ -114,6 +114,8 @@ pub struct ServiceEngine<T, C, A, E> {
     reload_check: Option<ReloadCheck>,
     /// The reset to Stock after a counted driver reset, until the read-back confirms it.
     crash_reset: Option<ReloadCheck>,
+    // Boot-relative time must never be restored from the journal.
+    accounted_awake_s: Option<u64>,
     storage: StateStorage,
     daily: DailyStore,
     journal: RunJournal,
@@ -189,6 +191,7 @@ where
             .filter(|run| !run.clean_shutdown)
             .cloned();
 
+        let mut tripped_safe_mode = false;
         if interrupted_apply || unclean_run.is_some() {
             let affected_profile = leftover_lock
                 .as_ref()
@@ -206,7 +209,7 @@ where
             // Close the prior run entry.
             journal.active_run = None;
 
-            let tripped_safe_mode = Self::record_incident_in_journal(
+            tripped_safe_mode = Self::record_incident_in_journal(
                 &mut journal,
                 IncidentKind::UncleanStop,
                 now,
@@ -221,18 +224,6 @@ where
                 Err(e) => {
                     error!(error = %e, "couldn't record the unclean stop; not applying anything");
                     hold = true;
-                }
-            }
-
-            // If Safe Mode tripped on startup (including a service restart without a full OS reboot),
-            // actively ensure the GPU is returned to stock (best effort, only when storage ACLs are Healthy).
-            if tripped_safe_mode {
-                error!("Safe Mode tripped on startup after unclean stops; resetting GPU to stock");
-                if matches!(acl.verify_storage_health(), StorageHealth::Healthy) {
-                    let gpu = daily.profile.as_ref().map(|p| p.gpu).unwrap_or_default();
-                    if let Err(e) = reset_and_confirm(tuner.as_ref(), gpu) {
-                        warn!(error = %e, "best-effort reset_to_stock during startup Safe Mode trip failed");
-                    }
                 }
             }
         } else if journal.active_run.is_some() {
@@ -267,7 +258,7 @@ where
         }
         let system_events = storage.load_system_events().unwrap_or_default();
 
-        Self {
+        let mut engine = Self {
             tuner,
             clock,
             acl,
@@ -280,6 +271,7 @@ where
             display_reloads: Arc::new(NoDisplayReloads),
             reload_check: None,
             crash_reset: None,
+            accounted_awake_s: None,
             storage,
             daily,
             journal,
@@ -298,7 +290,11 @@ where
                 ..system_events
             },
             reference_curve_stored: curve.is_some(),
+        };
+        if tripped_safe_mode {
+            engine.reset_for_safety(DRIVER_RELOAD_RETRIES);
         }
+        engine
     }
 
     /// Shared handle to the privileged CPU sensor reader so pipe handlers can serve read-only
@@ -583,22 +579,47 @@ where
     fn reset_after_crash(&mut self, check: ReloadCheck) {
         // Something else was applied since (the user turned Undervolt on, or chose Stock).
         let retry = check.retries_left < DRIVER_RELOAD_RETRIES;
+        if self.journal.safe_mode.is_some() {
+            self.reset_for_safety(check.retries_left);
+            return;
+        }
         if !self.daily.paused
             || (retry && !matches!(self.active_tuning, ActiveTuningState::ApplyMismatch { .. }))
         {
             return;
         }
-        if let Err(e) = self.require_healthy_storage() {
-            error!(error = %e, "can't reset to stock after a driver reset (storage is not healthy)");
-            self.mark_reset_unconfirmed(
-                "storage is not secure, so the GPU could not be reset after a driver reset",
-                None,
-            );
+        if !self.safety_reset_allowed() {
             return;
         }
         self.pending_lock_clear_at_unix_s = None;
         let _ = self.storage.remove_applying_lock();
         self.advance_daily_uptime();
+        self.try_safety_reset(check.retries_left);
+        if let Err(e) = self.close_daily_run_cleanly() {
+            warn!(error = %e, "failed to close the Daily run after a driver reset");
+        }
+    }
+
+    fn reset_for_safety(&mut self, retries_left: u8) {
+        if self.safety_reset_allowed() {
+            self.try_safety_reset(retries_left);
+        }
+    }
+
+    fn safety_reset_allowed(&mut self) -> bool {
+        self.crash_reset = None;
+        if let Err(e) = self.require_healthy_storage() {
+            error!(error = %e, "cannot reset to Stock with unhealthy storage");
+            self.mark_reset_unconfirmed(
+                "storage is not secure, so the GPU could not be reset",
+                self.daily.profile.as_ref().map(|p| p.id.clone()),
+            );
+            return false;
+        }
+        true
+    }
+
+    fn try_safety_reset(&mut self, retries_left: u8) {
         let gpu = self
             .daily
             .profile
@@ -606,23 +627,20 @@ where
             .map(|p| p.gpu)
             .unwrap_or_default();
         match self.reset_to_confirmed_stock(gpu) {
-            Ok(_) => info!("driver reset under the everyday profile: the GPU is back at stock"),
-            Err(e) if check.retries_left > 0 => {
-                warn!(error = %e, retries_left = check.retries_left, "reset to stock after a driver reset failed; trying again");
+            Ok(_) => info!("safety reset confirmed Stock"),
+            Err(e) if retries_left > 0 => {
+                warn!(error = %e, retries_left, "safety reset to stock failed; trying again");
                 self.crash_reset = Some(ReloadCheck {
                     at_unix_s: self
                         .clock
                         .now_unix_s()
                         .saturating_add(DRIVER_RELOAD_RETRY_S),
-                    retries_left: check.retries_left - 1,
+                    retries_left: retries_left - 1,
                 });
             }
             Err(e) => {
-                error!(error = %e, "reset to stock after a driver reset failed after every retry")
+                error!(error = %e, "safety reset to stock failed after every retry")
             }
-        }
-        if let Err(e) = self.close_daily_run_cleanly() {
-            warn!(error = %e, "failed to close the Daily run after a driver reset");
         }
     }
 
@@ -1057,23 +1075,8 @@ where
                 self.pending_auto_apply = None;
                 self.pending_lock_clear_at_unix_s = None;
                 let _ = self.storage.remove_applying_lock();
-                let gpu = self
-                    .daily
-                    .profile
-                    .as_ref()
-                    .map(|p| p.gpu)
-                    .unwrap_or_default();
                 let profile = self.daily.profile.as_ref().map(|p| p.id.clone());
-                if matches!(self.acl.verify_storage_health(), StorageHealth::Healthy) {
-                    if let Err(e) = self.reset_to_confirmed_stock(gpu) {
-                        warn!(error = %e, "best-effort reset_to_stock during manual EnterSafeMode failed");
-                    }
-                } else {
-                    self.mark_reset_unconfirmed(
-                        "storage is not secure, so the GPU could not be reset",
-                        profile.clone(),
-                    );
-                }
+                self.reset_for_safety(DRIVER_RELOAD_RETRIES);
                 self.close_daily_run_cleanly()?;
                 self.journal.safe_mode = Some(PersistedSafeMode {
                     reason: SafeModeReason::Manual,
@@ -1403,6 +1406,7 @@ where
         }
 
         let after_now = self.clock.now_unix_s();
+        self.accounted_awake_s = self.clock.awake_ms().map(|ms| ms / 1_000);
         self.journal.active_run = Some(ActiveDailyRun {
             profile_id: profile.id.clone(),
             active_since_unix_s: after_now,
@@ -1434,6 +1438,7 @@ where
     ) -> Result<millivolt_shared::TunerStatus, ServiceError> {
         match reset_and_confirm(self.tuner.as_ref(), gpu) {
             Ok(status) => {
+                self.crash_reset = None;
                 self.set_active_tuning(ActiveTuningState::Stock, None);
                 Ok(status)
             }
@@ -1585,6 +1590,7 @@ where
         };
         if let ActiveTuningState::DailyActive { profile_id } = &restored {
             let now = self.clock.now_unix_s();
+            self.accounted_awake_s = self.clock.awake_ms().map(|ms| ms / 1_000);
             self.journal.active_run = Some(ActiveDailyRun {
                 profile_id: profile_id.clone(),
                 active_since_unix_s: now,
@@ -1605,15 +1611,7 @@ where
         self.pending_auto_apply = None;
         self.pending_lock_clear_at_unix_s = None;
         let _ = self.storage.remove_applying_lock();
-        let gpu = self
-            .daily
-            .profile
-            .as_ref()
-            .map(|p| p.gpu)
-            .unwrap_or_default();
-        if let Err(e) = self.reset_to_confirmed_stock(gpu) {
-            error!(error = %e, "reset_to_stock failed during Safe Mode trip");
-        }
+        self.reset_for_safety(DRIVER_RELOAD_RETRIES);
         self.journal.active_run = None;
         if let Err(e) = self.storage.save_journal(&self.journal) {
             error!(error = %e, "failed to persist Safe Mode state to journal.json");
@@ -1640,7 +1638,13 @@ where
         let Some(ref mut run) = self.journal.active_run else {
             return;
         };
-        let delta = now.saturating_sub(run.last_accounted_unix_s);
+        let Some(awake) = self.clock.awake_ms().map(|ms| ms / 1_000) else {
+            return;
+        };
+        let Some(previous) = self.accounted_awake_s.replace(awake) else {
+            return;
+        };
+        let delta = awake.saturating_sub(previous);
         if delta == 0 {
             return;
         }
@@ -2126,6 +2130,38 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_session_as_everyday_replaces_the_sign_in_voltage() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        let mut profile = daily_uv_profile();
+        for mode in [ApplyMode::Session, ApplyMode::Daily] {
+            if mode == ApplyMode::Daily {
+                profile.curve = CurveSpec::Custom {
+                    max_mv: 950,
+                    mhz_at_max: Some(2650),
+                };
+            }
+            let response = h.engine.handle_request(
+                ServiceRequest::ApplyProfile {
+                    profile: profile.clone(),
+                    mode,
+                },
+                true,
+            );
+            assert!(matches!(response, ServiceResponse::ApplyResult { .. }));
+            h.clock.advance_secs(APPLY_LOCK_SETTLE_S);
+            h.engine.tick();
+        }
+        h.engine.on_clean_shutdown();
+        h.tuner.clear_calls();
+        h.reboot();
+        h.engine.on_session_logon();
+        h.clock.advance_secs(20);
+        h.engine.tick();
+        assert!(h.tuner.calls().contains(&MockTunerCall::Apply(profile)));
+    }
+
+    #[test]
     fn boot_never_auto_applies_before_logon_then_honors_delay() {
         let mut h = TestHarness::new();
         let resp = h.engine.handle_request(
@@ -2376,7 +2412,15 @@ mod tests {
         h.clock.advance_secs(60);
         h.engine.tick();
         h.tuner.clear_calls();
+        h.tuner.set_next_reset_leaves_tuned();
         h.reboot();
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { .. }
+        ));
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
         assert!(
             h.tuner
                 .calls()
@@ -2529,6 +2573,37 @@ mod tests {
     }
 
     #[test]
+    fn safe_mode_stays_on_while_a_failed_reset_is_retried() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        h.clock.advance_secs(60);
+        let now = h.clock.now_unix_s();
+        for timestamp_unix_s in [now - 40, now] {
+            h.tdr.push(TdrEvent {
+                timestamp_unix_s,
+                kind: TdrEventKind::Display4101,
+            });
+        }
+        h.tuner.set_next_reset_leaves_tuned();
+        h.engine.tick();
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::SafeMode { .. }
+        ));
+        assert!(matches!(
+            h.engine.state().active_tuning,
+            ActiveTuningState::ApplyMismatch { .. }
+        ));
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::SafeMode { .. }
+        ));
+    }
+
+    #[test]
     fn a_failed_reset_after_a_crash_is_tried_again_until_stock_is_confirmed() {
         let mut h = TestHarness::new();
         h.apply_daily_and_settle();
@@ -2616,6 +2691,13 @@ mod tests {
         assert_eq!(h.engine.state().driver_resets_24h, 1);
         // The reset put the card back to stock; the user turns Undervolt back on.
         h.apply_daily_and_settle();
+        assert_eq!(h.engine.state().driver_resets_24h, 1);
+
+        let before = h.engine.journal.total_daily_uptime_s;
+        h.clock.set_unix_s(h.clock.now_unix_s() + 9 * 3600);
+        h.engine.on_power_resume();
+        h.engine.tick();
+        assert_eq!(h.engine.journal.total_daily_uptime_s, before);
         assert_eq!(h.engine.state().driver_resets_24h, 1);
 
         // Advance 8 hours of crash-free Daily uptime -> counters reset to 0.
@@ -3088,6 +3170,14 @@ mod tests {
         assert!(matches!(
             state.active_tuning,
             ActiveTuningState::ApplyMismatch { .. }
+        ));
+
+        h.clock.advance_secs(DRIVER_RELOAD_RETRY_S);
+        h.engine.tick();
+        assert_eq!(h.engine.state().active_tuning, ActiveTuningState::Stock);
+        assert!(matches!(
+            h.engine.state().safety,
+            SafetyState::SafeMode { .. }
         ));
 
         // A reset that reads back stock clears the mismatch.

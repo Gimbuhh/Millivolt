@@ -190,14 +190,41 @@ fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
     if !s.service_connected {
         return (crate::widgets::service_unavailable_text(s).0.into(), CORAL);
     }
-    let svc = s.service_state.as_ref();
+    status_pill_for_service(s.service_state.as_ref(), s.tray_state, s.bench.kind, |id| {
+        profile_short(s, id)
+    })
+}
+
+fn status_pill_for_service(
+    svc: Option<&millivolt_shared::ServiceState>,
+    tray_state: TrayVisualState,
+    bench_kind: SessionKind,
+    short: impl Fn(&str) -> String,
+) -> (SharedString, u32) {
     if matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. })) {
-        return ("Safe Mode · Stock".into(), CORAL);
+        let unconfirmed = matches!(
+            svc.map(|v| &v.active_tuning),
+            Some(ActiveTuningState::ApplyMismatch { .. })
+        );
+        return (
+            if unconfirmed {
+                "Safe Mode · Unconfirmed".into()
+            } else {
+                "Safe Mode · Stock".into()
+            },
+            CORAL,
+        );
     }
-    if s.tray_state == TrayVisualState::Benchmark {
-        let text = if s.bench.kind == SessionKind::StressTest {
+    if let Some(SafetyState::AutoApplyPending { seconds_left }) = svc.map(|v| &v.safety) {
+        return (
+            format!("Applying everyday profile in {seconds_left} s").into(),
+            AMBER,
+        );
+    }
+    if tray_state == TrayVisualState::Benchmark {
+        let text = if bench_kind == SessionKind::StressTest {
             "Stress test running"
-        } else if s.bench.kind == SessionKind::AutoTune {
+        } else if bench_kind == SessionKind::AutoTune {
             "Auto-tune running"
         } else {
             "Benchmark running"
@@ -206,11 +233,11 @@ fn status_pill(s: &DesktopStateSnapshot) -> (SharedString, u32) {
     }
     match svc.map(|v| &v.active_tuning) {
         Some(ActiveTuningState::SessionActive { profile_id }) => (
-            format!("{} · Until reboot", profile_short(s, profile_id.as_str())).into(),
+            format!("{} · Until reboot", short(profile_id.as_str())).into(),
             mint(),
         ),
         Some(ActiveTuningState::DailyActive { profile_id }) => (
-            format!("{} · Every day", profile_short(s, profile_id.as_str())).into(),
+            format!("{} · Every day", short(profile_id.as_str())).into(),
             mint(),
         ),
         Some(ActiveTuningState::ApplyMismatch { .. }) => ("Settings unconfirmed".into(), AMBER),
@@ -234,15 +261,8 @@ pub fn profile_short(s: &DesktopStateSnapshot, id: &str) -> String {
 /// live core-voltage sensor on NVIDIA's public APIs, so the strip shows the undervolt *cap*.
 pub fn stats_strip(s: &DesktopStateSnapshot) -> Vec<(&'static str, String)> {
     let gpu = s.telemetry.as_ref().map(|t| &t.gpu);
-    let in_safe_mode = matches!(
-        s.service_state.as_ref().map(|v| &v.safety),
-        Some(SafetyState::SafeMode { .. })
-    );
-    let cap = match (in_safe_mode, s.active_cap_mv) {
-        (true, _) => "Stock".to_string(),
-        (false, Some(mv)) => format!("{mv} mV"),
-        (false, None) => "Stock".to_string(),
-    };
+    let svc = s.service_state.as_ref().filter(|_| s.service_connected);
+    let cap = uv_cap_text(svc, s.active_cap_mv);
     vec![
         ("GPU", opt(gpu.and_then(|g| g.temp_c), "°C")),
         (
@@ -253,6 +273,19 @@ pub fn stats_strip(s: &DesktopStateSnapshot) -> Vec<(&'static str, String)> {
         ("Power", opt(gpu.and_then(|g| g.power_w), " W")),
         ("Fans", fans(gpu)),
     ]
+}
+
+fn uv_cap_text(svc: Option<&millivolt_shared::ServiceState>, active_cap_mv: Option<u32>) -> String {
+    let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
+    match svc.map(|v| &v.active_tuning) {
+        None => "n/a".to_string(),
+        Some(ActiveTuningState::ApplyMismatch { .. }) => "Unconfirmed".to_string(),
+        Some(_) if in_safe_mode => "Stock".to_string(),
+        Some(_) => match active_cap_mv {
+            Some(mv) => format!("{mv} mV"),
+            None => "Stock".to_string(),
+        },
+    }
 }
 
 fn opt(v: Option<f32>, suffix: &str) -> String {
@@ -297,5 +330,65 @@ mod tests {
         assert_eq!(opt(None, "°C"), "n/a");
         assert_eq!(opt(Some(f32::NAN), " W"), "n/a");
         assert_eq!(opt(Some(58.4), "°C"), "58°C");
+    }
+
+    #[test]
+    fn status_pill_and_footer_show_countdown_offline_and_unconfirmed_safe_mode() {
+        let mut svc = millivolt_shared::ServiceState {
+            storage: millivolt_shared::StorageHealth::Healthy,
+            safety: SafetyState::AutoApplyPending { seconds_left: 12 },
+            active_tuning: ActiveTuningState::Stock,
+            session_profile: None,
+            daily_profile: None,
+            daily_paused: false,
+            daily_paused_by_reset: false,
+            auto_apply: millivolt_shared::AutoApplySettings {
+                enabled: true,
+                logon_delay_s: 20,
+                on_resume: true,
+            },
+            unclean_stops_24h: 0,
+            driver_resets_24h: 0,
+            pending_reboot: false,
+            component_activity: None,
+            last_driver_reset_unix_s: None,
+            previous_boot_clean: None,
+            reference_curve_stored: false,
+            daily_incidents: None,
+            file_recovery: Vec::new(),
+        };
+        assert_eq!(
+            status_pill_for_service(
+                Some(&svc),
+                TrayVisualState::Benchmark,
+                SessionKind::StressTest,
+                |id| id.to_string(),
+            )
+            .0
+            .as_ref(),
+            "Applying everyday profile in 12 s"
+        );
+
+        svc.safety = SafetyState::SafeMode {
+            reason: millivolt_shared::SafeModeReason::Manual,
+            profile: None,
+        };
+        svc.active_tuning = ActiveTuningState::ApplyMismatch {
+            profile_id: millivolt_shared::ProfileId::new("eff").unwrap(),
+            detail: "reset failed".into(),
+        };
+        assert_eq!(
+            status_pill_for_service(
+                Some(&svc),
+                TrayVisualState::SafeMode,
+                SessionKind::StressTest,
+                |id| id.to_string(),
+            )
+            .0
+            .as_ref(),
+            "Safe Mode · Unconfirmed"
+        );
+        assert_eq!(uv_cap_text(Some(&svc), Some(900)), "Unconfirmed");
+        assert_eq!(uv_cap_text(None, Some(900)), "n/a");
     }
 }

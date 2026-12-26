@@ -349,6 +349,8 @@ struct Candidate {
 /// Each observation must match the pending trial.
 pub struct Search {
     hardened: bool,
+    /// Checkpoint v11 rechecks earlier results and handles interrupted screens conservatively.
+    recheck: bool,
     limit_candidate: Option<(i32, Score)>,
     // Balanced has a different core and checks its own combined power on verification.
     balanced_memory: Option<(i32, Score)>,
@@ -396,7 +398,7 @@ pub struct Search {
     /// Searches started since v1.2.0 screen with the 45 s mix, may end verification early and
     /// stop the clock search past Stock's power. Checkpoints from earlier builds replay without.
     fast: bool,
-    /// Every observed failure, `(mV, MHz, memory offset)`. Verification near one runs in full.
+    /// Failed or interrupted trials, `(mV, MHz, memory offset)`. Verification near one runs in full.
     failures: Vec<(u32, u32, i32)>,
     current: Option<Candidate>,
     comparison: Option<Score>,
@@ -464,6 +466,7 @@ impl Search {
             memory: None,
             memory_offset: 0,
             hardened: true,
+            recheck: true,
             limit_candidate: None,
             balanced_memory: None,
             lower_memory: None,
@@ -503,6 +506,7 @@ impl Search {
     pub fn legacy(mut self) -> Self {
         self.fast = false;
         self.hardened = false;
+        self.recheck = false;
         self.limit_first = false;
         if let Decision::Test(trial) = &mut self.decision {
             trial.cycle = StressCycle::Full;
@@ -514,6 +518,7 @@ impl Search {
     /// Replay a checkpoint written before the memory search tried the card's limit first.
     pub fn memory_ladder(mut self) -> Self {
         self.hardened = false;
+        self.recheck = false;
         self.limit_first = false;
         self
     }
@@ -1307,13 +1312,24 @@ impl Search {
     // Never replay a point that was in flight at a hard interruption. The journal
     // distinguishes this precaution from an observed instability.
     fn skip_interrupted(&mut self, trial: &Trial) -> Result<(), SearchError> {
-        let Some((max_mv, _)) = adaptive::target(&trial.profile) else {
+        let Some((max_mv, mhz)) = adaptive::target(&trial.profile) else {
             return Err(SearchError::UnexpectedTrial);
         };
         let offset = match trial.profile.memory {
             MemorySpec::OffsetMhz(mhz) => mhz,
             _ => 0,
         };
+        if self.recheck {
+            // Require full verification nearby without reporting a measured instability.
+            self.failures.push((max_mv, mhz, offset));
+            if trial.stage == Stage::TuneMemory && self.limit_candidate.take().is_some() {
+                // Losing the lower comparison cannot establish that the higher limit is safe.
+                self.balanced_memory = None;
+                self.lower_memory = None;
+                self.memory_fallback(offset);
+                return Ok(());
+            }
+        }
         if self.hardened
             && matches!(trial.stage, Stage::Verify | Stage::Compare | Stage::Confirm)
             && let Some(candidate) = self.current
@@ -1341,6 +1357,19 @@ impl Search {
             );
         }
         Ok(())
+    }
+
+    fn requeue_results(&mut self, invalid: impl Fn(&TuningProfile) -> bool) {
+        if self.recheck {
+            self.results.retain(|result| {
+                if invalid(&result.profile) {
+                    self.queue.extend(result.goals.iter().copied());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
 
     /// `unstable`: the trial failed or was cut short, not just missed a target.
@@ -1371,6 +1400,14 @@ impl Search {
                 self.advance_memory(offset, None)
             }
             Stage::TuneMemory => {
+                if self.recheck && offset == 0 {
+                    if unstable {
+                        self.unstable.push((mv, self.clock));
+                    } else {
+                        self.rejected
+                            .extend(Goal::ALL.map(|goal| (goal, mv, self.clock)));
+                    }
+                }
                 if unstable && self.balanced_memory.is_some_and(|(m, _)| m >= offset) {
                     self.balanced_memory = None;
                     self.lower_memory = None;
@@ -1417,6 +1454,9 @@ impl Search {
                     if unstable {
                         self.memory_offset = 0;
                         self.balanced_memory = None;
+                        self.requeue_results(
+                            |p| matches!(p.memory, MemorySpec::OffsetMhz(n) if n > 0),
+                        );
                     }
                     self.test(Stage::Verify, candidate.goal, mv, 0);
                     return;
@@ -1427,6 +1467,11 @@ impl Search {
                 };
                 if unstable {
                     self.unstable.push((candidate.mv, candidate.mhz));
+                    self.requeue_results(|p| {
+                        adaptive::target(p).is_some_and(|(mv, mhz)| {
+                            mhz >= candidate.mhz && mv < candidate.mv + MARGIN_MV
+                        })
+                    });
                 } else {
                     self.rejected.push((goal, candidate.mv, candidate.mhz));
                 }

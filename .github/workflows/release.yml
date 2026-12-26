@@ -99,8 +99,8 @@ jobs:
         shell: powershell
         run: |
           cargo fmt --all --check; if ($LASTEXITCODE -ne 0) { throw "fmt" }
-          cargo clippy --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { throw "clippy" }
-          cargo test --workspace; if ($LASTEXITCODE -ne 0) { throw "tests" }
+          cargo clippy --locked --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { throw "clippy" }
+          cargo test --locked --workspace; if ($LASTEXITCODE -ne 0) { throw "tests" }
 
   installer:
     needs: check
@@ -160,9 +160,9 @@ jobs:
           $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
           # The draft gets the current signed list, so keep the new one apart until then.
           Copy-Item components-manifest.json target\components-manifest.json
-          cargo run -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
+          cargo run --locked -q -p millivolt-manifest-tool -- set-component --manifest target\components-manifest.json --id millivolt_app --version $env:VERSION --url $url --file "target\installer\$file"
           if ($LASTEXITCODE -ne 0) { throw "set-component failed" }
-          cargo run -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
+          cargo run --locked -q -p millivolt-manifest-tool -- bump --manifest target\components-manifest.json --published-at $now
           if ($LASTEXITCODE -ne 0) { throw "bump failed" }
 
       - name: Upload the new manifest

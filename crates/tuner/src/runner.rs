@@ -19,7 +19,7 @@ use millivolt_win32::process::{
 use tracing::{info, warn};
 
 use crate::UPSTREAM_LOGON_TASK_NAME;
-use crate::active::{ResolvedTuner, resolve_active_tuner};
+use crate::active::{ResolvedTuner, pinned_fallback, resolve_active_tuner};
 use crate::argv::{
     build_apply_args, build_capture_reference_args, build_clear_args, build_status_args,
 };
@@ -148,11 +148,42 @@ impl SidecarTuner {
         &self.config
     }
 
+    fn resolve_verified_tuner(&self) -> Result<ResolvedTuner, ServiceError> {
+        let bin = self.config.resolve();
+        match verify_tuner_before_launch(&self.config.storage_root, &bin.exe, &bin.sha256) {
+            Ok(()) => Ok(bin),
+            Err(ServiceError::StorageInsecure { reason }) => {
+                Err(ServiceError::StorageInsecure { reason })
+            }
+            Err(err) if matches!(self.config.binary, TunerBinary::Active) => {
+                let pinned = pinned_fallback(&self.config.storage_root);
+                if bin.exe != pinned.exe
+                    && verify_tuner_before_launch(
+                        &self.config.storage_root,
+                        &pinned.exe,
+                        &pinned.sha256,
+                    )
+                    .is_ok()
+                {
+                    warn!(
+                        failed = %bin.exe.display(),
+                        error = %err,
+                        fallback = %pinned.exe.display(),
+                        "tuner verification failed; falling back to bundled pinned version"
+                    );
+                    Ok(pinned)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     fn execute_tuner(&self, args: &[String]) -> Result<ProcessOutput, ServiceError> {
         with_tuner_exec_lock(|| {
-            let bin = self.config.resolve();
             // Re-verify protected ACLs and SHA-256 immediately before EVERY launch.
-            verify_tuner_before_launch(&self.config.storage_root, &bin.exe, &bin.sha256)?;
+            let bin = self.resolve_verified_tuner()?;
 
             match self.config.execution_mode {
                 ExecutionMode::DirectOnly => self.run_direct(&bin.exe, args),

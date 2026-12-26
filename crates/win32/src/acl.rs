@@ -1,8 +1,11 @@
 //! Security descriptor, SDDL, and protected storage ACL inspection.
 
 use std::ffi::c_void;
+use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::ptr;
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
 
 use millivolt_shared::StorageHealth;
 use windows::Win32::Foundation::BOOL;
@@ -33,9 +36,9 @@ use crate::{Win32Error, to_wide_null, to_wide_str};
 /// - Protected DACL (`P`, no inheritance)
 /// - `SY` (SYSTEM): Generic All (`GA`)
 /// - `BA` (Builtin Administrators): Generic All (`GA`)
-/// - `IU` (INTERACTIVE, S-1-5-4): Generic Read + Generic Write (`GRGW`)
+/// - `IU` (INTERACTIVE, S-1-5-4): file read/write without FILE_CREATE_PIPE_INSTANCE
 /// - Nothing for `Everyone`, `NETWORK`, or anonymous.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;IU)";
 
 /// Protected storage DACL for directories under `%ProgramData%\Millivolt\`:
 /// owner Administrators, inheritance disabled (`P`), SYSTEM + Administrators full control,
@@ -166,9 +169,13 @@ fn is_privileged_sid(sid: PSID, system_sid: &[u8], admins_sid: &[u8]) -> bool {
 /// 4. Explicit non-null DACL with NO `ACCESS_ALLOWED` ACE granting write/delete/ACL-change
 ///    rights to any SID other than `SYSTEM` or `Administrators`.
 pub fn verify_protected_path(path: &Path) -> Result<(), String> {
+    inspect_path(path, true)
+}
+
+fn inspect_path(path: &Path, require_protected: bool) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
-    if meta.file_type().is_symlink() {
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(format!(
             "path '{}' is a symlink/reparse point",
             path.display()
@@ -218,7 +225,7 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
         GetSecurityDescriptorControl(sd, &mut control, &mut revision)
             .map_err(|e| format!("GetSecurityDescriptorControl failed: {e}"))?;
     }
-    if (control & SE_DACL_PROTECTED.0) == 0 {
+    if require_protected && (control & SE_DACL_PROTECTED.0) == 0 {
         return Err(format!(
             "DACL inheritance is NOT disabled (SE_DACL_PROTECTED missing) on '{}'",
             path.display()
@@ -255,7 +262,10 @@ pub fn verify_protected_path(path: &Path) -> Result<(), String> {
             // SAFETY: GetAce returns an entry in the live descriptor. Every entry
             // starts with an ACE_HEADER, but only allow entries have this layout.
             let header = ace.cast::<ACE_HEADER>().as_ref();
-            if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                return Err(format!("unsupported ACE on '{}'", path.display()));
+            }
+            {
                 if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
                     return Err(format!("GetAce({idx}) returned a truncated allow entry"));
                 }
@@ -298,8 +308,22 @@ pub fn verify_storage_paths(root: &Path, subpaths: &[&Path]) -> StorageHealth {
     }
 
     for sub in subpaths {
-        if let Err(reason) = verify_protected_path(sub) {
-            return StorageHealth::Insecure { reason };
+        let Ok(relative) = sub.strip_prefix(root) else {
+            return StorageHealth::Insecure {
+                reason: "path outside storage".into(),
+            };
+        };
+        let mut current = root.to_path_buf();
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return StorageHealth::Insecure {
+                    reason: "invalid storage path".into(),
+                };
+            };
+            current.push(name);
+            if let Err(reason) = verify_protected_path(&current) {
+                return StorageHealth::Insecure { reason };
+            }
         }
         match std::fs::canonicalize(sub) {
             Ok(canon) => {
@@ -328,7 +352,7 @@ pub fn verify_storage_paths(root: &Path, subpaths: &[&Path]) -> StorageHealth {
 /// one existing path. Requires SYSTEM or an elevated administrator (it sets the owner).
 pub fn apply_protected_dacl(path: &Path) -> Result<(), Win32Error> {
     let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(Win32Error::Api {
             api: "apply_protected_dacl",
             message: format!(
@@ -389,6 +413,7 @@ pub fn apply_protected_dacl(path: &Path) -> Result<(), Win32Error> {
 /// Create `dir` (and missing parents below `root`) and give every directory created here the
 /// protected storage DACL, so it passes [`verify_protected_path`]. `dir` must be inside `root`.
 pub fn create_protected_dir_all(root: &Path, dir: &Path) -> Result<(), Win32Error> {
+    check_directory(root)?;
     let rel = dir.strip_prefix(root).map_err(|_| Win32Error::Api {
         api: "create_protected_dir_all",
         message: format!("'{}' is not inside '{}'", dir.display(), root.display()),
@@ -404,30 +429,76 @@ pub fn create_protected_dir_all(root: &Path, dir: &Path) -> Result<(), Win32Erro
                 });
             }
         }
-        if !current.exists() {
-            std::fs::create_dir(&current)?;
-            apply_protected_dacl(&current)?;
+        if !current.try_exists()? {
+            create_directory(&current)?;
         }
+        check_directory(&current)?;
     }
     Ok(())
 }
 
-/// Apply the protected DACL to `root` and every directory and file below it (installer repair).
-pub fn protect_tree(root: &Path) -> Result<(), Win32Error> {
-    apply_protected_dacl(root)?;
-    if std::fs::symlink_metadata(root)?.is_dir() {
-        for entry in std::fs::read_dir(root)? {
-            let entry = entry?;
-            if entry.file_type()?.is_symlink() {
-                return Err(Win32Error::Api {
-                    api: "protect_tree",
-                    message: format!("reparse point inside storage: '{}'", entry.path().display()),
-                });
-            }
-            protect_tree(&entry.path())?;
-        }
+fn check_directory(path: &Path) -> Result<(), Win32Error> {
+    verify_protected_path(path).map_err(|message| Win32Error::Api {
+        api: "protected directory",
+        message,
+    })?;
+    if !path.is_dir() {
+        return Err(Win32Error::Api {
+            api: "protected directory",
+            message: path.display().to_string(),
+        });
     }
     Ok(())
+}
+
+fn create_directory(path: &Path) -> Result<(), Win32Error> {
+    let sd = OwnedSecurityDescriptor::from_sddl(STORAGE_DIR_SDDL)?;
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.as_ptr(),
+        bInheritHandle: BOOL(0),
+    };
+    let wide = to_wide_null(path.as_os_str());
+    // SAFETY: the terminated path and descriptor stay alive throughout creation.
+    unsafe { CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attrs)) }.map_err(|e| Win32Error::Api {
+        api: "CreateDirectoryW",
+        message: e.to_string(),
+    })
+}
+
+// Ordinary state files can inherit from a trusted directory. Inspect each entry
+// before descending, and never promote an existing weak tree by rewriting its ACL.
+fn trusted_contents(dir: &Path) -> Result<bool, std::io::Error> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if inspect_path(&path, false).is_err() || (path.is_dir() && !trusted_contents(&path)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Installer only. A competing creator must make setup fail, never supply the new root.
+pub fn prepare_storage_root(root: &Path) -> Result<(), Win32Error> {
+    match std::fs::symlink_metadata(root) {
+        Ok(_) if check_directory(root).is_ok() && trusted_contents(root)? => return Ok(()),
+        Ok(_) => {
+            let mut aside = root.as_os_str().to_owned();
+            aside.push(format!(
+                ".untrusted.{}.{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            std::fs::rename(root, aside)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    create_directory(root)?;
+    check_directory(root)
 }
 
 #[cfg(test)]
@@ -444,6 +515,18 @@ mod tests {
 
     #[test]
     fn pipe_sddl_parses_cleanly() {
+        let rights = PIPE_SDDL
+            .strip_suffix(";;;IU)")
+            .unwrap()
+            .rsplit_once(";;")
+            .unwrap()
+            .1;
+        let mask = u32::from_str_radix(rights.strip_prefix("0x").unwrap(), 16).unwrap();
+        assert_eq!(
+            mask & (FILE_APPEND_DATA.0 | GENERIC_WRITE.0 | GENERIC_ALL.0),
+            0
+        );
+        assert_ne!(mask & FILE_WRITE_DATA.0, 0);
         let sd = OwnedSecurityDescriptor::from_sddl(PIPE_SDDL).expect("SDDL should parse");
         assert!(!sd.as_ptr().is_null());
     }

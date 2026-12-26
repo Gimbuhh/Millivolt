@@ -4,6 +4,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
 const read = file => readFileSync("dist/io.github.gimbuhh.millivolt.sdPlugin/" + file, "utf8");
+test("plugin includes the complete Lit license for the inspector", () => {
+    const license = readFileSync("vendor/LIT-LICENSE.txt", "utf8").trim();
+    assert.ok(license.startsWith("BSD 3-Clause License"));
+    assert.ok(read("LICENSE.txt").includes(license));
+});
+
 for (const name of ["sensor", "profile", "overlay"]) test(name + " inspector loads inline and only writes settings on selection", async () => {
     const {window} = new JSDOM(read(name + ".html"), {runScripts:"outside-only",url:"https://localhost/"});
     const {document} = window;

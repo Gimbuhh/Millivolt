@@ -33,7 +33,18 @@ impl SettingsTab {
 
 /// What the GPU runs now: a headline and a detail line.
 pub fn active_now(svc: &ServiceState, title: impl Fn(&str) -> String) -> (String, String) {
-    if matches!(svc.safety, SafetyState::SafeMode { .. }) {
+    let in_safe_mode = matches!(svc.safety, SafetyState::SafeMode { .. });
+    if matches!(svc.active_tuning, ActiveTuningState::ApplyMismatch { .. }) {
+        return (
+            "Unconfirmed".into(),
+            if in_safe_mode {
+                "Safe Mode is on, but the Stock reset wasn't confirmed".into()
+            } else {
+                "The GPU didn't confirm the last change".into()
+            },
+        );
+    }
+    if in_safe_mode {
         return ("Stock".into(), "Safe Mode is on".into());
     }
     match &svc.active_tuning {
@@ -54,10 +65,7 @@ pub fn active_now(svc: &ServiceState, title: impl Fn(&str) -> String) -> (String
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| "Every day".into(), |s| format!("Every day · {s}")),
         ),
-        ActiveTuningState::ApplyMismatch { .. } => (
-            "Unconfirmed".into(),
-            "The GPU didn't confirm the last change".into(),
-        ),
+        ActiveTuningState::ApplyMismatch { .. } => unreachable!(),
     }
 }
 
@@ -193,6 +201,7 @@ impl MainView {
         Some(
             crate::widgets::group()
                 .flex()
+                .flex_row()
                 .flex_wrap()
                 .gap(px(18.))
                 .px(px(16.))
@@ -512,6 +521,13 @@ mod tests {
             detail: "read-back".into(),
         };
         assert_eq!(active_now(&s, name).0, "Unconfirmed");
+        s.safety = SafetyState::SafeMode {
+            reason: SafeModeReason::Manual,
+            profile: None,
+        };
+        let (headline, detail) = active_now(&s, name);
+        assert_eq!(headline, "Unconfirmed");
+        assert!(detail.contains("Safe Mode"), "{detail}");
     }
 
     #[test]

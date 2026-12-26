@@ -35,6 +35,10 @@ pub struct EditBuffer {
     accept: fn(char) -> bool,
 }
 
+fn signed_number_char(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, '-' | '\u{2212}' | '+' | '.' | ',')
+}
+
 fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
@@ -306,9 +310,9 @@ impl TextField {
         self
     }
 
-    /// Digits plus a sign and decimal point (for offsets).
+    /// Digits, sign and decimal point or comma for offsets.
     pub fn signed_number(mut self) -> Self {
-        self.buf.accept = |ch| ch.is_ascii_digit() || ch == '-' || ch == '+' || ch == '.';
+        self.buf.accept = signed_number_char;
         self.buf.max_chars = 8;
         self
     }
@@ -634,7 +638,7 @@ impl Render for TextField {
 
 #[cfg(test)]
 mod tests {
-    use super::EditBuffer;
+    use super::{EditBuffer, signed_number_char};
 
     #[test]
     fn typing_backspace_and_cursor_moves() {
@@ -725,6 +729,19 @@ mod tests {
         b.move_home(false);
         b.delete(true);
         assert_eq!(b.text(), "mV");
+    }
+
+    #[test]
+    fn signed_offsets_keep_decimal_separators_during_typing_and_paste() {
+        let mut b = EditBuffer::new("");
+        b.accept = signed_number_char;
+        b.insert("1");
+        b.insert(",");
+        b.insert("5");
+        assert_eq!(b.text(), "1,5");
+        b.select_all();
+        b.insert("\u{2212}2,5");
+        assert_eq!(b.text(), "\u{2212}2,5");
     }
 
     #[test]

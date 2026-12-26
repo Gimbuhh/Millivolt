@@ -17,7 +17,8 @@ use std::path::PathBuf;
 // Versions 6 and 7 replay with the earlier rules.
 // Version 9: the memory search tries the card's limit first. Version 8 replays with steps.
 // Version 10 separates lost measurements from failures and rechecks memory.
-const VERSION: u32 = 10;
+// Version 11 rechecks all goals after failures and revises memory and interruption handling.
+const VERSION: u32 = 11;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,6 +146,7 @@ impl Checkpoint {
             .for_goals(&base.goals)?,
         };
         search.hardened = self.version >= 10;
+        search.recheck = self.version >= 11;
         if self.version < 8 {
             search = search.legacy();
         } else if self.version == 8 {

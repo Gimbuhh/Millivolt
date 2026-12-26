@@ -318,6 +318,7 @@ impl MainView {
                 &SettingsTab::ALL,
                 tab,
                 cx.listener(|this, t: &SettingsTab, _, cx| {
+                    this.cancel_recording();
                     this.settings_tab = *t;
                     this.scroll_tab_to_top(crate::view::NavTab::Settings);
                     cx.notify();
@@ -335,6 +336,7 @@ impl MainView {
                             Btn::Secondary,
                             true,
                             cx.listener(|this, _, _, cx| {
+                                this.cancel_recording();
                                 this.settings_tab = SettingsTab::Safety;
                                 cx.notify();
                             }),
@@ -511,16 +513,28 @@ impl MainView {
     }
 
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
-        let auto = self.auto_apply();
         let s = &self.snapshot;
+        let Some(svc) = s.service_state.as_ref().filter(|_| s.service_connected) else {
+            return grouped(vec![
+                row(
+                    "Apply my everyday profile at sign-in",
+                    Some(
+                        "Connect to the Millivolt service to view or change sign-in settings."
+                            .into(),
+                    ),
+                    badge("Unavailable", faint()),
+                )
+                .into_any_element(),
+            ]);
+        };
+        let auto = svc.auto_apply;
         let can_edit = s.service_connected && self.busy.is_none();
         let delay = self.logon_delay_draft.unwrap_or(auto.logon_delay_s);
-        let daily = s
-            .service_state
+        let daily = svc
+            .daily_profile
             .as_ref()
-            .and_then(|v| v.daily_profile.as_ref())
             .map(|p| resolve_profile_title(Some(&p.id), s));
-        let daily_paused = s.service_state.as_ref().is_some_and(|v| v.daily_paused);
+        let daily_paused = svc.daily_paused;
         let auto_sub = match daily {
             Some(title) if daily_paused => {
                 format!("Everyday profile: {title} (paused while Undervolt is off)")
@@ -1083,12 +1097,12 @@ impl MainView {
 
     fn render_safety(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        let svc = s.service_state.as_ref();
+        let svc = s.service_state.as_ref().filter(|_| s.service_connected);
         let can_act = s.service_connected && self.busy.is_none();
         let at_stock = svc.is_none_or(|v| {
             matches!(v.active_tuning, millivolt_shared::ActiveTuningState::Stock) && v.daily_paused
         });
-        let crashes = svc.map_or(0, |v| v.unclean_stops_24h + v.driver_resets_24h);
+        let crashes = svc.map(|v| v.unclean_stops_24h + v.driver_resets_24h);
         grouped(vec![
             row(
                 "Crash protection",
@@ -1097,13 +1111,13 @@ impl MainView {
                      Stock and turns on Safe Mode. Protection is always on."
                         .into(),
                 ),
-                if crashes == 0 {
-                    badge("No crashes", mint())
-                } else {
-                    badge(
-                        format!("{crashes} in the last day"),
-                        if crashes >= 2 { CORAL } else { AMBER },
-                    )
+                match crashes {
+                    None => badge("Unavailable", faint()),
+                    Some(0) => badge("No crashes", mint()),
+                    Some(n) => badge(
+                        format!("{n} in the last day"),
+                        if n >= 2 { CORAL } else { AMBER },
+                    ),
                 },
             )
             .into_any_element(),
@@ -1121,7 +1135,7 @@ impl MainView {
                     can_act && !at_stock,
                     cx.listener(|this, _, _, cx| {
                         this.run_action(
-                            "reset-stock",
+                            "reset",
                             Some("Your GPU is at Stock. The everyday profile is paused"),
                             cx,
                             |core| {

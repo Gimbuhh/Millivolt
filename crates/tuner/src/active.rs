@@ -84,15 +84,47 @@ pub fn load_active_record(storage_root: &Path) -> Result<Option<ActiveTunerRecor
     Ok(Some(record))
 }
 
-/// Resolve the binary for the next launch: the active record if valid, else the pinned fallback.
+/// Resolve the binary for the next launch: the recorded active binary if present and matching
+/// its hash, else the kept previous binary, else the bundled pinned binary.
 pub fn resolve_active_tuner(storage_root: &Path) -> ResolvedTuner {
     match load_active_record(storage_root) {
-        Ok(Some(record)) => ResolvedTuner {
-            exe: tuner_exe_path(storage_root, &record.active.version),
-            version: record.active.version,
-            sha256: record.active.sha256,
-            from_record: true,
-        },
+        Ok(Some(record)) => {
+            let active = ResolvedTuner {
+                exe: tuner_exe_path(storage_root, &record.active.version),
+                version: record.active.version,
+                sha256: record.active.sha256,
+                from_record: true,
+            };
+            if is_usable_tuner(&active.exe, &active.sha256) {
+                return active;
+            }
+            if let Some(prev) = record.previous {
+                let prev_exe = tuner_exe_path(storage_root, &prev.version);
+                if is_usable_tuner(&prev_exe, &prev.sha256) {
+                    warn!(
+                        active = %active.version,
+                        fallback = %prev.version,
+                        "active tuner is missing or damaged; falling back to previous version"
+                    );
+                    return ResolvedTuner {
+                        exe: prev_exe,
+                        version: prev.version,
+                        sha256: prev.sha256,
+                        from_record: true,
+                    };
+                }
+            }
+            let pinned = pinned_fallback(storage_root);
+            if pinned.exe != active.exe && is_usable_tuner(&pinned.exe, &pinned.sha256) {
+                warn!(
+                    active = %active.version,
+                    fallback = %pinned.version,
+                    "active tuner is missing or damaged; falling back to bundled pinned version"
+                );
+                return pinned;
+            }
+            active
+        }
         Ok(None) => pinned_fallback(storage_root),
         Err(e) => {
             warn!(error = %e, "ignoring invalid tuner-active.json; using the pinned tuner");
@@ -101,7 +133,11 @@ pub fn resolve_active_tuner(storage_root: &Path) -> ResolvedTuner {
     }
 }
 
-fn pinned_fallback(storage_root: &Path) -> ResolvedTuner {
+fn is_usable_tuner(exe: &Path, expected_sha256: &str) -> bool {
+    crate::verify::verify_sha256_only(exe, expected_sha256).is_ok()
+}
+
+pub(crate) fn pinned_fallback(storage_root: &Path) -> ResolvedTuner {
     ResolvedTuner {
         exe: tuner_exe_path(storage_root, PINNED_TUNER_VERSION),
         version: PINNED_TUNER_VERSION.to_string(),
@@ -148,6 +184,57 @@ mod tests {
         .unwrap();
         let r = resolve_active_tuner(&root);
         assert!(!r.from_record);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn falls_back_to_previous_when_active_is_missing_or_damaged() {
+        let root =
+            std::env::temp_dir().join(format!("mv_tuner_active_fallback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let active_exe = tuner_exe_path(&root, "1.0.12");
+        let prev_exe = tuner_exe_path(&root, "1.0.11");
+        std::fs::create_dir_all(active_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(prev_exe.parent().unwrap()).unwrap();
+        std::fs::write(&active_exe, b"active-tuner-bytes").unwrap();
+        std::fs::write(&prev_exe, b"previous-tuner-bytes").unwrap();
+
+        let active_sha = crate::verify::sha256_file_hex(&active_exe).unwrap();
+        let prev_sha = crate::verify::sha256_file_hex(&prev_exe).unwrap();
+
+        let path = active_record_path(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = ActiveTunerRecord {
+            schema_version: 1,
+            active: TunerVersionRef {
+                version: "1.0.12".into(),
+                sha256: active_sha,
+            },
+            previous: Some(TunerVersionRef {
+                version: "1.0.11".into(),
+                sha256: prev_sha,
+            }),
+        };
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        // Healthy active binary is selected.
+        let r = resolve_active_tuner(&root);
+        assert_eq!(r.version, "1.0.12");
+        assert_eq!(r.exe, active_exe);
+
+        // Overwriting active with zeros falls back to previous.
+        std::fs::write(&active_exe, vec![0u8; 64]).unwrap();
+        let r = resolve_active_tuner(&root);
+        assert_eq!(r.version, "1.0.11");
+        assert_eq!(r.exe, prev_exe);
+
+        // Deleting active also falls back to previous.
+        std::fs::remove_file(&active_exe).unwrap();
+        let r = resolve_active_tuner(&root);
+        assert_eq!(r.version, "1.0.11");
+        assert_eq!(r.exe, prev_exe);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

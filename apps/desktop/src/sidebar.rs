@@ -114,11 +114,16 @@ fn undervolt_row(s: &DesktopStateSnapshot) -> UndervoltRow {
         };
     };
     if matches!(svc.safety, SafetyState::SafeMode { .. }) {
+        let sub = if matches!(svc.active_tuning, ActiveTuningState::ApplyMismatch { .. }) {
+            "Safe Mode · Unconfirmed"
+        } else {
+            "Safe Mode"
+        };
         return UndervoltRow {
             on: false,
             enabled: false,
             warning: Some(CORAL),
-            sub: "Safe Mode",
+            sub,
         };
     }
     match (&svc.active_tuning, &svc.daily_profile) {

@@ -35,6 +35,43 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
     Ok(out)
 }
 
+// A local selection record is not an authority for executable hashes. Keep
+// signed evidence beside each installed version so rollback survives refresh.
+fn vetted_tuner(root: &Path, exe: &Path, hash: &str) -> bool {
+    if hash.eq_ignore_ascii_case(crate::PINNED_TUNER_SHA256)
+        && exe == crate::tuner_exe_path(root, crate::PINNED_TUNER_VERSION)
+    {
+        return true;
+    }
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let current = root.join("state").join("components");
+    [dir, current.as_path()].into_iter().any(|base| {
+        let (Ok(body), Ok(sig)) = (
+            std::fs::read(base.join("manifest.json")),
+            std::fs::read_to_string(base.join("manifest.json.minisig")),
+        ) else {
+            return false;
+        };
+        let Ok(list) = millivolt_shared::verify_signed_manifest_with_any(
+            &body,
+            &sig,
+            millivolt_shared::MANIFEST_PUBLIC_KEYS,
+        ) else {
+            return false;
+        };
+        list.entry(millivolt_shared::ComponentId::SimpleNvidiaUndervolt)
+            .is_some_and(|entry| {
+                exe == crate::tuner_exe_path(root, &entry.version)
+                    && entry
+                        .artifacts
+                        .first()
+                        .is_some_and(|a| a.sha256.eq_ignore_ascii_case(hash))
+            })
+    })
+}
+
 /// SYSTEM runs only vetted binaries from protected storage; checked immediately before every tuner launch:
 /// 1. Protected storage root + executable DACL/owner/canonical path must be `Healthy`.
 /// 2. Executable SHA-256 must match the pinned vetted hash.
@@ -49,6 +86,11 @@ pub fn verify_tuner_before_launch(
         return Err(ServiceError::StorageInsecure { reason });
     }
 
+    if !vetted_tuner(storage_root, tuner_exe, expected_sha256) {
+        return Err(ServiceError::TunerIntegrityFailed {
+            reason: "Tuner version and hash lack signed or built-in approval".into(),
+        });
+    }
     verify_sha256_only(tuner_exe, expected_sha256)
 }
 
@@ -227,6 +269,19 @@ mod tests {
         assert_eq!(replay.gpu_pci_ids, plan.gpu_pci_ids);
         // What upstream reads back after the replay still verifies against the full plan.
         assert!(verify_adaptive(&plan, &replay).is_ok());
+    }
+
+    #[test]
+    fn local_hash_cannot_authorize_a_tuner() {
+        let root = std::env::temp_dir().join(format!("mv_vet_test_{}", std::process::id()));
+        let pinned = crate::tuner_exe_path(&root, crate::PINNED_TUNER_VERSION);
+        assert!(vetted_tuner(&root, &pinned, crate::PINNED_TUNER_SHA256));
+        assert!(!vetted_tuner(&root, &pinned, &"a".repeat(64)));
+        assert!(!vetted_tuner(
+            &root,
+            &crate::tuner_exe_path(&root, "9.9.9"),
+            crate::PINNED_TUNER_SHA256
+        ));
     }
 
     #[test]

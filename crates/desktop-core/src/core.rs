@@ -192,6 +192,8 @@ pub struct StateSyncSummary {
     pub active_profile: Option<ProfileId>,
     #[serde(default)]
     pub profile_known: bool,
+    #[serde(skip)]
+    pub service_connected: bool,
     /// Short display name of `active_profile` ("Balanced", or a custom profile's name).
     #[serde(default)]
     pub active_profile_label: Option<String>,
@@ -325,7 +327,8 @@ pub struct AppCore {
     service: Arc<dyn ServiceBackend>,
     state: RwLock<MutableState>,
     events_tx: broadcast::Sender<CoreEvent>,
-    hub_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<HubControl>>>>,
+    on_hotkey: Arc<dyn Fn(i32) + Send + Sync>,
+    hub_tx: Mutex<Option<std::sync::mpsc::Sender<HubControl>>>,
     hotkey_listener: Mutex<Option<HotkeyListener>>,
     enable_global_hotkeys: bool,
     ws_port: AtomicU16,
@@ -337,8 +340,7 @@ pub struct AppCore {
     bench: bench::BenchController,
     /// Gaming hours per everyday profile (track record).
     gaming: Mutex<GamingTracker>,
-    /// Monotonic base for the gaming tracker's stretch timing.
-    gaming_epoch: Instant,
+    gaming_clock: Arc<dyn millivolt_shared::Clock>,
     /// PID of the tracked game once it has delivered frame stats (a later `None` means stalled).
     frames_seen_pid: Mutex<Option<u32>>,
 }
@@ -354,6 +356,18 @@ impl AppCore {
     }
 
     pub fn with_service(config: AppCoreConfig, service: Arc<dyn ServiceBackend>) -> Arc<Self> {
+        Self::with_clock(
+            config,
+            service,
+            Arc::new(millivolt_win32::power::WindowsClock),
+        )
+    }
+
+    fn with_clock(
+        config: AppCoreConfig,
+        service: Arc<dyn ServiceBackend>,
+        gaming_clock: Arc<dyn millivolt_shared::Clock>,
+    ) -> Arc<Self> {
         let settings = config.paths.load_settings();
         let layouts = config.paths.load_layouts();
         let active_layout = layouts
@@ -376,7 +390,15 @@ impl AppCore {
         let mut gaming = GamingTracker::load(config.paths.data.join(TRACK_RECORD_FILE));
         config.paths.note_file_recovery(gaming.take_recovery());
         let file_recovery = config.paths.file_recovery();
-        let core = Arc::new(Self {
+        let core = Arc::new_cyclic(|weak: &std::sync::Weak<Self>| Self {
+            on_hotkey: {
+                let weak = weak.clone();
+                Arc::new(move |id| {
+                    if let Some(core) = weak.upgrade() {
+                        core.dispatch_hotkey(id);
+                    }
+                })
+            },
             mock_mode: config.mock_mode,
             paths: config.paths,
             service,
@@ -412,7 +434,7 @@ impl AppCore {
                 file_recovery,
             }),
             events_tx,
-            hub_tx: Arc::new(Mutex::new(None)),
+            hub_tx: Mutex::new(None),
             hotkey_listener: Mutex::new(None),
             enable_global_hotkeys: config.enable_global_hotkeys,
             ws_port: AtomicU16::new(0),
@@ -422,7 +444,7 @@ impl AppCore {
             favorite_apply_running: AtomicBool::new(false),
             bench,
             gaming: Mutex::new(gaming),
-            gaming_epoch: Instant::now(),
+            gaming_clock,
             frames_seen_pid: Mutex::new(None),
         });
 
@@ -564,14 +586,13 @@ impl AppCore {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let active_profile = g.service_state.as_ref().and_then(active_profile_from_state);
-        let safety = g
-            .service_state
-            .as_ref()
+        let connected_state = g.service_state.as_ref().filter(|_| g.service_connected);
+        let active_profile = connected_state.and_then(active_profile_from_state);
+        let safety = connected_state
             .map(|s| s.safety.clone())
             .unwrap_or(SafetyState::Normal);
         let capture_active = self.bench.is_running();
-        let tray_state = compute_tray_state(g.service_state.as_ref(), capture_active);
+        let tray_state = compute_tray_state(connected_state, capture_active);
         let active_profile_label = active_profile
             .as_ref()
             .map(|id| profile_label(&g.settings.custom_profiles, id));
@@ -587,10 +608,10 @@ impl AppCore {
             active_overlay_preset_id: g.active_layout.preset_id.clone(),
             active_overlay_preset_name: g.active_layout.name.clone(),
             active_profile,
-            profile_known: g.service_connected
-                && g.service_state.as_ref().is_some_and(|s| {
-                    !matches!(s.active_tuning, ActiveTuningState::ApplyMismatch { .. })
-                }),
+            profile_known: connected_state.is_some_and(|s| {
+                !matches!(s.active_tuning, ActiveTuningState::ApplyMismatch { .. })
+            }),
+            service_connected: g.service_connected,
             active_profile_label,
             capture_active,
             capture: self.bench_capture_indicator(),
@@ -1752,6 +1773,14 @@ impl AppCore {
         }
     }
 
+    fn dispatch_hotkey(self: &Arc<Self>, id: i32) {
+        if HotkeyAction::from_win32_id(id) == Some(HotkeyAction::ResetToStock) {
+            self.reset_to_stock_in_background();
+        } else {
+            self.send_hub_control(HubControl::Hotkey(id));
+        }
+    }
+
     fn reapply_hotkeys(&self) -> Vec<HotkeyBindingStatus> {
         let (cfg, suspended) = {
             let g = match self.state.read() {
@@ -1823,15 +1852,10 @@ impl AppCore {
         }
 
         if self.enable_global_hotkeys && !suspended && !to_register.is_empty() {
-            let hub_tx = Arc::clone(&self.hub_tx);
-            let on_hotkey: Arc<dyn Fn(i32) + Send + Sync> = Arc::new(move |id| {
-                if let Ok(guard) = hub_tx.lock()
-                    && let Some(ref tx) = *guard
-                {
-                    let _ = tx.send(HubControl::Hotkey(id));
-                }
-            });
-            match HotkeyListener::start_partial_with_notify(to_register, Some(on_hotkey)) {
+            match HotkeyListener::start_partial_with_notify(
+                to_register,
+                Some(self.on_hotkey.clone()),
+            ) {
                 Ok((listener, failures)) => {
                     for fail in failures {
                         if let Some(action) = HotkeyAction::from_win32_id(fail.id)
@@ -1917,10 +1941,6 @@ impl AppCore {
         }
     }
 
-    fn gaming_now_ms(&self) -> u64 {
-        u64::try_from(self.gaming_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
     /// The everyday profile while it is active and nothing else (a benchmark or stress test)
     /// holds the GPU.
     fn active_daily_profile(&self) -> Option<TuningProfile> {
@@ -1968,7 +1988,9 @@ impl AppCore {
         } else {
             None
         };
-        let now_ms = self.gaming_now_ms();
+        let Some(now_ms) = self.gaming_clock.awake_ms() else {
+            return;
+        };
         if let Ok(mut gaming) = self.gaming.lock() {
             gaming.observe(now_ms, unix_now_s(), counting.as_ref(), frames_stalled);
         }
@@ -1999,7 +2021,7 @@ impl AppCore {
             .gaming
             .lock()
             .ok()
-            .and_then(|t| t.totals(&profile, self.gaming_now_ms()));
+            .and_then(|t| t.totals(&profile, self.gaming_clock.awake_ms().unwrap_or_default()));
         Some(TrackRecordView::combine(profile, gaming, incidents))
     }
 
@@ -2009,23 +2031,54 @@ impl AppCore {
     }
 
     pub fn shutdown(&self) {
+        self.shutdown_with_timeout(Duration::from_secs(5));
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) {
         // Quitting during a benchmark aborts it and restores the prior tuning first.
         self.abort_benchmark_and_wait();
         if let Ok(mut gaming) = self.gaming.lock() {
-            gaming.close(self.gaming_now_ms());
+            gaming.close(self.gaming_clock.awake_ms().unwrap_or_default());
         }
         self.stop_flag.store(true, Ordering::SeqCst);
         self.send_hub_control(HubControl::Shutdown);
         if let Ok(mut guard) = self.hotkey_listener.lock() {
             *guard = None;
         }
-        if let Ok(mut workers) = self.workers.lock() {
-            for handle in workers.drain(..) {
-                let _ = handle.join();
+        let workers = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|e| e.into_inner()));
+        if !workers.is_empty() {
+            let names: Vec<_> = workers
+                .iter()
+                .map(|w| w.thread().name().unwrap_or("unnamed").to_owned())
+                .collect();
+            let (done, completion) = std::sync::mpsc::channel();
+            let deadline = Instant::now() + timeout;
+            if let Err(error) = thread::Builder::new()
+                .name("millivolt-shutdown".into())
+                .spawn(move || {
+                    for worker in workers {
+                        let _ = done.send(worker.join().is_ok());
+                    }
+                })
+            {
+                warn!(%error, "could not start shutdown worker");
+            } else {
+                for name in names {
+                    match completion
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(true) => {}
+                        Ok(false) => warn!(%name, "desktop worker panicked"),
+                        Err(_) => {
+                            warn!(%name, "Quit stopped waiting for desktop worker");
+                            break;
+                        }
+                    }
+                }
             }
         }
         self.paths.remove_api_file();
-        info!("Millivolt AppCore shut down cleanly");
+        info!("Millivolt AppCore shutdown complete");
     }
 }
 
@@ -2046,10 +2099,9 @@ fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
 
 fn active_profile_from_state(state: &ServiceState) -> Option<ProfileId> {
     match &state.active_tuning {
-        ActiveTuningState::Stock => None,
+        ActiveTuningState::Stock | ActiveTuningState::ApplyMismatch { .. } => None,
         ActiveTuningState::SessionActive { profile_id }
-        | ActiveTuningState::DailyActive { profile_id }
-        | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
+        | ActiveTuningState::DailyActive { profile_id } => Some(profile_id.clone()),
     }
 }
 
@@ -2097,6 +2149,9 @@ pub fn compute_tray_state(
         if capture_active || matches!(state.safety, SafetyState::AutoApplyPending { .. }) {
             return TrayVisualState::Benchmark;
         }
+        if matches!(state.active_tuning, ActiveTuningState::ApplyMismatch { .. }) {
+            return TrayVisualState::SafeMode;
+        }
         if matches!(
             state.active_tuning,
             ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. }
@@ -2138,13 +2193,7 @@ fn undervolt_indicator_from_core(
             };
             (Some(profile_id.clone()), Some(ind), safety)
         }
-        ActiveTuningState::ApplyMismatch { profile_id, .. } => (
-            Some(profile_id.clone()),
-            Some(UndervoltIndicator::Profile {
-                profile_id: profile_id.clone(),
-            }),
-            safety,
-        ),
+        ActiveTuningState::ApplyMismatch { .. } => (None, None, safety),
     }
 }
 
@@ -2594,16 +2643,7 @@ fn run_hub_loop(
             }
         }
 
-        // 2. Drain any queued hotkeys and route through AppCore's unified actions.
-        if let Ok(guard) = core.hotkey_listener.lock()
-            && let Some(ref listener) = *guard
-        {
-            while let Some(id) = listener.try_recv() {
-                if let Some(action) = HotkeyAction::from_win32_id(id) {
-                    fired_actions.push(action);
-                }
-            }
-        }
+        // 2. Handle shortcuts forwarded by the listener.
         for action in fired_actions {
             match action {
                 HotkeyAction::ToggleOverlay => {
@@ -2649,6 +2689,7 @@ fn run_hub_loop(
                 g.overlay_showing_now = now_showing;
                 g.overlay_error = now_error;
             }
+            core.emit_state_changed();
         }
 
         let now = Instant::now();
@@ -2794,7 +2835,12 @@ fn run_hub_loop(
                         != std::mem::discriminant(&pm_status);
                 g.presentmon_status = pm_status;
                 g.present_mode = pm_current.clone();
-                g.overlay_showing_now = effective_visible && overlay.is_running();
+                let now_showing = effective_visible && overlay.is_running();
+                if g.overlay_showing_now != now_showing {
+                    g.overlay_showing_now = now_showing;
+                    last_overlay_showing = now_showing;
+                    pm_state_changed = true;
+                }
             }
 
             let _ = core.events_tx.send(CoreEvent::Telemetry(Box::new(snap)));
@@ -3137,8 +3183,48 @@ mod tests {
     }
 
     #[test]
+    fn emergency_reset_and_quit_work_with_stalled_telemetry() {
+        let (core, svc, _dir) = temp_core("stalled");
+        let profile = TuningProfile {
+            id: ProfileId::new("my-daily").unwrap(),
+            name: "My daily".into(),
+            description: String::new(),
+            gpu: GpuSelector::Index(0),
+            curve: CurveSpec::Custom {
+                max_mv: 900,
+                mhz_at_max: None,
+            },
+            memory: MemorySpec::Stock,
+        };
+        core.apply_profile(profile, ApplyMode::Daily).unwrap();
+        assert_ne!(svc.state().unwrap().active_tuning, ActiveTuningState::Stock);
+        let (hub, _unread) = std::sync::mpsc::channel();
+        *core.hub_tx.lock().unwrap() = Some(hub);
+        let (release, stalled) = std::sync::mpsc::channel();
+        core.workers.lock().unwrap().push(thread::spawn(move || {
+            let _ = stalled.recv_timeout(Duration::from_secs(5));
+        }));
+        (core.on_hotkey)(HotkeyAction::ResetToStock.win32_id());
+        let start = Instant::now();
+        while svc.state().unwrap().active_tuning != ActiveTuningState::Stock {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        core.shutdown_with_timeout(Duration::from_millis(30));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        release.send(()).unwrap();
+    }
+
+    #[test]
     fn track_record_counts_gaming_on_the_everyday_profile_only() {
-        let (core, _mock_svc, dir) = temp_core("track");
+        let dir = TestDir::new("millivolt-core-test-track");
+        let clock = Arc::new(millivolt_shared::MockClock::new(1000));
+        let core = AppCore::with_clock(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            Arc::new(MockServiceBridge::new()),
+            clock.clone(),
+        );
         let profile = TuningProfile {
             id: ProfileId::new("my-daily").unwrap(),
             name: "My daily".into(),
@@ -3168,7 +3254,10 @@ mod tests {
         assert_eq!(fresh.gaming_ms, 0);
         assert_eq!(fresh.incidents(), Some(0), "service totals start at zero");
         core.observe_gaming(true, false);
+        clock.advance_secs(10);
+        clock.set_unix_s(1010 + 9 * 3600);
         let playing = core.daily_track_record().unwrap();
+        assert_eq!(playing.gaming_ms, 10_000);
         assert!(playing.playing);
         assert_eq!(playing.sessions, 1);
         core.observe_gaming(false, false);

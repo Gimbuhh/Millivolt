@@ -12,6 +12,11 @@ use crate::types::{
 
 /// Monotonic/wall clock abstraction so all time-dependent logic can be unit-tested.
 pub trait Clock: Send + Sync {
+    /// Time spent awake since boot. Wall-only clocks cannot supply this.
+    fn awake_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// Current UNIX timestamp in whole seconds.
     fn now_unix_s(&self) -> u64;
 

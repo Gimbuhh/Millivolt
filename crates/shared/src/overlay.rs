@@ -707,6 +707,9 @@ impl OverlayLayout {
             OverlayOrientation::Vertical => {
                 graph.width_dip = graph.width_dip.max(CARD_GRAPH_DIP.0);
                 graph.height_dip = CARD_GRAPH_DIP.1;
+                if !self.sections.fps && !self.sections.frametime_ms {
+                    self.sections.one_pct_low = false;
+                }
             }
         }
         self.orientation = orientation;
@@ -1703,5 +1706,18 @@ mod tests {
         assert!(HotkeySpec::parse("O").is_err()); // non-Fn key without modifier
         assert!(HotkeySpec::parse("Ctrl+Shift").is_err()); // no primary key
         assert!(HotkeySpec::parse("Ctrl+A+B").is_err()); // multiple keys
+    }
+
+    #[test]
+    fn set_shape_keeps_frame_rate_off_when_switching_bar_to_card() {
+        let mut layout = OverlayLayout::top_bar();
+        layout.sections.fps = false;
+        layout.sections.frametime_ms = false;
+        layout.sections.one_pct_low = true;
+
+        layout.set_shape(OverlayOrientation::Vertical);
+        assert!(!layout.sections.fps);
+        assert!(!layout.sections.frametime_ms);
+        assert!(!layout.sections.one_pct_low);
     }
 }

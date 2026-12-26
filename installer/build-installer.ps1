@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
-    [string]$Makensis = (Join-Path $env:LOCALAPPDATA "Millivolt-dev\nsis-3.10\makensis.exe")
+    [string]$Makensis = (Join-Path $env:LOCALAPPDATA "Millivolt-dev\nsis-3.13\makensis.exe")
 )
 
 Set-StrictMode -Version Latest
@@ -44,13 +44,13 @@ Write-Host "Building Millivolt $Version installer"
 Push-Location $Root
 try {
     if (-not $SkipBuild) {
-        Write-Host "[1/5] cargo build --release"
-        & cargo build --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli -p millivolt-bench-workload
+        Write-Host "[1/5] cargo build --locked --release"
+        & cargo build --locked --release -p millivolt-desktop -p millivolt-hw-service -p millivolt-overlay -p millivolt-cli -p millivolt-bench-workload
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     }
 
     Write-Host "[2/5] Verifying the signed components manifest"
-    & cargo run -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
+    & cargo run --locked -q -p millivolt-manifest-tool -- verify --manifest (Join-Path $Root "components-manifest.json")
     if ($LASTEXITCODE -ne 0) { throw "components-manifest.json does not verify; re-sign it" }
 
     # NSIS counts embedded files itself. Optional packages download at install time.

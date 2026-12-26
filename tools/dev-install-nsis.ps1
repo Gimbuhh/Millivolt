@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Installs portable NSIS 3.10 for building the Millivolt installer (no admin, no system changes).
+    Installs portable NSIS 3.13 for building the Millivolt installer (no admin, no system changes).
 
 .DESCRIPTION
-    Downloads the official NSIS 3.10 zip from SourceForge, checks it against a pinned SHA-256 and
-    extracts it to %LOCALAPPDATA%\Millivolt-dev\nsis-3.10. NSIS publishes no hashes, so the pin was
-    recorded trust-on-first-use on 2026-12-10; replace it if you verify NSIS another way.
+    Downloads the official NSIS 3.13 zip from SourceForge, checks it against a pinned SHA-256 and
+    extracts it to %LOCALAPPDATA%\Millivolt-dev\nsis-3.13. NSIS publishes no hashes, so the pin was
+    recorded trust-on-first-use on 2026-12-26; replace it if you verify NSIS another way.
 #>
 [CmdletBinding()]
 param(
@@ -15,9 +15,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$Version = "3.10"
+$Version = "3.13"
 $Url = "https://sourceforge.net/projects/nsis/files/NSIS%203/$Version/nsis-$Version.zip/download"
-$PinnedSha256 = "fcdce3229717a2a148e7cda0ab5bdb667f39d8fb33ede1da8dabc336bd5ad110"
+$PinnedSha256 = "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
 
 $target = Join-Path $Destination "nsis-$Version"
 $makensis = Join-Path $target "makensis.exe"

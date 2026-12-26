@@ -126,7 +126,7 @@ Mock mode keeps its own settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`
 
 ## 5. Building the Installer
 
-1. Install portable NSIS once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
+1. Install portable NSIS 3.13 once (no admin; pinned SHA-256): `.\tools\dev-install-nsis.ps1`
 2. Build: `.\installer\build-installer.ps1` → `target\installer\Millivolt-Setup-v<version>.exe`. The script builds the release binaries, fetches and hash-checks the pinned tuner, verifies the manifest, checks and packs the Stream Deck plugin, runs `makensis`, and prints the SHA-256 and size for a `millivolt_app` manifest entry.
 3. The **Estimated space** total includes embedded files and selected downloads. The build reads PresentMon and both PawnIO sizes from the verified manifest. Installed packages may use additional space.
 4. The installer is **not code-signed**, so Windows shows **Unknown publisher** and SmartScreen may warn.
