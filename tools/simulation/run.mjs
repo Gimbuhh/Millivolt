@@ -22,7 +22,8 @@ const digest = (data) => createHash("sha256").update(data).digest("hex");
 const write = (name, data) =>
   writeFileSync(dir + "/" + name, JSON.stringify(data, null, 2));
 function policy(side, revision) {
-  const exe = root + "/" + side + "/debug/examples/search_adapter.exe";
+  const target = side === "frozen" ? root + "/frozen" : "target";
+  const exe = target + "/debug/examples/search_adapter.exe";
   const proc = spawn(exe, [], {
     stdio: ["pipe", "pipe", "inherit"],
     windowsHide: true,
@@ -166,7 +167,8 @@ try {
       ? performance.point[2] : null;
     const repeat = hint === null && memoryHint === null ? runs[1]
       : await run(adapters[1], c, hint, memoryHint);
-    for (const result of [runs[1], repeat]) {
+    const currentRuns = repeat === runs[1] ? [runs[1]] : [runs[1], repeat];
+    for (const result of currentRuns) {
       // Every result passed a verification at its own settings.
       for (const { point } of result.picks)
         assert(result.trials.some(t => t.stage === "Verify" && same(t.point, point) &&
@@ -179,7 +181,7 @@ try {
           "early pass next to a failure at seed " + seed);
     }
     if (adaptive) {
-      for (const result of [runs[1], repeat]) {
+      for (const result of currentRuns) {
         for (const {point, measured} of result.picks) {
           if (!point[2]) continue;
           const verified = result.trials.find(t => t.stage === "Verify" &&
@@ -196,7 +198,8 @@ try {
         }
       }
     }
-    const scores = [...runs, repeat].map((r) => evaluate(c, o, r));
+    const scores = runs.map((r) => evaluate(c, o, r));
+    scores.push(repeat === runs[1] ? scores[1] : evaluate(c, o, repeat));
     const split = seed >= 8000 ? "heldOut" : "development";
     // v1.1.0 results carry no 1% low and no early-pass flag; the observed seconds and every
     // other measurement still compare.
