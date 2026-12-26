@@ -35,10 +35,15 @@ pub enum Font {
     Label,
     /// A hardware name.
     Name,
+    /// The same roles in the bar, one step smaller: its single line is short of width.
+    BarValue,
+    BarStrong,
+    BarQuiet,
+    BarLabel,
 }
 
 impl Font {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 11] = [
         Self::Hero,
         Self::BarFps,
         Self::Value,
@@ -46,14 +51,19 @@ impl Font {
         Self::Quiet,
         Self::Label,
         Self::Name,
+        Self::BarValue,
+        Self::BarStrong,
+        Self::BarQuiet,
+        Self::BarLabel,
     ];
 
     pub fn size(self) -> f32 {
         match self {
             Self::Hero => 23.0,
             Self::BarFps => 14.0,
-            Self::Value | Self::Strong => 11.5,
-            Self::Quiet | Self::Label | Self::Name => 10.5,
+            Self::Value | Self::Strong => 12.5,
+            Self::Quiet | Self::Label | Self::Name | Self::BarValue | Self::BarStrong => 11.5,
+            Self::BarQuiet | Self::BarLabel => 10.5,
         }
     }
 
@@ -258,11 +268,16 @@ impl Fonts {
             };
             for font in Font::ALL {
                 let weight = match font {
-                    Font::Hero | Font::BarFps | Font::Strong | Font::Label => {
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD
-                    }
+                    Font::Hero
+                    | Font::BarFps
+                    | Font::Strong
+                    | Font::Label
+                    | Font::BarStrong
+                    | Font::BarLabel => DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     // Thinner strokes get lost between the dark edges on a bright game.
-                    Font::Value | Font::Quiet | Font::Name => DWRITE_FONT_WEIGHT_MEDIUM,
+                    Font::Value | Font::Quiet | Font::Name | Font::BarValue | Font::BarQuiet => {
+                        DWRITE_FONT_WEIGHT_MEDIUM
+                    }
                 };
                 let format = create_text_format(&fonts.factory, family, weight, font.size())?;
                 fonts.formats.insert(font, (format.clone(), 0.0));

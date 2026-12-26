@@ -357,6 +357,29 @@ fn the_logo_stands_last_in_every_state() {
     }
 }
 
+/// The state that matters most is never shortened, whether it stands before or after the memory.
+#[test]
+fn safe_mode_is_written_in_full() {
+    let card = OverlayLayout::classic_compact();
+    let mut reversed = card.clone();
+    reversed.section_order.reverse();
+    let mut snap = usual();
+    snap.safety = SafetyState::SafeMode {
+        reason: SafeModeReason::Manual,
+        profile: None,
+    };
+    for fonts in both_fonts() {
+        for layout in [&card, &reversed] {
+            let vm = build_vertical_view(layout, Some(&snap), None);
+            let written = card::build(layout, &vm, &fonts)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Text { text, .. } if text == "SAFE MODE"));
+            assert!(written, "order {:?}", layout.section_order);
+        }
+    }
+}
+
 /// Everything that shares lines and columns with the memory readings, in every combination.
 #[test]
 fn every_choice_next_to_memory_fits() {

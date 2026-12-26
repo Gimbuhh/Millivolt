@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn classic_compact_is_as_small_as_planned() {
         let p = placed(&OverlayLayout::classic_compact(), 96);
-        assert_eq!((p.width, p.height), (232, 122));
+        assert_eq!((p.width, p.height), (242, 115));
         assert_eq!((p.x, p.y), (6, 6));
     }
 
@@ -267,7 +267,7 @@ mod tests {
         let p96 = placed(&layout, 96);
         let p144 = placed(&layout, 144);
         assert_eq!(p144.dpi, 144);
-        assert_eq!((p144.width, p144.height), (348, 183));
+        assert_eq!((p144.width, p144.height), (363, 173));
         assert!(p144.width > p96.width);
     }
 
@@ -341,18 +341,18 @@ mod tests {
         };
         let mut card = OverlayLayout::classic_compact();
         let p = place(&card, 300, 200, 1280, 720);
-        assert_eq!((p.x, p.y, p.width, p.height), (306, 206, 232, 122));
+        assert_eq!((p.x, p.y, p.width, p.height), (306, 206, 242, 115));
         assert_eq!((p.fit, p.too_small()), (1.0, false));
         card.anchor = OverlayAnchor::BottomRight;
         let p = place(&card, 300, 200, 1280, 720);
-        assert_eq!((p.x, p.y), (1580 - 232 - 6, 920 - 122 - 6));
+        assert_eq!((p.x, p.y), (1580 - 242 - 6, 920 - 115 - 6));
 
         // Too narrow or too low: smaller at first, then not shown.
         let narrow = place(&card, 300, 200, 200, 720);
         assert!(narrow.fit < 1.0 && !narrow.too_small());
         let low = place(&card, 300, 200, 1280, 90);
         assert!(low.fit < 1.0 && !low.too_small());
-        assert!(place(&card, 300, 200, 1280, 60).too_small());
+        assert!(place(&card, 300, 200, 1280, 50).too_small());
         assert!(place(&card, 300, 200, 100, 720).too_small());
         assert!(place(&card, 300, 200, 0, 0).too_small());
         assert!(place(&OverlayLayout::top_bar(), 300, 200, 60, 720).too_small());
