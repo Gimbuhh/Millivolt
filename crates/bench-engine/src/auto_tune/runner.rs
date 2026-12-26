@@ -208,8 +208,14 @@ impl BenchEngine {
             {
                 self.progress.step = BenchStep::Restoring;
                 self.publish();
-                if let Err(e) = self.service.apply(&profile, mode) {
-                    self.service.reset_to_stock()?;
+                if let Err(e) =
+                    self.service
+                        .apply_if_revision(&profile, mode, current.tuning_revision)
+                    && !matches!(e, ServiceError::StaleTuningRevision { .. })
+                {
+                    let _ = self
+                        .service
+                        .reset_to_stock_if_revision(current.tuning_revision);
                     return Err(e.into());
                 }
             }
@@ -318,6 +324,12 @@ impl BenchEngine {
         };
         while matches!(job.decision(), Decision::Test(_)) {
             self.drain_pending()?;
+            // Decision 5: require confirmed driver-recovery protection before starting each trial.
+            if let Err(reason) = self.env.check_driver_recovery_protection() {
+                job.pause(&*self.service)?;
+                return Err(TuneError::Paused(reason));
+            }
+            let baseline_reset = self.service.state()?.last_driver_reset_unix_s;
             let began_s = self.now_s();
             let trial = job.begin(&*self.service, began_s)?;
             self.env
@@ -365,7 +377,9 @@ impl BenchEngine {
                 };
                 if matches!(evidence, Evidence::Inconclusive)
                     && !measured_again
-                    && !self.driver_reset_since(began_s).unwrap_or(true)
+                    && !self
+                        .driver_reset_since(began_s, baseline_reset)
+                        .unwrap_or(true)
                     && self
                         .service
                         .state()
@@ -380,7 +394,9 @@ impl BenchEngine {
             // A failed setting usually resets the driver, which the service may report only
             // after the workload ended.
             let failed = matches!(evidence, Evidence::Unstable)
-                || self.driver_reset_since(began_s).unwrap_or(true);
+                || self
+                    .driver_reset_since(began_s, baseline_reset)
+                    .unwrap_or(true);
             if let Err(error) = job.finish(&*self.service, &trial, evidence) {
                 // A failed state query can leave the pending trial applied.
                 // Retry cleanup and preserve the checkpoint if still unreachable.

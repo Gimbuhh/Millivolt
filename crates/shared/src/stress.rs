@@ -376,6 +376,21 @@ pub struct StressRecord {
     pub boot_time_unix_s: u64,
     /// When the profile was applied (driver resets at or after it count).
     pub started_unix_s: u64,
+    /// Service tuning revision captured before the test started.
+    #[serde(default)]
+    pub prior_revision: Option<u64>,
+    /// Last service tuning revision returned by this test's own apply/reset.
+    #[serde(default)]
+    pub last_owned_revision: Option<u64>,
+    /// True once another tuning action intervened and superseded this test's cleanup.
+    #[serde(default)]
+    pub ownership_lost: bool,
+    /// Durable restoration state, tracked separately from test results.
+    #[serde(default)]
+    pub restore_status: crate::bench::RestoreStatus,
+    /// Service `last_driver_reset_unix_s` captured right before applying the tested profile.
+    #[serde(default)]
+    pub baseline_driver_reset_unix_s: Option<u64>,
 }
 
 impl StressRecord {
@@ -524,6 +539,11 @@ mod tests {
             prior: PriorTuning::Stock,
             boot_time_unix_s: 0,
             started_unix_s: 0,
+            prior_revision: None,
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: crate::bench::RestoreStatus::None,
+            baseline_driver_reset_unix_s: None,
         };
         assert_eq!(r.fps_consistency_pct(), None);
         r.minutes_log.push(minute(2, 190.0));

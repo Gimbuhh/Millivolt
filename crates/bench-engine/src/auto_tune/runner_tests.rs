@@ -521,3 +521,19 @@ fn settled_verification_passes_after_three_minutes() {
             .any(|p| matches!(p.step, BenchStep::Stressing { total_s: 60, .. }))
     );
 }
+
+#[test]
+fn auto_tune_pauses_before_trial_when_driver_recovery_protection_is_unavailable() {
+    let (h, device) = ready();
+    h.w().recovery_protection_error =
+        Some("Driver-recovery protection is not running, so Auto-tune paused for safety.".into());
+    let err = start(&h, &device).unwrap_err();
+    assert!(
+        matches!(err, TuneError::Paused(ref msg) if msg.contains("Driver-recovery protection")),
+        "expected pause naming driver-recovery protection, got: {err:?}"
+    );
+    assert!(
+        h.w().applied.is_stock(),
+        "no trial profile should be applied when driver-recovery protection is unavailable"
+    );
+}

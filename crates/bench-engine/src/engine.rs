@@ -17,8 +17,8 @@ use millivolt_shared::{
     ActiveTuningState, ApplyMode, BENCH_SCHEMA_VERSION, BenchMode, BenchProgress,
     BenchQueueDefinition, BenchSession, BenchStep, BenchTelemetrySample, CurveSpec, FrameBatch,
     FrameSample, GpuSelector, MemorySpec, PriorTuning, ProfileId, ProfileResult, ReferenceWait,
-    RunRecord, RunSamples, SafetyState, ServiceError, ServiceState, SessionAnalysis, SessionKind,
-    SessionStatus, StorageHealth, TelemetrySnapshot, TuningProfile, UnstableReason,
+    RestoreStatus, RunRecord, RunSamples, SafetyState, ServiceError, ServiceState, SessionAnalysis,
+    SessionKind, SessionStatus, StorageHealth, TelemetrySnapshot, TuningProfile, UnstableReason,
     WorkloadCommand, WorkloadEvent, WorkloadPreset, tuning_fingerprint,
 };
 use tracing::{info, warn};
@@ -76,8 +76,19 @@ pub const QUICK_CAPTURE_TELEMETRY_WAIT_MS: u64 = 3_000;
 pub trait BenchService: Send {
     fn state(&self) -> Result<ServiceState, ServiceError>;
     /// Applies a profile; a read-back mismatch is `Err(ServiceError::ApplyMismatch)`.
-    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError>;
-    fn reset_to_stock(&self) -> Result<(), ServiceError>;
+    /// Returns the service's new `tuning_revision`.
+    fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<u64, ServiceError>;
+    /// Applies a profile only when the service's `tuning_revision` matches `expected_revision`.
+    fn apply_if_revision(
+        &self,
+        profile: &TuningProfile,
+        mode: ApplyMode,
+        expected_revision: u64,
+    ) -> Result<u64, ServiceError>;
+    /// Resets to stock (Session mode except under Safe Mode). Returns the new `tuning_revision`.
+    fn reset_to_stock(&self) -> Result<u64, ServiceError>;
+    /// Resets to stock only when the service's `tuning_revision` matches `expected_revision`.
+    fn reset_to_stock_if_revision(&self, expected_revision: u64) -> Result<u64, ServiceError>;
     fn capture_reference_curve(&self) -> Result<(), ServiceError>;
     /// `VerifyActiveTuning`: the read-back result and the tuning the service now records.
     fn verify(&self) -> Result<TuningCheck, ServiceError>;
@@ -91,6 +102,8 @@ pub struct TuningCheck {
     pub detail: Option<String>,
     /// What the service records as applied (after the check).
     pub active: ActiveTuningState,
+    /// Service tuning revision observed during verification.
+    pub tuning_revision: u64,
 }
 
 /// What a post-run read-back says about the profile under test.
@@ -129,6 +142,11 @@ pub trait BenchEnv: Send {
         _memory_limit: Option<i32>,
         _verified: &[crate::auto_tune::Recommendation],
     ) {
+    }
+    /// Check that driver-recovery protection (the keepalive workload) is running.
+    /// Auto-tune requires this before starting each trial (Decision 5).
+    fn check_driver_recovery_protection(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -292,7 +310,10 @@ impl BenchEngine {
                     .refuse("A paused benchmark is waiting. Resume or discard it first.".into());
             }
             Ok(None) => {}
-            Err(e) => warn!(error = %e, "ignoring unreadable queue.json"),
+            Err(e) => {
+                warn!(error = %e, "quarantining unreadable queue.json");
+                let _ = self.store.quarantine_queue();
+            }
         }
         self.progress = BenchProgress {
             mode: Some(def.mode),
@@ -301,11 +322,12 @@ impl BenchEngine {
             ..Default::default()
         };
         self.publish();
-        if let Err(msg) = self.preflight(def.mode) {
-            return self.refuse(msg);
-        }
+        let st = match self.preflight(def.mode) {
+            Ok(st) => st,
+            Err(msg) => return self.refuse(msg),
+        };
 
-        let (session, queue) = self.build(def, prior);
+        let (session, queue) = self.build(def, prior, st.tuning_revision);
         if let Err(e) = self
             .store
             .save_session(&session)
@@ -379,6 +401,10 @@ impl BenchEngine {
             }
         };
         queue.prior_boot_time_unix_s = self.env.boot_time_unix_s();
+        queue.prior_revision = Some(st.tuning_revision);
+        queue.last_owned_revision = None;
+        queue.ownership_lost = false;
+        queue.restore_status = RestoreStatus::None;
         if let Err(e) = self.store.save_queue(&queue) {
             return self.refuse_keep_paused(format!("Couldn't save the benchmark queue: {e}"));
         }
@@ -391,18 +417,33 @@ impl BenchEngine {
 
     /// Keep completed results and retry cleanup only for a remaining test profile.
     pub fn discard_paused(&mut self) -> BenchOutcome {
-        let (mut session, queue) = match self.load_paused() {
+        let (mut session, mut queue) = match self.load_paused() {
             Ok(v) => v,
             Err(msg) => return self.refuse(msg),
         };
         self.progress.running = true;
-        let notice = self.restore_after_queue(&session, &queue, true);
+        // Finish only retries cleanup if cleanup is still pending and this queue still owns the card.
+        let notice = if queue.restore_status == RestoreStatus::Pending
+            || (queue.restore_status == RestoreStatus::None && queue.last_owned_revision.is_some())
+        {
+            self.restore_after_queue(&session, &mut queue)
+        } else {
+            None
+        };
         session.status = SessionStatus::Aborted;
         session.finished_unix_s = Some(self.now_s());
         analyze_session(&mut session);
-        let _ = self.store.save_session(&session);
-        let _ = self.store.clear_queue();
-        self.finish_progress(notice);
+        let save_err = self
+            .store
+            .save_session(&session)
+            .err()
+            .map(|e| format!("Couldn't save the benchmark results: {e}"));
+        if queue.restore_status == RestoreStatus::Pending {
+            let _ = self.store.save_queue(&queue);
+        } else {
+            let _ = self.store.clear_queue();
+        }
+        self.finish_progress(notice.or(save_err));
         BenchOutcome::Aborted {
             session_id: session.id,
         }
@@ -412,12 +453,18 @@ impl BenchEngine {
     /// mid-run doesn't leave the tested profile on the card until the user comes back to it.
     /// Resuming applies each run's profile again.
     pub fn restore_paused(&mut self) -> BenchOutcome {
-        let (session, queue) = match self.load_paused() {
+        let (session, mut queue) = match self.load_paused() {
             Ok(v) => v,
             Err(msg) => return self.refuse(msg),
         };
-        let SessionStatus::Paused { reason } = session.status.clone() else {
-            return self.refuse("The benchmark isn't paused.".into());
+        let is_finished = matches!(
+            session.status,
+            SessionStatus::Completed | SessionStatus::Aborted
+        );
+        let paused_reason = match &session.status {
+            SessionStatus::Paused { reason } => Some(reason.clone()),
+            _ if is_finished && queue.restore_status == RestoreStatus::Pending => None,
+            _ => return self.refuse("The benchmark isn't paused.".into()),
         };
         self.progress = BenchProgress {
             session_id: Some(session.id.clone()),
@@ -425,14 +472,36 @@ impl BenchEngine {
             running: true,
             ..Default::default()
         };
-        let notice = self.restore_after_queue(&session, &queue, false);
-        info!(session = %session.id, "interrupted queue recovery checked");
+        let notice = self.restore_after_queue(&session, &mut queue);
+        if is_finished && queue.restore_status != RestoreStatus::Pending {
+            let _ = self.store.clear_queue();
+            info!(session = %session.id, "pending restore for finished queue completed");
+            self.finish_progress(notice);
+            return if matches!(session.status, SessionStatus::Aborted) {
+                BenchOutcome::Aborted {
+                    session_id: session.id,
+                }
+            } else {
+                BenchOutcome::Completed {
+                    session_id: session.id,
+                }
+            };
+        }
+        let _ = self.store.save_queue(&queue);
+        info!(session = %session.id, status = ?queue.restore_status, "interrupted queue recovery checked");
         self.finish_progress(notice);
-        self.progress.paused = Some(reason.clone());
-        self.publish();
-        BenchOutcome::Paused {
-            session_id: session.id,
-            reason,
+        if let Some(reason) = paused_reason {
+            self.progress.paused = Some(reason.clone());
+            self.publish();
+            BenchOutcome::Paused {
+                session_id: session.id,
+                reason,
+            }
+        } else {
+            self.publish();
+            BenchOutcome::Completed {
+                session_id: session.id,
+            }
         }
     }
 
@@ -478,7 +547,18 @@ impl BenchEngine {
         };
         self.publish();
         let started = now_s;
-        let measured = match self.measure_capture(None, Some(QUICK_CAPTURE_MAX_S), started, true) {
+        let baseline_reset = self
+            .service
+            .state()
+            .ok()
+            .and_then(|s| s.last_driver_reset_unix_s);
+        let measured = match self.measure_capture(
+            None,
+            Some(QUICK_CAPTURE_MAX_S),
+            started,
+            baseline_reset,
+            true,
+        ) {
             Ok(m) => m,
             Err(Stop::Abort) => {
                 self.finish_routine("Capture cancelled.");
@@ -491,7 +571,10 @@ impl BenchEngine {
         };
         match measured {
             Measure::Done(m) => {
-                if self.driver_reset_since(started).unwrap_or(false) {
+                if self
+                    .driver_reset_since(started, baseline_reset)
+                    .unwrap_or(false)
+                {
                     session.results[0].unstable = Some(UnstableReason::DriverReset);
                 } else {
                     session.gpu_name = self.last.as_ref().map(|s| s.gpu.name.clone());
@@ -520,7 +603,12 @@ impl BenchEngine {
     // Queue
     // -----------------------------------------------------------------------------------------
 
-    fn build(&self, def: BenchQueueDefinition, prior: PriorTuning) -> (BenchSession, QueueFile) {
+    fn build(
+        &self,
+        def: BenchQueueDefinition,
+        prior: PriorTuning,
+        prior_revision: u64,
+    ) -> (BenchSession, QueueFile) {
         let now_s = self.now_s();
         let stock = def
             .profiles
@@ -570,6 +658,10 @@ impl BenchEngine {
             prior,
             prior_boot_time_unix_s: self.env.boot_time_unix_s(),
             in_flight: None,
+            prior_revision: Some(prior_revision),
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: RestoreStatus::None,
         };
         (session, queue)
     }
@@ -589,12 +681,20 @@ impl BenchEngine {
         let queue = match self.store.load_queue() {
             Ok(Some(q)) => q,
             Ok(None) => return Err("There is no paused benchmark.".into()),
-            Err(e) => return Err(format!("The paused benchmark can't be read: {e}")),
+            Err(e) => {
+                let _ = self.store.quarantine_queue();
+                return Err(format!("The paused benchmark can't be read: {e}"));
+            }
         };
         let session = self
             .store
             .load_session(&queue.session_id)
             .map_err(|e| format!("The paused benchmark's results can't be read: {e}"))?;
+        if let Err(msg) = queue.validate_against(&session) {
+            warn!(error = %msg, session = %session.id, "quarantining invalid queue.json");
+            let _ = self.store.quarantine_queue();
+            return Err(format!("The paused benchmark is invalid: {msg}"));
+        }
         Ok((session, queue))
     }
 
@@ -612,28 +712,49 @@ impl BenchEngine {
         let id = run.session.id.clone();
         match result {
             Ok(()) => {
-                let notice = self.restore_after_queue(&run.session, &run.queue, false);
+                // Save restoration intent before marking the queue finished.
+                run.queue.restore_status = RestoreStatus::Pending;
+                let _ = self.store.save_queue(&run.queue);
+                let notice = self.restore_after_queue(&run.session, &mut run.queue);
                 run.session.status = SessionStatus::Completed;
                 run.session.finished_unix_s = Some(self.now_s());
                 analyze_session(&mut run.session);
-                let _ = self.store.save_session(&run.session);
-                let _ = self.store.clear_queue();
-                info!(session = %id, "benchmark queue completed");
-                match notice {
+                let save_err = self
+                    .store
+                    .save_session(&run.session)
+                    .err()
+                    .map(|e| format!("Couldn't save the benchmark results: {e}"));
+                if run.queue.restore_status == RestoreStatus::Pending {
+                    let _ = self.store.save_queue(&run.queue);
+                } else {
+                    let _ = self.store.clear_queue();
+                }
+                info!(session = %id, restore = ?run.queue.restore_status, "benchmark queue completed");
+                match notice.or(save_err) {
                     Some(n) => self.finish_progress(Some(n)),
                     None => self.finish_routine("Benchmark finished."),
                 }
                 BenchOutcome::Completed { session_id: id }
             }
             Err(Stop::Abort) => {
-                let notice = self.restore_after_queue(&run.session, &run.queue, false);
+                run.queue.restore_status = RestoreStatus::Pending;
+                let _ = self.store.save_queue(&run.queue);
+                let notice = self.restore_after_queue(&run.session, &mut run.queue);
                 run.session.status = SessionStatus::Aborted;
                 run.session.finished_unix_s = Some(self.now_s());
                 analyze_session(&mut run.session);
-                let _ = self.store.save_session(&run.session);
-                let _ = self.store.clear_queue();
-                info!(session = %id, "benchmark queue aborted");
-                match notice {
+                let save_err = self
+                    .store
+                    .save_session(&run.session)
+                    .err()
+                    .map(|e| format!("Couldn't save the benchmark results: {e}"));
+                if run.queue.restore_status == RestoreStatus::Pending {
+                    let _ = self.store.save_queue(&run.queue);
+                } else {
+                    let _ = self.store.clear_queue();
+                }
+                info!(session = %id, restore = ?run.queue.restore_status, "benchmark queue aborted");
+                match notice.or(save_err) {
                     Some(n) => self.finish_progress(Some(n)),
                     None => self.finish_routine("Benchmark aborted."),
                 }
@@ -642,6 +763,8 @@ impl BenchEngine {
             Err(Stop::Changed) => {
                 // The user's own change (e.g. Reset GPU to Stock) wins: nothing is restored.
                 warn!(session = %id, "tuning changed outside the benchmark; pausing without a restore");
+                run.queue.ownership_lost = true;
+                run.queue.restore_status = RestoreStatus::Superseded;
                 let reason = CHANGED_ELSEWHERE.to_string();
                 run.session.status = SessionStatus::Paused {
                     reason: reason.clone(),
@@ -659,8 +782,11 @@ impl BenchEngine {
             }
             Err(Stop::Pause(reason)) => {
                 warn!(session = %id, %reason, "benchmark queue paused");
+                // Save restoration intent before pausing so a crash during cleanup still retries.
+                run.queue.restore_status = RestoreStatus::Pending;
+                let _ = self.store.save_queue(&run.queue);
                 // Never leave a profile under test on the card while nobody watches.
-                let notice = self.restore_after_queue(&run.session, &run.queue, false);
+                let notice = self.restore_after_queue(&run.session, &mut run.queue);
                 run.session.status = SessionStatus::Paused {
                     reason: reason.clone(),
                 };
@@ -679,7 +805,10 @@ impl BenchEngine {
     }
 
     fn run_entries(&mut self, run: &mut Run) -> Result<(), Stop> {
-        self.ensure_reference_curve()?;
+        if let Some(rev) = self.ensure_reference_curve()? {
+            run.queue.last_owned_revision = Some(rev);
+            self.save_queue(run)?;
+        }
         while run.queue.cursor < run.queue.plan.len() {
             let idx = run.queue.cursor;
             let planned = run.queue.plan[idx];
@@ -697,6 +826,12 @@ impl BenchEngine {
                 RunOutcome::Unstable(reason) => {
                     self.mark_unstable(run, pi, reason);
                     advance(run);
+                    // Save the Unstable mark at once before waiting for the driver to settle.
+                    analyze_session(&mut run.session);
+                    self.store.save_session(&run.session).map_err(|e| {
+                        Stop::Pause(format!("Couldn't save the benchmark results: {e}"))
+                    })?;
+                    self.save_queue(run)?;
                     // Let the driver recover from a reset before the next workload run starts.
                     // A game capture measures the user's game, which keeps the card busy.
                     if run.session.definition.mode == BenchMode::Workload
@@ -704,6 +839,7 @@ impl BenchEngine {
                     {
                         self.wait_until_idle()?;
                     }
+                    continue;
                 }
                 RunOutcome::Reverted => {
                     if run.retries_at_cursor == 0 {
@@ -754,6 +890,9 @@ impl BenchEngine {
         self.progress.step = BenchStep::Applying;
         self.publish();
 
+        // Capture the driver-reset baseline before applying so any reset during apply or run
+        // is caught even across sub-second clock skew.
+        let baseline_reset = self.service_state()?.last_driver_reset_unix_s;
         // The run is recorded as in flight before the apply, so a crash or driver reset caused by
         // the apply itself still belongs to this run.
         let started = self.now_s();
@@ -763,23 +902,42 @@ impl BenchEngine {
             run_id: run_id.clone(),
             started_unix_s: started,
             boot_time_unix_s: self.env.boot_time_unix_s(),
+            baseline_driver_reset_unix_s: baseline_reset,
         });
         self.save_queue(run)?;
-        match self.service.apply(&profile, ApplyMode::Session) {
-            Ok(()) => {}
-            Err(ServiceError::ApplyMismatch { .. }) => return Ok(RunOutcome::Reverted),
+        let owned_rev = match self.service.apply(&profile, ApplyMode::Session) {
+            Ok(rev) => {
+                run.queue.last_owned_revision = Some(rev);
+                run.queue.ownership_lost = false;
+                self.save_queue(run)?;
+                rev
+            }
+            Err(ServiceError::ApplyMismatch { .. }) => {
+                if self.driver_reset_since(started, baseline_reset)? {
+                    return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+                }
+                return Ok(RunOutcome::Reverted);
+            }
             Err(ServiceError::SafeModeActive) => {
                 return Err(Stop::Pause(
                     "Safe mode was turned on. Leave safe mode, then resume.".into(),
                 ));
             }
             Err(e) => {
+                if self
+                    .driver_reset_since(started, baseline_reset)
+                    .unwrap_or(false)
+                {
+                    return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
+                }
                 return Err(Stop::Pause(format!("Couldn't apply {}: {e}", profile.name)));
             }
-        }
+        };
 
         let measured = match def.mode {
-            BenchMode::GameCapture => self.measure_capture(def.capture_s, None, started, false)?,
+            BenchMode::GameCapture => {
+                self.measure_capture(def.capture_s, None, started, baseline_reset, false)?
+            }
             BenchMode::Workload => {
                 let m = self.measure_workload(
                     def.scene,
@@ -797,7 +955,7 @@ impl BenchEngine {
             Measure::Unstable(reason) => return Ok(RunOutcome::Unstable(reason)),
             Measure::Failed(msg) => {
                 // A driver reset explains a workload that died.
-                if self.driver_reset_since(started)? {
+                if self.driver_reset_since(started, baseline_reset)? {
                     return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
                 }
                 return Ok(RunOutcome::Failed(msg));
@@ -805,7 +963,7 @@ impl BenchEngine {
             Measure::Discard(msg) => {
                 // A run that produced nothing is retried, unless the driver reset meanwhile: an
                 // undervolt that hangs the game right away leaves it open with no frames.
-                if self.driver_reset_since(started)? {
+                if self.driver_reset_since(started, baseline_reset)? {
                     return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
                 }
                 return Ok(RunOutcome::Discard(msg));
@@ -816,10 +974,10 @@ impl BenchEngine {
         self.progress.step = BenchStep::Checking;
         self.publish();
         self.wait_quietly(POST_RUN_SETTLE_MS)?;
-        if self.driver_reset_since(started)? {
+        if self.driver_reset_since(started, baseline_reset)? {
             return Ok(RunOutcome::Unstable(UnstableReason::DriverReset));
         }
-        match self.check_tuning(&profile) {
+        match self.check_tuning(&profile, Some(owned_rev)) {
             Ok(Readback::Same) => {}
             Ok(Readback::Reverted(detail)) => {
                 warn!(profile = %profile.id, ?detail, "read-back mismatch after the run; discarding it");
@@ -847,9 +1005,23 @@ impl BenchEngine {
         Ok(RunOutcome::Committed)
     }
 
-    /// Reads the tuning back and checks that the service still records the profile under test.
-    fn check_tuning(&self, profile: &TuningProfile) -> Result<Readback, ServiceError> {
+    /// Reads the tuning back and checks that the service still records the profile under test
+    /// and that no other tuning change intervened since this run applied it.
+    fn check_tuning(
+        &self,
+        profile: &TuningProfile,
+        expected_revision: Option<u64>,
+    ) -> Result<Readback, ServiceError> {
         let check = self.service.verify()?;
+        if expected_revision.is_some_and(|exp| check.tuning_revision != exp) {
+            warn!(
+                profile = %profile.id,
+                expected = ?expected_revision,
+                actual = check.tuning_revision,
+                "tuning revision changed during the run"
+            );
+            return Ok(Readback::ChangedElsewhere);
+        }
         let ours = match &check.active {
             ActiveTuningState::Stock => profile.is_stock(),
             ActiveTuningState::SessionActive { profile_id }
@@ -917,7 +1089,7 @@ impl BenchEngine {
     // Preflight, reference curve, restore
     // -----------------------------------------------------------------------------------------
 
-    fn preflight(&mut self, mode: BenchMode) -> Result<(), String> {
+    fn preflight(&mut self, mode: BenchMode) -> Result<ServiceState, String> {
         let st = self
             .service
             .state()
@@ -965,21 +1137,22 @@ impl BenchEngine {
                 ));
             }
         }
-        Ok(())
+        Ok(st)
     }
 
     /// Captures the stock reference curve once, only when none is stored, at stock + idle + cool.
-    fn ensure_reference_curve(&mut self) -> Result<(), Stop> {
+    /// Returns the new tuning revision if this call reset the card to Stock.
+    fn ensure_reference_curve(&mut self) -> Result<Option<u64>, Stop> {
         let st = self.service_state()?;
         if st.reference_curve_stored {
-            return Ok(());
+            return Ok(None);
         }
         self.progress.step = BenchStep::ReferenceCurve {
             waited_s: 0,
             waiting_for: ReferenceWait::Checking,
         };
         self.publish();
-        self.service.reset_to_stock().map_err(|e| {
+        let rev = self.service.reset_to_stock().map_err(|e| {
             Stop::Pause(format!(
                 "Couldn't return the card to stock for the reference curve: {e}"
             ))
@@ -1047,17 +1220,15 @@ impl BenchEngine {
             .capture_reference_curve()
             .map_err(|e| Stop::Pause(format!("Couldn't capture the stock reference curve: {e}")))?;
         info!("stock reference curve captured before the benchmark queue");
-        Ok(())
+        Ok(Some(rev))
     }
 
-    /// Puts back the tuning from before the queue. Returns a notice on failure.
     /// Restores the tuning from before a queue, unless it has the same settings as a profile the
-    /// queue marked Unstable: then the card stays at stock.
+    /// queue marked Unstable (then the card stays at stock) or another tuning action intervened.
     fn restore_after_queue(
         &mut self,
         session: &BenchSession,
-        queue: &QueueFile,
-        finishing: bool,
+        queue: &mut QueueFile,
     ) -> Option<String> {
         let failed: Vec<&TuningProfile> = session
             .results
@@ -1065,13 +1236,16 @@ impl BenchEngine {
             .filter(|r| r.unstable.is_some())
             .map(|r| &r.profile)
             .collect();
-        let (notice, kept_stock) = self.restore_unless_failed(
+        let (notice, kept_stock, status, ownership_lost) = self.restore_owned(
             &queue.prior,
             queue.prior_boot_time_unix_s,
+            queue.last_owned_revision,
+            queue.ownership_lost,
             &failed,
             "A profile with your previous settings was marked Unstable",
-            finishing.then_some(session),
         );
+        queue.restore_status = status;
+        queue.ownership_lost = ownership_lost;
         if kept_stock && notice.is_none() {
             let whose = match queue.prior {
                 PriorTuning::Daily { .. } => "your everyday profile",
@@ -1085,18 +1259,26 @@ impl BenchEngine {
         notice
     }
 
-    /// Puts back the tuning from before a job, except settings that just failed it: when the
-    /// everyday profile (or the "until reboot" profile) has the same curve and memory as a
-    /// failed profile, the card stays at stock. Returns the restore notice and whether the card
-    /// was kept at stock for that reason. `failure` starts the notice if that reset fails.
-    fn restore_unless_failed(
+    /// Shared restoration rules for benchmarks and stress tests:
+    /// - Never overwrites a newer user/service tuning change (enforced by `expected_revision`).
+    /// - Never auto-restores a legacy queue/record without ownership evidence (`last_owned_revision == None`).
+    /// - Never restores a failed candidate, a session from a previous boot, or a changed/paused everyday profile.
+    /// - Keeps restoration `Pending` if the service is unreachable or fails, without applying anything.
+    fn restore_owned(
         &mut self,
         prior: &PriorTuning,
         prior_boot_time_unix_s: u64,
+        last_owned_revision: Option<u64>,
+        ownership_lost: bool,
         failed: &[&TuningProfile],
         failure: &str,
-        finishing: Option<&BenchSession>,
-    ) -> (Option<String>, bool) {
+    ) -> (Option<String>, bool, RestoreStatus, bool) {
+        if ownership_lost {
+            return (None, false, RestoreStatus::Superseded, true);
+        }
+        let Some(expected_rev) = last_owned_revision else {
+            return (None, false, RestoreStatus::Unnecessary, false);
+        };
         self.progress.step = BenchStep::Restoring;
         self.publish();
         let st = match self.service.state() {
@@ -1107,23 +1289,21 @@ impl BenchEngine {
                         "Couldn't restore your previous settings: the service isn't reachable ({e})."
                     )),
                     false,
+                    RestoreStatus::Pending,
+                    false,
                 );
             }
         };
-        if matches!(st.safety, SafetyState::SafeMode { .. }) {
-            return (None, false);
+        if st.tuning_revision != expected_rev {
+            info!(
+                expected = expected_rev,
+                actual = st.tuning_revision,
+                "tuning revision changed since the test's last apply; leaving the card as is"
+            );
+            return (None, false, RestoreStatus::Superseded, true);
         }
-        // Pausing already attempted cleanup. Finish only retries if a tested
-        // session profile is still on the card. Identical re-applies look the same.
-        if let Some(session) = finishing {
-            let still_testing = matches!(&st.active_tuning, ActiveTuningState::SessionActive { profile_id }
-                if st.session_profile.as_ref().is_some_and(|p| &p.id == profile_id &&
-                    session.results.iter().any(|r| r.profile == *p)));
-            if !still_testing
-                || matches!(&session.status, SessionStatus::Paused { reason } if reason == CHANGED_ELSEWHERE)
-            {
-                return (None, false);
-            }
+        if matches!(st.safety, SafetyState::SafeMode { .. }) {
+            return (None, false, RestoreStatus::Unnecessary, false);
         }
         let same_boot = same_boot(self.env.boot_time_unix_s(), prior_boot_time_unix_s);
         if !failed.is_empty() {
@@ -1135,60 +1315,94 @@ impl BenchEngine {
             };
             if prior_settings.is_some_and(|f| failed.iter().any(|p| tuning_fingerprint(p) == f)) {
                 info!("the settings from before the job failed it; the card stays at stock");
-                return match self.service.reset_to_stock() {
-                    Ok(()) => (None, true),
+                return match self.service.reset_to_stock_if_revision(expected_rev) {
+                    Ok(_) => (None, true, RestoreStatus::Confirmed, false),
+                    Err(ServiceError::StaleTuningRevision { .. }) => {
+                        (None, false, RestoreStatus::Superseded, true)
+                    }
                     Err(e) => (
                         Some(format!(
                             "{failure}, and setting the card to stock failed ({e}). Use Reset GPU \
                              to Stock."
                         )),
                         true,
+                        RestoreStatus::Pending,
+                        false,
                     ),
                 };
             }
         }
         // The service owns sign-in, including its delay and Skip choice.
         if !same_boot {
-            return (None, false);
+            return (None, false, RestoreStatus::Unnecessary, false);
         }
-        (self.restore(prior, st), false)
+        let (notice, status, lost) = self.restore_with_revision(prior, st, expected_rev);
+        (notice, false, status, lost)
     }
 
-    fn restore(&mut self, prior: &PriorTuning, st: ServiceState) -> Option<String> {
+    fn restore_with_revision(
+        &mut self,
+        prior: &PriorTuning,
+        st: ServiceState,
+        expected_rev: u64,
+    ) -> (Option<String>, RestoreStatus, bool) {
         let res = match prior {
             PriorTuning::Daily { profile_id } => match st.daily_profile {
                 Some(daily) if !st.daily_paused && daily.id == *profile_id => {
                     if matches!(&st.active_tuning, ActiveTuningState::DailyActive { profile_id } if *profile_id == daily.id)
                     {
-                        return None;
+                        return (None, RestoreStatus::Unnecessary, false);
                     }
-                    self.service.apply(&daily, ApplyMode::Daily)
+                    self.service
+                        .apply_if_revision(&daily, ApplyMode::Daily, expected_rev)
                 }
                 _ if matches!(
                     st.active_tuning,
                     ActiveTuningState::Stock | ActiveTuningState::DailyActive { .. }
                 ) =>
                 {
-                    return None;
+                    return (None, RestoreStatus::Unnecessary, false);
                 }
-                _ => self.service.reset_to_stock(),
+                _ => self.service.reset_to_stock_if_revision(expected_rev),
             },
-            PriorTuning::Session { profile } => self.service.apply(profile, ApplyMode::Session),
-            PriorTuning::Stock => self.service.reset_to_stock(),
+            PriorTuning::Session { profile } => {
+                self.service
+                    .apply_if_revision(profile, ApplyMode::Session, expected_rev)
+            }
+            PriorTuning::Stock => {
+                if matches!(st.active_tuning, ActiveTuningState::Stock) {
+                    return (None, RestoreStatus::Unnecessary, false);
+                }
+                self.service.reset_to_stock_if_revision(expected_rev)
+            }
         };
         match res {
-            Ok(()) => None,
+            Ok(_) => (None, RestoreStatus::Confirmed, false),
+            Err(ServiceError::StaleTuningRevision { .. }) => {
+                (None, RestoreStatus::Superseded, true)
+            }
             Err(e) => {
-                warn!(error = %e, "restoring the prior tuning failed; resetting to stock");
-                Some(match self.service.reset_to_stock() {
-                    Ok(()) => format!(
-                        "Couldn't restore your previous settings ({e}); the card was set to stock."
+                warn!(error = %e, "restoring the prior tuning failed; attempting guarded reset to stock");
+                match self.service.reset_to_stock_if_revision(expected_rev) {
+                    Ok(_) => (
+                        Some(format!(
+                            "Couldn't restore your previous settings ({e}); the card was set to stock."
+                        )),
+                        RestoreStatus::Confirmed,
+                        false,
                     ),
-                    Err(reset) => format!(
-                        "Couldn't restore your previous settings ({e}) or set the card to stock \
-                         ({reset}). Use Reset GPU to Stock."
+                    Err(ServiceError::StaleTuningRevision { .. }) => {
+                        (None, RestoreStatus::Superseded, true)
+                    }
+                    Err(reset) => (
+                        Some(format!(
+                            "Couldn't restore your previous settings ({e}) or set the card to stock \
+                             ({reset}). Use Reset GPU to Stock."
+                        )),
+                        RestoreStatus::Pending,
+                        false,
                     ),
-                })
+                }
             }
         }
     }
@@ -1203,6 +1417,7 @@ impl BenchEngine {
         capture_s: Option<u32>,
         max_s: Option<u32>,
         started: u64,
+        baseline_reset: Option<u64>,
         quick: bool,
     ) -> Result<Measure, Stop> {
         let wait_since = self.env.now_ms();
@@ -1294,7 +1509,7 @@ impl BenchEngine {
             }
         }
         if game_closed {
-            if self.driver_reset_since(started)? {
+            if self.driver_reset_since(started, baseline_reset)? {
                 return Ok(Measure::Unstable(UnstableReason::DriverReset));
             }
             self.progress.step = BenchStep::AskGameCrashed;
@@ -1744,12 +1959,12 @@ impl BenchEngine {
             .map_err(|e| Stop::Pause(format!("Millivolt's service isn't reachable: {e}")))
     }
 
-    /// The service saw a display-driver reset at or after `started` (any mode).
-    fn driver_reset_since(&self, started: u64) -> Result<bool, Stop> {
-        Ok(self
-            .service_state()?
-            .last_driver_reset_unix_s
-            .is_some_and(|ts| ts >= started))
+    /// The service saw a display-driver reset since `started` or since `baseline_reset` (any mode).
+    /// Checking both the baseline timestamp and `started` catches resets even with 1-second clock skew
+    /// without false-matching an older reset recorded before the run began.
+    fn driver_reset_since(&self, started: u64, baseline_reset: Option<u64>) -> Result<bool, Stop> {
+        let current = self.service_state()?.last_driver_reset_unix_s;
+        Ok(driver_reset_occurred(current, started, baseline_reset))
     }
 
     fn save_queue(&self, run: &Run) -> Result<(), Stop> {
@@ -1900,6 +2115,18 @@ fn frames_cover_capture(frames: &[FrameSample], elapsed_ms: f64) -> bool {
     longest <= MAX_CAPTURE_GAP_MS && covered >= elapsed_ms * MIN_CAPTURE_COVERAGE
 }
 
+pub(crate) fn driver_reset_occurred(
+    current: Option<u64>,
+    started: u64,
+    baseline: Option<u64>,
+) -> bool {
+    match (current, baseline) {
+        (Some(now_ts), Some(base_ts)) => now_ts != base_ts,
+        (Some(now_ts), None) => now_ts >= started.saturating_sub(2),
+        (None, _) => false,
+    }
+}
+
 /// Called once when the desktop backend starts: turns a queue that was interrupted (app closed
 /// or crashed, Windows restarted) into a paused session.
 ///
@@ -1912,24 +2139,49 @@ pub fn recover_interrupted(
     state: Option<&ServiceState>,
     boot_time_unix_s: u64,
 ) -> Result<Option<RecoveredQueue>, crate::store::StoreError> {
-    let Some(mut queue) = store.load_queue()? else {
+    let Some(mut queue) = (match store.load_queue() {
+        Ok(q) => q,
+        Err(e) => {
+            warn!(error = %e, "quarantining damaged queue.json during startup recovery");
+            let _ = store.quarantine_queue();
+            return Ok(None);
+        }
+    }) else {
         return Ok(None);
     };
     let mut session = match store.load_session(&queue.session_id) {
         Ok(s) => s,
         Err(e) => {
-            warn!(error = %e, "queue.json points to a missing session; clearing it");
-            store.clear_queue()?;
+            warn!(error = %e, "queue.json points to a missing session; quarantining it");
+            let _ = store.quarantine_queue();
             return Ok(None);
         }
     };
-    if queue.in_flight.is_none()
-        && let SessionStatus::Paused { reason } = &session.status
-    {
-        return Ok(Some(RecoveredQueue {
-            reason: reason.clone(),
-            needs_restore: false,
-        }));
+    if let Err(msg) = queue.validate_against(&session) {
+        warn!(error = %msg, session = %session.id, "quarantining invalid queue.json during startup recovery");
+        let _ = store.quarantine_queue();
+        return Ok(None);
+    }
+    if queue.in_flight.is_none() {
+        if queue.restore_status == RestoreStatus::Pending {
+            let needs_restore = same_boot(boot_time_unix_s, queue.prior_boot_time_unix_s)
+                && !queue.ownership_lost
+                && queue.last_owned_revision.is_some();
+            let reason = match &session.status {
+                SessionStatus::Paused { reason } => reason.clone(),
+                _ => "Restoring previous settings after the benchmark.".into(),
+            };
+            return Ok(Some(RecoveredQueue {
+                reason,
+                needs_restore,
+            }));
+        }
+        if let SessionStatus::Paused { reason } = &session.status {
+            return Ok(Some(RecoveredQueue {
+                reason: reason.clone(),
+                needs_restore: false,
+            }));
+        }
     }
     let reason = match queue.in_flight.take() {
         Some(run) => {
@@ -1958,9 +2210,11 @@ pub fn recover_interrupted(
                 queue.cursor = queue.cursor.max(run.plan_index + 1);
                 "Millivolt closed right after a run finished; its result was kept.".to_string()
             } else if same_boot(boot_time_unix_s, run.boot_time_unix_s) {
-                let reset = state
-                    .and_then(|s| s.last_driver_reset_unix_s)
-                    .is_some_and(|ts| ts >= run.started_unix_s);
+                let reset = driver_reset_occurred(
+                    state.and_then(|s| s.last_driver_reset_unix_s),
+                    run.started_unix_s,
+                    run.baseline_driver_reset_unix_s,
+                );
                 if reset {
                     unstable(UnstableReason::DriverReset, &mut session);
                     format!(
@@ -1980,16 +2234,25 @@ pub fn recover_interrupted(
         }
         None => "Millivolt was closed during the benchmark.".to_string(),
     };
+    let needs_restore = !queue.ownership_lost && queue.last_owned_revision.is_some();
+    queue.restore_status = if queue.ownership_lost {
+        RestoreStatus::Superseded
+    } else if needs_restore {
+        RestoreStatus::Pending
+    } else {
+        // Legacy queue without ownership evidence: never auto-restore it.
+        RestoreStatus::Unnecessary
+    };
     session.status = SessionStatus::Paused {
         reason: reason.clone(),
     };
     analyze_session(&mut session);
     store.save_session(&session)?;
     store.save_queue(&queue)?;
-    info!(%reason, "interrupted benchmark queue paused");
+    info!(%reason, needs_restore, "interrupted benchmark queue paused");
     Ok(Some(RecoveredQueue {
         reason,
-        needs_restore: true,
+        needs_restore,
     }))
 }
 

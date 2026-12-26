@@ -11,7 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use millivolt_shared::{
-    BENCH_SCHEMA_VERSION, BenchSession, PriorTuning, RunSamples, StressRecord, StressStatus,
+    BENCH_SCHEMA_VERSION, BenchSession, PriorTuning, RestoreStatus, RunSamples, StressRecord,
+    StressStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,9 @@ pub struct InFlightRun {
     pub started_unix_s: u64,
     /// Boot time of the Windows session that measured it (detects a reboot).
     pub boot_time_unix_s: u64,
+    /// Service `last_driver_reset_unix_s` captured right before applying the run's profile.
+    #[serde(default)]
+    pub baseline_driver_reset_unix_s: Option<u64>,
 }
 
 /// `queue.json`.
@@ -60,6 +64,73 @@ pub struct QueueFile {
     pub prior_boot_time_unix_s: u64,
     #[serde(default)]
     pub in_flight: Option<InFlightRun>,
+    /// Service tuning revision captured before the queue started or resumed.
+    #[serde(default)]
+    pub prior_revision: Option<u64>,
+    /// Last service tuning revision returned by this queue's own apply/reset.
+    /// Absent on legacy queues written before ownership tracking.
+    #[serde(default)]
+    pub last_owned_revision: Option<u64>,
+    /// True once another tuning action intervened and superseded this queue's cleanup.
+    #[serde(default)]
+    pub ownership_lost: bool,
+    /// Durable restoration state, tracked separately from benchmark results.
+    #[serde(default)]
+    pub restore_status: RestoreStatus,
+}
+
+impl QueueFile {
+    /// Validate queue invariants against its session before applying or restoring any GPU profile.
+    pub fn validate_against(&self, session: &BenchSession) -> Result<(), String> {
+        if self.session_id != session.id {
+            return Err(format!(
+                "queue session_id '{}' does not match session '{}'",
+                self.session_id, session.id
+            ));
+        }
+        if self.plan.is_empty() {
+            return Err("saved benchmark queue has an empty run plan".into());
+        }
+        if self.cursor > self.plan.len() {
+            return Err(format!(
+                "saved benchmark queue cursor {} exceeds plan length {}",
+                self.cursor,
+                self.plan.len()
+            ));
+        }
+        if session.results.is_empty() {
+            return Err("saved benchmark session has no profiles".into());
+        }
+        for (i, entry) in self.plan.iter().enumerate() {
+            if entry.profile_index >= session.results.len() {
+                return Err(format!(
+                    "saved benchmark queue plan entry {i} references missing profile index {}",
+                    entry.profile_index
+                ));
+            }
+            if entry.run_number == 0 {
+                return Err(format!(
+                    "saved benchmark queue plan entry {i} has invalid run number 0"
+                ));
+            }
+        }
+        if let Some(ref f) = self.in_flight {
+            if f.plan_index >= self.plan.len() {
+                return Err(format!(
+                    "saved benchmark queue in-flight index {} exceeds plan length {}",
+                    f.plan_index,
+                    self.plan.len()
+                ));
+            }
+            if validate_id(&f.run_id).is_err() {
+                return Err(format!(
+                    "saved benchmark queue in-flight run_id '{}' is invalid",
+                    f.run_id
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One completed Auto-tune run archived under `benchmarks\auto-tune-history\<id>.json`.
@@ -131,6 +202,26 @@ impl BenchStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(io_err(&path, source)),
         }
+    }
+
+    /// Preserve a damaged or invalid `queue.json` by moving it aside instead of deleting it.
+    pub fn quarantine_queue(&self) -> Result<Option<PathBuf>, StoreError> {
+        let path = self.queue_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let mut dest = self.root.join("queue.json.corrupt");
+        if dest.exists() {
+            for n in 2..1000 {
+                let candidate = self.root.join(format!("queue.json.corrupt-{n}"));
+                if !candidate.exists() {
+                    dest = candidate;
+                    break;
+                }
+            }
+        }
+        std::fs::rename(&path, &dest).map_err(|source| io_err(&path, source))?;
+        Ok(Some(dest))
     }
 
     pub fn load_session(&self, id: &str) -> Result<BenchSession, StoreError> {
@@ -240,6 +331,13 @@ impl BenchStore {
         self.list_stress()
             .into_iter()
             .find(|r| r.status == StressStatus::Running)
+    }
+
+    /// A stress test that is still `Running` or whose restoration is still `Pending`.
+    pub fn stress_needing_recovery(&self) -> Option<StressRecord> {
+        self.list_stress().into_iter().find(|r| {
+            r.status == StressStatus::Running || r.restore_status == RestoreStatus::Pending
+        })
     }
 
     /// Deletes a session and its raw data.
@@ -390,6 +488,10 @@ mod tests {
             prior: PriorTuning::Stock,
             prior_boot_time_unix_s: 42,
             in_flight: None,
+            prior_revision: Some(1),
+            last_owned_revision: Some(2),
+            ownership_lost: false,
+            restore_status: RestoreStatus::None,
         };
         store.save_queue(&q).unwrap();
         assert_eq!(store.load_queue().unwrap(), Some(q));

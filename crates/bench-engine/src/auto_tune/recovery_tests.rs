@@ -344,7 +344,9 @@ fn interruption_matrix_never_promotes_a_pending_result() {
             job.begin(&service, BOOT).unwrap();
             match boundary {
                 "applied" => (),
-                "restored" => service.reset_to_stock().unwrap(),
+                "restored" => {
+                    service.reset_to_stock().unwrap();
+                }
                 "write-failed" => {
                     let _blocked = block_writes(&path);
                     assert!(matches!(

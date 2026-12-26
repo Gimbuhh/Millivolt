@@ -796,6 +796,34 @@ impl AppCore {
         }
     }
 
+    fn apply_profile_if_revision_unchecked(
+        &self,
+        profile: TuningProfile,
+        mode: ApplyMode,
+        expected_revision: u64,
+    ) -> Result<ServiceState, ServiceError> {
+        validate_profile(&profile, None).map_err(|e| ServiceError::Validation {
+            message: e.to_string(),
+        })?;
+        self.check_imported(&profile, mode == ApplyMode::Daily)
+            .map_err(|message| ServiceError::Validation { message })?;
+        match self.service.send(ServiceRequest::ApplyProfileIfRevision {
+            profile: Box::new(profile),
+            mode,
+            expected_revision,
+        })? {
+            ServiceResponse::ApplyResult { result, state } => {
+                self.update_service_cache(*state.clone(), Some(result.verified_status));
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ApplyProfileIfRevision response: {other:?}"),
+            }),
+        }
+    }
+
     /// Apply a profile by `ProfileId` using the user's configured WS persistence mode.
     pub fn apply_profile_by_id_for_ws(
         &self,
@@ -882,6 +910,28 @@ impl AppCore {
             ServiceResponse::Error { error } => Err(error),
             other => Err(ServiceError::Internal {
                 message: format!("unexpected ResetToStock response: {other:?}"),
+            }),
+        }
+    }
+
+    fn reset_to_stock_if_revision_unchecked(
+        &self,
+        gpu: GpuSelector,
+        expected_revision: u64,
+    ) -> Result<ServiceState, ServiceError> {
+        match self.service.send(ServiceRequest::ResetToStockIfRevision {
+            gpu,
+            expected_revision,
+        })? {
+            ServiceResponse::Ok { state } => {
+                self.update_service_cache(*state.clone(), None);
+                self.refresh_tuner_status_only(gpu);
+                self.emit_state_changed();
+                Ok(*state)
+            }
+            ServiceResponse::Error { error } => Err(error),
+            other => Err(ServiceError::Internal {
+                message: format!("unexpected ResetToStockIfRevision response: {other:?}"),
             }),
         }
     }

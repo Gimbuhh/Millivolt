@@ -40,7 +40,7 @@ impl BenchEngine {
         if let Err(e) = def.validate() {
             return self.refuse(e.to_string());
         }
-        if self.store.running_stress().is_some() {
+        if self.store.stress_needing_recovery().is_some() {
             return self.refuse(
                 "Millivolt is still closing an interrupted stress test. Try again in a moment."
                     .into(),
@@ -60,9 +60,10 @@ impl BenchEngine {
             ..Default::default()
         };
         self.publish();
-        if let Err(msg) = self.preflight(BenchMode::Workload) {
-            return self.refuse(msg);
-        }
+        let pre = match self.preflight(BenchMode::Workload) {
+            Ok(st) => st,
+            Err(msg) => return self.refuse(msg),
+        };
 
         let now_s = self.now_s();
         let mut record = StressRecord {
@@ -88,6 +89,11 @@ impl BenchEngine {
             prior,
             boot_time_unix_s: self.env.boot_time_unix_s(),
             started_unix_s: now_s,
+            prior_revision: Some(pre.tuning_revision),
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: RestoreStatus::None,
+            baseline_driver_reset_unix_s: pre.last_driver_reset_unix_s,
         };
         self.progress.session_id = Some(record.id.clone());
         if let Err(e) = self.store.save_stress(&record) {
@@ -98,12 +104,34 @@ impl BenchEngine {
         self.progress.step = BenchStep::Applying;
         self.publish();
         let applied = match self.service.apply(&profile, ApplyMode::Session) {
-            Ok(()) => Ok(()),
-            Err(ServiceError::ApplyMismatch { .. }) => Err(None),
+            Ok(rev) => {
+                record.last_owned_revision = Some(rev);
+                record.ownership_lost = false;
+                Ok(())
+            }
+            Err(ServiceError::ApplyMismatch { .. }) => {
+                if self
+                    .driver_reset_since(record.started_unix_s, record.baseline_driver_reset_unix_s)
+                    .unwrap_or(false)
+                {
+                    Err(Some("__driver_reset__".to_string()))
+                } else {
+                    Err(None)
+                }
+            }
             Err(ServiceError::SafeModeActive) => Err(Some(
                 "Safe mode was turned on. Leave safe mode, then start again.".to_string(),
             )),
-            Err(e) => Err(Some(format!("Couldn't apply {}: {e}", profile.name))),
+            Err(e) => {
+                if self
+                    .driver_reset_since(record.started_unix_s, record.baseline_driver_reset_unix_s)
+                    .unwrap_or(false)
+                {
+                    Err(Some("__driver_reset__".to_string()))
+                } else {
+                    Err(Some(format!("Couldn't apply {}: {e}", profile.name)))
+                }
+            }
         };
         let result = match applied {
             Ok(()) => {
@@ -112,6 +140,9 @@ impl BenchEngine {
                 let r = self.run_stress(&mut record, &def);
                 self.workload.kill();
                 r
+            }
+            Err(Some(msg)) if msg == "__driver_reset__" => {
+                Ok(StressEnd::Failed(StressFailure::DriverReset, None))
             }
             // The card didn't take the settings at all.
             Err(None) => Ok(StressEnd::Failed(StressFailure::SettingsReverted, None)),
@@ -143,12 +174,19 @@ impl BenchEngine {
         };
         record.status = status.clone();
         let (restore_notice, kept_stock) = if changed_elsewhere {
+            record.ownership_lost = true;
+            record.restore_status = RestoreStatus::Superseded;
             (None, false)
         } else {
-            self.restore_after_stress(&record)
+            record.restore_status = RestoreStatus::Pending;
+            let _ = self.store.save_stress(&record);
+            self.restore_after_stress(&mut record)
         };
         record.finished_unix_s = Some(self.now_s());
-        if problem.is_some() && record.elapsed_s == 0 {
+        if problem.is_some()
+            && record.elapsed_s == 0
+            && record.restore_status != RestoreStatus::Pending
+        {
             // Nothing ran (the workload couldn't start, the service went away): no result.
             let _ = self.store.delete_stress(&record.id);
         } else if let Err(e) = self.store.save_stress(&record) {
@@ -194,10 +232,9 @@ impl BenchEngine {
     }
 
     /// Closes a stress test that was still running when Millivolt closed or Windows restarted,
-    /// and restores the tuning from before it. Same rules as an interrupted benchmark run
-    /// : a driver reset since it started, or an unclean restart, fails it.
+    /// or retries a pending restore, and restores the tuning from before it.
     pub fn recover_stress(&mut self) -> BenchOutcome {
-        let Some(mut record) = self.store.running_stress() else {
+        let Some(mut record) = self.store.stress_needing_recovery() else {
             return BenchOutcome::Refused("There is no interrupted stress test.".into());
         };
         self.progress = BenchProgress {
@@ -212,43 +249,52 @@ impl BenchEngine {
         self.publish();
         let state = match self.service.state() {
             Ok(s) => s,
-            // Try again next time; the record stays `Running`.
+            // Try again next time; the record stays `Running` or `Pending`.
             Err(e) => {
                 return self.refuse(format!(
                     "Couldn't close the interrupted stress test: the service isn't reachable ({e})."
                 ));
             }
         };
-        record.status = if same_boot(self.env.boot_time_unix_s(), record.boot_time_unix_s) {
-            let reset = state
-                .last_driver_reset_unix_s
-                .is_some_and(|ts| ts >= record.started_unix_s);
-            if reset {
-                StressStatus::Failed {
-                    reason: StressFailure::DriverReset,
-                    detail: Some("Millivolt closed during the test.".into()),
+        let was_running = record.status == StressStatus::Running;
+        if was_running {
+            record.status = if same_boot(self.env.boot_time_unix_s(), record.boot_time_unix_s) {
+                let reset = driver_reset_occurred(
+                    state.last_driver_reset_unix_s,
+                    record.started_unix_s,
+                    record.baseline_driver_reset_unix_s,
+                );
+                if reset {
+                    StressStatus::Failed {
+                        reason: StressFailure::DriverReset,
+                        detail: Some("Millivolt closed during the test.".into()),
+                    }
+                } else {
+                    StressStatus::Interrupted {
+                        detail: Some("Millivolt closed during the test.".into()),
+                    }
+                }
+            } else if state.previous_boot_clean == Some(true) {
+                StressStatus::Interrupted {
+                    detail: Some("Windows restarted during the test.".into()),
                 }
             } else {
-                StressStatus::Interrupted {
-                    detail: Some("Millivolt closed during the test.".into()),
+                StressStatus::Failed {
+                    reason: StressFailure::UnexpectedRestart,
+                    detail: None,
                 }
-            }
-        } else if state.previous_boot_clean == Some(true) {
-            StressStatus::Interrupted {
-                detail: Some("Windows restarted during the test.".into()),
-            }
-        } else {
-            StressStatus::Failed {
-                reason: StressFailure::UnexpectedRestart,
-                detail: None,
-            }
-        };
-        let (restore_notice, kept_stock) = self.restore_after_stress(&record);
-        record.finished_unix_s = Some(self.now_s());
+            };
+            record.restore_status = RestoreStatus::Pending;
+            let _ = self.store.save_stress(&record);
+        }
+        let (restore_notice, kept_stock) = self.restore_after_stress(&mut record);
+        if record.finished_unix_s.is_none() {
+            record.finished_unix_s = Some(self.now_s());
+        }
         if let Err(e) = self.store.save_stress(&record) {
             warn!(error = %e, "couldn't save the interrupted stress test");
         }
-        info!(id = %record.id, status = ?record.status, "interrupted stress test closed");
+        info!(id = %record.id, status = ?record.status, restore = ?record.restore_status, "interrupted stress test closed");
         let name = record.profile.name.clone();
         let notice = restore_notice.unwrap_or_else(|| match &record.status {
             StressStatus::Failed { reason, .. } => format!(
@@ -256,9 +302,13 @@ impl BenchEngine {
                 reason.describe(),
                 kept_stock_text(&record.prior, kept_stock)
             ),
+            _ if !was_running => "Previous GPU settings restored after stress test.".into(),
             _ => format!("The stress test of {name} was interrupted, so it has no result."),
         });
-        self.finish_with(Some(notice), true);
+        self.finish_with(
+            Some(notice),
+            was_running || record.restore_status == RestoreStatus::Pending,
+        );
         BenchOutcome::Completed {
             session_id: record.id,
         }
@@ -267,19 +317,23 @@ impl BenchEngine {
     /// Puts back the tuning from before the test, except settings that just failed it (the
     /// card stays at stock then). Returns the restore notice and whether the card was kept at
     /// stock for that reason.
-    fn restore_after_stress(&mut self, record: &StressRecord) -> (Option<String>, bool) {
+    fn restore_after_stress(&mut self, record: &mut StressRecord) -> (Option<String>, bool) {
         let failed: Vec<&TuningProfile> = if matches!(record.status, StressStatus::Failed { .. }) {
             vec![&record.profile]
         } else {
             Vec::new()
         };
-        self.restore_unless_failed(
+        let (notice, kept_stock, status, ownership_lost) = self.restore_owned(
             &record.prior,
             record.boot_time_unix_s,
+            record.last_owned_revision,
+            record.ownership_lost,
             &failed,
             &format!("{} failed the stress test", record.profile.name),
-            None,
-        )
+        );
+        record.restore_status = status;
+        record.ownership_lost = ownership_lost;
+        (notice, kept_stock)
     }
 
     fn new_stress_id(&self, now_s: u64) -> String {
@@ -369,7 +423,10 @@ impl BenchEngine {
                     if elapsed >= (done + 1) * MINUTE_MS {
                         close_minute(record, &mut acc);
                         let _ = self.store.save_stress(record);
-                        if self.driver_reset_since(record.started_unix_s)? {
+                        if self.driver_reset_since(
+                            record.started_unix_s,
+                            record.baseline_driver_reset_unix_s,
+                        )? {
                             return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
                         }
                     }
@@ -388,13 +445,13 @@ impl BenchEngine {
         self.progress.step = BenchStep::Checking;
         self.publish();
         self.wait_quietly(POST_RUN_SETTLE_MS)?;
-        if self.driver_reset_since(record.started_unix_s)? {
+        if self.driver_reset_since(record.started_unix_s, record.baseline_driver_reset_unix_s)? {
             return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
         }
         if record.checks_passed == 0 {
             return self.stress_crash(record, "It finished without its calculation checks.".into());
         }
-        match self.check_tuning(&record.profile) {
+        match self.check_tuning(&record.profile, record.last_owned_revision) {
             Ok(Readback::Same) => Ok(StressEnd::Passed),
             Ok(Readback::Reverted(detail)) => {
                 warn!(?detail, "read-back mismatch after the stress test");
@@ -412,7 +469,7 @@ impl BenchEngine {
         self.workload.kill();
         // Give a driver-reset event time to reach the service.
         self.wait_quietly(POST_RUN_SETTLE_MS)?;
-        if self.driver_reset_since(record.started_unix_s)? {
+        if self.driver_reset_since(record.started_unix_s, record.baseline_driver_reset_unix_s)? {
             return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
         }
         Ok(StressEnd::Failed(

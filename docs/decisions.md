@@ -75,6 +75,8 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 - **An interrupted benchmark restores the previous tuning as soon as it's found.** A killed app once left the tested profile applied until Resume.
 - **The stress test stays a simple screen.** It got a game-like part and says plainly that games can find what it misses. On the reference card, unstable profiles failed within seconds of heavy load, but one that passed 60 minutes still hung a game at medium clocks, which a wider sweep of the same shader didn't reproduce. Auto-tune handles margins its own way.
 - **A failed stress test never puts the failed settings back.** The card is left at stock instead, and the Tuning page offers **Turn off everyday profile**.
+- **Stress tests get driver-recovery protection; benchmarks stay unchanged** (2026-12-26, v1.4.1). Stress tests run the same offscreen keepalive process as Auto-tune so a driver reset recovers lightly instead of escalating to a full card reset. Built-in benchmarks keep running without the keepalive so scores stay comparable across releases.
+- **Auto-tune requires confirmed driver-recovery protection before each trial** (2026-12-26, v1.4.1). Before starting a trial, Auto-tune checks that the keepalive process started and is still running; if it is unavailable, the search pauses with an explanation instead of running an unprotected trial.
 
 ## Profiles and exports
 

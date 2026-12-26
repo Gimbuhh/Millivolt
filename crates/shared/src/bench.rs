@@ -12,6 +12,23 @@ use crate::types::{ProfileId, TuningProfile};
 /// Schema version of `queue.json`, `session.json` and run sample files.
 pub const BENCH_SCHEMA_VERSION: u32 = 1;
 
+/// Durable restoration state tracked separately from benchmark and stress results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreStatus {
+    /// No restore has been queued yet.
+    #[default]
+    None,
+    /// Cleanup was queued and still needs to be confirmed or reconciled.
+    Pending,
+    /// Previous settings (or Stock after a failure) were confirmed on the card.
+    Confirmed,
+    /// Nothing needed to be restored (e.g. Safe Mode, reboot, or legacy queue).
+    Unnecessary,
+    /// Another tuning action intervened, so this job lost ownership and left the card alone.
+    Superseded,
+}
+
 /// Most profiles one queue may compare, Stock included.
 pub const MAX_BENCH_PROFILES: usize = 8;
 /// Runs per profile (results are averaged).
