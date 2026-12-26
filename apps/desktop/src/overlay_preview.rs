@@ -4,19 +4,17 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Bounds, Canvas, PathBuilder, Pixels, RenderImage, Window, canvas, point};
+use gpui::{App, RenderImage, Window};
 use millivolt_overlay::renderer::OffscreenHud;
 use millivolt_shared::{
     AppTheme, BarStyle, FrameRingBuffer, OverlayLayout, OverlayOrientation, TelemetrySnapshot,
 };
 use tracing::warn;
 
-use crate::theme::c;
-
 /// Room the page leaves for its content: sidebar and page padding.
 const PAGE_CHROME_WIDTH: f32 = crate::sidebar::SIDEBAR_WIDTH + 56.0;
 /// Widest the page content gets (see `MainView::render`).
-const PAGE_MAX_WIDTH: f32 = 760.0;
+const PAGE_MAX_WIDTH: f32 = 1080.0;
 /// Width of the controls column beside the preview screen, and the gap before it.
 pub const PREVIEW_SIDE_WIDTH: f32 = 200.0;
 pub const PREVIEW_GAP: f32 = 16.0;
@@ -161,162 +159,6 @@ impl HudPreview {
     }
 }
 
-/// Path through points given as fractions of `bounds` (x, y in 0..=1).
-fn fractional_path(
-    mut builder: PathBuilder,
-    bounds: Bounds<Pixels>,
-    shape: &[(f32, f32)],
-    close: bool,
-) -> PathBuilder {
-    for (i, (fx, fy)) in shape.iter().enumerate() {
-        let p = point(
-            bounds.origin.x + bounds.size.width * *fx,
-            bounds.origin.y + bounds.size.height * *fy,
-        );
-        if i == 0 {
-            builder.move_to(p);
-        } else {
-            builder.line_to(p);
-        }
-    }
-    if close {
-        builder.close();
-    }
-    builder
-}
-
-/// A light sky and a dark tree line for checking contrast at either edge.
-pub fn mountains() -> Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let mut facet = |color, shape: &[(f32, f32)]| {
-                if let Ok(path) = fractional_path(PathBuilder::fill(), bounds, shape, true).build()
-                {
-                    window.paint_path(path, c(color));
-                }
-            };
-            facet(
-                0x879FB5,
-                &[
-                    (0., 0.46),
-                    (0.14, 0.31),
-                    (0.33, 0.59),
-                    (0.48, 0.44),
-                    (0.57, 0.58),
-                    (0.72, 0.40),
-                    (0.83, 0.61),
-                    (1., 0.41),
-                    (1., 1.),
-                    (0., 1.),
-                ],
-            );
-            // Snow, sunlit east faces and shadowed gullies.
-            for (x, y, w) in [(0.96, 0.40, 0.23), (0.51, 0.47, 0.20), (0.73, 0.24, 0.31)] {
-                let mut face = |color, points: &[(f32, f32)]| {
-                    let vertices = points
-                        .iter()
-                        .map(|(u, v)| (x + u * w, y + v * (1. - y)))
-                        .collect::<Vec<_>>();
-                    facet(color, &vertices);
-                };
-                face(
-                    0x415B79,
-                    &[
-                        (-1., 1.),
-                        (-0.88, 0.63),
-                        (-0.46, 0.36),
-                        (-0.25, 0.14),
-                        (-0.15, 0.13),
-                        (0., 0.),
-                        (0.42, 0.37),
-                        (1., 1.),
-                    ],
-                );
-                face(
-                    0x263F5F,
-                    &[
-                        (-0.95, 1.),
-                        (-0.32, 0.38),
-                        (-0.51, 0.68),
-                        (-0.12, 0.32),
-                        (0., 0.06),
-                        (-0.22, 1.),
-                    ],
-                );
-                face(
-                    0xA1B8CE,
-                    &[
-                        (0., 0.),
-                        (0.27, 0.24),
-                        (0.38, 0.28),
-                        (0.54, 0.5),
-                        (1., 0.87),
-                        (1., 1.),
-                        (-0.13, 1.),
-                    ],
-                );
-                face(
-                    0x708DAA,
-                    &[
-                        (0., 0.),
-                        (0.19, 0.43),
-                        (0.33, 0.53),
-                        (0.28, 0.66),
-                        (0.4, 1.),
-                        (-0.02, 1.),
-                        (0.09, 0.49),
-                        (-0.06, 0.77),
-                    ],
-                );
-                face(
-                    0xC2D3E1,
-                    &[
-                        (-0.69, 0.51),
-                        (-0.46, 0.36),
-                        (-0.25, 0.14),
-                        (-0.15, 0.13),
-                        (0., 0.),
-                        (-0.13, 0.42),
-                        (-0.1, 0.19),
-                        (-0.36, 0.5),
-                        (-0.23, 0.22),
-                    ],
-                );
-                face(
-                    0xFFF6DE,
-                    &[
-                        (0., 0.),
-                        (0.27, 0.24),
-                        (0.38, 0.28),
-                        (0.54, 0.5),
-                        (0.27, 0.32),
-                        (0.34, 0.54),
-                        (0.08, 0.14),
-                        (0.11, 0.33),
-                    ],
-                );
-                face(
-                    0xEDF3F5,
-                    &[(0., 0.), (-0.14, 0.24), (-0.11, 0.13), (-0.25, 0.16)],
-                );
-            }
-            for (layer, color) in [0x395572, 0x203C56, 0x142C44].into_iter().enumerate() {
-                let mut ridge = vec![(0., 1.)];
-                for i in 0..=180 {
-                    let x = i as f32 / 180.;
-                    let z = layer as f32;
-                    let y = 0.56 + 0.13 * z + x * 0.25 + 0.07 * (7. * x + z).sin();
-                    let tree = 0.016 + 0.035 * ((i * 37 + layer * 11) % 23) as f32 / 23.;
-                    ridge.extend([(x, y), (x + 0.0027, y - tree)]);
-                }
-                ridge.push((1., 1.));
-                facet(color, &ridge);
-            }
-        },
-    )
-}
-
 /// Scale (at most 1) that fits a HUD of `size` into `room`, both in logical pixels.
 fn fit_scale(size: (f32, f32), room: (f32, f32)) -> f32 {
     let w = if size.0 > 0.0 { room.0 / size.0 } else { 1.0 };
@@ -351,13 +193,13 @@ mod tests {
 
     #[test]
     fn the_preview_screen_is_16_by_9_and_leaves_room_for_the_side_column() {
-        // Widest page: 760 - 200 side - 16 gap.
+        // Widest page: 1080 - 200 side - 16 gap.
         let (w, h) = preview_screen_size(1600.0);
-        assert_eq!(w, 544.0);
+        assert_eq!(w, 864.0);
         assert!((w / h - 16.0 / 9.0).abs() < 1e-4);
         // Minimum window width (900).
         let (w, _) = preview_screen_size(900.0);
-        assert_eq!(w, 900.0 - 240.0 - 216.0);
+        assert_eq!(w, 900.0 - 154.0 - 216.0);
         assert_eq!(preview_screen_size(300.0).0, PREVIEW_MIN_WIDTH);
     }
 
@@ -374,19 +216,19 @@ mod tests {
         classic.margin_x = 0;
         classic.margin_y = 0;
         assert_eq!(
-            preview_margins(&classic, (544.0, 306.0), (187.0, 140.0), 0.7),
+            preview_margins(&classic, (864.0, 306.0), (187.0, 140.0), 0.7),
             (0.0, 0.0)
         );
 
         classic.margin_x = 8;
         classic.margin_y = 8;
-        let (mx, my) = preview_margins(&classic, (544.0, 306.0), (187.0, 140.0), 0.7);
+        let (mx, my) = preview_margins(&classic, (864.0, 306.0), (187.0, 140.0), 0.7);
         assert!((mx - 5.6).abs() < 1e-4 && (my - 5.6).abs() < 1e-4);
 
         let mut flush = OverlayLayout::top_bar();
         flush.bar_style = BarStyle::CompactFlush;
         assert_eq!(
-            preview_margins(&flush, (544.0, 306.0), (420.0, 28.0), 0.8),
+            preview_margins(&flush, (864.0, 306.0), (420.0, 28.0), 0.8),
             (0.0, 0.0)
         );
     }

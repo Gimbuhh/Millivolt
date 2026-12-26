@@ -21,19 +21,13 @@ use crate::view::{MainView, NavTab};
 use crate::widgets::{centered_label, ico, icons, switch};
 
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
-pub const SIDEBAR_WIDTH: f32 = 184.;
+pub const SIDEBAR_WIDTH: f32 = 98.;
 
 const BADGE_TEXT_SIZE: f32 = 11.;
 
-/// Below this sidebar height the graph is omitted so quick controls and navigation stay uncrowded.
-const TREND_MIN_SIDEBAR_HEIGHT: f32 = 585.;
-/// Below this sidebar height group headings fold into thin divider lines.
-const COMPACT_HEADER_HEIGHT: f32 = 595.;
-/// At or above this sidebar height (plus room for favorites), navigation uses spacious sizing.
-const SPACIOUS_NAV_HEIGHT: f32 = 668.;
 const GRAPH_HEIGHT: f32 = 52.;
 
-/// Which reading the sidebar graph shows.
+/// Which reading the GPU graph shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrendMetric {
     #[default]
@@ -93,7 +87,7 @@ fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>
         .collect()
 }
 
-/// What the sidebar's undervolt switch shows and allows. On means the card is tuned (everyday
+/// What the quick controls' undervolt switch shows and allows. On means the card is tuned (everyday
 /// profile, a profile being tried, or one that didn't confirm); switching off always returns it
 /// to stock. Switching on applies the everyday profile, so it needs one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,10 +161,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        let favorite_height = favorite_entries(&self.snapshot.settings).len() as f32 * 26.;
-        let show_trend = h >= TREND_MIN_SIDEBAR_HEIGHT + favorite_height;
-        let compact_headers = h < COMPACT_HEADER_HEIGHT + favorite_height;
-        let spacious = h >= SPACIOUS_NAV_HEIGHT + favorite_height;
+        let spacious = h >= 530.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -184,7 +175,6 @@ impl MainView {
             .overflow_y_scroll()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .px(px(11.))
             .pb(px(12.))
             .border_r_1()
             .border_color(line())
@@ -192,7 +182,6 @@ impl MainView {
             .pt(px(14.))
             // Short windows tighten nav
             // spacing and swap group headers for thin lines so quick controls still fit.
-            .child(nav_header("Undervolt", true, compact_headers, spacious))
             .child(self.nav_item(
                 NavTab::Tuning,
                 "Tuning",
@@ -211,7 +200,6 @@ impl MainView {
                 spacious,
                 cx,
             ))
-            .child(nav_header("Test", false, compact_headers, spacious))
             .child(self.nav_item(
                 NavTab::Benchmark,
                 "Benchmark",
@@ -230,7 +218,6 @@ impl MainView {
                 spacious,
                 cx,
             ))
-            .child(nav_header("App", false, compact_headers, spacious))
             .child(self.nav_item(
                 NavTab::Overlay,
                 "Overlay",
@@ -240,6 +227,7 @@ impl MainView {
                 spacious,
                 cx,
             ))
+            .child(div().flex_1().min_h(px(10.)))
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -263,9 +251,6 @@ impl MainView {
                 spacious,
                 cx,
             ))
-            .child(div().flex_1().min_h(px(12.)))
-            .child(self.render_quick_controls(cx))
-            .children(self.render_gpu_card(show_trend, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -280,28 +265,34 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
-        let item_h = if spacious { 40. } else { 33. };
-        let text_sz = if spacious { 14. } else { 13. };
-        let icon_sz = if spacious { 18. } else { 16. };
+        let item_h = if spacious { 68. } else { 53. };
+        let icon_sz = if spacious { 20. } else { 17. };
         div()
             .id(label)
+            .relative()
             .flex()
+            .flex_col()
             .flex_none()
             .items_center()
-            .gap(px(10.))
+            .justify_center()
+            .gap(px(5.))
             .h(px(item_h))
-            .px(px(if spacious { 12. } else { 10. }))
-            .mb(px(if spacious { 3. } else { 2. }))
-            .rounded(crate::theme::control_radius())
-            .border_1()
-            .border_color(white(0.))
-            .text_size(px(text_sz))
+            .text_size(px(12.))
             .tab_index(0)
             .focus_visible(crate::widgets::focus_ring)
             .cursor_pointer()
             .when(active, |d| {
-                d.bg(crate::theme::glass())
-                    .border_color(crate::theme::active_border())
+                d.debug_selector(|| "selected-page".into())
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px((item_h - 34.) / 2.))
+                            .w(px(3.))
+                            .h(px(34.))
+                            .rounded_full()
+                            .bg(c(mint())),
+                    )
                     .text_color(c(text_strong()))
             })
             .when(!active, |d| {
@@ -309,12 +300,15 @@ impl MainView {
                     .hover(|s| s.bg(white(0.045)))
             })
             .child(ico(icon, icon_sz).text_color(if active { c(cyan()) } else { c(muted()) }))
-            .child(crate::widgets::centered_text(label, text_sz, item_h - 2.).flex_1())
+            .child(crate::widgets::centered_text(label, 12., 16.))
             .when(running, |d| {
                 // Amber = a benchmark or stress test is running (icon-state palette).
                 d.child(
                     div()
                         .flex_none()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(8.))
                         .size(px(14.))
                         .rounded_full()
                         .flex()
@@ -328,6 +322,9 @@ impl MainView {
                 d.child(
                     div()
                         .flex_none()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(8.))
                         .min_w(px(18.))
                         .h(px(18.))
                         .px(px(5.))
@@ -346,7 +343,7 @@ impl MainView {
     }
 
     /// Overlay on/off (same toggle as the hotkey) and undervolt on/off.
-    fn render_quick_controls(&self, cx: &mut Context<Self>) -> Div {
+    pub fn render_quick_controls(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let mode = s.overlay_visibility_mode;
         let overlay_on = mode != OverlayVisibilityMode::Off;
@@ -513,7 +510,7 @@ impl MainView {
         Some(list)
     }
 
-    fn render_gpu_card(&self, show_trend: bool, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_gpu_card(&self, show_trend: bool, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.snapshot;
         if !show_trend && s.service_connected {
             return None;
@@ -838,7 +835,7 @@ const LOGO_VIEW_BOX: &str = "38 80 186 99";
 /// The `mV` mark from the app icon (same artwork as the window and taskbar icon) without the
 /// rounded tile behind it. GPUI rasterises an SVG at its intrinsic size and the GPU scales the
 /// result, so the source is re-declared at the displayed size to stay crisp.
-fn logo_svg(glacial: bool) -> String {
+fn logo_svg(dark: bool) -> String {
     let source = include_str!("../icons/src/app-icon.svg");
     let mut svg = source.replacen(
         r#"viewBox="0 0 256 256" width="256" height="256""#,
@@ -853,17 +850,19 @@ fn logo_svg(glacial: bool) -> String {
     {
         svg.replace_range(start..end, "");
     }
-    if glacial {
-        svg.replace("#38BDF8", "#DAF0FF")
-            .replace("#2DD4BF", "#ACD8FF")
-            .replace("#34D399", "#86BCFF")
+    if dark {
+        svg.replace("#38BDF8", "#A6FADC")
+            .replace("#2DD4BF", "#7FE6C0")
+            .replace("#34D399", "#59C597")
     } else {
-        svg
+        svg.replace("#38BDF8", "#174A3C")
+            .replace("#2DD4BF", "#147454")
+            .replace("#34D399", "#197553")
     }
 }
 
 fn logo() -> Arc<Image> {
-    static GLACIAL_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    static DARK_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             logo_svg(true).into_bytes(),
@@ -875,43 +874,11 @@ fn logo() -> Arc<Image> {
             logo_svg(false).into_bytes(),
         ))
     });
-    if crate::theme::palette().glacial_logo {
-        GLACIAL_LOGO.clone()
+    if crate::theme::palette().dark_logo {
+        DARK_LOGO.clone()
     } else {
         ORIGINAL_LOGO.clone()
     }
-}
-
-/// Small uppercase group label above sidebar items, or a thin line in a short window.
-fn nav_header(label: &'static str, first: bool, compact: bool, spacious: bool) -> Div {
-    if compact {
-        return if first {
-            div().flex_none()
-        } else {
-            div().flex_none().h(px(1.)).mx(px(8.)).my(px(8.)).bg(line())
-        };
-    }
-    let tracked = match label {
-        "Undervolt" => "U\u{200a}N\u{200a}D\u{200a}E\u{200a}R\u{200a}V\u{200a}O\u{200a}L\u{200a}T",
-        "Test" => "T\u{200a}E\u{200a}S\u{200a}T",
-        "App" => "A\u{200a}P\u{200a}P",
-        _ => label,
-    };
-    div()
-        .flex_none()
-        .px(px(if spacious { 12. } else { 10. }))
-        .pt(px(if first {
-            0.
-        } else if spacious {
-            16.
-        } else {
-            10.
-        }))
-        .pb(px(if spacious { 6. } else { 4. }))
-        .text_size(px(if spacious { 11. } else { 10.5 }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(faint()))
-        .child(tracked)
 }
 
 pub fn brand() -> Div {
@@ -967,8 +934,8 @@ mod tests {
 
     #[test]
     fn logo_is_the_app_icon_mark_without_its_tile() {
-        for glacial in [true, false] {
-            let svg = logo_svg(glacial);
+        for dark in [true, false] {
+            let svg = logo_svg(dark);
             assert!(svg.contains(LOGO_VIEW_BOX), "viewBox was not replaced");
             assert!(
                 !svg.contains(r#"rx="54""#),
@@ -976,8 +943,8 @@ mod tests {
             );
             assert!(svg.contains("mv-top-clip"), "clip path must survive");
             assert_eq!(svg.matches("<path").count(), 2);
-            assert_eq!(svg.contains("#DAF0FF"), glacial);
-            assert_eq!(svg.contains("#34D399"), !glacial);
+            assert_eq!(svg.contains("#A6FADC"), dark);
+            assert_eq!(svg.contains("#197553"), !dark);
         }
     }
 

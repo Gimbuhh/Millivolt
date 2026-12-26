@@ -18,6 +18,7 @@
 //! - `--mock` (or `MILLIVOLT_MOCK=1`): mock service and animated mock telemetry, with its own
 //!   settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`.
 
+mod alpine;
 mod auto_tune;
 mod benchmark;
 mod components;

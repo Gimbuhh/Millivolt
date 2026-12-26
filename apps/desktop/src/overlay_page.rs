@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, IntoElement, SharedString, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    prelude::*, px,
 };
 use millivolt_shared::{
     BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
@@ -14,7 +14,7 @@ use millivolt_shared::{
 };
 
 use crate::overlay_preview::{
-    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, mountains, preview_margins, preview_screen_size,
+    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, preview_margins, preview_screen_size,
 };
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
@@ -465,21 +465,7 @@ impl MainView {
             .border_1()
             .border_color(line_strong())
             .overflow_hidden()
-            // Sky and ground of a stand-in game scene.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h_full()
-                    .bg(linear_gradient(
-                        145.,
-                        linear_color_stop(c(0x507EAC), 0.06),
-                        linear_color_stop(c(0xFFF3CF), 0.75),
-                    )),
-            )
-            .child(mountains().absolute().top_0().left_0().size_full())
+            .child(crate::alpine::landscape(3))
             .child(hud)
             .when(off, |d| {
                 d.child(

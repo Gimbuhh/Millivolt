@@ -529,14 +529,41 @@ impl MainView {
             .child(page_header("Tuning"))
             .children(self.render_tuning_banners(cx))
             .child(self.render_status_card(compact, cx))
-            .child(self.render_goals(compact, cx))
-            .child(self.preset_options(cx))
-            .when(self.strength_open, |d| d.child(self.render_strength(cx)))
-            .child(self.render_apply_row(cx))
+            .child({
+                let presets = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(self.render_goals(compact, cx))
+                    .child(self.preset_options(cx))
+                    .when(self.strength_open, |d| d.child(self.render_strength(cx)))
+                    .child(self.render_apply_row(cx));
+                let custom = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(section_label("Custom profiles"))
+                    .child(self.render_custom_profiles(cx));
+                if self.split_profiles() {
+                    div()
+                        .flex()
+                        .gap(px(24.))
+                        .child(presets.w(gpui::relative(0.54)))
+                        .child(custom.flex_1())
+                } else {
+                    div().child(presets).child(custom)
+                }
+            })
             .child(self.focus_entry(cx))
             .children(self.render_track_record(cx))
-            .child(section_label("Custom profiles"))
-            .child(self.render_custom_profiles(cx))
+            .child(section_label("Quick controls"))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(16.))
+                    .child(div().flex_1().child(self.render_quick_controls(cx)))
+                    .child(div().flex_1().children(self.render_gpu_card(true, cx))),
+            )
             .child(disclosure(
                 "tuning-advanced",
                 "Advanced",
@@ -827,7 +854,6 @@ impl MainView {
                 ));
         }
 
-        let show_wire = crate::theme::palette().show_wire;
         match tuning {
             Some(
                 ActiveTuningState::SessionActive { profile_id }
@@ -850,22 +876,14 @@ impl MainView {
                 }
                 let title = resolve_profile_title(Some(profile_id), s);
                 let detail = sub.join(" \u{b7} ");
-                if show_wire {
-                    crate::trace::hero(
-                        compact,
-                        title,
-                        detail,
-                        true,
-                        hero_curve(s, true),
-                        self.hero_delta(profile_id),
-                    )
-                } else {
-                    let preset = preset_for_id(&s.vetted_presets, profile_id.as_str());
-                    let icon = preset.map_or(icons::BOLT, |p| goal_icon(p.goal));
-                    card(mint(), 0.09, icon)
-                        .child(text(title, detail))
-                        .child(turn_off("turn-off", cx))
-                }
+                crate::trace::hero(
+                    compact,
+                    title,
+                    detail,
+                    true,
+                    hero_curve(s, true),
+                    self.hero_delta(profile_id),
+                )
             }
             Some(ActiveTuningState::ApplyMismatch { detail, .. }) => {
                 card(AMBER, 0.08, icons::WARNING)
@@ -877,38 +895,22 @@ impl MainView {
                     ))
                     .child(turn_off("turn-off", cx))
             }
-            Some(ActiveTuningState::Stock) if s.service_connected => {
-                if show_wire {
-                    crate::trace::hero(
-                        compact,
-                        "Stock".into(),
-                        String::new(),
-                        false,
-                        hero_curve(s, false),
-                        None,
-                    )
-                } else {
-                    card(SLATE, 0.0, icons::STOCK)
-                        .child(text("Running at stock".into(), String::new()))
-                }
-            }
-            _ => {
-                if show_wire {
-                    crate::trace::hero(
-                        compact,
-                        "Unavailable".into(),
-                        "Waiting for the hardware service".into(),
-                        false,
-                        None,
-                        None,
-                    )
-                } else {
-                    card(SLATE, 0.0, icons::STOCK).child(text(
-                        "Unavailable".into(),
-                        "Waiting for the hardware service".into(),
-                    ))
-                }
-            }
+            Some(ActiveTuningState::Stock) if s.service_connected => crate::trace::hero(
+                compact,
+                "Stock".into(),
+                String::new(),
+                false,
+                hero_curve(s, false),
+                None,
+            ),
+            _ => crate::trace::hero(
+                compact,
+                "Unavailable".into(),
+                "Waiting for the hardware service".into(),
+                false,
+                None,
+                None,
+            ),
         }
     }
 
@@ -1000,11 +1002,11 @@ impl MainView {
                     FontWeight::SEMIBOLD
                 })
                 .text_color(c(if measured {
-                    cyan()
+                    0xaafee1
                 } else if header {
                     muted()
                 } else {
-                    text_strong()
+                    0xffffff
                 }))
                 .child(text)
         };
@@ -1058,7 +1060,7 @@ impl MainView {
                 };
                 (w.into(), f.into())
             };
-            let accent = if selected { cyan() } else { text_strong() };
+            let accent = if selected { 0xadffdf } else { 0xffffff };
             let title_el = div()
                 .h(px(22.))
                 .line_height(crate::theme::cap_centered_line_height(14., 22.))
@@ -1072,7 +1074,7 @@ impl MainView {
                     .items_center()
                     .gap(px(8.))
                     .child(title_el)
-                    .child(badge(label, mint())),
+                    .child(badge(label, 0xafffe2)),
                 None => title_el,
             };
             let summary = div()
@@ -1082,37 +1084,52 @@ impl MainView {
                 .flex_col()
                 .gap(px(3.))
                 .child(heading)
-                .child(div().text_size(px(12.)).text_color(c(muted())).child(body));
+                .child(div().text_size(px(12.)).text_color(c(0xf5f5f5)).child(body));
             let radio = div()
                 .ml(px(12.))
                 .size(px(16.))
                 .flex_none()
                 .rounded_full()
                 .border_1()
-                .border_color(c(if selected { cyan() } else { faint() }))
+                .border_color(c(if selected { 0xafffe2 } else { 0xeeeeee }))
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(selected, |d| {
-                    d.child(div().size(px(7.)).rounded_full().bg(c(cyan())))
+                    d.child(div().size(px(7.)).rounded_full().bg(c(0xafffe2)))
                 });
             let row = div()
                 .id(SharedString::from(format!("goal-{goal:?}")))
                 .flex()
                 .items_center()
                 .px(px(15.))
-                .py(px(if compact { 5. } else { 12. }))
+                .relative()
+                .overflow_hidden()
+                .min_h(px(if compact { 68. } else { 84. }))
+                .py(px(8.))
+                .child(crate::alpine::landscape(match goal {
+                    PresetGoal::DeepPowerCut => 0,
+                    PresetGoal::PowerCutSamePerf => 1,
+                    PresetGoal::PerfBoost => 2,
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(ca(0x061516, 0.44)),
+                )
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .rounded(crate::theme::goal_radius())
                 .border_1()
                 .border_color(white(0.))
                 .cursor_pointer()
                 .when(selected, |d| {
-                    d.bg(crate::theme::glass())
-                        .border_color(crate::theme::active_border())
+                    d.border_2().border_color(crate::theme::active_border())
                 })
-                .when(!selected, |d| {
-                    d.hover(|h| h.bg(white(0.045)).border_color(line()))
-                })
+                .when(!selected, |d| d.hover(|h| h.border_color(c(0xeeeeee))))
                 .child(
                     div()
                         .mr(px(12.))
@@ -1654,6 +1671,12 @@ impl MainView {
     }
 
     /// Your own and Auto-tuned profiles, always visible, with backup and **New profile**.
+    fn split_profiles(&self) -> bool {
+        self.wide
+            && self.custom_form.is_none()
+            && self.snapshot.settings.profiles_view == CollectionView::Cards
+    }
+
     fn render_custom_profiles(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref();
@@ -1669,6 +1692,7 @@ impl MainView {
         let mut rows: Vec<AnyElement> = vec![
             div()
                 .flex()
+                .when(self.split_profiles(), |d| d.flex_col())
                 .items_center()
                 .gap(px(12.))
                 .min_h(px(46.))
@@ -1676,7 +1700,7 @@ impl MainView {
                 .py(px(10.))
                 .child(
                     div()
-                        .flex_1()
+                        .when(!self.split_profiles(), |d| d.flex_1())
                         .min_w_0()
                         .flex()
                         .items_center()
@@ -2080,7 +2104,11 @@ impl MainView {
             return grouped(rows);
         }
         // The edit form opens right below the row of the card it edits, across the whole grid.
-        let columns = if self.narrow { 1 } else { 2 };
+        let columns = if self.narrow || self.split_profiles() {
+            1
+        } else {
+            2
+        };
         if let Some((index, form)) = card_form {
             let at = ((index / columns + 1) * columns).min(cards.len());
             cards.insert(
@@ -2476,8 +2504,10 @@ impl MainView {
                                     Btn::Secondary,
                                     true,
                                     cx.listener(move |this, _, _, cx| {
-                                        let result = this.core.restore_revision_copy(&prior);
-                                        this.local_result(result, cx);
+                                        let prior = prior.clone();
+                                        this.edit_settings(cx, move |core| {
+                                            core.restore_revision_copy(&prior)
+                                        });
                                     }),
                                 )),
                         );

@@ -360,17 +360,15 @@ impl MainView {
         if let Some(mode) = mode {
             self.apply(profile, mode, cx);
         } else {
-            match self.core.save_custom_profile(profile) {
-                Ok(_) => {
-                    self.focus_curve = None;
-                    self.refresh(cx);
-                    self.show_notice("Saved to Custom profiles", cx);
-                }
-                Err(e) => {
-                    self.toast_error = Some(e);
-                    cx.notify();
-                }
-            }
+            self.background_action(
+                "save-focus",
+                cx,
+                move |core| core.save_custom_profile(profile),
+                |this, _, cx| {
+                    this.focus_curve = None;
+                    this.show_notice("Saved to Custom profiles", cx);
+                },
+            );
         }
     }
 

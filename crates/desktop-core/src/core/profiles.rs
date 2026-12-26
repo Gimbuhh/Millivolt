@@ -168,8 +168,6 @@ const MAX_BACKUP_LAYOUTS: usize = 64;
 #[derive(Debug, Serialize, Deserialize)]
 struct Preferences {
     theme: AppTheme,
-    #[serde(default)]
-    overlay_theme: Option<AppTheme>,
     hotkeys: HotkeyConfig,
     #[serde(default)]
     overlay_shortcut: OverlayShortcut,
@@ -195,7 +193,6 @@ impl Preferences {
         let built_in = built_in_overlay_presets();
         Self {
             theme: settings.theme,
-            overlay_theme: settings.overlay_theme,
             hotkeys: settings.hotkeys.clone(),
             overlay_shortcut: settings.overlay_shortcut,
             ignored_game_exes: settings.ignored_game_exes.clone(),
@@ -234,7 +231,6 @@ fn restore_preferences(
 ) -> PreferencesReport {
     let mut report = PreferencesReport::default();
     settings.theme = prefs.theme;
-    settings.overlay_theme = prefs.overlay_theme;
     settings.overlay_shortcut = prefs.overlay_shortcut;
     settings.profiles_view = prefs.profiles_view;
     settings.results_view = prefs.results_view;
@@ -283,7 +279,7 @@ fn restore_preferences(
 impl PreferencesReport {
     fn summary(&self) -> String {
         let mut text = format!(
-            "Restores the app and overlay themes, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
+            "Restores the light or dark mode preference, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
             count(self.layouts.len(), "overlay layout", "overlay layouts"),
             count(self.games_added, "ignored game", "ignored games"),
         );

@@ -113,7 +113,7 @@ pub struct BenchForm {
     pub sessions: Vec<BenchSession>,
     /// `(session id, run id, frames)` of the chart, loaded on demand.
     chart_cache: Option<(String, String, Vec<FrameSample>)>,
-    last_completed: usize,
+    pub(crate) last_completed: usize,
     /// Notice the user closed (shown again only when a different one arrives).
     dismissed_notice: Option<String>,
     /// **Presets** opened or closed by the user (`None` = automatic).
@@ -402,21 +402,9 @@ impl MainView {
         }
         self.snapshot.bench = progress;
         if reload {
-            self.load_bench_sessions();
-            self.load_stress_records();
-            self.load_tune_history();
+            self.reload_history(cx);
         }
         cx.notify();
-    }
-
-    pub fn load_bench_sessions(&mut self) {
-        self.bench.sessions = self.core.benchmark_sessions();
-        self.bench.last_completed = self.snapshot.bench.completed_runs;
-        if let Some(v) = &self.bench.viewing
-            && !self.bench.sessions.iter().any(|s| &s.id == v)
-        {
-            self.bench.viewing = None;
-        }
     }
 
     /// Your own profiles to compare (the everyday profile and custom profiles that aren't vetted
@@ -529,6 +517,11 @@ impl MainView {
             .flex()
             .flex_col()
             .child(page_header("Benchmark"))
+            .child(crate::alpine::banner(
+                2,
+                "Cold Current II",
+                "Compare power, frame times and speed.",
+            ))
             .child(
                 div()
                     .mt(px(4.))
@@ -582,7 +575,11 @@ impl MainView {
                 .child(section_label("Running"))
                 .child(self.render_bench_progress(&p, cx));
         } else if p.paused.is_none() {
-            page = page.child(self.render_bench_builder(cx));
+            let setup = self.render_bench_builder(cx);
+            if self.wide && self.bench.sessions.is_empty() {
+                return page.child(crate::alpine::columns(setup, self.render_bench_results(cx)));
+            }
+            page = page.child(setup);
         }
         page.child(self.render_bench_results(cx))
     }

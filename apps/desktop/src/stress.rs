@@ -301,15 +301,6 @@ pub fn failed_test_of<'a>(
 }
 
 impl MainView {
-    pub fn load_stress_records(&mut self) {
-        self.stress.records = self.core.stress_results();
-        if let Some(v) = &self.stress.viewing
-            && !self.stress.records.iter().any(|r| &r.id == v)
-        {
-            self.stress.viewing = None;
-        }
-    }
-
     /// The profile the form would test: the user's pick, else the everyday profile.
     fn stress_profile(&self) -> Option<TuningProfile> {
         match &self.stress.target {
@@ -552,7 +543,14 @@ impl MainView {
                     )),
             );
         } else {
-            page = page.child(self.render_stress_builder(cx));
+            let setup = self.render_stress_builder(cx);
+            if self.wide {
+                return page.child(crate::alpine::columns(
+                    setup,
+                    self.render_stress_results(cx),
+                ));
+            }
+            page = page.child(setup);
         }
         page.child(self.render_stress_results(cx))
     }

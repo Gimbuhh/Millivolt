@@ -284,10 +284,7 @@ impl MainView {
 
     pub fn render_components(&mut self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .child(page_header("Components & Updates"));
+        let mut page = div().flex().flex_col().child(page_header("Updates"));
 
         if !s.service_connected {
             let (_, title, body) = crate::widgets::service_unavailable_text(s);

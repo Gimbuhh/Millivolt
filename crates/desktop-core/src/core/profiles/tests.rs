@@ -851,8 +851,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
         .unwrap();
     {
         let mut g = from.state.write().unwrap();
-        g.settings.theme = AppTheme::Graphite;
-        g.settings.overlay_theme = Some(AppTheme::Obsidian);
+        g.settings.theme = AppTheme::Light;
         g.settings.overlay_shortcut = OverlayShortcut::default();
         g.settings.profiles_view = CollectionView::List;
         g.settings.ignored_game_exes = vec!["launcher.exe".into()];
@@ -896,7 +895,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     assert!(
         preview
             .summary
-            .contains("Restores the app and overlay themes"),
+            .contains("Restores the light or dark mode preference"),
         "{}",
         preview.summary
     );
@@ -913,8 +912,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     let before = to.snapshot().service_state;
     to.confirm_import(preview).unwrap();
     let s = to.snapshot();
-    assert_eq!(s.settings.theme, AppTheme::Graphite);
-    assert_eq!(s.settings.overlay_theme, Some(AppTheme::Obsidian));
+    assert_eq!(s.settings.theme, AppTheme::Light);
     assert_eq!(s.settings.profiles_view, CollectionView::List);
     assert_eq!(
         s.settings.ignored_game_exes,
@@ -988,7 +986,6 @@ fn a_backup_never_replaces_a_customized_overlay_layout() {
     new_one.preset_id = "brand-new".into();
     let prefs = Preferences {
         theme: millivolt_shared::AppTheme::default(),
-        overlay_theme: None,
         hotkeys: HotkeyConfig::default(),
         overlay_shortcut: OverlayShortcut::default(),
         ignored_game_exes: vec!["C:\\bad\\path.exe".into(), "ok.exe".into()],

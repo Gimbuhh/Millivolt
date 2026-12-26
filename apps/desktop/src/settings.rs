@@ -221,18 +221,7 @@ impl MainView {
                         owner,
                     });
                 } else {
-                    let r = self.core.update_hotkeys(with_hotkey(
-                        &hotkeys,
-                        action,
-                        Some(combo.clone()),
-                    ));
-                    if r.is_ok() {
-                        self.show_notice(
-                            format!("Shortcut saved: {}", combo.replace('+', " + ")),
-                            cx,
-                        );
-                    }
-                    self.local_result(r, cx);
+                    self.set_hotkey(action, Some(combo), cx);
                     return;
                 }
             }
@@ -242,8 +231,13 @@ impl MainView {
 
     fn set_hotkey(&mut self, action: HotkeyAction, combo: Option<String>, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let next = with_hotkey(&self.snapshot.settings.hotkeys, action, combo);
-        self.edit_settings(cx, move |core| core.update_hotkeys(next));
+        self.edit_settings(cx, move |core| {
+            core.update_hotkeys(with_hotkey(
+                &core.snapshot().settings.hotkeys,
+                action,
+                combo,
+            ))
+        });
     }
 
     fn reset_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
@@ -264,19 +258,17 @@ impl MainView {
 
     fn move_hotkey(&mut self, conflict: PendingConflict, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let cfg = with_hotkey(&self.snapshot.settings.hotkeys, conflict.owner, None);
-        let r = self
-            .core
-            .update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)));
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| {
+            let cfg = with_hotkey(&core.snapshot().settings.hotkeys, conflict.owner, None);
+            core.update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)))
+        });
     }
 
     pub fn submit_pid(&mut self, cx: &mut Context<Self>) {
         match parse_manual_pid(self.pid_field.read(cx).text()) {
             Ok(pid) => {
                 self.pid_error = None;
-                let r = self.core.set_manual_pid(pid);
-                self.local_result(r, cx);
+                self.edit_settings(cx, move |core| core.set_manual_pid(pid));
             }
             Err(err) => {
                 self.pid_error = Some(err);
@@ -350,15 +342,36 @@ impl MainView {
             );
         }
         match tab {
-            SettingsTab::General => page
-                .child(section_label("Windows"))
-                .child(self.render_autostart(cx))
-                .child(section_label("Appearance"))
-                .child(self.render_appearance(cx))
-                .child(section_label("Backup and restore"))
-                .child(self.render_backup(cx))
-                .child(section_label("Help"))
-                .child(self.render_help(cx)),
+            SettingsTab::General => {
+                let left = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(section_label("Appearance"))
+                    .child(self.render_appearance(cx))
+                    .child(section_label("Windows"))
+                    .child(self.render_autostart(cx));
+                let right = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(section_label("Backup and restore"))
+                    .child(self.render_backup(cx))
+                    .child(section_label("Help"))
+                    .child(self.render_help(cx));
+                page.child(crate::alpine::banner(
+                    1,
+                    "Alpine",
+                    "Choose light or dark for Millivolt.",
+                ))
+                .child(if self.narrow {
+                    div().child(left).child(right)
+                } else {
+                    div().flex().gap(px(24.)).child(left).child(right)
+                })
+            }
             SettingsTab::Safety => {
                 page = page
                     .children(
@@ -466,63 +479,30 @@ impl MainView {
         ])
     }
 
+    pub fn mode_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
+        let view = cx.weak_entity();
+        segmented(
+            id,
+            &[
+                (AppTheme::Dark, "Dark".into()),
+                (AppTheme::Light, "Light".into()),
+            ],
+            self.snapshot.settings.theme,
+            true,
+            move |theme, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.edit_settings(cx, move |core| core.set_theme(theme))
+                });
+            },
+        )
+    }
+
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.snapshot.settings.theme;
-        let overlay_current = self.snapshot.settings.overlay_theme;
-        let app_view = cx.entity().downgrade();
-        let overlay_view = cx.entity().downgrade();
-        let app_options: Vec<(AppTheme, SharedString)> = AppTheme::ALL
-            .into_iter()
-            .map(|t| (t, crate::theme::theme_label(t).into()))
-            .collect();
-        // Classic shares the neutral smoked-glass Obsidian overlay palette, so Overlay theme
-        // omits the duplicate Classic choice (selecting Classic + Match app uses Obsidian).
-        let overlay_selected = match overlay_current {
-            Some(AppTheme::Classic) => Some(AppTheme::Obsidian),
-            other => other,
-        };
-        let mut overlay_options: Vec<(Option<AppTheme>, SharedString)> =
-            vec![(None, "Match app".into())];
-        overlay_options.extend(
-            [AppTheme::Glacial, AppTheme::Graphite, AppTheme::Obsidian]
-                .into_iter()
-                .map(|t| (Some(t), crate::theme::theme_label(t).into())),
-        );
-        grouped(vec![
-            row(
-                "App theme",
-                Some(crate::theme::theme_description(current).into()),
-                segmented(
-                    "settings-theme",
-                    &app_options,
-                    current,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = app_view.update(cx, |this, cx| {
-                            crate::theme::set_active_theme(theme);
-                            this.edit_settings(cx, move |core| core.set_theme(theme));
-                        });
-                    },
-                ),
-            )
-            .into_any_element(),
-            row(
-                "Overlay theme",
-                Some(crate::theme::overlay_theme_description(overlay_selected).into()),
-                segmented(
-                    "settings-overlay-theme",
-                    &overlay_options,
-                    overlay_selected,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = overlay_view.update(cx, |this, cx| {
-                            this.edit_settings(cx, move |core| core.set_overlay_theme(theme));
-                        });
-                    },
-                ),
-            )
-            .into_any_element(),
-        ])
+        crate::widgets::group().child(row(
+            "Appearance",
+            Some("The in-game overlay stays dark.".into()),
+            self.mode_toggle("settings-mode", cx),
+        ))
     }
 
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
@@ -784,12 +764,11 @@ impl MainView {
                                 checked,
                                 cx.listener(move |this, _, _, cx| {
                                     if !locked {
-                                        let result = this.core.set_overlay_shortcut(
-                                            OverlayShortcut::Cycle {
+                                        this.edit_settings(cx, move |core| {
+                                            core.set_overlay_shortcut(OverlayShortcut::Cycle {
                                                 skip: checked.then_some(mode),
-                                            },
-                                        );
-                                        this.local_result(result, cx);
+                                            })
+                                        });
                                     }
                                 }),
                             )
@@ -1046,8 +1025,7 @@ impl MainView {
                     cx.listener(|this, _, _, cx| {
                         this.pid_field.update(cx, |f, cx| f.set_text("", cx));
                         this.pid_error = None;
-                        let r = this.core.set_manual_pid(None);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_manual_pid(None));
                     }),
                 ))
             });

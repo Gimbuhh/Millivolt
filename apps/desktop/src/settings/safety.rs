@@ -346,7 +346,7 @@ impl MainView {
             row(
                 "Back up settings",
                 Some(
-                    "Saves profiles, favorites, revisions, Auto-tune history, themes, layouts, shortcuts and ignored games. Leaves out automatic tuning, Safe Mode, local verification, Stream Deck apply mode, Tuning only, window position and service state."
+                    "Saves profiles, favorites, revisions, Auto-tune history, light or dark mode, layouts, shortcuts and ignored games. Leaves out automatic tuning, Safe Mode, local verification, Stream Deck apply mode, Tuning only, window position and service state."
                         .into(),
                 ),
                 button_sm(

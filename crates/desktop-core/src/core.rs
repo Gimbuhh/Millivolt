@@ -1330,44 +1330,15 @@ impl AppCore {
     }
 
     pub fn set_theme(&self, theme: millivolt_shared::AppTheme) -> Result<(), String> {
-        let updated_layout = {
-            let mut g = self
-                .state
-                .write()
-                .map_err(|_| "state lock poisoned".to_string())?;
-            let mut settings = g.settings.clone();
-            settings.theme = theme;
-            self.persist_settings(&settings)?;
-            let next_overlay_theme = settings.effective_overlay_theme();
-            g.settings = settings;
-            let mut layout = g.active_layout.clone();
-            layout.theme = next_overlay_theme;
-            layout
-        };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(updated_layout)));
-        self.emit_state_changed();
-        Ok(())
-    }
-
-    pub fn set_overlay_theme(
-        &self,
-        theme: Option<millivolt_shared::AppTheme>,
-    ) -> Result<(), String> {
-        let updated_layout = {
-            let mut g = self
-                .state
-                .write()
-                .map_err(|_| "state lock poisoned".to_string())?;
-            let mut settings = g.settings.clone();
-            settings.overlay_theme = theme;
-            self.persist_settings(&settings)?;
-            let next_overlay_theme = settings.effective_overlay_theme();
-            g.settings = settings;
-            let mut layout = g.active_layout.clone();
-            layout.theme = next_overlay_theme;
-            layout
-        };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(updated_layout)));
+        let mut g = self
+            .state
+            .write()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let mut settings = g.settings.clone();
+        settings.theme = theme;
+        self.persist_settings(&settings)?;
+        g.settings = settings;
+        drop(g);
         self.emit_state_changed();
         Ok(())
     }
@@ -1420,10 +1391,18 @@ impl AppCore {
     /// Show `layout` and save it.
     pub fn update_overlay_layout(&self, layout: OverlayLayout) -> Result<OverlayLayout, String> {
         self.show_overlay_layout(layout.clone())?;
-        self.persist_layout(&layout)?;
-        let g = self.state.read().unwrap_or_else(|e| e.into_inner());
-        self.persist_live_settings(&g.settings)?;
+        self.persist_shown_layout(&layout)?;
         Ok(layout)
+    }
+
+    /// Save a preview without reapplying a stale slider position or recreating a deleted preset.
+    pub fn persist_shown_layout(&self, layout: &OverlayLayout) -> Result<(), String> {
+        let g = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if g.layouts.contains(layout) {
+            self.persist_layout(layout)?;
+            self.persist_live_settings(&g.settings)?;
+        }
+        Ok(())
     }
 
     /// Show `layout` without saving it.
@@ -3134,8 +3113,7 @@ mod tests {
     #[test]
     fn recovered_files_are_shown_until_dismissed_in_app_and_service() {
         let (core, mock_svc, dir) = temp_core("file-recovery");
-        core.set_theme(millivolt_shared::AppTheme::Graphite)
-            .unwrap();
+        core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
         drop(core);
         std::fs::write(dir.join("settings.json"), []).unwrap();
         mock_svc.set_file_recovery(vec![FileRecovery {
@@ -3156,7 +3134,7 @@ mod tests {
         assert_eq!(core.snapshot().file_recovery.len(), 2);
         assert_eq!(
             core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Graphite
+            millivolt_shared::AppTheme::Light
         );
         core.dismiss_file_recovery().unwrap();
         assert!(core.snapshot().file_recovery.is_empty());
@@ -3900,46 +3878,20 @@ mod tests {
         let (core, svc, dir) = temp_core("theme-persist");
         assert_eq!(
             core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Glacial
+            millivolt_shared::AppTheme::Dark
         );
-        assert_eq!(core.snapshot().settings.overlay_theme, None);
+        core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
         assert_eq!(
             core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Glacial
+            millivolt_shared::AppTheme::Dark
         );
-
-        core.set_theme(millivolt_shared::AppTheme::Classic).unwrap();
-        assert_eq!(
-            core.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Classic
-        );
-        assert_eq!(
-            core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Classic
-        );
-
-        core.set_overlay_theme(Some(millivolt_shared::AppTheme::Graphite))
-            .unwrap();
-        assert_eq!(
-            core.snapshot().settings.overlay_theme,
-            Some(millivolt_shared::AppTheme::Graphite)
-        );
-        assert_eq!(
-            core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Graphite
-        );
-
         let reloaded = AppCore::with_service(
             AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
             svc,
         );
         assert_eq!(
             reloaded.snapshot().settings.theme,
-            millivolt_shared::AppTheme::Classic
-        );
-        assert_eq!(
-            reloaded.snapshot().settings.overlay_theme,
-            Some(millivolt_shared::AppTheme::Graphite)
+            millivolt_shared::AppTheme::Light
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
