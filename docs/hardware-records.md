@@ -761,4 +761,5 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Time to paint and read back one picture** (three alternating runs): 2.03 to 2.04 ms when a reading of the card changes, against 1.08 to 1.15 before. Unchanged readings 0.31 ms both ways. Readings change twice a second.
 * **Pictures:** 403 from the real renderer. Found from them: **SAFE MODE** lost its last letters on the default card. Fixed, with a test. The top bar and Minimal kept their exact size.
 * **In real games:** the maintainer installed this build, pressed **Reset** on Classic Compact and sent screenshots from Genshin Impact (map) and a pixel-art game with a large timer behind the card. The screenshots show the 50 % background and the lower graph. All readings are readable in both; the timer stays visible behind them, dimmer than the digits.
-* **Not tested:** the top bar and Minimal with the soft shade in a real game, and what the shade costs the graphics card in one.
+* **Windowed game and edited layouts:** the maintainer then tried a game in a window and layouts they had edited, and reported that everything works. Which game and which layouts were not noted.
+* **Not measured:** what the shade costs the graphics card in a real game.

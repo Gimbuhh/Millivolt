@@ -22,11 +22,11 @@ Millivolt v1.4.0 makes the overlay smaller, steadier and quicker to follow your 
 
 ### Safety and reliability
 
-- **Hardened service storage and connections**: Setup now isolates untrusted pre-existing data folders and tightens local service connection permissions. Damaged tuner or CPU-sensor module files now show **Repair**, while **Reset to Stock** falls back to the previous or bundled tuner copy.
+- **Better protected service**: If other programs could have changed the service's data folder, setup moves it aside and starts with a new one. Access to the service from other programs is stricter. Damaged tuner or CPU-sensor module files now show **Repair**, while **Reset to Stock** falls back to the previous or bundled tuner copy.
 - **Safe Mode and sleep**: Sleep no longer counts toward crash-free uptime or gaming hours, stress tests and benchmarks keep the PC awake while running, and Safe Mode retries a failed Stock reset.
-- **Responsive emergency reset and Quit**: The emergency reset shortcut runs independently of stuck telemetry, Quit no longer hangs on stalled workers, and leaving shortcut recording restores global shortcuts even when you switch Settings tabs.
+- **Responsive emergency reset and Quit**: The emergency reset shortcut works even when sensor readings are stuck, **Quit** no longer hangs, and your shortcuts work again after you switch **Settings** tabs while recording one.
 - **Benchmarks respect manual changes**: **Finish here**, **Resume**, and startup recovery no longer turn a switched-off everyday profile back on.
-- **Stricter Auto-tune margins**: Auto-tune now rechecks earlier verified goals when a later failure lands within 20 mV or invalidates memory, and treats interrupted checks conservatively. Unfinished Auto-tune searches from v1.3.1 or earlier must start again.
+- **Stricter Auto-tune margins**: Auto-tune now tests a finished result again when a later failure shows that its margin is too small, and is more careful after an interrupted test. An unfinished search from an earlier version continues with the older checks, so start a new one to use these.
 
 ### Help
 
