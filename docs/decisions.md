@@ -25,7 +25,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 - **A driver reload re-applies only the everyday profile** (2026-12-12), and only when the read-back shows stock and auto-apply is on. A profile applied until reboot is not applied again; the app shows the card at stock.
 - **The tuner is not ported.** simple-nvidia-undervolt runs as a pinned, hash-checked tool from the service in Session 0, always with `--no-persist --no-elevate`. The service is the only persistence, so upstream's own logon task can never bypass Safe Mode.
 - **1.0 tunes GPU 0 only.**
-  - *Still true:* one GPU is supported.
+  - *Still true (2026-12-26, v1.4.1):* `MAX_GPU_INDEX = 0`. The service rejects tuning requests targeting any GPU other than GPU 0 until per-GPU tuning state exists, so a request for another index cannot misreport card 0 as Stock.
 - **The service starts automatically, not delayed.** With delayed start, a reboot left the app waiting about 2 minutes and the service missed the sign-in event.
 - **"Reset GPU to Stock" is a taskbar jump list task**, so the Start menu lists only "Millivolt".
 

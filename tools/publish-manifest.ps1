@@ -29,7 +29,7 @@
     key here only if the primary is lost (DEVELOPMENT.md section 4).
 
 .PARAMETER Tag
-    Release to publish to. Defaults to the newest release, drafts included.
+    Release tag to publish to (required unless -SkipUpload is passed).
 #>
 [CmdletBinding()]
 param(
@@ -73,33 +73,116 @@ try {
         if (-not $Tag) {
             throw "Pass -Tag vX.Y.Z explicitly when uploading or publishing (never rely on the most recent release)"
         }
-        Write-Host "[2/6] Comparing with the list on release $Tag"
+
+        function Parse-ReleaseVersion([string]$ReleaseTag) {
+            if ($ReleaseTag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') { return $null }
+            [version]$Matches[1]
+        }
+
+        function Try-DownloadManifest([string]$ReleaseTag, [string]$DestDir) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $out = (& gh release download $ReleaseTag -p $Name -D $DestDir 2>&1) -join "`n"
+                $code = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
+            if ($code -eq 0) { return $true }
+            if ($out -match 'no assets match|release not found|HTTP 404') { return $false }
+            throw "gh release download $ReleaseTag failed (exit $code): $out"
+        }
+
+        Write-Host "[2/6] Comparing with release $Tag and current latest release"
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $latestJson = (& gh release view --json tagName,isPrerelease 2>&1) -join "`n"
+            $latestCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+        $latestRelease = $null
+        if ($latestCode -eq 0) {
+            $latestRelease = $latestJson | ConvertFrom-Json
+        } elseif ($latestJson -notmatch 'release not found|HTTP 404') {
+            throw "could not query current latest release (exit $latestCode): $latestJson"
+        }
+
+        if ($PublishRelease) {
+            $targetVer = Parse-ReleaseVersion $Tag
+            if (-not $targetVer) {
+                throw "Refusing to mark '$Tag' as latest: only stable vX.Y.Z tags may become latest (never a pre-release)."
+            }
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $targetJson = (& gh release view $Tag --json isPrerelease 2>&1) -join "`n"
+                $targetCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
+            if ($targetCode -ne 0) {
+                throw "could not inspect target release $Tag (exit $targetCode): $targetJson"
+            }
+            $targetMeta = $targetJson | ConvertFrom-Json
+            if ($targetMeta.isPrerelease) {
+                throw "Refusing to mark pre-release $Tag as latest."
+            }
+            if ($latestRelease) {
+                $latestVer = Parse-ReleaseVersion $latestRelease.tagName
+                if ($latestVer -and $targetVer -lt $latestVer) {
+                    throw "Refusing to mark $Tag as latest: it is older than current latest $($latestRelease.tagName)."
+                }
+            }
+        }
+
         $remoteDir = Join-Path ([IO.Path]::GetTempPath()) "millivolt-publish-$([guid]::NewGuid())"
         New-Item -ItemType Directory -Path $remoteDir | Out-Null
-        gh release download $Tag -p $Name -D $remoteDir 2>$null
-        $remoteFile = Join-Path $remoteDir $Name
-        if (Test-Path $remoteFile) {
-            $remote = Get-Content $remoteFile -Raw | ConvertFrom-Json
-            if ($local.manifest_version -le $remote.manifest_version) {
-                # Two pull requests (upstream-watch and release) can each raise the number from the
-                # same base. Give this list a fresh one, but only when this checkout has everything
-                # on main: the published list must not hold entries that this one lacks.
-                git fetch -q origin
-                if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
-                $behind = (git rev-list --count HEAD..origin/main).Trim()
-                if ($behind -ne "0") {
-                    throw "manifest_version $($local.manifest_version) is not newer than v$($remote.manifest_version) on $Tag, and this checkout is $behind commit(s) behind origin/main; pull first"
+        try {
+            $highestRemote = 0
+            $tagDir = Join-Path $remoteDir "target"
+            New-Item -ItemType Directory -Path $tagDir | Out-Null
+            if (Try-DownloadManifest $Tag $tagDir) {
+                $tagManifest = Get-Content (Join-Path $tagDir $Name) -Raw | ConvertFrom-Json
+                if ([int]$tagManifest.manifest_version -gt $highestRemote) {
+                    $highestRemote = [int]$tagManifest.manifest_version
                 }
-                $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-                Invoke-ManifestTool bump --manifest $Manifest --published-at $now --above $remote.manifest_version
-                $local = Get-Content $Manifest -Raw | ConvertFrom-Json
-                Write-Host "      v$($remote.manifest_version) is already published; raised this list to v$($local.manifest_version)"
             }
-            Write-Host "      v$($remote.manifest_version) -> v$($local.manifest_version)"
-        } else {
-            Write-Host "      $Tag has no list yet; publishing v$($local.manifest_version)"
+            if ($latestRelease -and $latestRelease.tagName -ne $Tag) {
+                $latestDir = Join-Path $remoteDir "latest"
+                New-Item -ItemType Directory -Path $latestDir | Out-Null
+                if (Try-DownloadManifest $latestRelease.tagName $latestDir) {
+                    $latestManifest = Get-Content (Join-Path $latestDir $Name) -Raw | ConvertFrom-Json
+                    if ([int]$latestManifest.manifest_version -gt $highestRemote) {
+                        $highestRemote = [int]$latestManifest.manifest_version
+                    }
+                }
+            }
+
+            if ($highestRemote -gt 0) {
+                if ($local.manifest_version -le $highestRemote) {
+                    # Two pull requests (upstream-watch and release) can each raise the number from the
+                    # same base. Give this list a fresh one, but only when this checkout has everything
+                    # on main: the published list must not hold entries that this one lacks.
+                    git fetch -q origin
+                    if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+                    $behind = (git rev-list --count HEAD..origin/main).Trim()
+                    if ($behind -ne "0") {
+                        throw "manifest_version $($local.manifest_version) is not newer than published v$highestRemote, and this checkout is $behind commit(s) behind origin/main; pull first"
+                    }
+                    $now = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+                    Invoke-ManifestTool bump --manifest $Manifest --published-at $now --above $highestRemote
+                    $local = Get-Content $Manifest -Raw | ConvertFrom-Json
+                    Write-Host "      v$highestRemote is already published; raised this list to v$($local.manifest_version)"
+                }
+                Write-Host "      v$highestRemote -> v$($local.manifest_version)"
+            } else {
+                Write-Host "      $Tag has no list yet; publishing v$($local.manifest_version)"
+            }
+        } finally {
+            Remove-Item -Recurse -Force $remoteDir -ErrorAction SilentlyContinue
         }
-        Remove-Item -Recurse -Force $remoteDir
     } else {
         Write-Host "[2/6] Release comparison skipped (-SkipUpload)"
     }
@@ -142,13 +225,24 @@ try {
         Copy-Item $Manifest (Join-Path $installDir $Name) -Force
         Copy-Item $Signature (Join-Path $installDir "$Name.minisig") -Force
         Restart-Service MillivoltHwService
-        $log = Get-ChildItem (Join-Path $env:ProgramData "Millivolt\logs\hw-service.log*") | Sort-Object LastWriteTime | Select-Object -Last 1
-        $lines = Get-Content $log.FullName -Tail 200 | Where-Object { $_ -match "manifest" } | Where-Object {
-            $ts = ($_ -split '\s+')[0]
-            try { [DateTime]::Parse($ts).ToUniversalTime() -ge $started.AddSeconds(-1) } catch { $false }
+        $accepted = $false
+        $lines = @()
+        for ($i = 0; $i -lt 10; $i++) {
+            $log = Get-ChildItem (Join-Path $env:ProgramData "Millivolt\logs\hw-service.log*") -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+            if ($log) {
+                $lines = @(Get-Content $log.FullName -Tail 200 | Where-Object { $_ -match "manifest" } | Where-Object {
+                    $ts = ($_ -split '\s+')[0]
+                    try { [DateTime]::Parse($ts).ToUniversalTime() -ge $started.AddSeconds(-1) } catch { $false }
+                })
+                if ($lines -match "Accepted manifest v$($local.manifest_version)") {
+                    $accepted = $true
+                    break
+                }
+            }
+            Start-Sleep -Seconds 1
         }
         $lines | ForEach-Object { "      $_" }
-        if (-not ($lines -match "Accepted manifest v$($local.manifest_version)")) {
+        if (-not $accepted) {
             throw "the installed service did not adopt v$($local.manifest_version); see the log lines above"
         }
     } else {
@@ -163,14 +257,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
         $check = Join-Path ([IO.Path]::GetTempPath()) "millivolt-publish-check-$([guid]::NewGuid())"
         New-Item -ItemType Directory -Path $check | Out-Null
-        gh release download $Tag -p $Name -p "$Name.minisig" -D $check
-        if ($LASTEXITCODE -ne 0) { throw "could not download the uploaded files back" }
-        foreach ($f in @($Name, "$Name.minisig")) {
-            if ((Get-Sha256 (Join-Path $check $f)) -ne (Get-Sha256 (Join-Path $Root $f))) {
-                throw "$f on the release differs from the local file"
+        try {
+            gh release download $Tag -p $Name -p "$Name.minisig" -D $check
+            if ($LASTEXITCODE -ne 0) { throw "could not download the uploaded files back" }
+            foreach ($f in @($Name, "$Name.minisig")) {
+                if ((Get-Sha256 (Join-Path $check $f)) -ne (Get-Sha256 (Join-Path $Root $f))) {
+                    throw "$f on the release differs from the local file"
+                }
             }
+        } finally {
+            Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
         }
-        Remove-Item -Recurse -Force $check
         Write-Host "      Uploaded and read back: hashes match"
         if ($PublishRelease) {
             gh release edit $Tag --draft=false --latest

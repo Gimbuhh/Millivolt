@@ -42,14 +42,14 @@ pub const MAX_MEM_OFFSET_MHZ: i32 = 3500;
 pub const MIN_LOGON_DELAY_S: u32 = 0;
 pub const MAX_LOGON_DELAY_S: u32 = 120;
 
-/// Conservative maximum GPU index accepted by `hw-service`.
-/// Source: `_reference/simple-nvidia-undervolt/src/NvApi.cs:59` (`NVAPI_MAX_PHYSICAL_GPUS = 64`).
-pub const MAX_GPU_INDEX: u32 = 15;
+/// Maximum GPU index accepted by `hw-service`.
+/// Only GPU 0 is supported until per-GPU tuning state exists.
+pub const MAX_GPU_INDEX: u32 = 0;
 
 /// Validate GPU selector against hard service bounds.
 pub fn validate_gpu_selector(gpu: GpuSelector) -> Result<(), ValidationError> {
     match gpu {
-        GpuSelector::Index(idx) if idx <= MAX_GPU_INDEX => Ok(()),
+        GpuSelector::Index(idx) if idx == MAX_GPU_INDEX => Ok(()),
         GpuSelector::Index(idx) => Err(ValidationError::GpuIndexOutOfBounds(idx, MAX_GPU_INDEX)),
     }
 }

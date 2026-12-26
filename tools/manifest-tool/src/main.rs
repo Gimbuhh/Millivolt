@@ -178,7 +178,7 @@ fn set_component(
     let mut manifest = load(manifest_path)?;
     let id: ComponentId = serde_json::from_value(serde_json::Value::String(id.to_string()))
         .with_context(|| format!("unknown component id '{id}'"))?;
-    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let (file_sha256, file_size) = sha256_file(file)?;
     let file_name = url
         .rsplit('/')
         .next()
@@ -203,20 +203,50 @@ fn set_component(
     };
     let entry = &mut manifest.components[index];
     let extract = match entry.artifacts.first() {
-        Some(old) if !old.extract.is_empty() => rehash_members(&bytes, &old.extract)?,
+        Some(old) if !old.extract.is_empty() => {
+            let bytes =
+                std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+            rehash_members(&bytes, &old.extract)?
+        }
         _ => Vec::new(),
     };
     entry.version = version.to_string();
     entry.artifacts = vec![Artifact {
         file: file_name,
         url: url.to_string(),
-        sha256: sha256_hex(&bytes),
-        size: bytes.len() as u64,
+        sha256: file_sha256,
+        size: file_size,
         extract,
     }];
     save(manifest_path, &manifest)?;
     println!("{id:?} -> {version}");
     Ok(())
+}
+
+/// Hard per-member cap when rehashing extracted archive members (prevents zip-bomb OOM).
+const MAX_MEMBER_BYTES: u64 = 16 * 1024 * 1024;
+
+fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f
+            .read(&mut buf)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    let hex = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((hex, total))
 }
 
 /// Hash the same member names in a new flat archive.
@@ -225,11 +255,21 @@ fn rehash_members(archive: &[u8], members: &[ExtractedFile]) -> Result<Vec<Extra
     members
         .iter()
         .map(|m| {
-            let mut entry = zip
+            let entry = zip
                 .by_name(&m.file)
                 .with_context(|| format!("{} is missing from the new archive", m.file))?;
             let mut data = Vec::new();
-            entry.read_to_end(&mut data)?;
+            entry
+                .take(MAX_MEMBER_BYTES + 1)
+                .read_to_end(&mut data)
+                .with_context(|| format!("reading {} from archive", m.file))?;
+            if data.len() as u64 > MAX_MEMBER_BYTES {
+                bail!(
+                    "{} exceeds the {} byte member size limit",
+                    m.file,
+                    MAX_MEMBER_BYTES
+                );
+            }
             Ok(ExtractedFile {
                 file: m.file.clone(),
                 sha256: sha256_hex(&data),
