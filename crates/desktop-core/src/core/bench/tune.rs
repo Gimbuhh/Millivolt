@@ -306,7 +306,10 @@ impl AppCore {
                 }
             }
         }
-        let Some(saved) = Job::recover(store, &device, &service).map_err(|e| e.to_string())? else {
+        let Some(saved) =
+            Job::recover_with_boot(store, &device, &service, Some(boot_time_unix_s()))
+                .map_err(|e| e.to_string())?
+        else {
             return Ok(AutoTuneState::Idle);
         };
         if discard {
@@ -427,9 +430,10 @@ impl AppCore {
         device: &Device,
         shown: &TuningProfile,
     ) -> Result<AutoTuneState, String> {
-        let saved = Job::recover(&self.bench.store, device, service)
-            .map_err(|e| e.to_string())?
-            .ok_or("The recommendation is no longer available.")?;
+        let saved =
+            Job::recover_with_boot(&self.bench.store, device, service, Some(boot_time_unix_s()))
+                .map_err(|e| e.to_string())?
+                .ok_or("The recommendation is no longer available.")?;
         let AutoTuneDecision::Recommend { stock, results } = saved.decision() else {
             return Err("Run Auto-tune before applying a result.".into());
         };
