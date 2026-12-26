@@ -2523,6 +2523,24 @@ const GAME_LOOK_PERIOD: Duration = Duration::from_millis(50);
 /// milliseconds; a driver call can block much longer while the driver resets.
 const HUB_STALL_REPORT_MS: u64 = 15_000;
 
+/// Feed the same frame batch to both the overlay and the desktop app's preview graph (OVL-11 / TEL-13),
+/// clearing the preview ring when the tracked process changes.
+fn push_graph_batch(
+    core: &AppCore,
+    overlay: &mut OverlaySupervisor,
+    preview_pid: &mut Option<u32>,
+    batch: &FrameBatch,
+) {
+    if let Ok(mut g) = core.state.write() {
+        if *preview_pid != Some(batch.pid) {
+            g.preview_frames.clear();
+            *preview_pid = Some(batch.pid);
+        }
+        g.preview_frames.push_slice(&batch.samples);
+    }
+    overlay.send_frame_batch(batch);
+}
+
 /// Logs the step the telemetry worker is stuck in, once per stall, and when it moves on.
 fn report_hub_stall(reported: &mut Option<Stage>) {
     match HUB_STAGE.stalled(HUB_STALL_REPORT_MS) {
@@ -2633,13 +2651,13 @@ fn run_hub_loop(
     let mut next_frame = Instant::now();
     let mut next_game_look: Option<Instant> = None;
     let mut pending_ctrl: Option<HubControl> = None;
+    let mut preview_frames_pid: Option<u32> = None;
 
     while !stop.load(Ordering::Relaxed) {
         // A running benchmark gets every snapshot (4 Hz) and every frame batch, whatever the
         // overlay shows.
         HUB_STAGE.enter(Stage::Controls);
         let bench_tx = core.bench_sender();
-        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 
         // 1. Process control updates and instant hotkey wakeups from AppCore.
         let mut vis_dirty = false;
@@ -2768,6 +2786,8 @@ fn run_hub_loop(
         }
 
         let now = Instant::now();
+        // Compute graph_streaming after step 1 control/visibility updates (TEL-13).
+        let graph_streaming = effective_visible && layout.sections.frametime_graph.enabled;
 
         // 4. Slow telemetry snapshot (2-4 Hz).
         if now >= next_snapshot {
@@ -2792,7 +2812,7 @@ fn run_hub_loop(
                         let _ = tx.send(BenchEvent::Frames(batch.clone()));
                     }
                     if graph_streaming {
-                        overlay.send_frame_batch(&batch);
+                        push_graph_batch(&core, &mut overlay, &mut preview_frames_pid, &batch);
                     }
                 }
                 (s, hub.presentmon_status())
@@ -2901,6 +2921,7 @@ fn run_hub_loop(
                 g.gpu_trend.push(&snap);
                 if snap.game.is_none() {
                     g.preview_frames.clear();
+                    preview_frames_pid = None;
                 }
                 // The first GPU name (or a new one) can change the Stream Deck's preset list.
                 let gpu_changed = g.telemetry.as_ref().map(|t| &t.gpu.name) != Some(&snap.gpu.name);
@@ -3000,10 +3021,7 @@ fn run_hub_loop(
                     let _ = tx.send(BenchEvent::Frames(batch.clone()));
                 }
                 if graph_streaming {
-                    if let Ok(mut g) = core.state.write() {
-                        g.preview_frames.push_slice(&batch.samples);
-                    }
-                    overlay.send_frame_batch(&batch);
+                    push_graph_batch(&core, &mut overlay, &mut preview_frames_pid, &batch);
                 }
             }
             let frame_hz = if graph_streaming {

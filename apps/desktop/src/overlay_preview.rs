@@ -45,8 +45,10 @@ pub struct HudPreview {
     /// Preview logical pixels per unscaled layout margin DIP (`preview_ratio * layout.scale`).
     margin_scale: f32,
     dirty: bool,
-    failed: bool,
+    consecutive_failures: u8,
 }
+
+const MAX_PREVIEW_FAILURES: u8 = 5;
 
 impl HudPreview {
     /// Something the preview shows changed; it is re-rendered before the next frame.
@@ -56,7 +58,7 @@ impl HudPreview {
 
     /// Whether the next [`Self::prepare`] call will actually re-render the preview bitmap.
     pub fn needs_render(&self) -> bool {
-        !self.failed && (self.dirty || self.image.is_none())
+        self.consecutive_failures < MAX_PREVIEW_FAILURES && (self.dirty || self.image.is_none())
     }
 
     /// Re-render if anything changed since the last frame.
@@ -82,7 +84,7 @@ impl HudPreview {
                 Ok(r) => self.renderer.insert(r),
                 Err(err) => {
                     warn!(error = %err, "overlay preview renderer unavailable");
-                    self.failed = true;
+                    self.consecutive_failures = self.consecutive_failures.saturating_add(1);
                     return;
                 }
             },
@@ -112,10 +114,14 @@ impl HudPreview {
             PREVIEW_MONITOR_WIDTH_DIP,
         );
         let hud = match hud {
-            Ok(hud) => hud,
+            Ok(hud) => {
+                self.consecutive_failures = 0;
+                hud
+            }
             Err(err) => {
-                warn!(error = %err, "overlay preview render failed");
-                self.failed = true;
+                warn!(error = %err, "overlay preview render failed; dropping renderer for retry");
+                self.renderer = None;
+                self.consecutive_failures = self.consecutive_failures.saturating_add(1);
                 return;
             }
         };
@@ -151,7 +157,7 @@ impl HudPreview {
         self.renderer = None;
         self.margin_scale = 0.0;
         self.dirty = false;
-        self.failed = false;
+        self.consecutive_failures = 0;
     }
 }
 
