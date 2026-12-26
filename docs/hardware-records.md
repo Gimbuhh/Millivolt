@@ -763,3 +763,12 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **In real games:** the maintainer installed this build, pressed **Reset** on Classic Compact and sent screenshots from Genshin Impact (map) and a pixel-art game with a large timer behind the card. The screenshots show the 50 % background and the lower graph. All readings are readable in both; the timer stays visible behind them, dimmer than the digits.
 * **Windowed game and edited layouts:** the maintainer then tried a game in a window and layouts they had edited, and reported that everything works. Which game and which layouts were not noted.
 * **Not measured:** what the shade costs the graphics card in a real game.
+
+## v1.4.0 release validation (2026-12-26)
+
+* **Published installer:** 16,012,125 bytes, SHA-256 `a5040513e45a131640d675b0471955c88ae1ac6beb0802f95a54ce79261cde18`, built by the release workflow from `805f6cf` (tag v1.4.0). Before publication it passed the workflow's fresh install and upgrade tests on GitHub.
+* **Windows Sandbox, before publication:** a fresh install and an upgrade from v1.3.1 passed: automatic service, five program versions (1.4.0), storage and concurrent service clients, both Stream Deck packages (1.0.1.0) and default removal. PresentMon was unavailable offline as expected. The local release candidate (15,999,181 bytes, SHA-256 `e9230f976e6a97c360470d6e272b1417962b3b0f4663e04e6697196d9d463fcf`, same source) had passed the same tests.
+* **Game test of the release candidate:** the maintainer was asked to check the everyday profile, clicks into the game, switching between windowed and fullscreen, a window over the game, and minimizing and closing. They reported that it works. The game was not noted.
+* **Attestation:** `gh attestation verify` with the command in DEVELOPMENT.md section 6 returned 0 on the draft's installer and on the published one.
+* **After publication:** `releases/latest/download/` served that installer and component list v15. The list verifies with the compiled-in key.
+* **Not tested:** the published installer on a PC with a graphics card, the changes to sleep, Safe Mode and Auto-tune on a real card, and what the overlay's shade costs the graphics card in a game.
