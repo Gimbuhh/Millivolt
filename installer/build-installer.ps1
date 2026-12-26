@@ -116,13 +116,9 @@ try {
     try {
         & npm.cmd ci --ignore-scripts --no-fund --no-audit
         if ($LASTEXITCODE -ne 0) { throw "Stream Deck dependency installation failed" }
-        & npm.cmd run check
-        if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks failed" }
-        & npm.cmd run pack
-        if ($LASTEXITCODE -ne 0) { throw "Stream Deck packaging failed" }
+        & npm.cmd run check:pack
+        if ($LASTEXITCODE -ne 0) { throw "Stream Deck checks or packaging failed" }
         Copy-Item -LiteralPath "dist\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination $Stage
-        & npm.cmd run pack:profile
-        if ($LASTEXITCODE -ne 0) { throw "Stream Deck profile packaging failed" }
         Copy-Item -LiteralPath "dist\with-profile\io.github.gimbuhh.millivolt.streamDeckPlugin" -Destination (Join-Path $Stage "Millivolt-MK2.streamDeckPlugin")
         Copy-Item -LiteralPath "profiles\Millivolt.streamDeckProfile" -Destination $Stage
     } finally {

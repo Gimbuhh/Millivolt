@@ -3,10 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit && eslint src && npm run build && node --test src/*.test.ts inspector.test.mjs",
+    "check": "tsc --noEmit && eslint src && node build.mjs --both && node --test src/*.test.ts inspector.test.mjs",
+    "check:pack": "npm run check && npm run pack:built && npm run pack:built:profile",
     "build": "node build.mjs",
-    "pack:profile": "node build.mjs --with-profile && streamdeck pack dist/with-profile/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist/with-profile",
-    "pack": "npm run build && streamdeck pack dist/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist"
+    "pack:profile": "node build.mjs --with-profile && npm run pack:built:profile",
+    "pack": "npm run build && npm run pack:built",
+    "pack:built:profile": "streamdeck pack dist/with-profile/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist/with-profile",
+    "pack:built": "streamdeck pack dist/io.github.gimbuhh.millivolt.sdPlugin --force --no-update-check --output dist"
   },
   "dependencies": {
     "@elgato/streamdeck": "3.0.8",
