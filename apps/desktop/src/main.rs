@@ -114,7 +114,8 @@ fn request_quit() -> i32 {
             // Wait (bounded) until the primary instance has released its mutex.
             if single_instance::wait_for_exit(
                 SINGLE_INSTANCE_ID,
-                std::time::Duration::from_secs(10),
+                // Allow benchmark restoration (45 s) and desktop worker shutdown (5 s).
+                std::time::Duration::from_secs(55),
             ) {
                 0
             } else {

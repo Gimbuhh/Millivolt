@@ -22,8 +22,19 @@ use tracing::{info, warn};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_SAMPLES_PER_IPC_FRAME: usize = 256;
 
+// Own the child from spawn onward, even if job assignment or the handshake fails.
+struct OverlayChild(Child);
+
+impl Drop for OverlayChild {
+    fn drop(&mut self) {
+        if self.0.kill().is_ok() {
+            millivolt_win32::process::wait_for_exit(&self.0, Duration::from_secs(1));
+        }
+    }
+}
+
 struct RunningOverlay {
-    child: Child,
+    child: OverlayChild,
     stdin: BufWriter<ChildStdin>,
     events_rx: Receiver<OverlayEvent>,
     _job: Option<KillOnCloseJob>,
@@ -32,7 +43,7 @@ struct RunningOverlay {
 impl RunningOverlay {
     fn spawn(exe: &PathBuf) -> Result<Self> {
         let job = KillOnCloseJob::new().ok();
-        let mut child = Command::new(exe)
+        let child = Command::new(exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -40,8 +51,10 @@ impl RunningOverlay {
             .spawn()
             .with_context(|| format!("failed spawning {}", exe.display()))?;
 
+        let mut owned = OverlayChild(child);
+        let child = &mut owned.0;
         if let Some(ref j) = job {
-            let _ = j.assign_child(&child);
+            let _ = j.assign_child(child);
         }
 
         let stdin_raw = child
@@ -62,8 +75,32 @@ impl RunningOverlay {
         )
         .context("failed sending OverlayCommand::Hello")?;
 
-        let ack: OverlayEvent =
-            read_frame(&mut stdout_raw).context("failed reading OverlayEvent::HelloAck")?;
+        let (tx, rx) = mpsc::channel::<OverlayEvent>();
+        thread::Builder::new()
+            .name("millivolt-overlay-stdout".into())
+            .spawn(move || {
+                while let Ok(ev) = read_frame::<_, OverlayEvent>(&mut stdout_raw) {
+                    let done = matches!(ev, OverlayEvent::Exited { .. });
+                    if tx.send(ev).is_err() || done {
+                        break;
+                    }
+                }
+            })
+            .context("failed spawning overlay stdout reader")?;
+
+        Self::wait_for_hello(&rx, Duration::from_secs(5))?;
+        Ok(Self {
+            child: owned,
+            stdin,
+            events_rx: rx,
+            _job: job,
+        })
+    }
+
+    fn wait_for_hello(rx: &Receiver<OverlayEvent>, timeout: Duration) -> Result<()> {
+        let ack = rx
+            .recv_timeout(timeout)
+            .context("waiting for overlay HelloAck")?;
         match ack {
             OverlayEvent::HelloAck {
                 protocol_version,
@@ -86,25 +123,7 @@ impl RunningOverlay {
             other => bail!("unexpected overlay handshake reply: {other:?}"),
         }
 
-        let (tx, rx) = mpsc::channel::<OverlayEvent>();
-        thread::Builder::new()
-            .name("millivolt-overlay-stdout".into())
-            .spawn(move || {
-                while let Ok(ev) = read_frame::<_, OverlayEvent>(&mut stdout_raw) {
-                    let done = matches!(ev, OverlayEvent::Exited { .. });
-                    if tx.send(ev).is_err() || done {
-                        break;
-                    }
-                }
-            })
-            .context("failed spawning overlay stdout reader")?;
-
-        Ok(Self {
-            child,
-            stdin,
-            events_rx: rx,
-            _job: job,
-        })
+        Ok(())
     }
 
     fn send(&mut self, cmd: &OverlayCommand) -> Result<()> {
@@ -136,8 +155,6 @@ impl RunningOverlay {
                 _ => {}
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -254,7 +271,7 @@ impl OverlaySupervisor {
                     _ => {}
                 }
             }
-            if !exited && let Ok(Some(status)) = proc.child.try_wait() {
+            if !exited && let Ok(Some(status)) = proc.child.0.try_wait() {
                 warn!(?status, "millivolt-overlay.exe exited unexpectedly");
                 exited = true;
             }
@@ -376,4 +393,22 @@ fn resolve_overlay_exe() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_handshake_rejects_silence_and_disconnect() {
+        let (tx, rx) = mpsc::channel();
+        let err = RunningOverlay::wait_for_hello(&rx, Duration::from_millis(10)).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&mpsc::RecvTimeoutError::Timeout));
+        drop(tx);
+        let err = RunningOverlay::wait_for_hello(&rx, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(
+            err.downcast_ref(),
+            Some(&mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 }

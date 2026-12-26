@@ -318,6 +318,7 @@ impl MainView {
                 &SettingsTab::ALL,
                 tab,
                 cx.listener(|this, t: &SettingsTab, _, cx| {
+                    this.cancel_recording();
                     this.settings_tab = *t;
                     this.scroll_tab_to_top(crate::view::NavTab::Settings);
                     cx.notify();
@@ -335,6 +336,7 @@ impl MainView {
                             Btn::Secondary,
                             true,
                             cx.listener(|this, _, _, cx| {
+                                this.cancel_recording();
                                 this.settings_tab = SettingsTab::Safety;
                                 cx.notify();
                             }),

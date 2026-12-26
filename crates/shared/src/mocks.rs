@@ -28,21 +28,23 @@ use crate::types::{
 #[derive(Debug)]
 pub struct MockClock {
     now_ms: AtomicU64,
+    awake_ms: AtomicU64,
 }
 
 impl MockClock {
     pub fn new(initial_unix_s: u64) -> Self {
         Self {
+            awake_ms: AtomicU64::new(0),
             now_ms: AtomicU64::new(initial_unix_s.saturating_mul(1_000)),
         }
     }
 
     pub fn advance_secs(&self, delta: u64) {
-        self.now_ms
-            .fetch_add(delta.saturating_mul(1_000), Ordering::SeqCst);
+        self.advance_ms(delta.saturating_mul(1_000));
     }
 
     pub fn advance_ms(&self, delta_ms: u64) {
+        self.awake_ms.fetch_add(delta_ms, Ordering::SeqCst);
         self.now_ms.fetch_add(delta_ms, Ordering::SeqCst);
     }
 
@@ -57,6 +59,10 @@ impl MockClock {
 }
 
 impl Clock for MockClock {
+    fn awake_ms(&self) -> Option<u64> {
+        Some(self.awake_ms.load(Ordering::SeqCst))
+    }
+
     fn now_unix_s(&self) -> u64 {
         self.now_ms.load(Ordering::SeqCst) / 1_000
     }

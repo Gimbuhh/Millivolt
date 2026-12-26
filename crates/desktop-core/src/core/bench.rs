@@ -227,6 +227,12 @@ pub(super) fn capture_indicator(p: &BenchProgress) -> Option<CaptureIndicator> {
     }
 }
 
+enum JobPower {
+    Normal,
+    Workload,
+    AutoTune,
+}
+
 impl AppCore {
     // -----------------------------------------------------------------------------------------
     // State
@@ -352,7 +358,7 @@ impl AppCore {
             return;
         }
         let core = Arc::clone(self);
-        let started = self.spawn_bench_job(SessionKind::StressTest, move |engine| {
+        let started = self.spawn_recovery_job(SessionKind::StressTest, move |engine| {
             let outcome = engine.recover_stress();
             if matches!(outcome, BenchOutcome::Refused(_))
                 && core.bench.store.running_stress().is_some()
@@ -373,7 +379,7 @@ impl AppCore {
         if self.bench.is_running() || !self.bench.queue_restore.swap(false, Ordering::SeqCst) {
             return;
         }
-        let started = self.spawn_bench_job(SessionKind::Queue, BenchEngine::restore_paused);
+        let started = self.spawn_recovery_job(SessionKind::Queue, BenchEngine::restore_paused);
         if started.is_err() {
             self.bench.queue_restore.store(true, Ordering::SeqCst);
         }
@@ -399,7 +405,7 @@ impl AppCore {
     pub fn start_stress_test(self: &Arc<Self>, def: StressDefinition) -> Result<(), String> {
         def.validate().map_err(|e| e.to_string())?;
         let prior = self.prior_tuning();
-        self.spawn_bench_job(SessionKind::StressTest, move |engine| {
+        self.spawn_checked_job(SessionKind::StressTest, false, move |engine| {
             engine.start_stress(def, prior)
         })
     }
@@ -425,7 +431,7 @@ impl AppCore {
 
     /// Ends a paused queue, keeping its completed results.
     pub fn discard_paused_benchmark(self: &Arc<Self>) -> Result<(), String> {
-        self.spawn_bench_job(SessionKind::Queue, BenchEngine::discard_paused)
+        self.spawn_recovery_job(SessionKind::Queue, BenchEngine::discard_paused)
     }
 
     /// Asks the running job to stop; it restores the prior tuning before it ends.
@@ -529,12 +535,12 @@ impl AppCore {
         Ok(())
     }
 
-    fn spawn_bench_job<R: std::fmt::Debug>(
+    fn spawn_recovery_job<R: std::fmt::Debug>(
         self: &Arc<Self>,
         kind: SessionKind,
         job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
-        self.spawn_checked_job(kind, false, job)
+        self.spawn_job(kind, false, JobPower::Normal, job)
     }
 
     fn spawn_checked_job<R: std::fmt::Debug>(
@@ -543,14 +549,23 @@ impl AppCore {
         needs_game: bool,
         job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
-        self.spawn_job(kind, needs_game, false, job)
+        self.spawn_job(
+            kind,
+            needs_game,
+            if needs_game {
+                JobPower::Normal
+            } else {
+                JobPower::Workload
+            },
+            job,
+        )
     }
 
     fn spawn_job<R: std::fmt::Debug>(
         self: &Arc<Self>,
         kind: SessionKind,
         needs_game: bool,
-        running_search: bool,
+        power: JobPower,
         job: impl FnOnce(&mut BenchEngine) -> R + Send + 'static,
     ) -> Result<(), String> {
         let mut slot = self
@@ -613,20 +628,19 @@ impl AppCore {
         // card reset that could stall until a Windows restart (hardware-notes, "Driver recovery
         // after a failed trial"). The keepalive does that without a window, so the displays may
         // sleep; the PC may not.
-        let auto_tune = running_search && !self.mock_mode;
+        let auto_tune = matches!(power, JobPower::AutoTune) && !self.mock_mode;
         let spawned = thread::Builder::new()
             .name("millivolt-bench".into())
             .spawn(move || {
-                let _awake = auto_tune
+                let _awake = (!core.mock_mode && !matches!(power, JobPower::Normal))
                     .then(|| {
                         millivolt_win32::power::PowerRequest::new(
-                            "Millivolt Auto-tune is testing the graphics card",
+                            "Millivolt is testing the graphics card",
                             false,
                         )
                         .inspect_err(|e| warn!(error = %e, "couldn't keep the PC awake"))
-                        .ok()
                     })
-                    .flatten();
+                    .transpose();
                 let _keepalive = auto_tune.then(Keepalive::start).flatten();
                 let outcome = job(&mut engine);
                 info!(?outcome, "benchmark job ended");

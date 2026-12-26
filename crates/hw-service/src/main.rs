@@ -27,7 +27,7 @@ use millivolt_hw_service::storage::StateStorage;
 use millivolt_shared::{
     Clock, ComponentManager, DisplayReloadSource, GpuSelector, GpuTuner, MockAclVerifier,
     MockComponentManager, MockPrivilegedCpuReader, MockTdrEvents, MockTuner, PIPE_NAME,
-    SERVICE_NAME, StorageAclVerifier, StorageHealth, SystemClock, TdrEventSource,
+    SERVICE_NAME, StorageAclVerifier, StorageHealth, TdrEventSource,
 };
 use millivolt_tuner::{
     ExecutionMode, PINNED_TUNER_SHA256, PINNED_TUNER_VERSION, SidecarTuner, SidecarTunerConfig,
@@ -37,6 +37,7 @@ use millivolt_win32::acl::{
     apply_protected_dacl, create_protected_dir_all, prepare_storage_root, verify_storage_paths,
 };
 use millivolt_win32::display_reload::DisplayReloadWatcher;
+use millivolt_win32::power::WindowsClock;
 use millivolt_win32::process::current_session_id;
 use millivolt_win32::service::{ServiceControlEvent, run_windows_service};
 use millivolt_win32::tdr::WindowsTdrWatcher;
@@ -132,8 +133,8 @@ fn exe_dir() -> Option<PathBuf> {
 
 fn build_component_manager(
     storage_root: &Path,
-    clock: Arc<SystemClock>,
-    cpu_reader: Arc<PawnIoCpuSensorReader<SystemClock>>,
+    clock: Arc<WindowsClock>,
+    cpu_reader: Arc<PawnIoCpuSensorReader<WindowsClock>>,
 ) -> Arc<dyn ComponentManager> {
     let deps = ComponentDeps {
         http: Arc::new(WinHttpFetcher),
@@ -477,7 +478,7 @@ fn main() -> Result<()> {
             let engine = Arc::new(Mutex::new(
                 ServiceEngine::new(
                     Arc::new(MockTuner::new()),
-                    Arc::new(SystemClock),
+                    Arc::new(WindowsClock),
                     Arc::new(MockAclVerifier::healthy()),
                     Arc::new(MockTdrEvents::new()),
                     state_storage,
@@ -496,7 +497,7 @@ fn main() -> Result<()> {
                 storage_root: storage_root.clone(),
             });
             let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
-            let clock = Arc::new(SystemClock);
+            let clock = Arc::new(WindowsClock);
             let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
                 storage_root.clone(),
                 Arc::clone(&clock),
@@ -530,7 +531,7 @@ fn main() -> Result<()> {
         });
         let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
         let state_storage = StateStorage::new(storage_root.join("state"));
-        let clock = Arc::new(SystemClock);
+        let clock = Arc::new(WindowsClock);
         let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
             storage_root.clone(),
             Arc::clone(&clock),

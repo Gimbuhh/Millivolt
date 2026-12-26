@@ -16,6 +16,29 @@ use windows::Win32::System::Threading::{
 use windows::core::PWSTR;
 
 use crate::Win32Error;
+use millivolt_shared::{Clock, SystemClock};
+
+/// Wall time for events, unbiased interrupt time for active durations.
+pub struct WindowsClock;
+
+impl Clock for WindowsClock {
+    fn now_unix_s(&self) -> u64 {
+        SystemClock.now_unix_s()
+    }
+    fn now_unix_ms(&self) -> u64 {
+        SystemClock.now_unix_ms()
+    }
+
+    fn awake_ms(&self) -> Option<u64> {
+        let mut ticks = 0;
+        // SAFETY: ticks is a valid writable u64. The API returns 100 ns units.
+        unsafe {
+            windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut ticks)
+        }
+        .as_bool()
+        .then_some(ticks / 10_000)
+    }
+}
 
 /// `POWER_REQUEST_CONTEXT_VERSION` (0 in `windows` 0.58 `Win32::System::SystemServices`).
 const POWER_REQUEST_CONTEXT_VERSION: u32 = 0;

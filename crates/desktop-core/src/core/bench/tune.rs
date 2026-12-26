@@ -227,7 +227,11 @@ impl AppCore {
         self.spawn_job(
             SessionKind::AutoTune,
             false,
-            matches!(action, Action::Run(_)),
+            if matches!(action, Action::Run(_)) {
+                super::JobPower::AutoTune
+            } else {
+                super::JobPower::Normal
+            },
             move |engine| {
                 core.set_tune_state(AutoTuneState::Preparing);
                 let state = core.tune_action(engine, action).unwrap_or_else(|message| {
