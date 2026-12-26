@@ -214,7 +214,7 @@ fn only_a_millivolt_profile_file_is_read() {
     }
     let newer = write(
         "newer.json",
-        r#"{"format":"millivolt-profiles","version":3,"profiles":[]}"#,
+        r#"{"format":"millivolt-profiles","version":3,"profiles":{"future":true}}"#,
     );
     assert!(
         core.import_profiles(&newer)
@@ -329,6 +329,26 @@ fn descriptions_call_power_within_the_noise_the_same_as_stock() {
         auto_tune_description(&p, Score::new(519.6, 292.9), Score::new(485.7, 289.8)),
         "985 mV cap @ 3037 MHz \u{b7} +1000 MHz VRAM \u{b7} +7.0% FPS, same power as Stock"
     );
+}
+
+#[test]
+fn exports_remove_card_and_driver_from_local_and_imported_runs() {
+    let run = |n| {
+        let mut r = run_record(n);
+        r.context = Some(millivolt_shared::MeasurementContext::current(Some((
+            "card".into(),
+            "621.47".into(),
+        ))));
+        r
+    };
+    let runs = export_runs(vec![run(1)], std::iter::once(run(2)));
+    assert_eq!(runs.len(), 2);
+    for r in runs {
+        assert_eq!(
+            r.context,
+            Some(millivolt_shared::MeasurementContext::current(None))
+        );
+    }
 }
 
 #[test]
@@ -830,6 +850,10 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     let path = dir.join("millivolt-backup.json");
     let written = from.export_settings_backup(&path).unwrap();
     assert!(written.ends_with("and your preferences"), "{written}");
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let prefs = &json["preferences"];
+    assert!(prefs.get("layouts").is_none());
+    assert_eq!(prefs["layouts_v2"][0]["preset_id"], "mine");
     let text = fs::read_to_string(&path).unwrap();
     for absent in [
         "ws_apply_mode",
@@ -910,6 +934,8 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
     mine.margin_x = 40;
     let prefs = Preferences::from_settings(&core.snapshot().settings, std::slice::from_ref(&mine));
     let mut old = serde_json::to_value(&prefs).unwrap();
+    old["layouts"] = old["layouts_v2"].take();
+    old.as_object_mut().unwrap().remove("layouts_v2");
     let layout = &mut old["layouts"][0];
     layout["schema_version"] = 1.into();
     layout["opacity"] = 0.88.into();

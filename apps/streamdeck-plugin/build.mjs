@@ -21,6 +21,7 @@ await build({
 const licenses = ["@elgato/streamdeck", "@elgato/schemas", "@elgato/utils", "@streamdeck/core", "ws", "zod"]
     .map(pkg => pkg + "\n" + readFileSync("node_modules/" + pkg + "/LICENSE", "utf8"));
 licenses.push("sdpi-components\n" + readFileSync("vendor/LICENSE.md", "utf8"));
+licenses.push("Lit (lit-html, lit-element, @lit/reactive-element)\n" + readFileSync("vendor/LIT-LICENSE.txt", "utf8"));
 write("LICENSE.txt", licenses.join("\n"));
 copyFileSync("vendor/sdpi-components.js", dir + "/sdpi-components.js");
 

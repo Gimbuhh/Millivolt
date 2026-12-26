@@ -179,7 +179,13 @@ struct Preferences {
     #[serde(default)]
     ignored_game_exes: Vec<String>,
     /// Saved overlay layouts that differ from the built-in ones.
-    #[serde(default, deserialize_with = "millivolt_shared::deserialize_layouts")]
+    // Older readers ignore this key and can still restore the other preferences.
+    #[serde(
+        default,
+        rename = "layouts_v2",
+        alias = "layouts",
+        deserialize_with = "millivolt_shared::deserialize_layouts"
+    )]
     layouts: Vec<OverlayLayout>,
     #[serde(default)]
     profiles_view: CollectionView,
@@ -915,6 +921,7 @@ pub(super) fn bound_history(settings: &mut AppSettings) {
 fn portable(mut run: AutoTuneRecord) -> AutoTuneRecord {
     if let Some(ctx) = &mut run.context {
         ctx.gpu_hash = None;
+        ctx.driver = None;
     }
     run
 }
@@ -1709,7 +1716,7 @@ fn export_runs(
     local: Vec<AutoTuneRecord>,
     imported: impl Iterator<Item = AutoTuneRecord>,
 ) -> Vec<AutoTuneRecord> {
-    let mut runs: Vec<_> = local.into_iter().map(portable).chain(imported).collect();
+    let mut runs: Vec<_> = local.into_iter().chain(imported).map(portable).collect();
     runs.sort_by_key(|r| std::cmp::Reverse(r.created_unix_s));
     let mut seen = HashSet::new();
     runs.retain(|r| seen.insert(r.id.clone()));
@@ -1767,17 +1774,25 @@ fn parse(bytes: &[u8]) -> Result<ProfileFile, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(NOT_A_PROFILE_FILE.into());
     }
-    let mut file: ProfileFile =
+    // A future payload may no longer fit the current types.
+    #[derive(Deserialize)]
+    struct Header {
+        format: String,
+        version: u32,
+    }
+    let header: Header =
         serde_json::from_slice(bytes).map_err(|_| NOT_A_PROFILE_FILE.to_string())?;
-    if file.format != FORMAT {
+    if header.format != FORMAT {
         return Err(NOT_A_PROFILE_FILE.into());
     }
-    if file.version > VERSION {
+    if header.version > VERSION {
         return Err(
             "This file comes from a newer Millivolt. Update Millivolt, then import it again."
                 .into(),
         );
     }
+    let mut file: ProfileFile =
+        serde_json::from_slice(bytes).map_err(|_| NOT_A_PROFILE_FILE.to_string())?;
     let mut ids = HashSet::new();
     if file.version == 0
         || file.profiles.iter().any(|p| {
