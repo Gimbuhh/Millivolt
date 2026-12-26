@@ -913,6 +913,14 @@ impl Inner {
         let current = resolve_active_tuner(&root);
         let replacing_active = current.version == entry.version;
         self.deps.fs.create_dir_all(&root, &dest_dir)?;
+        // Retain the signed evidence for this version across manifest refreshes.
+        for source in [
+            accepted_manifest_path(&root),
+            accepted_signature_path(&root),
+        ] {
+            let name = source.file_name().ok_or("missing manifest filename")?;
+            copy_atomic(&source, &dest_dir.join(name))?;
+        }
         with_tuner_exec_lock(|| copy_atomic(staged, &dest))?;
         self.deps.fs.protect(&dest)?;
 

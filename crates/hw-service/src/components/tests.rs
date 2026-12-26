@@ -785,6 +785,16 @@ fn tuner_install_swaps_active_record_and_keeps_previous() {
     let resolved = millivolt_tuner::resolve_active_tuner(&h.root);
     assert_eq!(resolved.version, "9.0.11");
     assert_eq!(resolved.sha256, sha(&p.tuner));
+    let dir = resolved.exe.parent().unwrap();
+    let evidence = verify_signed_manifest_with_any(
+        &std::fs::read(dir.join("manifest.json")).unwrap(),
+        &std::fs::read_to_string(dir.join("manifest.json.minisig")).unwrap(),
+        &[h.key.public()],
+    )
+    .unwrap();
+    let entry = evidence.entry(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_eq!(entry.version, resolved.version);
+    assert_eq!(entry.artifacts[0].sha256, resolved.sha256);
     let row = m.overview();
     let row = row.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
     assert_eq!(row.state, ComponentState::UpToDate);

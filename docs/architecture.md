@@ -99,9 +99,9 @@ Code conventions:
 ## Service pipe
 
 * `\\.\pipe\Millivolt.Service`, created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS`.
-* DACL: SYSTEM and Administrators full control, `INTERACTIVE` (S-1-5-4) read/write, nothing for `Everyone`, `NETWORK` or anonymous.
+* DACL: SYSTEM and Administrators full control, `INTERACTIVE` (S-1-5-4) read/write without pipe instance creation, nothing for `Everyone`, `NETWORK` or anonymous.
 * Mutating requests are accepted only from the active console session (`GetNamedPipeClientSessionId`); the client's PID and image path are logged.
-* Clients verify the server before sending anything: `GetNamedPipeServerProcessId` must equal the PID the SCM reports for the service.
+* Clients request anonymous impersonation level, retry a busy pipe only before connecting and verify the server before sending anything. `GetNamedPipeServerProcessId` must equal the PID the SCM reports for the service.
 * Framing: u32 little-endian length + JSON body, at most 64 KiB, one request → one response. `Hello { protocol_version }` comes first; a version mismatch, an oversized frame, an unknown variant or an out-of-bounds value gets a typed error.
 
 ## Storage and permissions
@@ -125,7 +125,7 @@ Code conventions:
 
 Stored history stays bounded. Each custom profile keeps its 20 newest earlier versions for **History** (500 in all), and settings keep the 500 newest imported Auto-tune runs. Imported-settings fingerprints are kept, because they hold back an imported profile until it is tested on this PC. Benchmark run files (per-frame samples) are written as compact JSON, a third smaller than indented JSON. Other result files stay indented. Saved results stay until the user deletes them. Benchmark sessions, stress tests and Auto-tune runs record the Millivolt version that made them (`app_version`, absent before v1.2.0). It is shown in history and never decides whether results can be compared; the measurement context does that.
 
-The service checks the DACL and owner of `%ProgramData%\Millivolt\` and of each executable path at startup and before every launch. If they are weak it runs nothing from there, logs why and reports `StorageInsecure`. It never "fixes" ACLs by itself; only the installer's explicit `setup storage` does.
+The service checks the DACL and owner of `%ProgramData%\Millivolt\` and of each executable path at startup and before every launch. If they are weak it runs nothing from there, logs why and reports `StorageInsecure`. Check every intermediate directory and reject reparse points and unsupported access entries. Setup preserves trusted data, moves an untrusted tree aside without adopting its contents and creates directories with protected permissions at creation. Each tuner launch requires the built-in version and hash or a matching signed manifest. Keep signed manifests with installed tuner versions for rollback.
 
 ## Tuning
 

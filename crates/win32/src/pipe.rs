@@ -6,12 +6,13 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
 use millivolt_shared::MAX_FRAME_BYTES;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
@@ -235,21 +236,34 @@ impl VerifiedPipeStream {
         expected_pid: Option<u32>,
     ) -> Result<Self, Win32Error> {
         let wide_name = to_wide_str(pipe_name);
-        // SAFETY: `wide_name` is null-terminated; handle is validated before wrapping.
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(wide_name.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                Default::default(),
-                HANDLE::default(),
-            )
-            .map_err(|e| Win32Error::Api {
-                api: "CreateFileW(pipe)",
-                message: e.to_string(),
-            })?
+        // Retry only before connecting. Never replay a transmitted request.
+        let mut retries = 10;
+        let handle = loop {
+            // SAFETY: wide_name remains terminated and live for the call.
+            let opened = unsafe {
+                CreateFileW(
+                    PCWSTR(wide_name.as_ptr()),
+                    0x12019b,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                    HANDLE::default(),
+                )
+            };
+            match opened {
+                Ok(handle) => break handle,
+                Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && retries > 0 => {
+                    retries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => {
+                    return Err(Win32Error::Api {
+                        api: "CreateFileW(pipe)",
+                        message: e.to_string(),
+                    });
+                }
+            }
         };
 
         let mut server_pid: u32 = 0;

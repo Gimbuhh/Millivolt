@@ -34,7 +34,7 @@ use millivolt_tuner::{
     TUNER_EXE_NAME, resolve_active_tuner, tuner_exe_path,
 };
 use millivolt_win32::acl::{
-    apply_protected_dacl, create_protected_dir_all, protect_tree, verify_storage_paths,
+    apply_protected_dacl, create_protected_dir_all, prepare_storage_root, verify_storage_paths,
 };
 use millivolt_win32::display_reload::DisplayReloadWatcher;
 use millivolt_win32::process::current_session_id;
@@ -173,14 +173,7 @@ fn build_tuner_config(storage_root: &Path, force_retargeted: bool) -> SidecarTun
 // ---------------------------------------------------------------------------
 
 fn setup_storage(root: &Path) -> Result<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(root)
-        && meta.file_type().is_symlink()
-    {
-        anyhow::bail!("{} is a reparse point; refusing to use it", root.display());
-    }
-    std::fs::create_dir_all(root)?;
-    // Explicit admin repair action: protect the root and everything already in it.
-    protect_tree(root)?;
+    prepare_storage_root(root)?;
     for sub in STORAGE_SUBDIRS {
         create_protected_dir_all(root, &root.join(sub))?;
     }

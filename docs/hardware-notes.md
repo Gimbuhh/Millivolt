@@ -6,6 +6,10 @@ This file holds the facts. The run-by-run logs and measurement tables behind the
 
 Reference machine: RTX 5070 Ti (MSI, 300 W limit), Ryzen 7 9800X3D, Windows 11 build 26300, NVIDIA driver 621.47 (`32.0.16.2147`) unless noted.
 
+## Windows storage and service connections
+
+* [CreateDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createdirectoryw) accepts a security descriptor at creation. [Named pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights) document the overlap between append and instance creation. Use individual read/write rights without append. [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) accepts explicit security quality of service for a pipe client. Millivolt requests the anonymous level.
+
 ## simple-nvidia-undervolt (tuner)
 
 Upstream: [vuplea/simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt), MIT, pinned at v1.0.11 (from v1.0.10 on 2026-12-22). Supports RTX 50 (Blackwell).

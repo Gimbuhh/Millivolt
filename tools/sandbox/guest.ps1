@@ -104,12 +104,33 @@ public static class SetupDialog {
         }
         Install-Setup "$PSScriptRoot\$Scenario.exe"
     } else {
+        $storage = "$env:ProgramData\Millivolt"
+        $record = "$storage\state\components\tuner-active.json"
+        New-Item -ItemType Directory -Path (Split-Path $record) -Force | Out-Null
+        $fake = '{"schema_version":1,"active":{"version":"9.9.9","sha256":"' + ('a' * 64) + '"}}'
+        Set-Content -LiteralPath $record -Value $fake -Encoding ASCII
         Install-Setup "$PSScriptRoot\candidate.exe"
+        if ((Test-Path $record) -and (Get-Content $record -Raw).Contains('9.9.9')) { throw 'Untrusted tuner record survived setup' }
+        if (!(Get-ChildItem "$env:ProgramData\Millivolt.untrusted.*" -Directory)) { throw 'Original storage was not preserved' }
     }
     New-Item -ItemType Directory -Force $data | Out-Null
     Copy-Item "$PSScriptRoot\seed-settings.json" $settings
     $hash = (Get-FileHash $settings).Hash
-    if ($Scenario -ne 'fresh') { Install-Setup "$PSScriptRoot\candidate.exe" }
+    if ($Scenario -ne 'fresh') {
+        $marker = "$env:ProgramData\Millivolt\state\upgrade-check.txt"
+        Set-Content $marker 'preserve' -Encoding ASCII
+        & icacls.exe $marker /setowner '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not prepare upgrade check' }
+        Install-Setup "$PSScriptRoot\candidate.exe"
+        if ((Get-Content $marker -Raw).Trim() -ne 'preserve') { throw 'Trusted state lost on upgrade' }
+    }
+    $clients = 1..2 | ForEach-Object {
+        Start-Process "$dir\millivolt-cli.exe" -ArgumentList 'service-state' -PassThru -WindowStyle Hidden
+    }
+    foreach ($client in $clients) {
+        if (!$client.WaitForExit(15000) -or $client.ExitCode) { throw 'Concurrent service-state request failed' }
+    }
+    Report 'Storage and concurrent service clients passed'
     if ((Get-FileHash $settings).Hash -ne $hash) { throw 'Setup changed settings' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($plugin in 'io.github.gimbuhh.millivolt','Millivolt-MK2') {
