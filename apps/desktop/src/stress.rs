@@ -386,20 +386,27 @@ impl MainView {
         let StressStatus::Failed { reason, .. } = &record.status else {
             return None;
         };
-        let applied = matches!(&st.active_tuning,
-            millivolt_shared::ActiveTuningState::DailyActive { profile_id } if *profile_id == daily.id);
-        let now = if applied {
-            "It's applied right now."
-        } else {
-            "Your card is at stock."
-        };
-        let body = format!(
-            "{} failed a {}-minute stress test: {}. {now} Turn it off so Millivolt won't apply \
-             it again when you sign in.",
-            daily.name,
-            record.minutes,
-            reason.describe()
+        let now = failed_everyday_now_sentence(
+            self.snapshot.service_connected,
+            &st.active_tuning,
+            &daily.id,
         );
+        let body = match now {
+            Some(sentence) => format!(
+                "{} failed a {}-minute stress test: {}. {sentence} Turn it off so Millivolt \
+                 won't apply it again when you sign in.",
+                daily.name,
+                record.minutes,
+                reason.describe()
+            ),
+            None => format!(
+                "{} failed a {}-minute stress test: {}. Turn it off so Millivolt won't apply \
+                 it again when you sign in.",
+                daily.name,
+                record.minutes,
+                reason.describe()
+            ),
+        };
         let busy = self.busy == Some("clear-daily");
         Some(
             banner(CORAL)
@@ -1111,9 +1118,74 @@ impl MainView {
     }
 }
 
+/// Truthful sentence for the failed-everyday banner about what is currently on the GPU.
+fn failed_everyday_now_sentence(
+    service_connected: bool,
+    active_tuning: &millivolt_shared::ActiveTuningState,
+    daily_id: &millivolt_shared::ProfileId,
+) -> Option<&'static str> {
+    if !service_connected {
+        return None;
+    }
+    match active_tuning {
+        millivolt_shared::ActiveTuningState::DailyActive { profile_id }
+            if profile_id == daily_id =>
+        {
+            Some("It's applied right now.")
+        }
+        millivolt_shared::ActiveTuningState::Stock => Some("Your card is at Stock."),
+        millivolt_shared::ActiveTuningState::ApplyMismatch { .. } => {
+            Some("Current GPU settings are unconfirmed.")
+        }
+        millivolt_shared::ActiveTuningState::SessionActive { .. }
+        | millivolt_shared::ActiveTuningState::DailyActive { .. } => {
+            Some("It isn't applied right now.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_everyday_banner_never_claims_stock_when_card_is_not_confirmed_stock() {
+        let daily = millivolt_shared::ProfileId::new("daily-1").unwrap();
+        let other = millivolt_shared::ProfileId::new("other-1").unwrap();
+        assert_eq!(
+            failed_everyday_now_sentence(true, &millivolt_shared::ActiveTuningState::Stock, &daily,),
+            Some("Your card is at Stock.")
+        );
+        assert_eq!(
+            failed_everyday_now_sentence(
+                false,
+                &millivolt_shared::ActiveTuningState::Stock,
+                &daily,
+            ),
+            None
+        );
+        assert_eq!(
+            failed_everyday_now_sentence(
+                true,
+                &millivolt_shared::ActiveTuningState::SessionActive {
+                    profile_id: other.clone(),
+                },
+                &daily,
+            ),
+            Some("It isn't applied right now.")
+        );
+        assert_eq!(
+            failed_everyday_now_sentence(
+                true,
+                &millivolt_shared::ActiveTuningState::ApplyMismatch {
+                    profile_id: daily.clone(),
+                    detail: "reset failed".into(),
+                },
+                &daily,
+            ),
+            Some("Current GPU settings are unconfirmed.")
+        );
+    }
 
     #[test]
     fn bar_uses_minutes_up_to_30_and_five_minute_blocks_above() {

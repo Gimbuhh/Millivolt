@@ -192,6 +192,8 @@ pub struct StateSyncSummary {
     pub active_profile: Option<ProfileId>,
     #[serde(default)]
     pub profile_known: bool,
+    #[serde(skip)]
+    pub service_connected: bool,
     /// Short display name of `active_profile` ("Balanced", or a custom profile's name).
     #[serde(default)]
     pub active_profile_label: Option<String>,
@@ -584,14 +586,13 @@ impl AppCore {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let active_profile = g.service_state.as_ref().and_then(active_profile_from_state);
-        let safety = g
-            .service_state
-            .as_ref()
+        let connected_state = g.service_state.as_ref().filter(|_| g.service_connected);
+        let active_profile = connected_state.and_then(active_profile_from_state);
+        let safety = connected_state
             .map(|s| s.safety.clone())
             .unwrap_or(SafetyState::Normal);
         let capture_active = self.bench.is_running();
-        let tray_state = compute_tray_state(g.service_state.as_ref(), capture_active);
+        let tray_state = compute_tray_state(connected_state, capture_active);
         let active_profile_label = active_profile
             .as_ref()
             .map(|id| profile_label(&g.settings.custom_profiles, id));
@@ -607,10 +608,10 @@ impl AppCore {
             active_overlay_preset_id: g.active_layout.preset_id.clone(),
             active_overlay_preset_name: g.active_layout.name.clone(),
             active_profile,
-            profile_known: g.service_connected
-                && g.service_state.as_ref().is_some_and(|s| {
-                    !matches!(s.active_tuning, ActiveTuningState::ApplyMismatch { .. })
-                }),
+            profile_known: connected_state.is_some_and(|s| {
+                !matches!(s.active_tuning, ActiveTuningState::ApplyMismatch { .. })
+            }),
+            service_connected: g.service_connected,
             active_profile_label,
             capture_active,
             capture: self.bench_capture_indicator(),
@@ -2098,10 +2099,9 @@ fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
 
 fn active_profile_from_state(state: &ServiceState) -> Option<ProfileId> {
     match &state.active_tuning {
-        ActiveTuningState::Stock => None,
+        ActiveTuningState::Stock | ActiveTuningState::ApplyMismatch { .. } => None,
         ActiveTuningState::SessionActive { profile_id }
-        | ActiveTuningState::DailyActive { profile_id }
-        | ActiveTuningState::ApplyMismatch { profile_id, .. } => Some(profile_id.clone()),
+        | ActiveTuningState::DailyActive { profile_id } => Some(profile_id.clone()),
     }
 }
 
@@ -2149,6 +2149,9 @@ pub fn compute_tray_state(
         if capture_active || matches!(state.safety, SafetyState::AutoApplyPending { .. }) {
             return TrayVisualState::Benchmark;
         }
+        if matches!(state.active_tuning, ActiveTuningState::ApplyMismatch { .. }) {
+            return TrayVisualState::SafeMode;
+        }
         if matches!(
             state.active_tuning,
             ActiveTuningState::SessionActive { .. } | ActiveTuningState::DailyActive { .. }
@@ -2190,13 +2193,7 @@ fn undervolt_indicator_from_core(
             };
             (Some(profile_id.clone()), Some(ind), safety)
         }
-        ActiveTuningState::ApplyMismatch { profile_id, .. } => (
-            Some(profile_id.clone()),
-            Some(UndervoltIndicator::Profile {
-                profile_id: profile_id.clone(),
-            }),
-            safety,
-        ),
+        ActiveTuningState::ApplyMismatch { .. } => (None, None, safety),
     }
 }
 
@@ -2692,6 +2689,7 @@ fn run_hub_loop(
                 g.overlay_showing_now = now_showing;
                 g.overlay_error = now_error;
             }
+            core.emit_state_changed();
         }
 
         let now = Instant::now();
@@ -2837,7 +2835,12 @@ fn run_hub_loop(
                         != std::mem::discriminant(&pm_status);
                 g.presentmon_status = pm_status;
                 g.present_mode = pm_current.clone();
-                g.overlay_showing_now = effective_visible && overlay.is_running();
+                let now_showing = effective_visible && overlay.is_running();
+                if g.overlay_showing_now != now_showing {
+                    g.overlay_showing_now = now_showing;
+                    last_overlay_showing = now_showing;
+                    pm_state_changed = true;
+                }
             }
 
             let _ = core.events_tx.send(CoreEvent::Telemetry(Box::new(snap)));

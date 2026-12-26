@@ -59,6 +59,9 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "chrome.exe",
     "firefox.exe",
     "brave.exe",
+    "opera.exe",
+    "operagx.exe",
+    "zen.exe",
     "discord.exe",
     "slack.exe",
     "teams.exe",
@@ -71,6 +74,8 @@ pub const DEFAULT_EXCLUDED_EXES: &[&str] = &[
     "streamlabs obs.exe",
     "steam.exe",
     "steamwebhelper.exe",
+    "steamservice.exe",
+    "steamerrorreporter.exe",
     "epicgameslauncher.exe",
     "battle.net.exe",
     "nvidia overlay.exe",
@@ -122,6 +127,21 @@ pub const DEFAULT_EXCLUDED_EXE_PREFIXES: &[&str] = &[
     "devenv",
     "edgegameassist",
 ];
+
+/// Short word prefixes that can start real game names (for example `ZenlessZoneZero.exe` or
+/// `SteamWorldDig.exe`) require a non-letter immediately after the prefix.
+const WORD_BOUNDARY_PREFIXES: &[&str] = &["obs", "brave", "opera", "zen", "steam", "teams"];
+
+fn matches_excluded_prefix(lower: &str, prefix: &str) -> bool {
+    let Some(rest) = lower.strip_prefix(prefix) else {
+        return false;
+    };
+    if WORD_BOUNDARY_PREFIXES.contains(&prefix) {
+        !rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    } else {
+        true
+    }
+}
 
 /// Default desktop/shell window classes to ignore.
 pub const DEFAULT_EXCLUDED_CLASSES: &[&str] = &[
@@ -375,7 +395,7 @@ impl<P: ForegroundWindowProvider, C: Clock> GameWatcher<P, C> {
             .config
             .excluded_exe_prefixes
             .iter()
-            .any(|prefix| lower.starts_with(prefix))
+            .any(|prefix| matches_excluded_prefix(&lower, prefix))
     }
 
     /// Advance the watcher state machine and return the currently tracked target, if any.
@@ -693,5 +713,48 @@ mod tests {
         // When overridden PID exits, watcher reports None cleanly.
         mock.kill_pid(500);
         assert_eq!(watcher.poll(), None);
+    }
+
+    #[test]
+    fn short_app_prefixes_do_not_hide_games_starting_with_the_same_word() {
+        let mock = Arc::new(MockForeground::default());
+        let clock = Arc::new(MockClock::new(100));
+        let watcher = GameWatcher::new(Arc::clone(&mock), Arc::clone(&clock), Default::default());
+
+        for game in [
+            "ZenlessZoneZero.exe",
+            "SteamWorldDig.exe",
+            "BravelyDefault2.exe",
+            "Observer.exe",
+            "Operencia.exe",
+            "Teamster.exe",
+        ] {
+            mock.set_fg(Some(win(2000, game)));
+            assert!(
+                watcher.query_eligible_foreground().is_some(),
+                "{game} should be detected as a game"
+            );
+        }
+
+        for app in [
+            "zen.exe",
+            "zen-browser.exe",
+            "obs64.exe",
+            "obs-browser-page.exe",
+            "steam.exe",
+            "steamwebhelper.exe",
+            "steamservice.exe",
+            "brave.exe",
+            "opera.exe",
+            "operagx.exe",
+            "teams.exe",
+            "ms-teams.exe",
+        ] {
+            mock.set_fg(Some(win(2001, app)));
+            assert!(
+                watcher.query_eligible_foreground().is_none(),
+                "{app} should remain excluded"
+            );
+        }
     }
 }

@@ -56,6 +56,9 @@ struct Look {
 /// Keeps the overlay's window where it belongs.
 #[derive(Debug, Default)]
 pub struct Stacking {
+    /// The game window last reported by the desktop app, so a temporary switch to a secondary
+    /// window returns to the primary one once it is back in view.
+    hub_game: Option<isize>,
     game: Option<isize>,
     /// The process that owns the game's window.
     game_pid: u32,
@@ -65,6 +68,11 @@ pub struct Stacking {
 impl Stacking {
     /// The game's window to stay with, or `None` to stay above every window.
     pub fn set_game(&mut self, game: Option<isize>) {
+        self.hub_game = game;
+        self.follow_game(game);
+    }
+
+    fn follow_game(&mut self, game: Option<isize>) {
         if self.game != game {
             self.game = game;
             self.game_pid = game.map_or(0, |g| process_of(HWND(g as *mut core::ffi::c_void)));
@@ -78,12 +86,19 @@ impl Stacking {
         let Some(game) = self.game else {
             return false;
         };
+        if let Some(hub) = self.hub_game
+            && hub != game
+            && is_window_in_view(hub)
+        {
+            self.follow_game(Some(hub));
+            return false;
+        }
         if is_window_in_view(game) {
             return false;
         }
         match windows_of_process(self.game_pid).main {
             Some(other) => {
-                self.set_game(Some(other.window));
+                self.follow_game(Some(other.window));
                 false
             }
             None => true,
@@ -113,13 +128,16 @@ impl Stacking {
         // SAFETY: `GetForegroundWindow` has no preconditions.
         let focused = unsafe { GetForegroundWindow() };
         let id = focused.0 as isize;
+        let game = self.game.map(|g| HWND(g as *mut core::ffi::c_void));
         let changed = self.last.is_none_or(|last| last.focused != id);
-        if !changed && self.last.is_some_and(|last| last.settled) {
+        let buried = game.is_some_and(|g| {
+            self.last.is_some_and(|last| last.place == Place::Top) && window_above(overlay, g)
+        });
+        if !changed && !buried && self.last.is_some_and(|last| last.settled) {
             return;
         }
-        let game = self.game.map(|g| HWND(g as *mut core::ffi::c_void));
         // No window has the focus in the middle of a switch: wait for the next one.
-        if game.is_some() && focused.is_invalid() && self.last.is_some() {
+        if game.is_some() && focused.is_invalid() && self.last.is_some() && !buried {
             return;
         }
         // An overlay on another display than the game has no game under it and stays on top.
@@ -143,7 +161,7 @@ impl Stacking {
         };
         let moved = match covered {
             Some(game) => put_above(overlay, game, insert_after),
-            None if changed || self.last.is_none_or(|last| last.place != place) => {
+            None if changed || buried || self.last.is_none_or(|last| last.place != place) => {
                 insert_after(overlay, HWND_TOPMOST)
             }
             None => Ok(()),
@@ -159,6 +177,23 @@ impl Stacking {
             settled: below_others.is_none(),
         });
     }
+}
+
+/// Whether `target` currently stands above `overlay` in the Z-order.
+fn window_above(overlay: HWND, target: HWND) -> bool {
+    // SAFETY: Reads the window order; there is none above the first window.
+    let mut prev = unsafe { GetWindow(overlay, GW_HWNDPREV) };
+    for _ in 0..MOST_WINDOWS {
+        let Ok(hwnd) = prev else {
+            return false;
+        };
+        if hwnd == target {
+            return true;
+        }
+        // SAFETY: As above.
+        prev = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    }
+    false
 }
 
 /// Whether a window above `game`, of another program than `game_pid`, covers part of `overlay`.
@@ -624,5 +659,104 @@ mod tests {
         put_above(overlay, game, refuses(&[0, 1])).unwrap();
         assert_eq!(order(), [topmost_app, overlay, b, a, game]);
         assert!(!is_topmost(overlay));
+    }
+
+    #[test]
+    fn overlay_rises_above_a_game_that_moves_to_topmost() {
+        own_desktop(w!("MillivoltTopmostRiseTest"));
+        let window = |ex: WINDOW_EX_STYLE| {
+            // SAFETY: Plain window of a system class on a private desktop.
+            unsafe {
+                CreateWindowExW(
+                    ex,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP | WS_VISIBLE,
+                    0,
+                    0,
+                    200,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let game = window(WINDOW_EX_STYLE(0));
+        let overlay = window(crate::window::OVERLAY_EX_STYLE);
+
+        let mut stacking = Stacking::default();
+        stacking.set_game(Some(game.0 as isize));
+        stacking.update(overlay);
+        assert!(!window_above(overlay, game));
+
+        // Simulate a game going fullscreen/topmost above the overlay without focus changing.
+        insert_after(game, HWND_TOPMOST).unwrap();
+        assert!(window_above(overlay, game));
+        stacking.update(overlay);
+        assert!(!window_above(overlay, game));
+
+        // SAFETY: Destroying windows created in this test.
+        unsafe {
+            let _ = DestroyWindow(overlay);
+            let _ = DestroyWindow(game);
+        }
+    }
+
+    #[test]
+    fn game_gone_returns_to_hub_game_when_it_reappears() {
+        own_desktop(w!("MillivoltHubGameReturnTest"));
+        let window = |x: i32| {
+            // SAFETY: Plain window of a system class on a private desktop.
+            unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    None,
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    x,
+                    0,
+                    300,
+                    300,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let primary = window(0);
+        let secondary = window(320);
+
+        let mut stacking = Stacking::default();
+        stacking.set_game(Some(primary.0 as isize));
+        assert!(!stacking.game_gone());
+        assert_eq!(stacking.game, Some(primary.0 as isize));
+
+        // Hide the primary window briefly: stacking follows the secondary window.
+        // SAFETY: Hiding a window created in this test.
+        unsafe {
+            let _ = ShowWindow(primary, SW_SHOWMINNOACTIVE);
+        }
+        assert!(!stacking.game_gone());
+        assert_eq!(stacking.game, Some(secondary.0 as isize));
+
+        // When the primary window returns to view, stacking returns to it without needing
+        // the desktop app to resend the game window handle.
+        // SAFETY: Restoring a window created in this test.
+        unsafe {
+            let _ = ShowWindow(primary, SW_SHOWNOACTIVATE);
+        }
+        assert!(!stacking.game_gone());
+        assert_eq!(stacking.game, Some(primary.0 as isize));
+
+        // SAFETY: Destroying windows created in this test.
+        unsafe {
+            let _ = DestroyWindow(secondary);
+            let _ = DestroyWindow(primary);
+        }
     }
 }

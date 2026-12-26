@@ -44,6 +44,22 @@ const MAX_PROFILE_LABEL_CHARS: usize = 48;
 
 /// One-line status for the tray menu (greyed line under the header) and tooltip.
 pub fn tray_status_text(summary: &StateSyncSummary) -> String {
+    if !summary.service_connected {
+        if summary.stress_active {
+            return "Stress test running".into();
+        }
+        if summary.capture_active {
+            return "Benchmark running".into();
+        }
+        return "Status unknown".into();
+    }
+    if !summary.profile_known {
+        return if matches!(summary.safety, SafetyState::SafeMode { .. }) {
+            "Safe mode · Unconfirmed".into()
+        } else {
+            "Settings unconfirmed".into()
+        };
+    }
     match &summary.safety {
         SafetyState::SafeMode { .. } => "Safe mode · GPU at stock".into(),
         SafetyState::AutoApplyPending { seconds_left } => {
@@ -118,8 +134,9 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         entries.extend(summary.favorites.iter().map(|f| TrayMenuEntry::Check {
             id: ID_FAVORITE_BASE + f.slot as u32,
             label: shorten(&f.label),
-            checked: summary.active_profile.as_ref() == Some(&f.profile_id),
-            enabled: !safe_mode,
+            checked: summary.profile_known
+                && summary.active_profile.as_ref() == Some(&f.profile_id),
+            enabled: summary.service_connected && !safe_mode,
         }));
         entries.push(TrayMenuEntry::Separator);
     }
@@ -216,6 +233,7 @@ mod tests {
             active_overlay_preset_id: "classic-compact".into(),
             active_overlay_preset_name: "Classic compact".into(),
             profile_known: true,
+            service_connected: true,
             active_profile: profile.and_then(|(id, _)| ProfileId::new(id).ok()),
             active_profile_label: profile.map(|(_, label)| label.to_string()),
             capture_active: false,
@@ -426,5 +444,30 @@ mod tests {
                 enabled: false,
             })
         );
+    }
+
+    #[test]
+    fn tray_distinguishes_offline_and_unconfirmed_safe_mode() {
+        let mut offline = summary(None, SafetyState::Normal);
+        offline.service_connected = false;
+        offline.profile_known = false;
+        assert_eq!(tray_status_text(&offline), "Status unknown");
+
+        let mut safe_unconfirmed = summary(
+            None,
+            SafetyState::SafeMode {
+                reason: millivolt_shared::SafeModeReason::Manual,
+                profile: None,
+            },
+        );
+        safe_unconfirmed.profile_known = false;
+        assert_eq!(
+            tray_status_text(&safe_unconfirmed),
+            "Safe mode · Unconfirmed"
+        );
+
+        let mut mismatch = summary(None, SafetyState::Normal);
+        mismatch.profile_known = false;
+        assert_eq!(tray_status_text(&mismatch), "Settings unconfirmed");
     }
 }

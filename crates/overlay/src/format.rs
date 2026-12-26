@@ -144,7 +144,11 @@ pub fn format_badge(
         SafetyState::SafeMode { .. } => {
             return Some(HeaderBadge {
                 label: "SAFE MODE".into(),
-                sublabel: "UV REVERTED".into(),
+                sublabel: if snap.undervolt_indicator.is_none() {
+                    "UNCONFIRMED".into()
+                } else {
+                    "UV REVERTED".into()
+                },
                 tone: BadgeTone::SafeMode,
                 mark_is_unit: false,
             });
@@ -253,11 +257,14 @@ pub fn build_vertical_view(
 
     let frametime_text = sec.frametime_ms.then(|| {
         // Prefer the windowed snapshot average (matches the FPS cadence and avoids single-frame
-        // jitter flickering at 20–60 Hz); fall back to the latest ring sample only if absent.
-        let ms = frames
-            .map(|f| f.frametime_ms)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .or(latest_frametime_ms);
+        // jitter flickering at 20-60 Hz). When a snapshot exists, treat `snap.frames` as
+        // authoritative so a hung game shows `n/a` instead of a stale ring sample.
+        let ms = match snap {
+            Some(_) => frames
+                .map(|f| f.frametime_ms)
+                .filter(|v| v.is_finite() && *v > 0.0),
+            None => latest_frametime_ms,
+        };
         match ms {
             Some(v) if v.is_finite() && v > 0.0 => format!("{} ms", fmt_ms(v)),
             _ => "n/a".into(),
@@ -366,10 +373,12 @@ pub fn build_horizontal_view(
     });
 
     let frametime_text = sec.frametime_ms.then(|| {
-        let ms = frames
-            .map(|f| f.frametime_ms)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .or(latest_frametime_ms);
+        let ms = match snap {
+            Some(_) => frames
+                .map(|f| f.frametime_ms)
+                .filter(|v| v.is_finite() && *v > 0.0),
+            None => latest_frametime_ms,
+        };
         match ms {
             Some(v) if v.is_finite() && v > 0.0 => format!("{}ms", fmt_ms(v)),
             _ => "n/a".into(),
@@ -624,6 +633,14 @@ mod tests {
         assert_eq!(b_safe.label, "SAFE MODE");
         assert_eq!(b_safe.sublabel, "UV REVERTED");
         assert_eq!(b_safe.tone, BadgeTone::SafeMode);
+
+        // Safe Mode with an unconfirmed reset must not claim UV REVERTED.
+        mock.snapshot.undervolt_indicator = None;
+        let snap_safe_unconfirmed = mock.poll_snapshot();
+        let b_safe_unconfirmed = format_badge(&layout, Some(&snap_safe_unconfirmed)).unwrap();
+        assert_eq!(b_safe_unconfirmed.label, "SAFE MODE");
+        assert_eq!(b_safe_unconfirmed.sublabel, "UNCONFIRMED");
+        assert_eq!(b_safe_unconfirmed.tone, BadgeTone::SafeMode);
     }
 
     #[test]
@@ -674,8 +691,19 @@ mod tests {
         let vvm = build_vertical_view(&OverlayLayout::classic_compact(), Some(&snap), Some(0.3));
         assert_eq!(vvm.frametime_text.as_deref(), Some("4.4 ms"));
 
-        // Falls back to the latest ring sample when snapshot frames are missing.
+        // Falls back to the latest ring sample only before any snapshot arrives.
         let hvm_fallback = build_horizontal_view(&OverlayLayout::top_bar(), None, Some(6.2));
         assert_eq!(hvm_fallback.frametime_text.as_deref(), Some("6.2ms"));
+
+        // With a live snapshot whose frames have expired (hung game), do not show a stale ring sample.
+        mock.snapshot.frames = None;
+        let hung = mock.poll_snapshot();
+        let hvm_hung = build_horizontal_view(&OverlayLayout::top_bar(), Some(&hung), Some(8.3));
+        assert_eq!(hvm_hung.fps_value.as_deref(), Some("--"));
+        assert_eq!(hvm_hung.frametime_text.as_deref(), Some("n/a"));
+        let vvm_hung =
+            build_vertical_view(&OverlayLayout::classic_compact(), Some(&hung), Some(8.3));
+        assert_eq!(vvm_hung.fps_value.as_deref(), Some("--"));
+        assert_eq!(vvm_hung.frametime_text.as_deref(), Some("n/a"));
     }
 }
