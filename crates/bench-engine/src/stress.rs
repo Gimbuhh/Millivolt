@@ -278,6 +278,7 @@ impl BenchEngine {
             record.boot_time_unix_s,
             &failed,
             &format!("{} failed the stress test", record.profile.name),
+            None,
         )
     }
 

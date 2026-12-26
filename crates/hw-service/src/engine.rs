@@ -2126,6 +2126,38 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_session_as_everyday_replaces_the_sign_in_voltage() {
+        let mut h = TestHarness::new();
+        h.apply_daily_and_settle();
+        let mut profile = daily_uv_profile();
+        for mode in [ApplyMode::Session, ApplyMode::Daily] {
+            if mode == ApplyMode::Daily {
+                profile.curve = CurveSpec::Custom {
+                    max_mv: 950,
+                    mhz_at_max: Some(2650),
+                };
+            }
+            let response = h.engine.handle_request(
+                ServiceRequest::ApplyProfile {
+                    profile: profile.clone(),
+                    mode,
+                },
+                true,
+            );
+            assert!(matches!(response, ServiceResponse::ApplyResult { .. }));
+            h.clock.advance_secs(APPLY_LOCK_SETTLE_S);
+            h.engine.tick();
+        }
+        h.engine.on_clean_shutdown();
+        h.tuner.clear_calls();
+        h.reboot();
+        h.engine.on_session_logon();
+        h.clock.advance_secs(20);
+        h.engine.tick();
+        assert!(h.tuner.calls().contains(&MockTunerCall::Apply(profile)));
+    }
+
+    #[test]
     fn boot_never_auto_applies_before_logon_then_honors_delay() {
         let mut h = TestHarness::new();
         let resp = h.engine.handle_request(

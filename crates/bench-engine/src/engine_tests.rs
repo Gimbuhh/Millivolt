@@ -50,6 +50,7 @@ struct World {
     workload_script: HashMap<(String, u32), WorkloadFault>,
     /// Verify answers to pop (true = matched); empty = matched.
     verify_script: HashMap<String, Vec<bool>>,
+    fail_next_state: bool,
     /// Driver reset during the Nth Mode A capture / workload measure of a profile.
     driver_reset_on: Option<(String, u32)>,
     crash_answer: bool,
@@ -124,6 +125,7 @@ impl World {
             workload_measures: HashMap::new(),
             workload_script: HashMap::new(),
             verify_script: HashMap::new(),
+            fail_next_state: false,
             driver_reset_on: None,
             crash_answer: false,
             hooks: Vec::new(),
@@ -392,7 +394,13 @@ impl BenchEnv for MockEnv {
 
 impl BenchService for MockService {
     fn state(&self) -> Result<ServiceState, ServiceError> {
-        Ok(self.0.lock().unwrap().state.clone())
+        let mut w = self.0.lock().unwrap();
+        if std::mem::take(&mut w.fail_next_state) {
+            return Err(ServiceError::Validation {
+                message: "state unavailable".into(),
+            });
+        }
+        Ok(w.state.clone())
     }
 
     fn apply(&self, profile: &TuningProfile, mode: ApplyMode) -> Result<(), ServiceError> {
@@ -407,6 +415,7 @@ impl BenchService for MockService {
         w.state.active_tuning = if profile.is_stock() {
             ActiveTuningState::Stock
         } else if mode == ApplyMode::Daily {
+            w.state.daily_paused = false;
             w.state.daily_profile = Some(profile.clone());
             ActiveTuningState::DailyActive {
                 profile_id: profile.id.clone(),
@@ -929,6 +938,8 @@ fn readback_mismatch_discards_the_run_retries_once_then_marks_unstable() {
 /// Reset GPU to Stock from the jump list or CLI: the service records Stock behind the job's back.
 fn reset_from_outside(w: &mut World) {
     w.calls.push("outside-reset".into());
+    w.state.daily_paused = true;
+    w.state.session_profile = None;
     w.applied = stock_profile();
     w.state.active_tuning = ActiveTuningState::Stock;
 }
@@ -963,6 +974,103 @@ fn a_reset_from_outside_during_a_run_pauses_without_overriding_it() {
         "nothing is applied over the user's reset"
     );
     assert_eq!(w.state.active_tuning, ActiveTuningState::Stock);
+    let calls = w.calls.len();
+    drop(w);
+    h.engine().discard_paused();
+    assert_eq!(h.w().calls.len(), calls);
+}
+
+#[test]
+fn reboot_recovery_leaves_sign_in_to_the_service() {
+    let h = Harness::new("sign-in");
+    interrupted_queue(&h, 1, 1);
+    let mut q = h.store.load_queue().unwrap().unwrap();
+    q.prior = daily_prior(&h);
+    h.store.save_queue(&q).unwrap();
+    h.reboot_world(BOOT + 86_400, Some(true));
+    let state = {
+        let mut w = h.w();
+        w.state.active_tuning = ActiveTuningState::Stock;
+        w.applied = stock_profile();
+        w.state.safety = SafetyState::AutoApplyPending { seconds_left: 20 };
+        w.calls.clear();
+        w.state.clone()
+    };
+    recover_interrupted(&h.store, Some(&state), BOOT + 86_400).unwrap();
+    h.engine().restore_paused();
+    assert!(h.w().calls.is_empty());
+    assert_eq!(h.w().state, state);
+}
+
+#[test]
+fn paused_queue_respects_reset_on_recovery_finish_and_resume() {
+    for resume in [false, true] {
+        let h = Harness::new("paused-reset");
+        interrupted_queue(&h, 1, 1);
+        h.w().hooks.clear();
+        let mut q = h.store.load_queue().unwrap().unwrap();
+        q.prior = daily_prior(&h);
+        h.store.save_queue(&q).unwrap();
+        reset_from_outside(&mut h.w());
+        let state = h.w().state.clone();
+        recover_interrupted(&h.store, Some(&state), BOOT).unwrap();
+        h.w().calls.clear();
+        h.engine().restore_paused();
+        assert!(h.w().state.daily_paused);
+        if resume {
+            assert!(matches!(
+                h.engine().resume(),
+                BenchOutcome::Completed { .. }
+            ));
+        } else {
+            assert!(matches!(
+                h.engine().discard_paused(),
+                BenchOutcome::Aborted { .. }
+            ));
+        }
+        let w = h.w();
+        assert!(w.state.daily_paused);
+        assert!(w.applied.is_stock());
+        assert!(session_applies_only(&w.calls));
+    }
+}
+
+#[test]
+fn finish_keeps_a_new_daily_profile_and_resume_uses_it() {
+    for resume in [false, true] {
+        let h = Harness::new("paused-daily");
+        interrupted_queue(&h, 1, 1);
+        h.w().hooks.clear();
+        let state = h.w().state.clone();
+        recover_interrupted(&h.store, Some(&state), BOOT).unwrap();
+        daily_prior(&h);
+        if resume {
+            assert!(matches!(
+                h.engine().resume(),
+                BenchOutcome::Completed { .. }
+            ));
+        } else {
+            h.engine().discard_paused();
+        }
+        assert!(matches!(
+            h.w().state.active_tuning,
+            ActiveTuningState::DailyActive { .. }
+        ));
+    }
+}
+
+#[test]
+fn failed_state_read_never_reapplies_failed_settings() {
+    let h = Harness::new("restore-read");
+    let prior = daily_prior(&h);
+    let failed = h.w().applied.clone();
+    h.w().state.active_tuning = ActiveTuningState::Stock;
+    h.w().fail_next_state = true;
+    let (notice, _) = h
+        .engine()
+        .restore_unless_failed(&prior, BOOT, &[&failed], "failed", None);
+    assert!(notice.is_some());
+    assert!(h.w().calls.is_empty());
 }
 
 #[test]
@@ -1604,6 +1712,30 @@ fn stress_record(h: &Harness, outcome: &BenchOutcome) -> millivolt_shared::Stres
 }
 
 #[test]
+fn switching_off_during_a_stock_stress_test_keeps_daily_paused() {
+    let h = Harness::new("stock-reset");
+    let prior = daily_prior(&h);
+    h.w().hooks.push(Box::new(|p, w| {
+        if matches!(
+            p.step,
+            BenchStep::Stressing {
+                elapsed_s: 30..,
+                ..
+            }
+        ) && !w.state.daily_paused
+        {
+            reset_from_outside(w);
+        }
+    }));
+    h.engine()
+        .start_stress(stress_def(stock_profile(), 10), prior);
+    let w = h.w();
+    assert!(w.state.daily_paused);
+    assert!(w.applied.is_stock());
+    assert!(session_applies_only(&w.calls));
+}
+
+#[test]
 fn stock_stress_test_uses_factory_settings_then_restores_daily() {
     let h = Harness::new("stress-stock");
     let prior = daily_prior(&h);
@@ -1986,10 +2118,14 @@ fn interrupted_stress_test_is_closed_by_the_same_rules_as_a_benchmark_run() {
             (e, s) => panic!("{rebooted} {clean:?} {reset}: expected {e:?}, got {s:?}"),
         }
         assert!(h.store.running_stress().is_none());
-        assert_eq!(
-            h.w().calls.last().map(String::as_str),
-            Some("apply:daily-900:Daily")
-        );
+        if rebooted {
+            assert!(h.w().calls.is_empty(), "sign-in belongs to the service");
+        } else {
+            assert_eq!(
+                h.w().calls.last().map(String::as_str),
+                Some("apply:daily-900:Daily")
+            );
+        }
     }
 }
 

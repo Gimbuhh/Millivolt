@@ -2673,6 +2673,9 @@ fn edit_apply_mode_for(
     daily: Option<&ProfileId>,
     id: &ProfileId,
 ) -> Option<ApplyMode> {
+    if daily == Some(id) {
+        return Some(ApplyMode::Daily);
+    }
     match active {
         Some(ActiveTuningState::DailyActive { profile_id }) if profile_id == id => {
             Some(ApplyMode::Daily)
@@ -2680,7 +2683,7 @@ fn edit_apply_mode_for(
         Some(ActiveTuningState::SessionActive { profile_id }) if profile_id == id => {
             Some(ApplyMode::Session)
         }
-        _ => (daily == Some(id)).then_some(ApplyMode::Daily),
+        _ => None,
     }
 }
 
@@ -3113,11 +3116,11 @@ pub fn build_custom_profile(
                 .ok_or("The clock must be between 200 and 4000 MHz.")?,
         ),
     };
+    let mem_val = mem_val.trim().replace(',', ".").replace('\u{2212}', "-");
     let memory = match mem_mode {
         MemMode::Stock => MemorySpec::Stock,
         MemMode::OffsetMhz => MemorySpec::OffsetMhz(
             mem_val
-                .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
@@ -3126,7 +3129,6 @@ pub fn build_custom_profile(
         ),
         MemMode::OffsetPct => MemorySpec::OffsetPct(
             mem_val
-                .trim()
                 .parse::<f32>()
                 .ok()
                 .filter(|v| v.is_finite())
@@ -3156,6 +3158,20 @@ pub fn build_custom_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_offsets_accept_decimal_commas_without_joining_digits() {
+        let build = |mode, value| build_custom_profile("uv-900", "UV", "900", "", mode, value);
+        assert_eq!(
+            build(MemMode::OffsetPct, "1,5").unwrap().memory,
+            MemorySpec::OffsetPct(1.5)
+        );
+        assert_eq!(
+            build(MemMode::OffsetMhz, "\u{2212}10,5").unwrap().memory,
+            MemorySpec::OffsetMhz(-11)
+        );
+        assert!(build(MemMode::OffsetPct, "1,2.3").is_err());
+    }
 
     #[test]
     fn editing_a_custom_profile_round_trips_its_fields() {
@@ -3203,6 +3219,10 @@ mod tests {
         assert_eq!(
             edit_apply_mode_for(Some(&session(&id)), Some(&other), &id),
             Some(ApplyMode::Session)
+        );
+        assert_eq!(
+            edit_apply_mode_for(Some(&session(&id)), Some(&id), &id),
+            Some(ApplyMode::Daily)
         );
         // The everyday profile, applied or turned off for now: applied as everyday, so the
         // service doesn't keep the old settings for the next sign-in.

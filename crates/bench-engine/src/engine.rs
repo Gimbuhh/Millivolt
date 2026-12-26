@@ -323,7 +323,7 @@ impl BenchEngine {
 
     /// Resumes a paused queue from where it stopped.
     pub fn resume(&mut self) -> BenchOutcome {
-        let (mut session, queue) = match self.load_paused() {
+        let (mut session, mut queue) = match self.load_paused() {
             Ok(v) => v,
             Err(msg) => return self.refuse(msg),
         };
@@ -355,6 +355,33 @@ impl BenchEngine {
         if let Err(msg) = self.preflight(session.definition.mode) {
             return self.refuse_keep_paused(msg);
         }
+        // A paused queue may span a reset, a new profile or a reboot.
+        let st = match self.service.state() {
+            Ok(st) => st,
+            Err(e) => {
+                return self.refuse_keep_paused(format!("Couldn't read the current tuning: {e}"));
+            }
+        };
+        queue.prior = match (st.active_tuning, st.session_profile) {
+            (ActiveTuningState::Stock, _) => PriorTuning::Stock,
+            (ActiveTuningState::DailyActive { profile_id }, _) if !st.daily_paused => {
+                PriorTuning::Daily { profile_id }
+            }
+            (ActiveTuningState::SessionActive { profile_id }, Some(profile))
+                if profile.id == profile_id =>
+            {
+                PriorTuning::Session { profile }
+            }
+            _ => {
+                return self.refuse_keep_paused(
+                    "Couldn't confirm the current tuning. Check the card before resuming.".into(),
+                );
+            }
+        };
+        queue.prior_boot_time_unix_s = self.env.boot_time_unix_s();
+        if let Err(e) = self.store.save_queue(&queue) {
+            return self.refuse_keep_paused(format!("Couldn't save the benchmark queue: {e}"));
+        }
         self.run_plan(Run {
             session,
             queue,
@@ -362,14 +389,14 @@ impl BenchEngine {
         })
     }
 
-    /// Ends a paused queue: restores the prior tuning and keeps the completed results.
+    /// Keep completed results and retry cleanup only for a remaining test profile.
     pub fn discard_paused(&mut self) -> BenchOutcome {
         let (mut session, queue) = match self.load_paused() {
             Ok(v) => v,
             Err(msg) => return self.refuse(msg),
         };
         self.progress.running = true;
-        let notice = self.restore_after_queue(&session, &queue);
+        let notice = self.restore_after_queue(&session, &queue, true);
         session.status = SessionStatus::Aborted;
         session.finished_unix_s = Some(self.now_s());
         analyze_session(&mut session);
@@ -398,8 +425,8 @@ impl BenchEngine {
             running: true,
             ..Default::default()
         };
-        let notice = self.restore_after_queue(&session, &queue);
-        info!(session = %session.id, "tuning from before the interrupted queue restored");
+        let notice = self.restore_after_queue(&session, &queue, false);
+        info!(session = %session.id, "interrupted queue recovery checked");
         self.finish_progress(notice);
         self.progress.paused = Some(reason.clone());
         self.publish();
@@ -585,7 +612,7 @@ impl BenchEngine {
         let id = run.session.id.clone();
         match result {
             Ok(()) => {
-                let notice = self.restore_after_queue(&run.session, &run.queue);
+                let notice = self.restore_after_queue(&run.session, &run.queue, false);
                 run.session.status = SessionStatus::Completed;
                 run.session.finished_unix_s = Some(self.now_s());
                 analyze_session(&mut run.session);
@@ -599,7 +626,7 @@ impl BenchEngine {
                 BenchOutcome::Completed { session_id: id }
             }
             Err(Stop::Abort) => {
-                let notice = self.restore_after_queue(&run.session, &run.queue);
+                let notice = self.restore_after_queue(&run.session, &run.queue, false);
                 run.session.status = SessionStatus::Aborted;
                 run.session.finished_unix_s = Some(self.now_s());
                 analyze_session(&mut run.session);
@@ -633,7 +660,7 @@ impl BenchEngine {
             Err(Stop::Pause(reason)) => {
                 warn!(session = %id, %reason, "benchmark queue paused");
                 // Never leave a profile under test on the card while nobody watches.
-                let notice = self.restore_after_queue(&run.session, &run.queue);
+                let notice = self.restore_after_queue(&run.session, &run.queue, false);
                 run.session.status = SessionStatus::Paused {
                     reason: reason.clone(),
                 };
@@ -1026,7 +1053,12 @@ impl BenchEngine {
     /// Puts back the tuning from before the queue. Returns a notice on failure.
     /// Restores the tuning from before a queue, unless it has the same settings as a profile the
     /// queue marked Unstable: then the card stays at stock.
-    fn restore_after_queue(&mut self, session: &BenchSession, queue: &QueueFile) -> Option<String> {
+    fn restore_after_queue(
+        &mut self,
+        session: &BenchSession,
+        queue: &QueueFile,
+        finishing: bool,
+    ) -> Option<String> {
         let failed: Vec<&TuningProfile> = session
             .results
             .iter()
@@ -1038,6 +1070,7 @@ impl BenchEngine {
             queue.prior_boot_time_unix_s,
             &failed,
             "A profile with your previous settings was marked Unstable",
+            finishing.then_some(session),
         );
         if kept_stock && notice.is_none() {
             let whose = match queue.prior {
@@ -1062,19 +1095,45 @@ impl BenchEngine {
         prior_boot_time_unix_s: u64,
         failed: &[&TuningProfile],
         failure: &str,
+        finishing: Option<&BenchSession>,
     ) -> (Option<String>, bool) {
-        if !failed.is_empty()
-            && let Ok(st) = self.service.state()
-            && !matches!(st.safety, SafetyState::SafeMode { .. })
-        {
+        self.progress.step = BenchStep::Restoring;
+        self.publish();
+        let st = match self.service.state() {
+            Ok(st) => st,
+            Err(e) => {
+                return (
+                    Some(format!(
+                        "Couldn't restore your previous settings: the service isn't reachable ({e})."
+                    )),
+                    false,
+                );
+            }
+        };
+        if matches!(st.safety, SafetyState::SafeMode { .. }) {
+            return (None, false);
+        }
+        // Pausing already attempted cleanup. Finish only retries if a tested
+        // session profile is still on the card. Identical re-applies look the same.
+        if let Some(session) = finishing {
+            let still_testing = matches!(&st.active_tuning, ActiveTuningState::SessionActive { profile_id }
+                if st.session_profile.as_ref().is_some_and(|p| &p.id == profile_id &&
+                    session.results.iter().any(|r| r.profile == *p)));
+            if !still_testing
+                || matches!(&session.status, SessionStatus::Paused { reason } if reason == CHANGED_ELSEWHERE)
+            {
+                return (None, false);
+            }
+        }
+        let same_boot = same_boot(self.env.boot_time_unix_s(), prior_boot_time_unix_s);
+        if !failed.is_empty() {
             let prior_settings = match prior {
+                _ if !same_boot => st.daily_profile.as_ref().map(tuning_fingerprint),
                 PriorTuning::Daily { .. } => st.daily_profile.as_ref().map(tuning_fingerprint),
                 PriorTuning::Session { profile } => Some(tuning_fingerprint(profile)),
                 PriorTuning::Stock => None,
             };
             if prior_settings.is_some_and(|f| failed.iter().any(|p| tuning_fingerprint(p) == f)) {
-                self.progress.step = BenchStep::Restoring;
-                self.publish();
                 info!("the settings from before the job failed it; the card stays at stock");
                 return match self.service.reset_to_stock() {
                     Ok(()) => (None, true),
@@ -1088,45 +1147,33 @@ impl BenchEngine {
                 };
             }
         }
-        (self.restore(prior, prior_boot_time_unix_s), false)
+        // The service owns sign-in, including its delay and Skip choice.
+        if !same_boot {
+            return (None, false);
+        }
+        (self.restore(prior, st), false)
     }
 
-    fn restore(&mut self, prior: &PriorTuning, prior_boot_time_unix_s: u64) -> Option<String> {
-        self.progress.step = BenchStep::Restoring;
-        self.publish();
-        let st = match self.service.state() {
-            Ok(st) => st,
-            Err(e) => {
-                return Some(format!(
-                    "Couldn't restore your previous settings: the service isn't reachable ({e})."
-                ));
-            }
-        };
-        if matches!(st.safety, SafetyState::SafeMode { .. }) {
-            // Safe mode keeps the card at stock.
-            return None;
-        }
+    fn restore(&mut self, prior: &PriorTuning, st: ServiceState) -> Option<String> {
         let res = match prior {
-            PriorTuning::Daily { .. } => match st.daily_profile {
-                Some(daily) => {
-                    let already = matches!(&st.active_tuning,
-                        ActiveTuningState::DailyActive { profile_id } if *profile_id == daily.id);
-                    if already {
-                        Ok(())
-                    } else {
-                        self.service.apply(&daily, ApplyMode::Daily)
+            PriorTuning::Daily { profile_id } => match st.daily_profile {
+                Some(daily) if !st.daily_paused && daily.id == *profile_id => {
+                    if matches!(&st.active_tuning, ActiveTuningState::DailyActive { profile_id } if *profile_id == daily.id)
+                    {
+                        return None;
                     }
+                    self.service.apply(&daily, ApplyMode::Daily)
                 }
-                None => self.service.reset_to_stock(),
+                _ if matches!(
+                    st.active_tuning,
+                    ActiveTuningState::Stock | ActiveTuningState::DailyActive { .. }
+                ) =>
+                {
+                    return None;
+                }
+                _ => self.service.reset_to_stock(),
             },
-            PriorTuning::Session { profile } => {
-                if same_boot(self.env.boot_time_unix_s(), prior_boot_time_unix_s) {
-                    self.service.apply(profile, ApplyMode::Session)
-                } else {
-                    // "Try until reboot" ended with the restart.
-                    self.service.reset_to_stock()
-                }
-            }
+            PriorTuning::Session { profile } => self.service.apply(profile, ApplyMode::Session),
             PriorTuning::Stock => self.service.reset_to_stock(),
         };
         match res {
