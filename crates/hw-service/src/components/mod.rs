@@ -26,8 +26,9 @@ use millivolt_shared::{
     verify_signed_manifest_with_any,
 };
 use millivolt_tuner::{
-    ActiveTunerRecord, TUNER_EXE_NAME, TunerVersionRef, load_active_record, resolve_active_tuner,
-    tuner_exe_path, with_tuner_exec_lock,
+    ActiveTunerRecord, PINNED_TUNER_SHA256, PINNED_TUNER_VERSION, TUNER_EXE_NAME, TunerVersionRef,
+    load_active_record, resolve_active_tuner, tuner_exe_path, verify_sha256_only,
+    with_tuner_exec_lock,
 };
 use tracing::{error, info, warn};
 
@@ -911,7 +912,12 @@ impl Inner {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| root.clone());
         let current = resolve_active_tuner(&root);
-        let replacing_active = current.version == entry.version;
+        let recorded = load_active_record(&root).ok().flatten();
+        let replacing_active = recorded
+            .as_ref()
+            .map_or(current.version == entry.version, |r| {
+                r.active.version == entry.version
+            });
         self.deps.fs.create_dir_all(&root, &dest_dir)?;
         // Retain the signed evidence for this version across manifest refreshes.
         for source in [
@@ -1909,13 +1915,67 @@ impl Inner {
     // Status
     // -----------------------------------------------------------------------
 
+    fn tuner_health(&self) -> (Option<String>, Option<String>) {
+        let root = self.root();
+        match load_active_record(root) {
+            Ok(Some(record)) => {
+                let exe = tuner_exe_path(root, &record.active.version);
+                if !exe.is_file() {
+                    return (
+                        Some(record.active.version),
+                        Some("Tuner executable is missing".into()),
+                    );
+                }
+                if verify_sha256_only(&exe, &record.active.sha256).is_err() {
+                    return (
+                        Some(record.active.version),
+                        Some("Tuner executable failed integrity check".into()),
+                    );
+                }
+                (Some(record.active.version), None)
+            }
+            Ok(None) => {
+                let exe = tuner_exe_path(root, PINNED_TUNER_VERSION);
+                if !exe.is_file() {
+                    return (None, None);
+                }
+                if verify_sha256_only(&exe, PINNED_TUNER_SHA256).is_err() {
+                    return (
+                        Some(PINNED_TUNER_VERSION.to_string()),
+                        Some("Tuner executable failed integrity check".into()),
+                    );
+                }
+                (Some(PINNED_TUNER_VERSION.to_string()), None)
+            }
+            Err(e) => {
+                let fallback = resolve_active_tuner(root);
+                let installed = verify_sha256_only(&fallback.exe, &fallback.sha256)
+                    .ok()
+                    .map(|()| fallback.version);
+                (installed, Some(format!("Tuner record is invalid: {e}")))
+            }
+        }
+    }
+
+    fn modules_health(&self) -> Option<String> {
+        let rec = load_modules_record(self.root())?;
+        let dir = self.modules_dir();
+        for (file, expected_sha) in &rec.active.files {
+            let path = dir.join(file);
+            if !path.is_file() {
+                return Some(format!("PawnIO module '{file}' is missing"));
+            }
+            if !sha256_file(&path).is_ok_and(|h| h.eq_ignore_ascii_case(expected_sha)) {
+                return Some(format!("PawnIO module '{file}' failed integrity check"));
+            }
+        }
+        None
+    }
+
     fn installed_version(&self, id: ComponentId) -> Option<String> {
         match id {
             ComponentId::MillivoltApp => Some(self.cfg.running_version.clone()),
-            ComponentId::SimpleNvidiaUndervolt => {
-                let r = resolve_active_tuner(self.root());
-                r.exe.is_file().then_some(r.version)
-            }
+            ComponentId::SimpleNvidiaUndervolt => self.tuner_health().0,
             ComponentId::PawnIoDriver => self.deps.probe.pawnio_installed_version(),
             ComponentId::PawnIoModules => self.current_module_set().map(|s| s.version),
             ComponentId::PresentMonService => {
@@ -1932,7 +1992,9 @@ impl Inner {
                 .ok()
                 .flatten()
                 .and_then(|r| r.previous)
-                .filter(|p| tuner_exe_path(root, &p.version).is_file())
+                .filter(|p| {
+                    verify_sha256_only(&tuner_exe_path(root, &p.version), &p.sha256).is_ok()
+                })
                 .map(|p| p.version),
             // A record written before same-version reinstalls were handled can name the active
             // version as its own previous one; that is not a rollback.
@@ -1997,7 +2059,13 @@ impl Inner {
         let components = ComponentId::ALL
             .into_iter()
             .map(|id| {
-                let installed = self.installed_version(id);
+                let (installed, file_unhealthy) = match id {
+                    ComponentId::SimpleNvidiaUndervolt => self.tuner_health(),
+                    ComponentId::PawnIoModules => {
+                        (self.installed_version(id), self.modules_health())
+                    }
+                    _ => (self.installed_version(id), None),
+                };
                 let entry = manifest.as_ref().and_then(|m| m.entry(id));
                 let mut state = derive_component_state(
                     id,
@@ -2010,6 +2078,8 @@ impl Inner {
                     state = ComponentState::Unhealthy {
                         reason: reason.clone(),
                     };
+                } else if let Some(reason) = file_unhealthy {
+                    state = ComponentState::Unhealthy { reason };
                 } else if id == ComponentId::PresentMonService
                     && installed.is_some()
                     && !self.deps.probe.service_running(PRESENTMON_SERVICE_NAME)
@@ -2056,10 +2126,20 @@ fn is_msi_product_code(code: &str) -> bool {
         })
 }
 
-/// Copy via a temp file in the destination directory, then rename over `dest`.
-fn copy_atomic(src: &Path, dest: &Path) -> Result<(), String> {
+/// Copy via a flushed temp file in the destination directory, then rename over `dest`.
+pub fn copy_atomic(src: &Path, dest: &Path) -> Result<(), String> {
     let tmp = dest.with_extension("tmp-copy");
-    std::fs::copy(src, &tmp).map_err(|e| format!("copy to {}: {e}", tmp.display()))?;
+    let copy_and_sync = (|| -> std::io::Result<()> {
+        let mut input = std::fs::File::open(src)?;
+        let mut output = std::fs::File::create(&tmp)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_and_sync {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("copy to {}: {e}", tmp.display()));
+    }
     std::fs::rename(&tmp, dest).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("replace {}: {e}", dest.display())

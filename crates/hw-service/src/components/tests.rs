@@ -485,7 +485,21 @@ impl H {
         let exe =
             millivolt_tuner::tuner_exe_path(&self.root, millivolt_tuner::PINNED_TUNER_VERSION);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, b"pinned-tuner").unwrap();
+        let bytes = b"pinned-tuner";
+        std::fs::write(&exe, bytes).unwrap();
+        std::fs::create_dir_all(records::components_state_dir(&self.root)).unwrap();
+        records::save_tuner_record(
+            &self.root,
+            &millivolt_tuner::ActiveTunerRecord {
+                schema_version: millivolt_tuner::ACTIVE_RECORD_SCHEMA_VERSION,
+                active: millivolt_tuner::TunerVersionRef {
+                    version: millivolt_tuner::PINNED_TUNER_VERSION.into(),
+                    sha256: sha(bytes),
+                },
+                previous: None,
+            },
+        )
+        .unwrap();
     }
 }
 
@@ -2158,4 +2172,154 @@ fn damaged_component_records_dont_block_installs_or_undo_a_removal() {
     assert_eq!(records::load_modules_record(&h.root), Some(record));
     records::remove_modules_record(&h.root).unwrap();
     assert_eq!(records::load_modules_record(&h.root), None);
+}
+
+#[test]
+fn damaged_or_missing_active_tuner_reports_unhealthy_and_reset_to_stock_falls_back() {
+    use millivolt_shared::{
+        GpuSelector, GpuTuner, ReferenceCurveDocument, ServiceError, TunerApplyResult, TunerStatus,
+        TuningProfile,
+    };
+    use millivolt_tuner::verify_sha256_only;
+
+    struct FallbackTuner {
+        root: PathBuf,
+        last_version: Mutex<Option<String>>,
+    }
+
+    impl GpuTuner for FallbackTuner {
+        fn status(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError> {
+            let bin = millivolt_tuner::resolve_active_tuner(&self.root);
+            verify_sha256_only(&bin.exe, &bin.sha256)?;
+            *self.last_version.lock().unwrap() = Some(bin.version);
+            Ok(TunerStatus::from_document(
+                gpu,
+                serde_json::from_str("{}").unwrap(),
+            ))
+        }
+        fn apply(&self, _p: &TuningProfile) -> Result<TunerApplyResult, ServiceError> {
+            unreachable!()
+        }
+        fn reset_to_stock(&self, gpu: GpuSelector) -> Result<TunerStatus, ServiceError> {
+            self.status(gpu)
+        }
+        fn capture_reference_curve(
+            &self,
+            _gpu: GpuSelector,
+        ) -> Result<ReferenceCurveDocument, ServiceError> {
+            unreachable!()
+        }
+        fn cleanup_legacy_logon_task(&self) -> Result<bool, ServiceError> {
+            Ok(false)
+        }
+    }
+
+    let h = H::new();
+    let p = payloads();
+    h.stage_pinned_tuner();
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_outcome(&m, true);
+
+    let active_exe = millivolt_tuner::tuner_exe_path(&h.root, "9.0.11");
+    assert!(active_exe.is_file());
+
+    // Overwriting the active binary with zeros must surface Unhealthy (Repair) and fall back.
+    std::fs::write(&active_exe, vec![0u8; 64]).unwrap();
+    let ov = m.overview();
+    let row = ov.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert!(
+        matches!(row.state, ComponentState::Unhealthy { .. }),
+        "expected Unhealthy for damaged tuner, got {:?}",
+        row.state
+    );
+    assert_eq!(
+        millivolt_tuner::resolve_active_tuner(&h.root).version,
+        millivolt_tuner::PINNED_TUNER_VERSION
+    );
+
+    // Deleting the active binary must still surface Unhealthy and let Reset to Stock succeed
+    // via the kept previous/bundled copy.
+    std::fs::remove_file(&active_exe).unwrap();
+    let ov = m.overview();
+    let row = ov.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert!(
+        matches!(row.state, ComponentState::Unhealthy { .. }),
+        "expected Unhealthy for missing tuner, got {:?}",
+        row.state
+    );
+
+    let tuner = FallbackTuner {
+        root: h.root.clone(),
+        last_version: Mutex::new(None),
+    };
+    let status = crate::engine::reset_and_confirm(&tuner, GpuSelector::Index(0)).unwrap();
+    assert!(status.tuning.is_stock());
+    assert_eq!(
+        tuner.last_version.lock().unwrap().as_deref(),
+        Some(millivolt_tuner::PINNED_TUNER_VERSION)
+    );
+
+    // Repairing the active version restores healthy UpToDate state and preserves rollback.
+    m.start_install(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_outcome(&m, true);
+    let ov = m.overview();
+    let row = ov.status(ComponentId::SimpleNvidiaUndervolt).unwrap();
+    assert_eq!(row.state, ComponentState::UpToDate);
+    assert_eq!(
+        row.rollback_version.as_deref(),
+        Some(millivolt_tuner::PINNED_TUNER_VERSION)
+    );
+}
+
+#[test]
+fn damaged_or_missing_pawnio_module_reports_unhealthy() {
+    let h = H::new();
+    let p = payloads();
+    *h.probe.pawnio.lock().unwrap() = Some("2.3.0.0".into());
+    let m = h.refreshed(1, &p);
+    m.start_install(ComponentId::PawnIoModules).unwrap();
+    assert_outcome(&m, true);
+    assert_eq!(
+        m.overview()
+            .status(ComponentId::PawnIoModules)
+            .unwrap()
+            .state,
+        ComponentState::UpToDate
+    );
+
+    let mod_file = h.root.join("pawnio-modules").join("AMDFamily17.bin");
+    std::fs::write(&mod_file, b"corrupted").unwrap();
+    assert!(matches!(
+        m.overview()
+            .status(ComponentId::PawnIoModules)
+            .unwrap()
+            .state,
+        ComponentState::Unhealthy { .. }
+    ));
+
+    std::fs::remove_file(&mod_file).unwrap();
+    assert!(matches!(
+        m.overview()
+            .status(ComponentId::PawnIoModules)
+            .unwrap()
+            .state,
+        ComponentState::Unhealthy { .. }
+    ));
+}
+
+#[test]
+fn copy_atomic_flushes_replaces_and_cleans_up_temp_file_on_error() {
+    let h = H::new();
+    let src = h.root.join("src.bin");
+    let dest = h.root.join("dest.bin");
+    std::fs::write(&src, b"hello-world").unwrap();
+    copy_atomic(&src, &dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello-world");
+    assert!(!dest.with_extension("tmp-copy").exists());
+
+    let missing = h.root.join("does-not-exist.bin");
+    assert!(copy_atomic(&missing, &dest).is_err());
+    assert!(!dest.with_extension("tmp-copy").exists());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello-world");
 }

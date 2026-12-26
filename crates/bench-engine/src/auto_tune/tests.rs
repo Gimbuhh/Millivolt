@@ -986,3 +986,228 @@ fn the_clock_search_stops_past_stocks_power() {
     }
     assert!(climbed);
 }
+
+#[test]
+fn later_failure_reopens_verified_goals_inside_the_margin() {
+    for gap in 1..=25 {
+        let mut s = new(None);
+        s.anchors.push(825 + gap);
+        s.anchors.sort_unstable();
+        s.anchors.dedup();
+        s.points = [
+            (825, 100., 190.),
+            (825 + gap, 104., 200.),
+            (875, 110., 235.),
+        ]
+        .map(|(mv, fps, watts)| Point {
+            mv,
+            mhz: 2850,
+            score: Score::new(fps, watts),
+        })
+        .to_vec();
+        s.next_goal();
+        let mut failed = false;
+        for _ in 0..30 {
+            let Decision::Test(t) = s.decision().clone() else {
+                break;
+            };
+            let evidence = if pair(&t).0 == 825 {
+                assert_eq!(s.results[0].goals, [Goal::Balanced]);
+                failed = true;
+                Evidence::Unstable
+            } else {
+                Evidence::Passed(s.points.iter().find(|p| p.mv == pair(&t).0).unwrap().score)
+            };
+            s.advance(&t, evidence).unwrap();
+        }
+        assert!(failed);
+        let final_results = results(&s);
+        assert!(
+            final_results
+                .iter()
+                .all(|(_, (mv, mhz), _)| *mhz < 2850 || *mv >= 825 + MARGIN_MV)
+        );
+        assert_eq!(
+            final_results.iter().any(|(_, (mv, _), _)| *mv == 825 + gap),
+            gap >= MARGIN_MV
+        );
+    }
+}
+
+fn memory_screen() -> Search {
+    let fast = score(110., 200.);
+    let mut s = at_margin(Some(3000), fast);
+    step(&mut s, Stage::CheckMargin, 850, 0, fast);
+    fail_probes(&mut s);
+    s
+}
+
+#[test]
+fn failed_or_interrupted_memory_baseline_excludes_the_core() {
+    for skip in [false, true] {
+        let mut s = memory_screen();
+        let Decision::Test(t) = s.decision().clone() else {
+            panic!()
+        };
+        if skip {
+            s.skip_interrupted(&t).unwrap();
+        } else {
+            s.advance(&t, Evidence::Unstable).unwrap();
+        }
+        assert_eq!(s.unstable.is_empty(), skip);
+        assert!(
+            Goal::ALL
+                .into_iter()
+                .all(|g| s.winner(g).is_none_or(|p| p.mv != 850))
+        );
+        assert!(!s.settles_early(Stage::Verify, 875, 2850, 0));
+    }
+}
+
+#[test]
+fn interrupted_lower_memory_check_never_promotes_the_limit() {
+    let mut s = memory_screen();
+    step(&mut s, Stage::TuneMemory, 850, 0, bandwidth(780.));
+    step(&mut s, Stage::TuneMemory, 850, 3000, bandwidth(920.));
+    let Decision::Test(t) = s.decision().clone() else {
+        panic!()
+    };
+    assert_eq!(offset(&t), 2000);
+    s.skip_interrupted(&t).unwrap();
+    assert!(s.balanced_memory.is_none());
+    assert!(s.memory_max() < 2000);
+    step(&mut s, Stage::TuneMemory, 850, 1000, bandwidth(830.));
+}
+
+#[test]
+fn memory_screen_keeps_strict_stock_power_cap() {
+    for (watts, accepted) in [(250., true), (251., false)] {
+        let mut s = memory_screen();
+        step(&mut s, Stage::TuneMemory, 850, 0, bandwidth(780.));
+        let Evidence::Passed(mut reading) = bandwidth(920.) else {
+            unreachable!()
+        };
+        reading.watts = watts;
+        step(
+            &mut s,
+            Stage::TuneMemory,
+            850,
+            3000,
+            Evidence::Passed(reading),
+        );
+        assert_eq!(s.limit_candidate.is_some(), accepted);
+    }
+}
+
+#[test]
+fn memory_failure_reopens_verified_goals_with_offset() {
+    let mut s = new(Some(3000));
+    s.points = [(825, 100., 190.), (850, 104., 210.), (875, 110., 235.)]
+        .map(|(mv, fps, watts)| Point {
+            mv,
+            mhz: 2850,
+            score: Score::new(fps, watts),
+        })
+        .to_vec();
+    s.memory_offset = 1500;
+    s.next_goal();
+    let mut mem_failed = false;
+    for _ in 0..40 {
+        let Decision::Test(t) = s.decision().clone() else {
+            break;
+        };
+        let evidence = if t.goal == Some(Goal::Performance) && offset(&t) > 0 {
+            assert!(s.results.iter().any(|r| {
+                r.goals.contains(&Goal::Balanced)
+                    && matches!(r.profile.memory, MemorySpec::OffsetMhz(1500))
+            }));
+            mem_failed = true;
+            Evidence::Unstable
+        } else {
+            Evidence::Passed(s.points.iter().find(|p| p.mv == pair(&t).0).unwrap().score)
+        };
+        s.advance(&t, evidence).unwrap();
+    }
+    assert!(mem_failed);
+    let final_results = results(&s);
+    assert!(!final_results.is_empty());
+    assert!(final_results.iter().all(|(_, _, mem)| *mem == 0));
+}
+
+#[test]
+fn random_failures_never_recommend_within_margin_or_failed_memory() {
+    for seed in 0_u64..200 {
+        let mut rng = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next_u32 = || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 32) as u32
+        };
+        let mut s = new(Some(3000));
+        // Exercise realistic anchor spacing around the reference card's operating range.
+        let voltages = [825, 837, 844, 850, 863, 875];
+        s.points = voltages
+            .into_iter()
+            .enumerate()
+            .map(|(i, mv)| {
+                let mhz = 2850 + (i as u32 / 3) * 60;
+                let fps = 100.0 + (i as f64) * 2.0;
+                let watts = 185.0 + (i as f64) * 10.0;
+                Point {
+                    mv,
+                    mhz,
+                    score: Score::new(fps, watts),
+                }
+            })
+            .collect();
+        s.memory_offset = if seed % 2 == 0 { 1500 } else { 0 };
+        s.next_goal();
+
+        let mut core_failures: Vec<(u32, u32)> = Vec::new();
+        let mut memory_failed = false;
+        let mut steps = 0;
+        while let Decision::Test(t) = s.decision().clone() {
+            steps += 1;
+            assert!(steps < 200, "search did not terminate on seed {seed}");
+            let (mv, mhz) = pair(&t);
+            let mem = offset(&t);
+            let roll = next_u32() % 10;
+            if roll == 0 {
+                s.skip_interrupted(&t).unwrap();
+            } else if roll < 4 {
+                if mem > 0 {
+                    memory_failed = true;
+                } else {
+                    core_failures.push((mv, mhz));
+                }
+                s.advance(&t, Evidence::Unstable).unwrap();
+            } else {
+                let base = s
+                    .points
+                    .iter()
+                    .find(|p| p.mv == mv && p.mhz == mhz)
+                    .map_or(Score::new(102.0, 210.0), |p| p.score);
+                s.advance(&t, Evidence::Passed(base)).unwrap();
+            }
+        }
+        if let Decision::Recommend { .. } = s.decision() {
+            for (_, (mv, mhz), mem) in results(&s) {
+                if memory_failed {
+                    assert_eq!(
+                        mem, 0,
+                        "seed {seed} kept memory offset after memory failure"
+                    );
+                }
+                for &(fail_mv, fail_mhz) in &core_failures {
+                    assert!(
+                        !(mhz >= fail_mhz && mv < fail_mv + MARGIN_MV),
+                        "seed {seed} recommended ({mv} mV, {mhz} MHz) within {MARGIN_MV} mV of failure ({fail_mv} mV, {fail_mhz} MHz)"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -202,9 +202,7 @@ fn setup_storage(root: &Path) -> Result<()> {
     if let Some(dir) = dest.parent() {
         create_protected_dir_all(root, dir)?;
     }
-    let tmp = dest.with_extension("tmp-copy");
-    std::fs::copy(&src, &tmp)?;
-    std::fs::rename(&tmp, &dest)?;
+    millivolt_hw_service::components::copy_atomic(&src, &dest).map_err(anyhow::Error::msg)?;
     apply_protected_dacl(&dest)?;
     info!(dest = %dest.display(), "staged bundled simple-nvidia-undervolt {PINNED_TUNER_VERSION}");
     Ok(())
