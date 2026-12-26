@@ -10,7 +10,7 @@ Millivolt v1.4.0 makes the overlay smaller, steadier and quicker to follow your 
   - Saved corner cards get the new design and keep their position, size, readings and order.
   - **Opacity** starts at the new, lighter setting unless you already changed it.
   - A new **Usage bars** option on the **Overlay** page puts the bars back under the GPU and CPU rows (off by default).
-- **Readable text on any background**: Text keeps its full brightness in every layout, and a dark edge and a soft shade set it apart from the game behind it. **Opacity** now fades only the background.
+- **Easier to read over any game**: Text keeps its full brightness in every layout, and a dark edge and a soft shade set it apart from the game behind it. **Opacity** now fades only the background.
 - **Better tracking with In games**: The overlay now follows games cleanly without getting in the way of other windows.
   - **Games in a window**: The overlay sits inside the game's window, moves with it, and stays visible while you use another window next to it.
   - **Window order**: Any window you open over the game now covers the overlay too. **Always on** still stays above everything.
