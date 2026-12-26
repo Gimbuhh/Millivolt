@@ -772,3 +772,11 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Attestation:** `gh attestation verify` with the command in DEVELOPMENT.md section 6 returned 0 on the draft's installer and on the published one.
 * **After publication:** `releases/latest/download/` served that installer and component list v15. The list verifies with the compiled-in key.
 * **Not tested:** the published installer on a PC with a graphics card, the changes to sleep, Safe Mode and Auto-tune on a real card, and what the overlay's shade costs the graphics card in a game.
+
+## v1.4.1 release validation (2026-12-26)
+
+* [Release workflow](https://github.com/Gimbuhh/Millivolt/actions/runs/51995303867) built the installer from `a3a2788` (tag v1.4.1). Fresh installation and upgrade passed on GitHub. The downloaded draft passed `gh attestation verify` for the release workflow and tag.
+* Windows Sandbox passed a fresh install, upgrade from v1.4.0 and default removal with that draft. The service started automatically, all five programs reported 1.4.1, storage and concurrent client checks passed and both Stream Deck packages reported 1.0.1.0.
+* The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.4.1) matched the tested draft at 16,072,779 bytes and SHA-256 `30cb214afb3937b4726d8d4382d9a2e67c0ad6932af95855c66dd18c6861dbaf`.
+* The initial signed component list v16 still offered v1.4.0. The maintainer published v17 pointing to the tested v1.4.1 installer. The local manifest and signature match both asset digests on the latest release.
+* These checks did not exercise a live GPU, a driver reset, Auto-tune or a game.

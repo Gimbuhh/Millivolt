@@ -122,6 +122,7 @@ What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardwa
 - **1.3.0** (2026-12-23): detection and FPS for games on a virtual display such as Parsec's; one mV in the overlay; simple-nvidia-undervolt 1.0.11.
 - **1.3.1** (2026-12-23): saved profiles, settings and service state survive a damaged file; the first release with a build attestation.
 - **1.4.0** (2026-12-26): a smaller, steadier overlay that follows the game and its window; stricter service security, Safe Mode and Auto-tune; **Open logs folder**.
+- **1.4.1** (2026-12-26): safer recovery after interrupted tuning and tests, stale readings cleared, and fixes for overlay recovery, component rollback and installation.
 
 ### Later
 
