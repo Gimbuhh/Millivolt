@@ -874,8 +874,9 @@ impl Render for MainView {
         self.narrow = f32::from(window.viewport_size().width) < 860.;
         if self.tab == NavTab::Overlay && self.hud_preview.needs_render(window) {
             let frames = self.core.preview_frames();
+            let s = &self.snapshot;
             self.hud_preview.prepare(
-                &self.snapshot.active_layout,
+                &s.active_layout.with_accent(s.settings.accent),
                 self.snapshot.telemetry.as_ref(),
                 &frames,
                 window,

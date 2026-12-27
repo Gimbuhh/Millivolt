@@ -90,9 +90,7 @@ pub fn active_theme() -> AppTheme {
 
 pub const fn accent_color(mode: AppTheme, accent: AppAccent) -> u32 {
     match (mode, accent) {
-        (AppTheme::Dark, AppAccent::Jade) => 0x86d9bc,
-        (AppTheme::Dark, AppAccent::Glacier) => 0xa5d4e8,
-        (AppTheme::Dark, AppAccent::Lavender) => 0xbdb2ef,
+        (AppTheme::Dark, accent) => accent.on_dark(),
         (AppTheme::Light, AppAccent::Jade) => 0x177059,
         (AppTheme::Light, AppAccent::Glacier) => 0x27688d,
         (AppTheme::Light, AppAccent::Lavender) => 0x70519a,

@@ -243,6 +243,7 @@ pub enum CoreEvent {
 
 /// Control messages sent from `AppCore` to the dedicated hub/overlay worker thread.
 enum HubControl {
+    /// The saved layout. The hub loop gives it the accent before it goes to the overlay.
     UpdateLayout(Box<OverlayLayout>),
     RefreshMonitoring,
     SetCpuBackend(CpuSensorBackendPreference),
@@ -1334,7 +1335,16 @@ impl AppCore {
     }
 
     pub fn set_accent(&self, accent: millivolt_shared::AppAccent) -> Result<(), String> {
-        self.edit_appearance(|s| s.accent = accent)
+        self.edit_appearance(|s| s.accent = accent)?;
+        // The overlay's voltage follows the accent.
+        let layout = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_layout
+            .clone();
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(layout)));
+        Ok(())
     }
 
     fn edit_appearance(
@@ -2603,7 +2613,7 @@ fn run_hub_loop(
             Err(p) => p.into_inner(),
         };
         (
-            g.active_layout.clone(),
+            g.active_layout.with_accent(g.settings.accent),
             g.settings.effective_overlay_mode(),
             g.settings.cpu_sensor_backend,
             g.settings.manual_pid,
@@ -2664,7 +2674,13 @@ fn run_hub_loop(
         while let Some(ctrl) = pending_ctrl.take().or_else(|| rx.try_recv().ok()) {
             match ctrl {
                 HubControl::UpdateLayout(new_layout) => {
-                    layout = *new_layout;
+                    let accent = core
+                        .state
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .settings
+                        .accent;
+                    layout = new_layout.with_accent(accent);
                     if effective_visible {
                         overlay.ensure_started(&layout, true);
                     }
@@ -3877,6 +3893,21 @@ mod tests {
             OverlayVisibilityMode::AlwaysOn
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_accent_reaches_the_overlay_without_changing_the_saved_layout() {
+        let (core, _svc, dir) = temp_core("accent-overlay");
+        let (hub, sent) = std::sync::mpsc::channel();
+        *core.hub_tx.lock().unwrap() = Some(hub);
+        core.set_accent(millivolt_shared::AppAccent::Lavender)
+            .unwrap();
+        let Ok(HubControl::UpdateLayout(layout)) = sent.try_recv() else {
+            panic!("the overlay gets the layout again");
+        };
+        assert_eq!(layout.voltage_color, None);
+        assert_eq!(core.snapshot().active_layout.voltage_color, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

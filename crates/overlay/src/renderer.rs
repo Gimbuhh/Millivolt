@@ -13,8 +13,8 @@
 use std::rc::Rc;
 
 use millivolt_shared::{
-    BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout, OverlayOrientation,
-    TelemetrySnapshot,
+    AppAccent, BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout,
+    OverlayOrientation, TelemetrySnapshot,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HWND};
@@ -351,7 +351,7 @@ impl HudPainter {
             View::Card(vm) => card::build(layout, vm, &self.fonts),
             View::Bar(vm) => bar::build(layout, vm, canvas.bar_graph_width, &self.fonts),
         };
-        let colors = Palette::new();
+        let colors = Palette::new(layout.voltage_color);
         let opacity = layout.opacity.clamp(0.2, 1.0);
 
         // SAFETY: Valid COM objects; the target is always unbound again before returning.
@@ -758,7 +758,7 @@ impl HudPainter {
             true,
         )?;
         let curve = self.path_through(line(), false)?;
-        let colors = Palette::new();
+        let colors = Palette::new(None);
         // SAFETY: Called inside active `BeginDraw` / `EndDraw`; the clip is balanced.
         unsafe {
             self.d2d_ctx.PushAxisAlignedClip(
@@ -1162,7 +1162,9 @@ struct Palette {
 }
 
 impl Palette {
-    fn new() -> Self {
+    /// `voltage`: the hub sends the color **Auto** stands for, so `None` only means that no app is
+    /// behind the overlay (`overlay-test`).
+    fn new(voltage: Option<AppAccent>) -> Self {
         Self {
             background: hex(0x141414),
             text: hex(0xE7EDF5),
@@ -1170,7 +1172,7 @@ impl Palette {
             label: hex(0xC6CFDC),
             gpu: hex(0x8EC5EE),
             cpu: hex(0xB5A8E8),
-            voltage: hex(0x7FE6C0),
+            voltage: hex(voltage.unwrap_or_default().on_dark()),
             slate: hex(0xA3AFC0),
             graph: hex(0xADD9FA),
             line: hex(0xDBEBFA),
@@ -1344,6 +1346,27 @@ mod tests {
             layout.anchor = anchor;
             let shell = bar_shell(&layout, 400.0, surface, 1.0);
             assert_eq!((shell.left, shell.right), (left, right), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn the_voltage_color_changes_nothing_else() {
+        let default = Palette::new(None);
+        for accent in AppAccent::ALL {
+            let colors = Palette::new(Some(accent));
+            assert_eq!(colors.ink(Ink::Voltage), hex(accent.on_dark()));
+            for ink in [
+                Ink::Text,
+                Ink::Secondary,
+                Ink::Label,
+                Ink::Gpu,
+                Ink::Cpu,
+                Ink::Slate,
+                Ink::Amber,
+                Ink::Coral,
+            ] {
+                assert_eq!(colors.ink(ink), default.ink(ink));
+            }
         }
     }
 

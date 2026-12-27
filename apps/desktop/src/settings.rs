@@ -66,12 +66,12 @@ fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
         ]
         .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())))
     });
-    let (name, index) = match accent {
-        AppAccent::Jade => ("Glorp", 0),
-        AppAccent::Glacier => ("Blorp", 1),
-        AppAccent::Lavender => ("Plorp", 2),
+    let index = match accent {
+        AppAccent::Jade => 0,
+        AppAccent::Glacier => 1,
+        AppAccent::Lavender => 2,
     };
-    (name, EMOTES[index].clone())
+    (accent.label(), EMOTES[index].clone())
 }
 
 fn taken_key_note(key: &str) -> String {
@@ -566,7 +566,7 @@ impl MainView {
             .into_any_element(),
             row(
                 "Accent",
-                Some("Colors selections, switches and charts.".into()),
+                Some("Colors the app and the overlay’s voltage.".into()),
                 choices,
             )
             .into_any_element(),

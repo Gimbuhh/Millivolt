@@ -7,7 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 use millivolt_shared::{
-    BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
+    AppAccent, BarStyle, GameWindowState, GraphCadenceHz, GraphYAxisMode, MonitorSelection,
     MpoFallbackSuggestion, OverlayAnchor, OverlayBlockId, OverlayLayout, OverlayOrientation,
     OverlayVisibilityMode, PresentMode, PresentMonStatus, default_section_order,
     shipped_overlay_preset,
@@ -1035,6 +1035,10 @@ impl MainView {
             Some(Self::save_active_layout),
             cx,
         );
+        let colors: Vec<(Option<AppAccent>, SharedString)> = std::iter::once((None, "Auto".into()))
+            .chain(AppAccent::ALL.map(|accent| (Some(accent), accent.label().into())))
+            .collect();
+        let color_entity = entity.clone();
         let flush = layout.orientation == OverlayOrientation::Horizontal
             && layout.bar_style == BarStyle::CompactFlush;
         let edge_margin = match layout.anchor {
@@ -1052,6 +1056,22 @@ impl MainView {
                 "Opacity",
                 Some("Only the background fades".into()),
                 with_value(opacity, format!("{:.0}%", layout.opacity * 100.0)),
+            )
+            .into_any_element(),
+            row(
+                "Voltage color",
+                Some("Auto matches your accent".into()),
+                segmented(
+                    "voltage-color",
+                    &colors,
+                    layout.voltage_color,
+                    true,
+                    move |color, _, cx| {
+                        color_entity.update(cx, |this, cx| {
+                            this.patch_layout(cx, |d| d.voltage_color = color)
+                        });
+                    },
+                ),
             )
             .into_any_element(),
         ];
@@ -1578,6 +1598,10 @@ mod tests {
             edged.margin_x = 6;
             edged.margin_y = 6;
             assert!(!edited_built_in(&edged), "{}", preset.preset_id);
+
+            let mut colored = read.clone();
+            colored.voltage_color = Some(AppAccent::Jade);
+            assert!(edited_built_in(&colored), "{}", preset.preset_id);
 
             let opacity_range = Range::new(0.25, 1.0, 0.05);
             let mut op = read;

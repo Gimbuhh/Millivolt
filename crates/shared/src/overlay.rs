@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::desktop::AppTheme;
+use crate::desktop::{AppAccent, AppTheme};
 use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
@@ -406,6 +406,10 @@ pub struct OverlayLayout {
     /// Show the active undervolt indicator (the `mV` mark with e.g. `950` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
+    /// Color of the voltage and its `mV` mark. `None` is **Auto**: the app's accent. **Auto** is left
+    /// out of the file, so older versions can still read a layout that never chose a color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage_color: Option<AppAccent>,
     /// Not used since v1.5.0: the overlay has one palette. Kept because layouts reject unknown
     /// fields, so older layout files and backups still load, also in older versions.
     #[serde(default)]
@@ -472,6 +476,7 @@ impl OverlayLayout {
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            voltage_color: None,
             theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
@@ -528,6 +533,7 @@ impl OverlayLayout {
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            voltage_color: None,
             theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
@@ -684,6 +690,15 @@ impl OverlayLayout {
             }
         }
         Ok(())
+    }
+
+    /// The layout to draw while the app uses `accent`, with **Auto** replaced by that color. Never
+    /// save it: the saved layout keeps **Auto**.
+    pub fn with_accent(&self, accent: AppAccent) -> Self {
+        Self {
+            voltage_color: self.voltage_color.or(Some(accent)),
+            ..self.clone()
+        }
     }
 
     /// Turn the layout into a corner card or a top bar. The graph takes the size that suits the
@@ -1544,6 +1559,26 @@ mod tests {
         layout.set_shape(OverlayOrientation::Horizontal);
         assert_eq!(layout.opacity, 0.6);
         layout.validate().unwrap();
+    }
+
+    #[test]
+    fn the_voltage_color_follows_the_accent_until_one_is_chosen() {
+        let auto = OverlayLayout::classic_compact();
+        assert_eq!(auto.voltage_color, None);
+        // Older versions reject unknown fields.
+        let json = auto.to_json_pretty().unwrap();
+        assert!(!json.contains("voltage_color"));
+        assert_eq!(OverlayLayout::from_json_str(&json).unwrap(), auto);
+
+        let mut chosen = auto.clone();
+        chosen.voltage_color = Some(AppAccent::Glacier);
+        let json = chosen.to_json_pretty().unwrap();
+        assert_eq!(OverlayLayout::from_json_str(&json).unwrap(), chosen);
+
+        for accent in AppAccent::ALL {
+            assert_eq!(auto.with_accent(accent).voltage_color, Some(accent));
+            assert_eq!(chosen.with_accent(accent), chosen);
+        }
     }
 
     #[test]

@@ -42,8 +42,8 @@ impl AppTheme {
     pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 }
 
-/// Alpine accent is independent of the desktop brightness and HUD. The app shows these as Glorp,
-/// Blorp and Plorp.
+/// Alpine accent, independent of the desktop brightness. In the overlay it colors only the voltage
+/// (see [`crate::OverlayLayout::voltage_color`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppAccent {
@@ -54,6 +54,24 @@ pub enum AppAccent {
 }
 impl AppAccent {
     pub const ALL: [Self; 3] = [Self::Jade, Self::Glacier, Self::Lavender];
+
+    /// The name the app shows.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Jade => "Glorp",
+            Self::Glacier => "Blorp",
+            Self::Lavender => "Plorp",
+        }
+    }
+
+    /// The shade (`0xRRGGBB`) for dark surfaces: **Dark** mode and the overlay.
+    pub const fn on_dark(self) -> u32 {
+        match self {
+            Self::Jade => 0x86D9BC,
+            Self::Glacier => 0xA5D4E8,
+            Self::Lavender => 0xBDB2EF,
+        }
+    }
 }
 
 /// User preference for CPU sensor backend tier.
