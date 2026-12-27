@@ -3,9 +3,9 @@
 //! SVG icons. GPUI 0.3.0 ships no widget library, so these are hand-built.
 
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight,
-    Hsla, IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, prelude::*,
-    px, svg,
+    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight, Hsla,
+    IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px,
+    svg,
 };
 
 use crate::theme::{
@@ -315,102 +315,33 @@ pub fn row_with_badge(
         .child(control)
 }
 
-/// How long a switch's knob takes to slide across.
-const SWITCH_SLIDE: std::time::Duration = std::time::Duration::from_millis(160);
-
-/// When each switch last changed state, so only a real change slides: a page that opens shows
-/// its switches where they are.
-struct SwitchChange {
-    on: bool,
-    at: Option<std::time::Instant>,
-    count: u32,
-}
-
-thread_local! {
-    static SWITCHES: std::cell::RefCell<std::collections::HashMap<ElementId, SwitchChange>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// The switch track's colour, from off (`t = 0`) to on (`t = 1`).
-fn switch_track(t: f32) -> Hsla {
-    let off: gpui::Rgba = white(0.13).into();
-    let on: gpui::Rgba = gpui::rgb(crate::theme::switch_on());
-    gpui::Rgba {
-        r: off.r + (on.r - off.r) * t,
-        g: off.g + (on.g - off.g) * t,
-        b: off.b + (on.b - off.b) * t,
-        a: off.a + (on.a - off.a) * t,
-    }
-    .into()
-}
-
-/// The track and knob at `t` (0 off, 1 on).
-fn switch_body(track: Div, t: f32) -> Div {
-    track.bg(switch_track(t)).child(
-        div()
-            .size(px(16.))
-            .rounded_full()
-            .bg(c(if t >= 0.5 {
-                crate::theme::palette().primary_text
-            } else {
-                text_strong()
-            }))
-            .shadow_sm()
-            .ml(px(2. + 16. * t)),
-    )
-}
-
-/// On/off switch (blue when on). The knob slides and the track fades when it changes.
+/// Render the confirmed state directly, including on rapid reversals.
 pub fn switch(
     id: impl Into<ElementId>,
     on: bool,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let id: ElementId = id.into();
-    let (sliding, count) = SWITCHES.with(|m| {
-        let mut m = m.borrow_mut();
-        let now = std::time::Instant::now();
-        let entry = m.entry(id.clone()).or_insert(SwitchChange {
-            on,
-            at: None,
-            count: 0,
-        });
-        if entry.on != on {
-            entry.on = on;
-            entry.at = Some(now);
-            entry.count = entry.count.wrapping_add(1);
-        }
-        let sliding = entry
-            .at
-            .is_some_and(|at| now.duration_since(at) < SWITCH_SLIDE);
-        (sliding, entry.count)
-    });
-    let track = div()
-        .flex_none()
-        .size_full()
-        .rounded_full()
-        .flex()
-        .items_center();
-    let body = if sliding {
-        let (from, to) = if on { (0., 1.) } else { (1., 0.) };
-        track
-            .with_animation(
-                SharedString::from(format!("switch-slide-{count}")),
-                gpui::Animation::new(SWITCH_SLIDE).with_easing(|t| 1. - (1. - t).powi(3)),
-                move |track, t| switch_body(track, from + (to - from) * t),
-            )
-            .into_any_element()
-    } else {
-        switch_body(track, if on { 1. } else { 0. }).into_any_element()
-    };
     let base = div()
         .id(id)
         .flex_none()
         .w(px(36.))
         .h(px(20.))
         .rounded_full()
-        .child(body);
+        .flex()
+        .items_center()
+        .px(px(2.))
+        .bg(if on {
+            c(crate::theme::switch_on())
+        } else {
+            white(0.13)
+        })
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(16.)).flex_none().rounded_full().bg(c(if on {
+            crate::theme::palette().primary_text
+        } else {
+            text_strong()
+        })));
     if enabled {
         tab_stop(base).cursor_pointer().on_click(on_click)
     } else {

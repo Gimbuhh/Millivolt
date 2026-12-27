@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab};
-use crate::widgets::{centered_label, ico, icons, switch};
+use crate::widgets::{Btn, button_sm, centered_label, ico, icons, switch};
 
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
 pub const SIDEBAR_WIDTH: f32 = 98.;
@@ -249,6 +249,7 @@ impl MainView {
                     .child(crate::widgets::centered_text("Quick controls", 12., 16.))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.quick_open = !this.quick_open;
+                        this.editing_favorites = false;
                         if this.quick_open {
                             this.quick_focus.focus(window, cx);
                         }
@@ -370,6 +371,13 @@ impl MainView {
     }
 
     pub fn quick_panel(&self, window: &gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let full = self
+            .snapshot
+            .settings
+            .favorite_profiles
+            .iter()
+            .all(Option::is_some);
+        let editing = self.editing_favorites;
         div()
             .id("quick-panel")
             .track_focus(&self.quick_focus)
@@ -389,24 +397,135 @@ impl MainView {
             .p(px(12.))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .mb(px(10.))
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Favorites and GPU trend"),
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Favorites"),
+                    )
+                    .child(
+                        button_sm(
+                            "edit-favorites",
+                            if editing {
+                                "Done"
+                            } else if full {
+                                "Edit favorites"
+                            } else {
+                                "+ Add favorite"
+                            },
+                            Btn::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.editing_favorites = !this.editing_favorites;
+                                cx.notify();
+                            }),
+                        )
+                        .debug_selector(|| "edit-favorites".into()),
+                    ),
             )
-            .child(self.render_favorites(cx).unwrap_or_else(|| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(c(muted()))
-                    .child("Star a profile on Tuning to see it here.")
-            }))
-            .child(self.render_gpu_card(cx))
+            .when(editing, |d| d.child(self.favorite_picker(full, cx)))
+            .when(!editing, |d| {
+                d.child(self.render_favorites(cx).unwrap_or_else(|| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(muted()))
+                        .child("Save up to three profiles for quick access.")
+                }))
+                .child(self.render_gpu_card(cx))
+            })
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 if event.position.x >= px(SIDEBAR_WIDTH) {
                     this.quick_open = false;
                     cx.notify();
                 }
             }))
+    }
+
+    /// Keep editing separate from the one-click everyday apply actions.
+    fn favorite_picker(&self, full: bool, cx: &mut Context<Self>) -> Div {
+        use crate::tuning::{human_preset_name, preset_to_profile};
+        let s = &self.snapshot;
+        let family = self.active_family();
+        let mut list = div()
+            .id("favorite-picker")
+            .debug_selector(|| "favorite-picker".into())
+            .max_h(px(280.))
+            .overflow_y_scroll();
+        let label = |title: String| {
+            div()
+                .mt(px(8.))
+                .mb(px(4.))
+                .text_size(px(12.))
+                .text_color(c(muted()))
+                .child(title)
+        };
+        let mut choices = Vec::new();
+        for profile in &s.settings.custom_profiles {
+            choices.push((profile.id.clone(), profile.name.clone()));
+        }
+        let custom_count = choices.len();
+        for preset in &s.vetted_presets {
+            if (preset.family == family || crate::tuning::favorite_state(s, &preset.id).0)
+                && let Some(profile) = preset_to_profile(preset)
+            {
+                choices.push((
+                    profile.id,
+                    format!("{} ({})", human_preset_name(preset), preset.family),
+                ));
+            }
+        }
+        for (i, (id, name)) in choices.into_iter().enumerate() {
+            if i == custom_count {
+                list = list.child(label("Presets".into()));
+            } else if i == 0 {
+                list = list.child(label("Custom profiles".into()));
+            }
+            let starred = s.settings.favorite_profiles.contains(&Some(id.clone()));
+            let enabled = starred || !full;
+            list = list.child(
+                div()
+                    .id(("favorite-choice", i))
+                    .when(i == 0, |d| d.debug_selector(|| "first-choice".into()))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(32.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .child(if starred {
+                        ico(icons::STAR_FILL, 14.).text_color(c(AMBER))
+                    } else {
+                        ico(icons::STAR, 14.).text_color(c(muted()))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .when(!enabled, |d| d.opacity(0.45))
+                    .when(enabled, |d| {
+                        d.tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(white(0.06)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let id = id.clone();
+                                this.edit_settings(cx, move |core| core.toggle_favorite(&id));
+                            }))
+                    }),
+            );
+        }
+        div()
+            .child(label(
+                if full {
+                    "Favorites full. Unstar one to make room."
+                } else {
+                    "Star up to three profiles. Nothing is applied."
+                }
+                .into(),
+            ))
+            .child(list)
     }
 
     /// Overlay on/off (same toggle as the hotkey) and undervolt on/off.

@@ -116,6 +116,7 @@ pub struct MainView {
     pub wide: bool,
     pub split_tuning: bool,
     pub quick_open: bool,
+    pub editing_favorites: bool,
     pub quick_focus: FocusHandle,
 
     // Settings page
@@ -312,6 +313,7 @@ impl MainView {
             wide: false,
             split_tuning: false,
             quick_open: false,
+            editing_favorites: false,
             quick_focus: cx.focus_handle(),
             snapshot,
             last_window_bounds,
@@ -1287,6 +1289,16 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         let panel = cx.debug_bounds("quick-panel").unwrap();
                         assert!(panel.top() >= px(45.) && panel.right() <= px(width));
                         view.update(cx, |v, cx| {
+                            v.editing_favorites = true;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        let panel = cx.debug_bounds("quick-panel").unwrap();
+                        let picker = cx.debug_bounds("favorite-picker").unwrap();
+                        assert!(picker.left() >= panel.left() && picker.right() <= panel.right());
+                        assert!(picker.size.height > px(0.) && panel.bottom() <= px(height));
+                        view.update(cx, |v, cx| {
+                            v.editing_favorites = false;
                             v.quick_open = false;
                             cx.notify();
                         });
@@ -1308,6 +1320,46 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     );
                 }
             }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn quick_favorites_add_and_remove(cx: &mut gpui::TestAppContext) {
+    use millivolt_desktop_core::{
+        core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
+    };
+    let root = std::env::temp_dir().join(format!("millivolt-picker-{}", std::process::id()));
+    let core = AppCore::with_service(
+        AppCoreConfig::headless_test(DesktopPaths::from_root(root.clone())),
+        Arc::new(MockServiceBridge::new()),
+    );
+    core.refresh_service_state(false);
+    let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(1050.), px(720.)));
+    cx.run_until_parked();
+    for (selector, expected) in [
+        ("quick-button", 0),
+        ("edit-favorites", 0),
+        ("first-choice", 1),
+        ("first-choice", 0),
+    ] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        if selector == "first-choice" {
+            let count = view.read_with(cx, |v, _| {
+                v.snapshot
+                    .settings
+                    .favorite_profiles
+                    .iter()
+                    .flatten()
+                    .count()
+            });
+            assert_eq!(count, expected);
         }
     }
     let _ = std::fs::remove_dir_all(root);
