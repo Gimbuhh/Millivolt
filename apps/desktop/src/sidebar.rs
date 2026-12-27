@@ -23,7 +23,6 @@ use crate::widgets::{centered_label, ico, icons, switch};
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
 pub const SIDEBAR_WIDTH: f32 = 98.;
 
-const QUICK_ICON: &[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>"#;
 const BADGE_TEXT_SIZE: f32 = 11.;
 
 const GRAPH_HEIGHT: f32 = 52.;
@@ -246,7 +245,10 @@ impl MainView {
                     .hover(|s| s.bg(white(0.06)))
                     .tab_index(0)
                     .focus_visible(crate::widgets::focus_ring)
-                    .child(ico(QUICK_ICON, 19.))
+                    .child(
+                        ico(icons::QUICK_CONTROLS, if spacious { 20. } else { 17. })
+                            .text_color(c(if self.quick_open { mint() } else { muted() })),
+                    )
                     .child("Quick controls")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.quick_open = !this.quick_open;

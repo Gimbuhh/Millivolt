@@ -62,6 +62,15 @@ pub fn paired(wide: bool, left: Div, right: Div) -> Div {
     }
 }
 
+/// Keep padding inside the column and let the card fill the taller side of the row.
+pub fn section(label: Div, card: Div, selector: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(label)
+        .child(card.flex_grow(1.).debug_selector(move || selector.into()))
+}
+
 pub fn heading(title: &'static str) -> Div {
     div()
         .font_family("Georgia")
@@ -124,7 +133,11 @@ pub fn overview(
         .child(paired(
             true,
             art.mt(px(0.)).debug_selector(|| "setup-art".into()),
-            metrics.debug_selector(|| "result-metrics".into()),
+            div().flex().flex_col().child(
+                metrics
+                    .flex_grow(1.)
+                    .debug_selector(|| "result-metrics".into()),
+            ),
         ))
 }
 pub fn result_row(name: &'static str, value: String) -> Div {

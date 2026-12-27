@@ -846,21 +846,21 @@ impl MainView {
             None => "Pick a profile above".to_string(),
         };
         let details_open = self.stress.details_open;
-        let profiles = div()
-            .flex()
-            .flex_col()
-            .child(section_label_with(
+        let profiles = crate::alpine::section(
+            section_label_with(
                 "Profile to test",
                 chosen
                     .as_ref()
                     .map_or_else(|| "None picked".to_string(), |p| p.name.clone()),
-            ))
-            .child(grouped(rows));
-        let settings = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Test settings"))
-            .child(grouped(vec![workload, length]));
+            ),
+            grouped(rows),
+            "profile-picker",
+        );
+        let settings = crate::alpine::section(
+            section_label("Test settings"),
+            grouped(vec![workload, length]),
+            "test-options",
+        );
         let start =
             div()
                 .flex()
@@ -917,14 +917,15 @@ impl MainView {
         use crate::alpine::{empty, summary};
         use crate::benchmark::opt;
         let records = &self.stress.records;
-        let history = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Previous runs"));
-        let chart = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Sustained frame rate"));
+        let history =
+            |card| crate::alpine::section(section_label("Previous runs"), card, "run-history");
+        let chart = |card| {
+            crate::alpine::section(
+                section_label("Sustained frame rate"),
+                card,
+                "comparison-chart",
+            )
+        };
         let Some(r) = records
             .iter()
             .find(|r| Some(&r.id) == self.stress.viewing.as_ref())
@@ -932,8 +933,8 @@ impl MainView {
         else {
             return (
                 empty("No stress tests yet."),
-                chart.child(empty("Minute readings will appear here.")),
-                history.child(empty("Completed tests will appear here.")),
+                chart(empty("Minute readings will appear here.")),
+                history(empty("Completed tests will appear here.")),
             );
         };
         let metrics = summary(
@@ -944,7 +945,7 @@ impl MainView {
                 ("Peak temperature", opt(r.max_temp_c(), 0, " °C")),
             ],
         );
-        let mut plot = group().flex_1().justify_center().p(px(14.)).gap(px(8.));
+        let mut plot = group().justify_center().p(px(14.)).gap(px(8.));
         if r.minutes_log.iter().any(|m| m.sustained_fps.is_some()) {
             plot = plot.child(self.render_stress_minutes(r));
         }
@@ -969,7 +970,7 @@ impl MainView {
                 })),
             );
         }
-        (metrics, chart.child(plot), history.child(list))
+        (metrics, chart(plot), history(list))
     }
 
     fn render_stress_results(&mut self, cx: &mut Context<Self>) -> Div {

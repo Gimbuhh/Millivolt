@@ -241,7 +241,7 @@ pub struct AppSettings {
     pub known_driver: Option<String>,
 }
 
-/// Cards (the default) or a compact list or table.
+/// Cards or a compact list or table. Older files without a preference retain Cards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionView {
@@ -330,7 +330,7 @@ impl Default for AppSettings {
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
             window_bounds: None,
-            profiles_view: CollectionView::Cards,
+            profiles_view: CollectionView::List,
             results_view: CollectionView::Cards,
             known_driver: None,
         }
@@ -788,6 +788,19 @@ pub enum WsServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_profiles_use_list_and_saved_cards_stay_selected() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.profiles_view, CollectionView::List);
+        assert_eq!(settings.results_view, CollectionView::Cards);
+        settings.profiles_view = CollectionView::Cards;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            AppSettings::from_json_str(&saved).unwrap().profiles_view,
+            CollectionView::Cards
+        );
+    }
 
     #[test]
     fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {

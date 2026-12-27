@@ -79,6 +79,7 @@ impl Render for DragGhost {
 
 /// Monochrome stroke icons (24×24 unless noted), tinted with `text_color`.
 pub mod icons {
+    pub const QUICK_CONTROLS: &[u8] = include_bytes!("../icons/ui/quick-controls.svg");
     pub const TUNING_ONLY: &[u8] = include_bytes!("../icons/ui/tuning-only.svg");
     pub const BOLT: &[u8] = include_bytes!("../icons/ui/bolt.svg");
     pub const OVERLAY: &[u8] = include_bytes!("../icons/ui/overlay.svg");

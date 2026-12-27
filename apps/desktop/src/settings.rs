@@ -354,15 +354,21 @@ impl MainView {
                 ))
                 .child(crate::alpine::paired(
                     !self.narrow,
-                    div().child(section_label("Appearance")).child(appearance),
-                    div()
-                        .child(section_label("Backup and restore"))
-                        .child(backup),
+                    crate::alpine::section(
+                        section_label("Appearance"),
+                        appearance,
+                        "settings-appearance",
+                    ),
+                    crate::alpine::section(
+                        section_label("Backup and restore"),
+                        backup,
+                        "settings-backup",
+                    ),
                 ))
                 .child(crate::alpine::paired(
                     !self.narrow,
-                    div().child(section_label("Windows")).child(windows),
-                    div().child(section_label("Help")).child(help),
+                    crate::alpine::section(section_label("Windows"), windows, "settings-windows"),
+                    crate::alpine::section(section_label("Help"), help, "settings-help"),
                 ))
             }
             SettingsTab::Safety => {

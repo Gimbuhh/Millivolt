@@ -1167,12 +1167,51 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                             "{selector} at {width} x {height}: {bounds:?}"
                         );
                     }
+                    if page == NavTab::Settings && width >= 860. {
+                        for (left, right) in [
+                            ("settings-appearance", "settings-backup"),
+                            ("settings-windows", "settings-help"),
+                        ] {
+                            let l = cx.debug_bounds(left).unwrap();
+                            let r = cx.debug_bounds(right).unwrap();
+                            assert_eq!((l.top(), l.bottom()), (r.top(), r.bottom()));
+                            assert!((l.size.width - r.size.width).abs() <= px(1.));
+                        }
+                    }
                     if width >= 1050. && matches!(page, NavTab::Benchmark | NavTab::StressTest) {
-                        let art = cx.debug_bounds("setup-art").expect("setup card");
-                        let metrics = cx.debug_bounds("result-metrics").expect("result summary");
-                        assert_eq!(art.top(), metrics.top());
-                        assert_eq!(art.bottom(), metrics.bottom());
-                        assert!(art.right() < metrics.left() && metrics.right() <= px(width));
+                        let mut sessions = Vec::new();
+                        let mut records = Vec::new();
+                        // Check populated and empty results, then restore both collections.
+                        for _ in 0..2 {
+                            let art = cx.debug_bounds("setup-art").unwrap();
+                            let metrics = cx.debug_bounds("result-metrics").unwrap();
+                            assert!(art.right() < metrics.left() && metrics.right() <= px(width));
+                            assert!((art.size.width - metrics.size.width).abs() <= px(1.));
+                            for (left, right) in [
+                                ("setup-art", "result-metrics"),
+                                ("profile-picker", "comparison-chart"),
+                                ("test-options", "run-history"),
+                            ] {
+                                let l = cx.debug_bounds(left).unwrap();
+                                let r = cx.debug_bounds(right).unwrap();
+                                assert_eq!((l.left(), l.right()), (art.left(), art.right()));
+                                assert_eq!(
+                                    (r.left(), r.right()),
+                                    (metrics.left(), metrics.right())
+                                );
+                                assert_eq!(
+                                    (l.top(), l.bottom()),
+                                    (r.top(), r.bottom()),
+                                    "{left} and {right} at {width}"
+                                );
+                            }
+                            view.update(cx, |v, cx| {
+                                std::mem::swap(&mut sessions, &mut v.bench.sessions);
+                                std::mem::swap(&mut records, &mut v.stress.records);
+                                cx.notify();
+                            });
+                            cx.run_until_parked();
+                        }
                     }
                     if page == NavTab::AutoTune {
                         view.update(cx, |v, cx| {

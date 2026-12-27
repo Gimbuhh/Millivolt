@@ -1081,19 +1081,19 @@ impl MainView {
         }
         let can_start = self.snapshot.service_connected && picked > 0;
 
-        let profiles = div()
-            .flex()
-            .flex_col()
-            .child(section_label_with(
+        let profiles = crate::alpine::section(
+            section_label_with(
                 "Compare with Stock",
                 format!("{picked} of {} picked", MAX_BENCH_PROFILES - 1),
-            ))
-            .child(grouped(rows));
-        let settings = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Test settings"))
-            .child(grouped(options));
+            ),
+            grouped(rows),
+            "profile-picker",
+        );
+        let settings = crate::alpine::section(
+            section_label("Test settings"),
+            grouped(options),
+            "test-options",
+        );
         let start = group()
             .mt(px(16.))
             .flex_row()
@@ -1293,10 +1293,8 @@ impl MainView {
             .iter()
             .find(|s| Some(&s.id) == self.bench.viewing.as_ref())
             .or(sessions.first());
-        let mut history = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Previous runs"));
+        let history =
+            |card| crate::alpine::section(section_label("Previous runs"), card, "run-history");
         let mut list = group().px(px(12.));
         for (i, s) in sessions.iter().enumerate().take(4) {
             let id = s.id.clone();
@@ -1313,19 +1311,18 @@ impl MainView {
                 })),
             );
         }
-        history = history.child(if sessions.is_empty() {
+        let history = history(if sessions.is_empty() {
             empty("Completed runs will appear here.")
         } else {
             list
         });
-        let chart = div()
-            .flex()
-            .flex_col()
-            .child(section_label("Frames per watt"));
+        let chart = |card| {
+            crate::alpine::section(section_label("Frames per watt"), card, "comparison-chart")
+        };
         let Some(s) = selected else {
             return (
                 empty("No benchmarks yet."),
-                chart.child(empty("Run a benchmark to compare profiles.")),
+                chart(empty("Run a benchmark to compare profiles.")),
                 history,
             );
         };
@@ -1342,7 +1339,7 @@ impl MainView {
         else {
             return (
                 empty("No completed measurements for this run."),
-                chart.child(empty("See Results below for details.")),
+                chart(empty("See Results below for details.")),
                 history,
             );
         };
@@ -1381,7 +1378,7 @@ impl MainView {
             .filter(stable)
             .filter_map(|r| r.summary.as_ref()?.mean.fps_per_w)
             .fold(0., f64::max);
-        let mut bars = group().flex_1().justify_center().px(px(16.)).py(px(10.));
+        let mut bars = group().justify_center().px(px(16.)).py(px(10.));
         for result in s.results.iter().filter(stable) {
             let value = result.summary.as_ref().and_then(|s| s.mean.fps_per_w);
             let frac = if max > 0. {
@@ -1429,7 +1426,7 @@ impl MainView {
                 "Average GPU temperature",
                 opt(m.avg_gpu_temp_c, 0, " °C"),
             ));
-        (metrics, chart.child(bars), history)
+        (metrics, chart(bars), history)
     }
 
     fn render_bench_results(&mut self, cx: &mut Context<Self>) -> Div {
