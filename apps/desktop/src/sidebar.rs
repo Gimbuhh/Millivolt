@@ -18,7 +18,7 @@ use crate::view::{MainView, NavTab};
 use crate::widgets::{Btn, button_sm, centered_label, ico, icons, switch};
 
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
-pub const SIDEBAR_WIDTH: f32 = 98.;
+pub const SIDEBAR_WIDTH: f32 = 184.;
 
 const BADGE_TEXT_SIZE: f32 = 11.;
 
@@ -123,10 +123,8 @@ impl MainView {
         sidebar_height: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let h = f32::from(sidebar_height);
-        // Reserve room for the padding and the Overlay switch before sizing the seven buttons.
-        let item_h = ((h - 64.) / 7.).floor().clamp(36., 68.);
-        let spacious = item_h >= 54.;
+        let spacious = f32::from(sidebar_height) >= 480.;
+        let item_h = if spacious { 40. } else { 36. };
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -140,11 +138,14 @@ impl MainView {
             .overflow_y_scroll()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .pb(px(if spacious { 12. } else { 2. }))
+            .px(px(8.))
+            .pt(px(if spacious { 12. } else { 6. }))
+            .pb(px(if spacious { 12. } else { 6. }))
+            .gap(px(3.))
             .border_r_1()
             .border_color(line())
             .bg(crate::theme::sidebar_bg())
-            .pt(px(if spacious { 14. } else { 2. }))
+            .child(self.nav_section("UNDERVOLT", true))
             .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, item_h, cx))
             .child(self.nav_item(
                 NavTab::AutoTune,
@@ -155,6 +156,7 @@ impl MainView {
                 item_h,
                 cx,
             ))
+            .child(self.nav_section("TEST", false))
             .child(self.nav_item(
                 NavTab::Benchmark,
                 "Benchmark",
@@ -173,8 +175,8 @@ impl MainView {
                 item_h,
                 cx,
             ))
+            .child(self.nav_section("APP", false))
             .child(self.overlay_nav_item(item_h, cx))
-            .child(div().flex_1().min_h(px(4.)))
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -200,11 +202,21 @@ impl MainView {
             ))
     }
 
-    /// The Overlay page button with the overlay's on/off switch (same toggle as the hotkey) below
-    /// its label. While **Tuning only** is on, the switch is disabled and a click opens the page.
+    fn nav_section(&self, label: &'static str, first: bool) -> Div {
+        div()
+            .px(px(12.))
+            .mt(px(if first { 4. } else { 18. }))
+            .mb(px(4.))
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(faint()))
+            .child(label)
+    }
+
+    /// The Overlay page button with the overlay's on/off switch (same toggle as the hotkey) inline
+    /// on the right. While **Tuning only** is on, the switch is disabled and a click opens the page.
     fn overlay_nav_item(&self, item_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.snapshot;
-        let gap = if item_h >= 54. { 5. } else { 1. };
         self.nav_item(
             NavTab::Overlay,
             "Overlay",
@@ -214,8 +226,6 @@ impl MainView {
             item_h,
             cx,
         )
-        // Taller by exactly the switch, so the icon and label keep their place in the row.
-        .h(px(item_h + gap + 22.))
         .child(
             switch(
                 "overlay-switch",
@@ -227,7 +237,6 @@ impl MainView {
                     this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
                 }),
             )
-            .mt(px(2.))
             .debug_selector(|| "overlay-switch".into()),
         )
     }
@@ -244,50 +253,54 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let active = self.tab == tab;
-        let spacious = item_h >= 54.;
-        let icon_sz = if spacious { 20. } else { 17. };
         div()
             .id(label)
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_none()
             .items_center()
-            .justify_center()
-            .gap(px(if spacious { 5. } else { 1. }))
+            .gap(px(10.))
             .h(px(item_h))
-            .text_size(px(12.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .rounded(px(8.))
+            .text_size(px(13.5))
             .tab_index(0)
             .focus_visible(crate::widgets::focus_ring)
             .cursor_pointer()
             .when(active, |d| {
                 d.debug_selector(|| "selected-page".into())
+                    .bg(ca(cyan(), 0.08))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(text_strong()))
                     .child(
                         div()
                             .absolute()
                             .left_0()
-                            .top(px((item_h - 34.) / 2.))
+                            .top(px((item_h - 20.) / 2.))
                             .w(px(3.))
-                            .h(px(34.))
+                            .h(px(20.))
                             .rounded_full()
                             .bg(c(mint())),
                     )
-                    .text_color(c(text_strong()))
             })
             .when(!active, |d| {
                 d.text_color(c(crate::theme::text_soft()))
-                    .hover(|s| s.bg(white(0.045)))
+                    .hover(|s| s.bg(white(0.05)))
             })
-            .child(ico(icon, icon_sz).text_color(if active { c(cyan()) } else { c(muted()) }))
-            .child(crate::widgets::centered_text(label, 12., 16.))
+            .child(ico(icon, 17.).text_color(if active { c(cyan()) } else { c(muted()) }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(crate::widgets::centered_text(label, 13.5, 19.)),
+            )
             .when(running, |d| {
                 // Amber = a benchmark or stress test is running (icon-state palette).
                 d.child(
                     div()
                         .flex_none()
-                        .absolute()
-                        .top(px(4.))
-                        .right(px(8.))
                         .size(px(14.))
                         .rounded_full()
                         .flex()
@@ -301,9 +314,6 @@ impl MainView {
                 d.child(
                     div()
                         .flex_none()
-                        .absolute()
-                        .top(px(4.))
-                        .right(px(8.))
                         .min_w(px(18.))
                         .h(px(18.))
                         .px(px(5.))

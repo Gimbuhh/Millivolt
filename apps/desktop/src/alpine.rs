@@ -40,7 +40,12 @@ pub fn banner(index: usize, title: &'static str, subtitle: &'static str) -> Div 
                 .min_h(px(100.))
                 .py(px(12.))
                 .text_color(rgb(0xffffff))
-                .child(div().font_family("Georgia").text_size(px(29.)).child(title))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
                 .child(div().text_size(px(13.)).child(subtitle)),
         )
 }
@@ -50,7 +55,7 @@ pub fn paired(wide: bool, left: Div, right: Div) -> Div {
     if wide {
         div()
             .flex()
-            .gap(px(24.))
+            .gap(px(16.))
             .child(left.flex_1().min_w_0())
             .child(right.flex_1().min_w_0())
     } else {
@@ -69,8 +74,8 @@ pub fn section(label: Div, card: Div, selector: &'static str) -> Div {
 
 pub fn heading(title: &'static str) -> Div {
     div()
-        .font_family("Georgia")
-        .text_size(px(23.))
+        .text_size(px(20.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(crate::theme::c(crate::theme::text_strong()))
         .child(title)
 }

@@ -134,9 +134,8 @@ pub fn ico_hover(data: &'static [u8], size: f32, color: u32, hover: Hsla) -> Svg
 /// Large page title.
 pub fn page_header(title: &'static str) -> Div {
     div()
-        .font_family("Georgia")
-        .text_size(px(30.))
-        .font_weight(FontWeight::NORMAL)
+        .text_size(px(28.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(text_strong()))
         .child(title)
 }

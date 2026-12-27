@@ -209,9 +209,9 @@ mod tests {
         let (w, h) = preview_screen_size(1600.0);
         assert_eq!(w, 764.0);
         assert!((w / h - 16.0 / 9.0).abs() < 1e-4);
-        // Minimum window width (900).
+        // Minimum window width (900): 900 - (184 sidebar + 56 padding) - 200 side - 16 gap.
         let (w, _) = preview_screen_size(900.0);
-        assert_eq!(w, 900.0 - 154.0 - 224.0 - 16.0);
+        assert_eq!(w, 900.0 - 240.0 - 200.0 - 16.0);
         assert_eq!(preview_screen_size(300.0).0, PREVIEW_MIN_WIDTH);
     }
 

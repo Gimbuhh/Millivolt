@@ -1265,16 +1265,16 @@ impl MainView {
             let mut grid = div().flex().flex_col().gap(px(8.)).mt(px(12.));
             for (row, (goal, stops)) in goals.into_iter().enumerate() {
                 let (title, _) = goal_copy(goal);
-                let mut line = div().flex().items_center().gap(px(5.)).child(
+                let mut line = div().flex().items_center().gap(px(4.)).child(
                     div()
                         .flex_none()
-                        .w(px(96.))
+                        .w(px(if self.wide { 96. } else { 82. }))
                         .flex()
                         .items_center()
-                        .gap(px(5.))
-                        .text_size(px(12.5))
+                        .gap(px(4.))
+                        .text_size(px(12.))
                         .text_color(c(text()))
-                        .child(ico(goal_icon(goal), 13.).text_color(c(crate::theme::text_soft())))
+                        .child(ico(goal_icon(goal), 12.).text_color(c(crate::theme::text_soft())))
                         .child(title),
                 );
                 // Reserve missing tiers so every strength keeps its column.

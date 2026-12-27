@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.5.1 - 2026-12-27
+
+Millivolt v1.5.1 refines the Alpine desktop layout with sans-serif headings, grouped sidebar navigation, calmer preset rows and a clearer active profile card.
+
+### Design and navigation
+
+- **Sans-serif display headings**: Page titles and the active profile heading now use the same sans-serif font as the rest of the app.
+- **Grouped sidebar navigation**: The left sidebar groups pages under **UNDERVOLT** (**Tuning**, **Auto-tune**), **TEST** (**Benchmark**, **Stress test**) and **APP** (**Overlay**, **Updates**, **Settings**) with inline icon-and-label rows, an inline **Overlay** toggle and a left accent bar on the active page.
+
+### Tuning and profiles
+
+- **Calmer preset rows**: **Efficiency**, **Balanced** and **Performance** under **Choose a preset** now use flat, high-contrast rows with subtle per-goal icon accents and light hover or selection tints instead of illustrated banners.
+- **Clearer active profile card**: The active card in **Custom profiles** now carries a stronger accent border and faint background tint so it stands out at a glance.
+
 ## v1.5.0 - 2026-12-27
 
 Millivolt v1.5.0 has a new look with **Dark** and **Light** modes, keeps your profiles and switches closer at hand, and is stricter about what counts as a passed stress test or a fair comparison.
