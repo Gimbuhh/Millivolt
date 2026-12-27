@@ -363,14 +363,6 @@ pub fn goal_radius() -> Pixels {
     px(palette().goal_radius)
 }
 
-pub fn glass() -> Background {
-    c(if active_theme() == AppTheme::Dark {
-        0x383838
-    } else {
-        0xe9ebe8
-    })
-    .into()
-}
 pub fn ice() -> Background {
     c(text_strong()).into()
 }
@@ -386,8 +378,14 @@ pub fn secondary_btn_hover() -> Hsla {
     ca(p.secondary_hover_hex, p.secondary_hover_alpha)
 }
 
+/// Selected segment. It has no accent line, so **Light** sets it apart with white.
 pub fn segmented_active_bg() -> Background {
-    glass()
+    c(if active_theme() == AppTheme::Dark {
+        0x383838
+    } else {
+        0xffffff
+    })
+    .into()
 }
 /// Wire surface gradient endpoints and alpha scale for the Tuning hero.
 pub fn wire_stops() -> (u32, u32, f32) {

@@ -465,10 +465,11 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
             .when(full_width, |d| d.flex_grow(1.))
             .rounded(crate::theme::control_inner_radius())
             .text_size(px(12.))
+            .border_1()
+            .border_color(ca(0, 0.))
             .when(is_selected, |d| {
                 d.bg(crate::theme::segmented_active_bg())
-                    .border_b_2()
-                    .border_color(c(crate::theme::accent()))
+                    .border_color(line_strong())
                     .text_color(c(text_strong()))
                     .shadow_sm()
             })
@@ -480,7 +481,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
                     .flatten()
                     .map(|picture| img(picture).flex_none().size(px(16.)).mr(px(5.))),
             )
-            .child(centered_label(label.clone(), 12., seg_h));
+            .child(centered_label(label.clone(), 12., seg_h - 2.));
         if enabled {
             seg = tab_stop(seg)
                 .cursor_pointer()
