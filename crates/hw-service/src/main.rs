@@ -40,6 +40,7 @@ use millivolt_win32::display_reload::DisplayReloadWatcher;
 use millivolt_win32::power::WindowsClock;
 use millivolt_win32::process::current_session_id;
 use millivolt_win32::service::{ServiceControlEvent, run_windows_service};
+use millivolt_win32::tdr::RecoverableTdrWatcher;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -247,10 +248,11 @@ fn remove_tree_no_follow(path: &Path) -> std::io::Result<()> {
 }
 
 fn setup_remove_data(root: &Path, keep_logs: bool) -> Result<()> {
-    if !root.exists() {
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
         return Ok(());
-    }
-    if keep_logs {
+    };
+    // A root that is itself a link holds no data of ours: only the link goes.
+    if keep_logs && !meta.file_type().is_symlink() {
         for entry in std::fs::read_dir(root)? {
             let path = entry?.path();
             if path
@@ -412,8 +414,8 @@ fn run_engine_loop<T, C, A, E>(
     drop(pipe_thread);
 }
 
-fn build_real_tdr_source() -> Arc<dyn TdrEventSource> {
-    let watcher = millivolt_win32::tdr::RecoverableTdrWatcher::new();
+fn build_real_tdr_source() -> Arc<RecoverableTdrWatcher> {
+    let watcher = RecoverableTdrWatcher::new();
     if let Some(err) = watcher.monitoring_error() {
         warn!(error = %err, "EvtSubscribe TDR watcher failed to start; automatic apply paused until monitoring recovers");
     } else {
@@ -440,14 +442,6 @@ where
             warn!(error = %e, "display-adapter notifications failed to start; driver reloads are not detected");
             engine
         }
-    }
-}
-
-struct DynTdrSource(Arc<dyn TdrEventSource>);
-
-impl TdrEventSource for DynTdrSource {
-    fn drain_events(&self) -> Vec<millivolt_shared::TdrEvent> {
-        self.0.drain_events()
     }
 }
 
@@ -493,7 +487,7 @@ fn main() -> Result<()> {
             let acl = Arc::new(RealAclVerifier {
                 storage_root: storage_root.clone(),
             });
-            let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
+            let tdr = build_real_tdr_source();
             let clock = Arc::new(WindowsClock);
             let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
                 storage_root.clone(),
@@ -526,7 +520,7 @@ fn main() -> Result<()> {
         let acl = Arc::new(RealAclVerifier {
             storage_root: storage_root.clone(),
         });
-        let tdr = Arc::new(DynTdrSource(build_real_tdr_source()));
+        let tdr = build_real_tdr_source();
         let state_storage = StateStorage::new(storage_root.join("state"));
         let clock = Arc::new(WindowsClock);
         let cpu_reader = Arc::new(PawnIoCpuSensorReader::new(
@@ -586,4 +580,40 @@ fn main() -> Result<()> {
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_data_never_follows_a_linked_root() {
+        let base = std::env::temp_dir().join(format!("mv-remove-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (target, root) = (base.join("target"), base.join("root"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"x").unwrap();
+        for keep_logs in [true, false] {
+            // A junction needs no special rights, unlike a symbolic link.
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&root, &target])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            setup_remove_data(&root, keep_logs).unwrap();
+            assert!(std::fs::symlink_metadata(&root).is_err());
+            assert!(target.join("keep.txt").is_file());
+        }
+
+        // A normal root keeps only its logs.
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        setup_remove_data(&root, true).unwrap();
+        assert!(root.join("logs").is_dir() && !root.join("state").exists());
+        setup_remove_data(&root, false).unwrap();
+        assert!(!root.exists());
+        setup_remove_data(&root, false).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
