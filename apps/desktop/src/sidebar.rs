@@ -3,8 +3,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     Bounds, Context, Div, FontWeight, Image, ImageFormat, IntoElement, MouseMoveEvent, PathBuilder,
-    Pixels, SharedString, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient,
-    point, prelude::*, px,
+    Pixels, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient, point,
+    prelude::*, px,
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, favorite_entries};
 use millivolt_desktop_core::trend::{GpuTrend, TREND_WINDOW_MS};
@@ -90,71 +90,19 @@ fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>
         .collect()
 }
 
-/// What the sidebar's Undervolt switch shows and allows. On means the card is tuned (everyday
+/// The title bar's Undervolt switch as `(on, enabled)`. On means the card is tuned (everyday
 /// profile, a profile being tried, or one that didn't confirm); switching off always returns it
-/// to stock. Switching on applies the everyday profile, so it needs one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct UndervoltRow {
-    on: bool,
-    enabled: bool,
-    warning: Option<u32>,
-    sub: &'static str,
-}
-
-fn undervolt_row(s: &DesktopStateSnapshot) -> UndervoltRow {
+/// to stock. Switching on applies the everyday profile, so it needs one. The status beside the
+/// switch gives the reason when it is disabled.
+pub fn undervolt_switch(s: &DesktopStateSnapshot) -> (bool, bool) {
     let Some(svc) = s.service_state.as_ref().filter(|_| s.service_connected) else {
-        return UndervoltRow {
-            on: false,
-            enabled: false,
-            warning: Some(CORAL),
-            sub: "Offline",
-        };
+        return (false, false);
     };
     if matches!(svc.safety, SafetyState::SafeMode { .. }) {
-        let sub = if matches!(svc.active_tuning, ActiveTuningState::ApplyMismatch { .. }) {
-            "Safe Mode · Unconfirmed"
-        } else {
-            "Safe Mode"
-        };
-        return UndervoltRow {
-            on: false,
-            enabled: false,
-            warning: Some(CORAL),
-            sub,
-        };
+        return (false, false);
     }
-    match (&svc.active_tuning, &svc.daily_profile) {
-        (ActiveTuningState::DailyActive { .. }, _) => UndervoltRow {
-            on: true,
-            enabled: true,
-            warning: None,
-            sub: "Every day",
-        },
-        (ActiveTuningState::SessionActive { .. }, _) => UndervoltRow {
-            on: true,
-            enabled: true,
-            warning: None,
-            sub: "Until reboot",
-        },
-        (ActiveTuningState::ApplyMismatch { .. }, _) => UndervoltRow {
-            on: true,
-            enabled: true,
-            warning: Some(AMBER),
-            sub: "Unconfirmed",
-        },
-        (ActiveTuningState::Stock, Some(_)) => UndervoltRow {
-            on: false,
-            enabled: true,
-            warning: None,
-            sub: "Off",
-        },
-        (ActiveTuningState::Stock, None) => UndervoltRow {
-            on: false,
-            enabled: false,
-            warning: None,
-            sub: "Not set up",
-        },
-    }
+    let on = !matches!(svc.active_tuning, ActiveTuningState::Stock);
+    (on, on || svc.daily_profile.is_some())
 }
 
 impl MainView {
@@ -164,12 +112,8 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        // Reserve room for both switches before sizing the eight navigation buttons.
-        let item_h = if h >= 640. {
-            ((h - 208.) / 8.).floor().min(68.)
-        } else {
-            ((h - 154.) / 8.).floor().clamp(36., 53.)
-        };
+        // Reserve room for the padding and the Overlay switch before sizing the eight buttons.
+        let item_h = ((h - 64.) / 8.).floor().clamp(36., 68.);
         let spacious = item_h >= 54.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
@@ -217,17 +161,8 @@ impl MainView {
                 item_h,
                 cx,
             ))
-            .child(self.nav_item(
-                NavTab::Overlay,
-                "Overlay",
-                icons::OVERLAY,
-                0,
-                false,
-                item_h,
-                cx,
-            ))
+            .child(self.overlay_nav_item(item_h, cx))
             .child(div().flex_1().min_h(px(4.)))
-            .child(self.render_quick_controls(spacious, cx))
             .child(
                 div()
                     .id("favorites-button")
@@ -294,6 +229,38 @@ impl MainView {
             ))
     }
 
+    /// The Overlay page button with the overlay's on/off switch (same toggle as the hotkey) below
+    /// its label. While **Tuning only** is on, the switch is disabled and a click opens the page.
+    fn overlay_nav_item(&self, item_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = &self.snapshot;
+        let gap = if item_h >= 54. { 5. } else { 1. };
+        self.nav_item(
+            NavTab::Overlay,
+            "Overlay",
+            icons::OVERLAY,
+            0,
+            false,
+            item_h,
+            cx,
+        )
+        // Taller by exactly the switch, so the icon and label keep their place in the row.
+        .h(px(item_h + gap + 22.))
+        .child(
+            switch(
+                "overlay-switch",
+                s.overlay_visibility_mode != OverlayVisibilityMode::Off,
+                !s.settings.tuning_only,
+                cx.listener(|this, _, _, cx| {
+                    // The row behind the switch opens the page.
+                    cx.stop_propagation();
+                    this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
+                }),
+            )
+            .mt(px(2.))
+            .debug_selector(|| "overlay-switch".into()),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn nav_item(
         &self,
@@ -304,7 +271,7 @@ impl MainView {
         running: bool,
         item_h: f32,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<Div> {
         let active = self.tab == tab;
         let spacious = item_h >= 54.;
         let icon_sz = if spacious { 20. } else { 17. };
@@ -548,112 +515,6 @@ impl MainView {
                 .into(),
             ))
             .child(list)
-    }
-
-    /// Overlay on/off (same toggle as the hotkey) and undervolt on/off.
-    fn render_quick_controls(&self, spacious: bool, cx: &mut Context<Self>) -> Div {
-        let s = &self.snapshot;
-        let mode = s.overlay_visibility_mode;
-        let overlay_on = mode != OverlayVisibilityMode::Off;
-        let overlay_sub = if s.settings.tuning_only {
-            "Tuning only"
-        } else {
-            match mode {
-                OverlayVisibilityMode::InGamesOnly => "In games",
-                OverlayVisibilityMode::AlwaysOn => "Always on",
-                OverlayVisibilityMode::Off => "Off",
-            }
-        };
-
-        let uv = undervolt_row(s);
-        let (uv_sub, uv_warn): (SharedString, Option<u32>) = match self.busy {
-            Some("reset") => ("Resetting…".into(), None),
-            Some("undervolt" | "favorite") => ("Applying…".into(), None),
-            _ => (uv.sub.into(), uv.warning),
-        };
-        let uv_on = uv.on;
-        // Switching Undervolt off always stays enabled as the Stock escape hatch, while
-        // switching on waits for any running benchmark/stress/Auto-tune job to finish.
-        let uv_enabled = uv.enabled && self.busy.is_none() && (uv_on || !s.bench.running);
-
-        let row = || {
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .items_center()
-                .gap(px(if spacious { 5. } else { 2. }))
-                .py(px(if spacious { 8. } else { 3. }))
-        };
-        let title = |label: &'static str| {
-            crate::widgets::centered_text(label, 12., 16.)
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(text_strong()))
-        };
-        let status = |label: SharedString, warning: Option<u32>| {
-            div()
-                .text_center()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .text_color(c(warning.unwrap_or_else(muted)))
-                .child(label)
-        };
-        let overlay_label = title("Overlay");
-        let overlay_label = if s.settings.tuning_only {
-            overlay_label
-                .id("quick-overlay-tuning-only")
-                .cursor_pointer()
-                .tab_index(0)
-                .focus_visible(crate::widgets::focus_ring)
-                .on_click(cx.listener(|this, _, _, cx| this.switch_tab(NavTab::Overlay, cx)))
-                .into_any_element()
-        } else {
-            overlay_label.into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .mx(px(9.))
-            .mb(px(if spacious { 16. } else { 12. }))
-            .rounded(px(12.))
-            .bg(crate::widgets::card_bg())
-            .border_1()
-            .border_color(line())
-            .child(
-                row()
-                    .debug_selector(|| "rail-overlay".into())
-                    .child(overlay_label)
-                    .child(switch(
-                        "quick-overlay-switch",
-                        overlay_on,
-                        !s.settings.tuning_only,
-                        cx.listener(|this, _, _, cx| {
-                            this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
-                        }),
-                    ))
-                    .child(status(overlay_sub.into(), None)),
-            )
-            .child(div().mx(px(12.)).h(px(1.)).bg(line()))
-            .child(
-                row()
-                    .debug_selector(|| "rail-undervolt".into())
-                    .child(title("Undervolt"))
-                    .child(switch(
-                        "quick-undervolt-switch",
-                        uv_on,
-                        uv_enabled,
-                        cx.listener(move |this, _, _, cx| {
-                            if uv_on {
-                                this.reset_to_stock(cx);
-                            } else {
-                                this.apply_everyday_profile(cx);
-                            }
-                        }),
-                    ))
-                    .child(status(uv_sub, uv_warn)),
-            )
     }
 
     /// Starred profiles in Favorites; picking one makes it the everyday profile.
@@ -1189,38 +1050,31 @@ mod tests {
         core.refresh_service_state(false);
 
         // Stock and nothing to switch on to.
-        let row = undervolt_row(&core.snapshot());
-        assert!(!row.on && !row.enabled);
-        assert_eq!(row.sub, "Not set up");
-        assert_eq!(row.warning, None);
+        let row = undervolt_switch(&core.snapshot());
+        assert_eq!(row, (false, false));
 
         // Trying a profile: on, and off is always allowed.
         let pid = ProfileId::new("rtx50-gddr7-power-2-moderate").unwrap();
         let profile = core.resolve_profile(&pid).unwrap();
         core.apply_profile(profile.clone(), ApplyMode::Session)
             .unwrap();
-        let row = undervolt_row(&core.snapshot());
-        assert!(row.on && row.enabled);
-        assert_eq!(row.sub, "Until reboot");
+        let row = undervolt_switch(&core.snapshot());
+        assert_eq!(row, (true, true));
 
         // Everyday profile active, then switched off: it stays available to switch back on.
         core.apply_profile(profile, ApplyMode::Daily).unwrap();
-        let row = undervolt_row(&core.snapshot());
-        assert!(row.on && row.enabled);
-        assert_eq!(row.sub, "Every day");
+        let row = undervolt_switch(&core.snapshot());
+        assert_eq!(row, (true, true));
         core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
             .unwrap();
-        let row = undervolt_row(&core.snapshot());
-        assert!(!row.on && row.enabled);
-        assert_eq!(row.sub, "Off");
+        let row = undervolt_switch(&core.snapshot());
+        assert_eq!(row, (false, true));
 
         // Safe mode blocks switching on.
         svc.set_safe_mode(SafeModeReason::Manual, Some(pid));
         core.refresh_service_state(false);
-        let row = undervolt_row(&core.snapshot());
-        assert!(!row.on && !row.enabled);
-        assert_eq!(row.sub, "Safe Mode");
-        assert_eq!(row.warning, Some(CORAL));
+        let row = undervolt_switch(&core.snapshot());
+        assert_eq!(row, (false, false));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

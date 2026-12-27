@@ -12,12 +12,20 @@ use crate::theme::{
 };
 use crate::tuning::preset_for_id;
 use crate::view::MainView;
-use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons};
+use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons, switch};
 
 impl MainView {
-    pub fn render_titlebar(&self, window: &Window) -> Div {
+    pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        let (status_label, status_dot) = status_pill(s);
+        let (status_label, status_dot) = match self.busy {
+            Some("reset") => ("Resetting…".into(), AMBER),
+            Some("undervolt" | "favorite") => ("Applying…".into(), AMBER),
+            _ => status_pill(s),
+        };
+        let (uv_on, uv_ready) = crate::sidebar::undervolt_switch(s);
+        // Switching off stays enabled during a test as the way back to Stock. Switching on waits
+        // for the test to finish.
+        let uv_enabled = uv_ready && self.busy.is_none() && (uv_on || !s.bench.running);
         let maximized = window.is_maximized();
 
         let caption =
@@ -61,10 +69,25 @@ impl MainView {
                             .items_center()
                             .gap(px(8.))
                             .pl(px(13.))
-                            .pr(px(18.))
+                            .pr(px(14.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(crate::sidebar::brand())
                             .child(div().flex_1())
+                            .when(s.mock_mode, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(20.))
+                                        .px(px(7.))
+                                        .rounded(px(5.))
+                                        .bg(ca(AMBER, 0.15))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(AMBER))
+                                        .child(centered_label("Demo data", 10.5, 20.)),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -86,22 +109,38 @@ impl MainView {
                                             .text_size(px(12.))
                                             .text_color(c(text_soft())),
                                     ),
+                            ),
+                    )
+                    // Outside the drag area, or Windows would move the window instead.
+                    .child(
+                        div()
+                            .debug_selector(|| "titlebar-undervolt".into())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .pl(px(14.))
+                            .mr(px(18.))
+                            .border_l_1()
+                            .border_color(line())
+                            .child(
+                                centered_text("Undervolt", 12., 22.)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(text_strong())),
                             )
-                            .when(s.mock_mode, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .h(px(20.))
-                                        .px(px(7.))
-                                        .rounded(px(5.))
-                                        .bg(ca(AMBER, 0.15))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(c(AMBER))
-                                        .child(centered_label("Demo data", 10.5, 20.)),
-                                )
-                            }),
+                            .child(switch(
+                                "undervolt-switch",
+                                uv_on,
+                                uv_enabled,
+                                cx.listener(move |this, _, _, cx| {
+                                    if uv_on {
+                                        this.reset_to_stock(cx);
+                                    } else {
+                                        this.apply_everyday_profile(cx);
+                                    }
+                                }),
+                            )),
                     )
                     .child(caption(
                         "cap-min",
@@ -295,6 +334,9 @@ fn status_pill_for_service(
             mint(),
         ),
         Some(ActiveTuningState::ApplyMismatch { .. }) => ("Settings unconfirmed".into(), AMBER),
+        Some(ActiveTuningState::Stock) if svc.is_some_and(|v| v.daily_profile.is_none()) => {
+            ("Stock · No everyday profile".into(), SLATE)
+        }
         _ => ("Stock".into(), SLATE),
     }
 }
@@ -423,6 +465,20 @@ mod tests {
             .0
             .as_ref(),
             "Applying everyday profile in 12 s"
+        );
+
+        // The reason the Undervolt switch beside it is disabled.
+        svc.safety = SafetyState::Normal;
+        assert_eq!(
+            status_pill_for_service(
+                Some(&svc),
+                TrayVisualState::Stock,
+                SessionKind::Queue,
+                |id| id.to_string(),
+            )
+            .0
+            .as_ref(),
+            "Stock · No everyday profile"
         );
 
         svc.safety = SafetyState::SafeMode {

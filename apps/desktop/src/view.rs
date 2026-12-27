@@ -667,7 +667,7 @@ impl MainView {
         );
     }
 
-    /// Re-apply the stored everyday profile (the sidebar's undervolt switch).
+    /// Re-apply the stored everyday profile (the title bar's Undervolt switch).
     pub fn apply_everyday_profile(&mut self, cx: &mut Context<Self>) {
         let Some(profile) = self
             .snapshot
@@ -898,7 +898,7 @@ impl Render for MainView {
             .font_family(crate::theme::ui_font())
             .text_color(c(text()))
             .flex_col()
-            .child(self.render_titlebar(window))
+            .child(self.render_titlebar(window, cx))
             .child(
                 div()
                     .flex()
@@ -1032,6 +1032,18 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
     core.refresh_components().unwrap();
     let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
     cx.run_until_parked();
+    // The switch inside the Overlay button changes the overlay without opening the page.
+    cx.run_until_parked();
+    let state = |v: &MainView| (v.tab, v.core.snapshot().overlay_visibility_mode);
+    let (tab, mode) = view.read_with(cx, |v, _| state(v));
+    assert_ne!(tab, NavTab::Overlay);
+    let at = cx.debug_bounds("overlay-switch").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    let (after, toggled) = view.read_with(cx, |v, _| state(v));
+    assert_eq!(after, tab);
+    assert_ne!(toggled, mode);
+    cx.simulate_click(at - gpui::point(px(0.), px(30.)), gpui::Modifiers::none());
+    assert_eq!(view.read_with(cx, |v, _| v.tab), NavTab::Overlay);
     view.update(cx, |v, cx| {
         use millivolt_desktop_core::core::{
             AutoTuneGoal as Goal, AutoTuneRecommendation, AutoTuneRecord,
@@ -1171,8 +1183,8 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     });
                     cx.run_until_parked();
                     for selector in [
-                        "rail-overlay",
-                        "rail-undervolt",
+                        "overlay-switch",
+                        "titlebar-undervolt",
                         "favorites-button",
                         "selected-page",
                     ] {
@@ -1189,15 +1201,13 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                             "{selector} at {width} x {height}: {bounds:?}"
                         );
                     }
-                    let overlay = cx.debug_bounds("rail-overlay").unwrap();
-                    let undervolt = cx.debug_bounds("rail-undervolt").unwrap();
+                    let overlay = cx.debug_bounds("overlay-switch").unwrap();
+                    let undervolt = cx.debug_bounds("titlebar-undervolt").unwrap();
                     let quick = cx.debug_bounds("favorites-button").unwrap();
                     assert!(
-                        overlay.bottom() <= undervolt.top() + px(0.01)
-                            && undervolt.bottom() + px(11.) <= quick.top(),
+                        overlay.bottom() < quick.top() && undervolt.bottom() <= px(47.),
                         "{height} {overlay:?} {undervolt:?} {quick:?}"
                     );
-                    assert_eq!(overlay.size, undervolt.size);
                     if page == NavTab::Overlay {
                         let screen = cx.debug_bounds("preview-screen").unwrap();
                         let side = cx.debug_bounds("preview-controls").unwrap();

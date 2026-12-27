@@ -897,7 +897,7 @@ impl AppCore {
     /// Turns the everyday profile off for good: the card goes to stock and the service forgets
     /// the profile, so it isn't applied again at the next sign-in. This is the service's
     /// "apply Stock as Daily"; "Reset GPU to Stock" keeps the everyday profile remembered
-    /// (paused across reboots) so flipping the sidebar Undervolt switch back on restores it.
+    /// (paused across reboots) so flipping the title bar's Undervolt switch back on restores it.
     pub fn clear_everyday_profile(&self) -> Result<ServiceState, ServiceError> {
         let stock = TuningProfile {
             id: ProfileId::new("stock").map_err(|e| ServiceError::Internal {
