@@ -79,6 +79,9 @@ impl MainView {
         existing: Option<&TuningProfile>,
         cx: &mut Context<Self>,
     ) {
+        if existing.is_none() {
+            self.profile_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
         let f = existing.map_or_else(CustomFields::example, CustomFields::from_profile);
         let name = cx.new(|cx| TextField::new(cx, &f.name, "").max_chars(48));
         let mv = cx.new(|cx| TextField::new(cx, &f.mv, "").digits(4).suffix("mV"));
@@ -1680,38 +1683,37 @@ impl MainView {
             1 => "1 saved profile".to_owned(),
             n => format!("{n} saved profiles"),
         };
-        let mut rows: Vec<AnyElement> = vec![
-            div()
-                .flex()
-                .when(self.split_profiles(), |d| d.flex_col())
-                .items_center()
-                .gap(px(12.))
-                .min_h(px(46.))
-                .px(px(14.))
-                .py(px(10.))
-                .child(
-                    div()
-                        .when(!self.split_profiles(), |d| d.flex_1())
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(div().text_size(px(13.)).text_color(c(text())).child(count))
-                        .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
-                )
-                .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
-                    "new-custom",
-                    icons::PLUS,
-                    "New profile",
-                    Btn::Secondary,
-                    // Greyed out while the blank form is open right under it (its own
-                    // Cancel closes it). While a profile is being edited it switches to a
-                    // blank form.
-                    !new_open,
-                    cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
-                )))
-                .into_any_element(),
-        ];
+        let toolbar = div()
+            .flex()
+            .when(self.split_profiles(), |d| d.flex_col())
+            .items_center()
+            .gap(px(12.))
+            .min_h(px(46.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(
+                div()
+                    .when(!self.split_profiles(), |d| d.flex_1())
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().text_size(px(13.)).text_color(c(text())).child(count))
+                    .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
+            )
+            .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
+                "new-custom",
+                icons::PLUS,
+                "New profile",
+                Btn::Secondary,
+                // Greyed out while the blank form is open right under it (its own
+                // Cancel closes it). While a profile is being edited it switches to a
+                // blank form.
+                !new_open,
+                cx.listener(|this, _, _, cx| this.open_custom_form(None, cx)),
+            )))
+            .into_any_element();
+        let mut rows = Vec::new();
         if let Some(note) = self.import_preview_with_profiles() {
             rows.push(note.px(px(14.)).py(px(10.)).into_any_element());
         }
@@ -2092,8 +2094,29 @@ impl MainView {
                 );
             }
         }
-        if !cards_view || cards.is_empty() {
+        if saved == 0 && cards.is_empty() {
+            rows.insert(0, toolbar);
             return grouped(rows);
+        }
+        // Keep the toolbar and the page below the collection stationary in both views.
+        let collection = |body: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(grouped(vec![toolbar]))
+                .child(
+                    div()
+                        .id("saved-profiles")
+                        .h(px(302.))
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.profile_scroll)
+                        .child(body),
+                )
+        };
+        if !cards_view || cards.is_empty() {
+            return collection(grouped(rows));
         }
         // The edit form opens right below the row of the card it edits, across the whole grid.
         let columns = if self.narrow || self.split_profiles() {
@@ -2111,18 +2134,20 @@ impl MainView {
                     .into_any_element(),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(grouped(rows))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(columns as u16)
-                    .gap(px(10.))
-                    .children(cards),
-            )
+        collection(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .when(!rows.is_empty(), |d| d.child(grouped(rows)))
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(columns as u16)
+                        .gap(px(10.))
+                        .children(cards),
+                ),
+        )
     }
 
     /// **Cards** or **List** beside the Custom profiles buttons.
@@ -2138,6 +2163,7 @@ impl MainView {
             true,
             move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| {
+                    this.profile_scroll.set_offset(gpui::point(px(0.), px(0.)));
                     this.edit_settings(cx, move |core| core.set_profiles_view(v));
                 });
             },
@@ -2262,7 +2288,11 @@ impl MainView {
         let reveal = form.reveal.clone();
         let split = self.split_profiles();
         let form_is_new = form.editing.is_none();
-        let handle = self.scroll_handles[self.tab as usize].clone();
+        let handle = if self.snapshot.settings.custom_profiles.is_empty() {
+            self.scroll_handles[self.tab as usize].clone()
+        } else {
+            self.profile_scroll.clone()
+        };
         div()
             .on_children_prepainted(move |bounds, window, _| {
                 let tries = reveal.replace(0);

@@ -8,7 +8,7 @@ use crate::{
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icon_button, icons, page_header, row, section_label_with, segmented, star_button, switch,
+        icon_button, icons, page_header, section_label_with, segmented, star_button, switch,
     },
 };
 use gpui::{
@@ -310,7 +310,7 @@ fn intro() -> Div {
     let steps = [
         (
             "Measure Stock",
-            "Cold Current measures performance and power in the background.",
+            "Cold Current measures speed and power.",
             vec![(
                 cyan(),
                 vec![
@@ -330,7 +330,7 @@ fn intro() -> Div {
         ),
         (
             "Tune voltage and clock speed",
-            "Millivolt tests different settings under changing loads.",
+            "Millivolt varies the load to test each setting.",
             vec![
                 (
                     SLATE,
@@ -344,7 +344,7 @@ fn intro() -> Div {
         ),
         (
             "Verify and compare",
-            "See how the tested profile compares with Stock in FPS and watts.",
+            "Compare FPS and watts with Stock.",
             vec![
                 (SLATE, vec![(0., 0.1), (0.65, 0.1)]),
                 (cyan(), vec![(0., 0.27), (0.8, 0.27)]),
@@ -360,7 +360,8 @@ fn intro() -> Div {
             .map(|(i, (label, desc, lines))| {
                 line_up()
                     .px(px(18.))
-                    .py(px(17.))
+                    .min_h(px(82.))
+                    .py(px(6.))
                     .gap(px(16.))
                     .child(
                         div()
@@ -395,7 +396,7 @@ fn intro() -> Div {
             })
             .collect(),
     )
-    .mt(px(18.))
+    .debug_selector(|| "tune-steps".into())
 }
 /// `power` reads a change within the measurement noise as [`SAME_POWER_AS_STOCK`].
 fn comparison(
@@ -1221,25 +1222,48 @@ impl MainView {
         let chosen = self.tune_goal_list();
         let mut goal_indices: Vec<usize> = (0..Goal::ALL.len()).collect();
         goal_indices.sort_by_key(|&i| goal_display_rank(Goal::ALL[i]));
-        let mut rows: Vec<gpui::AnyElement> = goal_indices
+        let rows: Vec<gpui::AnyElement> = goal_indices
             .into_iter()
             .map(|i| {
                 let g = Goal::ALL[i];
                 let on = self.tune_goals[i];
-                row(
-                    g.name(),
-                    Some(goal_note(g).into()),
-                    switch(
-                        SharedString::from(format!("tune-goal-{i}")),
-                        on,
-                        self.busy.is_none(),
-                        cx.listener(move |this, _, _, cx| {
-                            this.tune_goals[i] = !on;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .into_any_element()
+                div()
+                    .relative()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(gpui::rgb(0x162e33))
+                    .child(crate::alpine::landscape(goal_display_rank(g)))
+                    .child(
+                        line_up()
+                            .relative()
+                            .min_h(px(76.))
+                            .px(px(18.))
+                            .py(px(8.))
+                            .bg(gpui::rgba(0x00000030))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_color(gpui::rgb(0xffffff))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(15.))
+                                            .child(g.name()),
+                                    )
+                                    .child(div().mt(px(3.)).text_size(px(12.)).child(goal_note(g))),
+                            )
+                            .child(switch(
+                                SharedString::from(format!("tune-goal-{i}")),
+                                on,
+                                self.busy.is_none(),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.tune_goals[i] = !on;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .into_any_element()
             })
             .collect();
         let summary = match chosen.len() {
@@ -1254,23 +1278,28 @@ impl MainView {
                 }
             ),
         };
-        rows.push(
-            div()
-                .px(px(14.))
-                .py(px(10.))
-                .text_size(px(12.))
-                .text_color(c(if chosen.is_empty() {
-                    AMBER_TEXT
-                } else {
-                    muted()
-                }))
-                .child(summary)
-                .into_any_element(),
-        );
         div()
             .mt(px(18.))
-            .child(title("Which results do you want?").mb(px(8.)))
-            .child(grouped(rows))
+            .child(crate::alpine::heading("Choose results").mb(px(10.)))
+            .child(
+                div()
+                    .debug_selector(|| "tune-goals".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .text_size(px(12.))
+                    .text_color(c(if chosen.is_empty() {
+                        AMBER_TEXT
+                    } else {
+                        muted()
+                    }))
+                    .child(summary),
+            )
     }
 
     fn tune_button(
@@ -1656,8 +1685,14 @@ impl MainView {
                     AMBER_TEXT,
                 );
                 page = page
-                    .child(intro())
-                    .child(self.tune_goal_picker(cx))
+                    .child(crate::alpine::paired(
+                        self.split_tuning,
+                        div()
+                            .mt(px(18.))
+                            .child(crate::alpine::heading("How it works").mb(px(10.)))
+                            .child(intro()),
+                        self.tune_goal_picker(cx),
+                    ))
                     .child(
                         div()
                             .mt(px(17.))

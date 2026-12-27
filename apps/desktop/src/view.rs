@@ -65,6 +65,7 @@ pub struct MainView {
     pub core: Arc<AppCore>,
     pub snapshot: DesktopStateSnapshot,
     pub tab: NavTab,
+    pub(crate) profile_scroll: ScrollHandle,
     /// One scroll handle per sidebar page so each tab remembers its own scroll offset.
     pub(crate) scroll_handles: [ScrollHandle; NavTab::COUNT],
     /// Window uses the Mica backdrop (Windows 11 22H2+), so the root paints a translucent tint.
@@ -259,6 +260,7 @@ impl MainView {
             history_task: None,
             core,
             tab: NavTab::Tuning,
+            profile_scroll: ScrollHandle::new(),
             scroll_handles: std::array::from_fn(|_| ScrollHandle::new()),
             mica,
             slider_bounds,
@@ -1172,10 +1174,44 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         assert_eq!(art.bottom(), metrics.bottom());
                         assert!(art.right() < metrics.left() && metrics.right() <= px(width));
                     }
+                    if page == NavTab::AutoTune {
+                        view.update(cx, |v, cx| {
+                            v.tune_history_open = false;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        let steps = cx.debug_bounds("tune-steps").unwrap();
+                        let goals = cx.debug_bounds("tune-goals").unwrap();
+                        if width >= 1050. {
+                            assert_eq!(steps.top(), goals.top());
+                            assert!(steps.right() < goals.left());
+                            assert!(
+                                (steps.bottom() - goals.bottom()).abs() <= px(3.),
+                                "{steps:?} {goals:?}"
+                            );
+                        } else {
+                            assert!(steps.bottom() <= goals.top());
+                        }
+                    }
                     if page == NavTab::Tuning {
                         let before = cx.debug_bounds("preset-column").unwrap();
                         let profiles = cx.debug_bounds("profile-column").unwrap();
                         assert_eq!(profiles.left() >= before.right(), width >= 1050.);
+                        for mode in [
+                            millivolt_shared::CollectionView::Cards,
+                            millivolt_shared::CollectionView::List,
+                        ] {
+                            view.update(cx, |v, cx| {
+                                v.snapshot.settings.profiles_view = mode;
+                                cx.notify();
+                            });
+                            cx.run_until_parked();
+                            assert_eq!(profiles, cx.debug_bounds("profile-column").unwrap());
+                            assert!(
+                                view.read_with(cx, |v, _| v.profile_scroll.max_offset().y > px(0.)
+                                    || mode == millivolt_shared::CollectionView::List)
+                            );
+                        }
                         view.update(cx, |v, cx| v.open_custom_form(None, cx));
                         cx.run_until_parked();
                         let after = cx.debug_bounds("preset-column").unwrap();
