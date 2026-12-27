@@ -365,10 +365,9 @@ pub fn hero(
         .justify_center()
         .child(
             div()
-                .font_family("Georgia")
                 .text_size(px(size))
                 .line_height(px(size * 1.12))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(text_strong()))
                 .child(name),
         )

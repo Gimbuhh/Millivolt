@@ -1005,11 +1005,11 @@ impl MainView {
                     FontWeight::SEMIBOLD
                 })
                 .text_color(c(if measured {
-                    0xaafee1
+                    mint()
                 } else if header {
                     muted()
                 } else {
-                    0xffffff
+                    text_strong()
                 }))
                 .child(text)
         };
@@ -1040,8 +1040,17 @@ impl MainView {
             .as_ref()
             .and_then(|id| preset_for_id(&self.snapshot.vetted_presets, id.as_str()));
         let mut measured = false;
+        let mode = crate::theme::active_theme();
         for goal in GOALS {
             let selected = self.goal == Some(goal);
+            let goal_color = crate::theme::accent_color(
+                mode,
+                match goal {
+                    PresetGoal::DeepPowerCut => millivolt_shared::AppAccent::Jade,
+                    PresetGoal::PowerCutSamePerf => millivolt_shared::AppAccent::Glacier,
+                    PresetGoal::PerfBoost => millivolt_shared::AppAccent::Lavender,
+                },
+            );
             let active_badge = active_preset
                 .filter(|p| p.goal == goal && p.family == family)
                 .map(|p| {
@@ -1064,13 +1073,12 @@ impl MainView {
                 };
                 (w.into(), f.into())
             };
-            let accent = if selected { 0xadffdf } else { 0xffffff };
             let title_el = div()
                 .h(px(22.))
                 .line_height(crate::theme::cap_centered_line_height(14., 22.))
                 .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(accent))
+                .text_color(c(text_strong()))
                 .child(title);
             let heading = match active_badge {
                 Some(label) => div()
@@ -1078,7 +1086,7 @@ impl MainView {
                     .items_center()
                     .gap(px(8.))
                     .child(title_el)
-                    .child(badge(label, 0xafffe2)),
+                    .child(badge(label, mint())),
                 None => title_el,
             };
             let summary = div()
@@ -1088,72 +1096,59 @@ impl MainView {
                 .flex_col()
                 .gap(px(3.))
                 .child(heading)
-                .child(div().text_size(px(12.)).text_color(c(0xf5f5f5)).child(body));
+                .child(div().text_size(px(12.)).text_color(c(muted())).child(body));
             let radio = div()
                 .ml(px(12.))
                 .size(px(16.))
                 .flex_none()
                 .rounded_full()
                 .border_1()
-                .border_color(c(if selected { 0xafffe2 } else { 0xeeeeee }))
+                .border_color(if selected {
+                    c(goal_color)
+                } else {
+                    line_strong()
+                })
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(selected, |d| {
-                    d.child(div().size(px(7.)).rounded_full().bg(c(0xafffe2)))
+                    d.child(div().size(px(7.)).rounded_full().bg(c(goal_color)))
                 });
             let row = div()
                 .id(SharedString::from(format!("goal-{goal:?}")))
                 .flex()
                 .items_center()
                 .px(px(17.))
-                .relative()
-                .overflow_hidden()
-                .min_h(px(if compact { 64. } else { 80. }))
+                .min_h(px(if compact { 64. } else { 76. }))
                 .py(px(8.))
-                .child(crate::alpine::landscape(match goal {
-                    PresetGoal::DeepPowerCut => 0,
-                    PresetGoal::PowerCutSamePerf => 1,
-                    PresetGoal::PerfBoost => 2,
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(px(12.))
-                        .bg(ca(0x061516, 0.44)),
-                )
+                .rounded(crate::theme::goal_radius())
+                .border_1()
+                .when(selected, |d| {
+                    d.bg(ca(goal_color, 0.10))
+                        .border_color(ca(goal_color, 0.65))
+                })
+                .when(!selected, |d| {
+                    d.bg(card_bg()).border_color(line()).hover(|h| {
+                        h.bg(ca(goal_color, 0.06))
+                            .border_color(ca(goal_color, 0.35))
+                    })
+                })
                 .tab_index(0)
                 .focus_visible(crate::widgets::focus_ring)
-                .rounded(crate::theme::goal_radius())
-                .group("goal-card")
                 .cursor_pointer()
                 .child(
                     div()
                         .mr(px(12.))
-                        .child(ico(goal_icon(goal), 17.).text_color(c(accent))),
+                        .child(ico(goal_icon(goal), 17.).text_color(if selected {
+                            c(goal_color)
+                        } else {
+                            ca(goal_color, 0.80)
+                        })),
                 )
                 .child(summary)
                 .child(cell(power, 88., false, comparison.is_some()))
                 .child(cell(fps, 78., false, comparison.is_some()))
                 .child(radio)
-                .child(
-                    // Drawn over the artwork, so a card keeps its size when picked.
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(crate::theme::goal_radius())
-                        .border_2()
-                        .border_color(white(0.))
-                        .when(selected, |d| d.border_color(c(0xafffe2)))
-                        .when(!selected, |d| {
-                            d.group_hover("goal-card", |h| h.border_color(ca(0xeeeeee, 0.6)))
-                        }),
-                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.goal = toggle_goal_selection(this.goal, goal);
                     cx.notify();
@@ -1884,10 +1879,17 @@ impl MainView {
             let delta = self.hero_delta(&profile.id);
             let drop_id = profile.id.clone();
             let grip = (saved > 1).then(|| reorder_grip(profile).into_any_element());
+            let active_tint = if crate::theme::active_theme() == millivolt_shared::AppTheme::Dark {
+                0.08
+            } else {
+                0.06
+            };
             cards.push(
                 profile_card(profile, grip, None, delta, evidence, tools, control)
-                    .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
-                    .when(editing_this, |d| d.border_color(ca(cyan(), 0.7)))
+                    .when(is_active, |d| {
+                        d.border_color(ca(mint(), 0.72)).bg(ca(mint(), active_tint))
+                    })
+                    .when(editing_this, |d| d.border_color(ca(cyan(), 0.85)))
                     .when(saved > 1, |d| {
                         d.drag_over::<DraggedProfile>(|style, _, _, _| {
                             style.bg(ca(cyan(), 0.08)).border_color(ca(cyan(), 0.45))

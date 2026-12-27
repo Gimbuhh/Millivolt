@@ -637,7 +637,7 @@ impl MainView {
                 div().relative().overflow_hidden().rounded(px(12.)).bg(c(0x173434))
                 .child(crate::alpine::landscape(result.goals.first().copied().map_or(1,goal_display_rank)))
                 .child(div().relative().px(px(15.)).py(px(16.)).flex().flex_col().gap(px(4.)).text_color(c(0xffffff))
-                .child(div().font_family("Georgia").text_size(px(23.)).child(heading))
+                .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(heading))
                 .child(div().text_size(px(12.)).child("Verification passed"))),
             )
             .child(note(detail))
@@ -1225,8 +1225,9 @@ impl MainView {
     }
 
     /// One switch per result, in Efficiency -> Balanced -> Performance order, with what each
-    /// gives and how long the search takes.
-    fn tune_goal_picker(&self, cx: &mut Context<Self>) -> Div {
+    /// gives and how long the search takes. Returns `(cards, summary)` so the caller can pair
+    /// the cards with `How it works` in a shared row on wide windows.
+    fn tune_goal_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let chosen = self.tune_goal_list();
         let mut goal_indices: Vec<usize> = (0..Goal::ALL.len()).collect();
         goal_indices.sort_by_key(|&i| goal_display_rank(Goal::ALL[i]));
@@ -1237,6 +1238,8 @@ impl MainView {
                 let on = self.tune_goals[i];
                 div()
                     .relative()
+                    .flex()
+                    .flex_1()
                     .rounded(px(12.))
                     .overflow_hidden()
                     .bg(gpui::rgb(0x162e33))
@@ -1244,6 +1247,7 @@ impl MainView {
                     .child(
                         line_up()
                             .relative()
+                            .flex_1()
                             .min_h(px(76.))
                             .px(px(18.))
                             .py(px(8.))
@@ -1295,28 +1299,22 @@ impl MainView {
                 }
             ),
         };
-        div()
-            .mt(px(18.))
-            .child(crate::alpine::heading("Choose results").mb(px(10.)))
-            .child(
-                div()
-                    .debug_selector(|| "tune-goals".into())
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .mt(px(10.))
-                    .text_size(px(12.))
-                    .text_color(c(if chosen.is_empty() {
-                        AMBER_TEXT
-                    } else {
-                        muted()
-                    }))
-                    .child(summary),
-            )
+        let cards = div()
+            .debug_selector(|| "tune-goals".into())
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .children(rows);
+        let summary_el = div()
+            .mt(px(10.))
+            .text_size(px(12.))
+            .text_color(c(if chosen.is_empty() {
+                AMBER_TEXT
+            } else {
+                muted()
+            }))
+            .child(summary);
+        (cards, summary_el)
     }
 
     fn tune_button(
@@ -1698,15 +1696,41 @@ impl MainView {
                     "Fans get loud, and the card may whine or buzz under load. Both are normal. Your displays can turn off, but Millivolt keeps the PC awake until the search ends. The screen may go black during a driver reset. If your PC restarts, reopen Millivolt and choose Resume.",
                     AMBER_TEXT,
                 );
+                let (goal_cards, goal_summary) = self.tune_goal_parts(cx);
+                let intro_and_goals = if self.split_tuning {
+                    div()
+                        .mt(px(18.))
+                        .flex()
+                        .flex_col()
+                        .child(crate::alpine::paired(
+                            true,
+                            crate::alpine::heading("How it works").mb(px(10.)),
+                            crate::alpine::heading("Choose results").mb(px(10.)),
+                        ))
+                        .child(crate::alpine::paired(
+                            true,
+                            div().flex().flex_col().child(intro().flex_grow(1.)),
+                            div().flex().flex_col().child(goal_cards.flex_grow(1.)),
+                        ))
+                        .child(crate::alpine::paired(true, div(), goal_summary))
+                } else {
+                    div()
+                        .child(
+                            div()
+                                .mt(px(18.))
+                                .child(crate::alpine::heading("How it works").mb(px(10.)))
+                                .child(intro()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(18.))
+                                .child(crate::alpine::heading("Choose results").mb(px(10.)))
+                                .child(goal_cards)
+                                .child(goal_summary),
+                        )
+                };
                 page = page
-                    .child(crate::alpine::paired(
-                        self.split_tuning,
-                        div()
-                            .mt(px(18.))
-                            .child(crate::alpine::heading("How it works").mb(px(10.)))
-                            .child(intro()),
-                        self.tune_goal_picker(cx),
-                    ))
+                    .child(intro_and_goals)
                     .child(
                         div()
                             .mt(px(16.))

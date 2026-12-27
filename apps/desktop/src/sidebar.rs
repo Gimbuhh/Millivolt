@@ -1,4 +1,4 @@
-//! Navigation, the overlay switch, favorite profiles and the footer GPU trend.
+//! Navigation, favorite profiles and the footer GPU trend.
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
@@ -8,14 +8,14 @@ use gpui::{
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, favorite_entries};
 use millivolt_desktop_core::trend::{GpuTrend, TREND_WINDOW_MS};
-use millivolt_shared::{ActiveTuningState, OverlayVisibilityMode, SafetyState, SessionKind};
+use millivolt_shared::{ActiveTuningState, SafetyState, SessionKind};
 
 use crate::theme::{
     AMBER, CORAL, c, ca, cyan, faint, gpu_accent, line, mint, muted, text, text_strong, white,
 };
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab};
-use crate::widgets::{Btn, button_sm, centered_label, ico, icons, switch};
+use crate::widgets::{Btn, button_sm, centered_label, ico, icons};
 
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
 pub const SIDEBAR_WIDTH: f32 = 98.;
@@ -124,9 +124,9 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        // Reserve room for the padding and the Overlay switch before sizing the seven buttons.
-        let item_h = ((h - 64.) / 7.).floor().clamp(36., 68.);
-        let spacious = item_h >= 54.;
+        // Reserve room for padding and the three section labels before sizing the seven buttons.
+        let item_h = ((h - 132.) / 7.).floor().clamp(36., 64.);
+        let spacious = item_h >= 52.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -140,11 +140,12 @@ impl MainView {
             .overflow_y_scroll()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .pb(px(if spacious { 12. } else { 2. }))
+            .pt(px(if spacious { 12. } else { 4. }))
+            .pb(px(if spacious { 10. } else { 4. }))
             .border_r_1()
             .border_color(line())
             .bg(crate::theme::sidebar_bg())
-            .pt(px(if spacious { 14. } else { 2. }))
+            .child(self.nav_section("UNDERVOLT", true, spacious))
             .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, item_h, cx))
             .child(self.nav_item(
                 NavTab::AutoTune,
@@ -155,6 +156,7 @@ impl MainView {
                 item_h,
                 cx,
             ))
+            .child(self.nav_section("TEST", false, spacious))
             .child(self.nav_item(
                 NavTab::Benchmark,
                 "Benchmark",
@@ -173,8 +175,22 @@ impl MainView {
                 item_h,
                 cx,
             ))
-            .child(self.overlay_nav_item(item_h, cx))
-            .child(div().flex_1().min_h(px(4.)))
+            .child(div().flex_1().min_h(px(6.)))
+            .child(self.nav_section("APP", false, spacious))
+            .child(
+                self.nav_item(
+                    NavTab::Overlay,
+                    "Overlay",
+                    icons::OVERLAY,
+                    0,
+                    false,
+                    item_h,
+                    cx,
+                )
+                .when(self.tab != NavTab::Overlay, |d| {
+                    d.debug_selector(|| "nav-overlay".into())
+                }),
+            )
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -200,36 +216,22 @@ impl MainView {
             ))
     }
 
-    /// The Overlay page button with the overlay's on/off switch (same toggle as the hotkey) below
-    /// its label. While **Tuning only** is on, the switch is disabled and a click opens the page.
-    fn overlay_nav_item(&self, item_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = &self.snapshot;
-        let gap = if item_h >= 54. { 5. } else { 1. };
-        self.nav_item(
-            NavTab::Overlay,
-            "Overlay",
-            icons::OVERLAY,
-            0,
-            false,
-            item_h,
-            cx,
-        )
-        // Taller by exactly the switch, so the icon and label keep their place in the row.
-        .h(px(item_h + gap + 22.))
-        .child(
-            switch(
-                "overlay-switch",
-                s.overlay_visibility_mode != OverlayVisibilityMode::Off,
-                !s.settings.tuning_only,
-                cx.listener(|this, _, _, cx| {
-                    // The row behind the switch opens the page.
-                    cx.stop_propagation();
-                    this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
-                }),
-            )
-            .mt(px(2.))
-            .debug_selector(|| "overlay-switch".into()),
-        )
+    fn nav_section(&self, label: &'static str, first: bool, spacious: bool) -> Div {
+        div()
+            .w_full()
+            .text_center()
+            .mt(px(if first {
+                0.
+            } else if spacious {
+                22.
+            } else {
+                8.
+            }))
+            .mb(px(if spacious { 6. } else { 2. }))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(muted()))
+            .child(label)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -244,7 +246,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let active = self.tab == tab;
-        let spacious = item_h >= 54.;
+        let spacious = item_h >= 52.;
         let icon_sz = if spacious { 20. } else { 17. };
         div()
             .id(label)
@@ -266,9 +268,9 @@ impl MainView {
                         div()
                             .absolute()
                             .left_0()
-                            .top(px((item_h - 34.) / 2.))
+                            .top(px((item_h - 32.) / 2.))
                             .w(px(3.))
-                            .h(px(34.))
+                            .h(px(32.))
                             .rounded_full()
                             .bg(c(mint())),
                     )
