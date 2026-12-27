@@ -787,3 +787,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal. The upgrade kept the trusted state and the settings file.
 * **Settings from v1.4.1:** the v1.4.1 app opened with a prepared `settings.json` (Graphite theme, **List** view, the overlay always on, F7 and Ctrl+Alt+2 shortcuts, a custom profile as favorite). After the upgrade the new app opened twice in **Dark** with the profile, its star and the overlay in place (screenshots reviewed). No setting was lost and no damaged-file message appeared. The app did not rewrite the file, so the old theme name stayed in it.
 * **Not tested:** changing and saving a setting after the upgrade, pressing the shortcuts, PresentMon, tuning, and Windows 10.
+
+## v1.5.0 release candidate (2026-12-27)
+
+* **Installer:** 16,167,909 bytes, SHA-256 `79e86e3131d4e6120536bfcfac4c241f2d329900e7d39b3c3eadc6ef7ee1b8e5`, built locally from `a366097`, which includes the service fixes from #84. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 763 workspace tests (14 hardware tests ignored), the desktop tests in a release build, the notices check and the game interaction checks passed. The Stream Deck checks and packaging (22 tests) passed on `4824b34`; the plugin didn't change after that.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal.
+* **Not tested:** removal with **Select all**, the settings screenshots from the earlier check, a live GPU, a driver reset, Auto-tune, a game, and Windows 10.
