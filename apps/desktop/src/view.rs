@@ -1052,6 +1052,7 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
             measured.fps += i as f64;
             measured.watts -= 20.;
             let mut custom = profile.clone();
+            custom.id = millivolt_shared::ProfileId::new(format!("layout-{i}")).unwrap();
             custom.name = format!("Auto-tuned {} ({})", i + 1, goal.name());
             custom.curve = millivolt_shared::CurveSpec::Custom {
                 max_mv: 850 + i as u32 * 50,
@@ -1124,6 +1125,8 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
             restore_status: Default::default(),
             baseline_driver_reset_unix_s: None,
         }];
+        v.bench.presets_open = Some(true);
+        v.stress.presets_open = Some(true);
         v.expanded_tune_run = Some(run.id.clone());
         v.tune_history = vec![run];
         cx.notify();
@@ -1227,6 +1230,15 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                             assert_eq!((l.top(), l.bottom()), (r.top(), r.bottom()));
                             assert!((l.size.width - r.size.width).abs() <= px(1.));
                         }
+                    }
+                    if matches!(page, NavTab::Benchmark | NavTab::StressTest) {
+                        let profile = cx.debug_bounds("picker-first").unwrap();
+                        let gentle = cx.debug_bounds("picker-gentle").unwrap();
+                        let max = cx.debug_bounds("picker-max").unwrap();
+                        assert_eq!(gentle.top(), max.top());
+                        assert!((gentle.size.width - max.size.width).abs() <= px(1.));
+                        assert!((max.right() - profile.right()).abs() <= px(1.));
+                        assert!(gentle.size.width >= px(67.), "{width}: {gentle:?}");
                     }
                     if width >= 1050. && matches!(page, NavTab::Benchmark | NavTab::StressTest) {
                         let mut sessions = Vec::new();

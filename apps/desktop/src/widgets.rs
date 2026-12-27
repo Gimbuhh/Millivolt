@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
-    inset, line, line_strong, mint, muted, section, text, text_soft, text_strong, white,
+    inset, line, line_strong, muted, section, text, text_soft, text_strong, white,
 };
 
 /// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
@@ -294,7 +294,60 @@ pub fn row(
         .child(control)
 }
 
-/// Render the confirmed state directly, including on rapid reversals.
+#[derive(Clone, Copy)]
+struct SwitchMotion {
+    from: f32,
+    target: f32,
+    started: std::time::Instant,
+}
+
+impl SwitchMotion {
+    fn sample(previous: Option<Self>, on: bool, now: std::time::Instant) -> (f32, Self) {
+        let target = f32::from(on);
+        let Some(motion) = previous else {
+            return (
+                target,
+                Self {
+                    from: target,
+                    target,
+                    started: now,
+                },
+            );
+        };
+        let t = (now.duration_since(motion.started).as_secs_f32() / 0.160).min(1.);
+        let eased = t * t * (3. - 2. * t);
+        let position = motion.from * (1. - eased) + motion.target * eased;
+        if motion.target == target {
+            (position, motion)
+        } else {
+            (
+                position,
+                Self {
+                    from: position,
+                    target,
+                    started: now,
+                },
+            )
+        }
+    }
+}
+
+#[test]
+fn switch_reverses_from_current_position_and_settles() {
+    let start = std::time::Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    let sample = SwitchMotion::sample;
+    let (pos, off) = sample(None, false, start);
+    assert_eq!(pos, 0.);
+    assert_eq!(sample(None, true, start).0, 1.);
+    let (_, forward) = sample(Some(off), true, start);
+    let (mid, reverse) = sample(Some(forward), false, at(80));
+    assert_eq!(mid, 0.5);
+    assert_eq!(sample(Some(reverse), false, at(160)).0, 0.25);
+    assert_eq!(sample(Some(reverse), false, at(240)).0, 0.);
+}
+
+/// Paint movement inside a fixed hit area. GPUI drops the motion when the switch leaves the page.
 pub fn switch(
     id: impl Into<ElementId>,
     on: bool,
@@ -307,20 +360,39 @@ pub fn switch(
         .w(px(36.))
         .h(px(20.))
         .rounded_full()
-        .flex()
-        .items_center()
-        .px(px(2.))
-        .bg(if on {
-            c(crate::theme::switch_on())
-        } else {
-            white(0.13)
-        })
-        .when(on, |d| d.justify_end())
-        .child(div().size(px(16.)).flex_none().rounded_full().bg(c(if on {
-            crate::theme::palette().primary_text
-        } else {
-            text_strong()
-        })));
+        .bg(white(0.13))
+        .child(
+            gpui::canvas(
+                move |_, window, _| {
+                    window.with_global_id("switch-motion".into(), |id, window| {
+                        window.with_element_state(id, |previous, _| {
+                            SwitchMotion::sample(previous, on, std::time::Instant::now())
+                        })
+                    })
+                },
+                move |bounds, t, window, _| {
+                    if t != f32::from(on) {
+                        window.request_animation_frame();
+                    }
+                    window.paint_quad(
+                        gpui::fill(bounds, ca(crate::theme::switch_on(), t)).corner_radii(px(10.)),
+                    );
+                    let knob = gpui::Bounds::new(
+                        gpui::point(bounds.left() + px(2. + 16. * t), bounds.top() + px(2.)),
+                        gpui::size(px(16.), px(16.)),
+                    );
+                    let ink = c(text_strong()).blend(ca(crate::theme::palette().primary_text, t));
+                    // Keep the thumb distinct as its brightness crosses the track's.
+                    window.paint_quad(
+                        gpui::fill(knob, ink)
+                            .corner_radii(px(8.))
+                            .border_widths(px(1.))
+                            .border_color(ca(0, 1.4 * t * (1. - t))),
+                    );
+                },
+            )
+            .size_full(),
+        );
     if enabled {
         tab_stop(base).cursor_pointer().on_click(on_click)
     } else {
@@ -757,17 +829,6 @@ pub fn chip(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    chip_tagged(id, label, None, on, on_click)
-}
-
-/// [`chip`] with a small trailing tag such as "Everyday".
-pub fn chip_tagged(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    tag: Option<&'static str>,
-    on: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -795,21 +856,6 @@ pub fn chip_tagged(
                 .hover(|s| s.border_color(white(0.2)))
         })
         .child(centered_label(label.into(), 12., 24.))
-        .when_some(tag, |d, tag| {
-            d.child(
-                div()
-                    .flex_none()
-                    .h(px(16.))
-                    .px(px(6.))
-                    .ml(px(1.))
-                    .rounded_full()
-                    .bg(ca(mint(), 0.14))
-                    .text_color(c(mint()))
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(centered_label(tag, 10.5, 16.)),
-            )
-        })
         .on_click(on_click)
 }
 

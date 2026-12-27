@@ -21,8 +21,8 @@ use crate::benchmark::{
     caps_text, clock, goal_header, millivolt_bench_time, step_text, window_button,
 };
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, inset, line_strong, mint,
-    muted, text, text_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, inset, mint, muted, text,
+    text_strong, white,
 };
 use crate::tuning::preset_for_id;
 use crate::view::{MainView, NavTab};
@@ -53,7 +53,7 @@ pub struct StressForm {
     /// Whether the collapsible "What it runs" explanation is expanded.
     details_open: bool,
     /// **Presets** opened or closed by the user (`None` = automatic).
-    presets_open: Option<bool>,
+    pub(super) presets_open: Option<bool>,
 }
 
 impl StressForm {
@@ -722,27 +722,23 @@ impl MainView {
                 .py(px(12.))
                 .cursor_pointer()
                 .hover(|s| s.bg(white(0.03)))
-                .child(goal_header(
-                    icons::STOCK,
-                    "Stock",
-                    "Test the factory GPU and memory settings",
-                ))
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
+                .gap(px(10.))
+                .pl(px(25.))
+                .child(crate::benchmark::pick_indicator(stock, true))
                 .child(
                     div()
-                        .size(px(24.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(stock, |d| {
-                            d.bg(c(cyan())).child(
-                                ico(icons::CHECK, 12.)
-                                    .text_color(c(crate::theme::palette().primary_text)),
-                            )
-                        })
-                        .when(!stock, |d| {
-                            d.border_2().border_color(line_strong()).bg(c(inset()))
-                        }),
+                        .flex_1()
+                        .text_size(px(13.))
+                        .text_color(c(text_strong()))
+                        .child("Stock")
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(c(muted()))
+                                .child("Factory GPU and memory settings"),
+                        ),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stress.target = StressTarget::Stock;

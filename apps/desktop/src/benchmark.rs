@@ -5,8 +5,7 @@
 //! desktop backend and keeps going while the window is closed.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Stateful, Window,
-    div, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, Hsla, SharedString, Stateful, div, prelude::*, px,
 };
 use millivolt_desktop_core::core::BenchExportFormat;
 use millivolt_shared::{
@@ -26,9 +25,9 @@ use crate::tuning::{
 };
 use crate::view::MainView;
 use crate::widgets::{
-    Btn, ICO_HOST, badge, banner, banner_text, button, button_sm, centered_text, chip, chip_tagged,
-    dropdown, group, grouped, ico, ico_hover, icon_button, icons, keycaps, menu_item, menu_panel,
-    page_header, row, section_label, section_label_with, segmented, select_trigger,
+    Btn, ICO_HOST, badge, banner, banner_text, button, button_sm, chip, dropdown, group, grouped,
+    ico, ico_hover, icon_button, icons, keycaps, menu_item, menu_panel, page_header, row,
+    section_label, section_label_with, segmented, select_trigger,
 };
 
 /// Show window or Hide window while a test shows Cold Current in its own window. Hiding keeps
@@ -117,7 +116,7 @@ pub struct BenchForm {
     /// Notice the user closed (shown again only when a different one arrives).
     dismissed_notice: Option<String>,
     /// **Presets** opened or closed by the user (`None` = automatic).
-    presets_open: Option<bool>,
+    pub(super) presets_open: Option<bool>,
     /// Whether the Results menu of earlier benchmarks is open.
     pub history_menu_open: bool,
 }
@@ -348,42 +347,40 @@ pub(crate) fn goal_header(
         )
 }
 
-/// Strength chip in the presets grid: its risk colour as a dot, or a check mark once picked.
-fn preset_chip(
-    id: SharedString,
-    label: &'static str,
-    risk: u32,
-    on: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+/// Keep the indicator in the same position for Stock and saved profiles.
+pub(crate) fn pick_indicator(on: bool, single: bool) -> Div {
+    div()
+        .size(px(17.))
+        .flex_none()
+        .rounded(px(if single { 9. } else { 5. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| {
+            d.bg(c(cyan()))
+                .child(ico(icons::CHECK, 12.).text_color(c(crate::theme::palette().primary_text)))
+        })
+        .when(!on, |d| {
+            d.border_1().border_color(line_strong()).bg(c(inset()))
+        })
+}
+
+fn pick_surface(id: SharedString, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .w(px(92.))
-        .h(px(26.))
-        .rounded_full()
+        .rounded(px(7.))
         .border_1()
-        .text_size(px(12.))
         .tab_index(0)
         .focus_visible(crate::widgets::focus_ring)
         .cursor_pointer()
-        .when(on, |d| {
-            d.bg(ca(cyan(), 0.12))
-                .border_color(ca(cyan(), 0.45))
-                .text_color(c(text_strong()))
-                .child(ico(icons::CHECK, 11.).text_color(c(cyan())))
-        })
+        .when(on, |d| d.bg(ca(cyan(), 0.11)).border_color(ca(cyan(), 0.5)))
         .when(!on, |d| {
-            d.border_color(line_strong())
-                .text_color(c(section()))
-                .hover(|s| s.border_color(white(0.2)))
-                .child(div().size(px(6.)).rounded_full().bg(c(risk)))
+            d.bg(white(0.025))
+                .border_color(line())
+                .hover(|s| s.bg(white(0.06)).border_color(line_strong()))
         })
-        .child(centered_text(label, 12., 24.))
-        .on_click(on_click)
 }
 
 impl MainView {
@@ -1125,7 +1122,7 @@ impl MainView {
         (profiles, settings, start)
     }
 
-    /// "Your profiles" chips and the built-in presets as one row of strength chips per goal,
+    /// Saved profile rows and the goal-by-strength grid,
     /// shared by the benchmark builder (several picks) and the stress test (one pick). The
     /// presets fold away behind **Presets** while the user has their own profiles and none of
     /// the presets is picked; `presets_open` overrides that once the user opens or closes them.
@@ -1142,27 +1139,50 @@ impl MainView {
         let own = self.bench_own_profiles();
         let mut rows: Vec<AnyElement> = Vec::new();
         if !own.is_empty() {
-            let mut chips = div().flex().flex_wrap().gap(px(6.)).mt(px(10.));
+            let mut profiles = div().flex().flex_col().gap(px(5.)).mt(px(10.));
             for (i, (p, daily)) in own.iter().enumerate() {
                 let id = p.id.clone();
-                chips = chips.child(chip_tagged(
-                    SharedString::from(format!("{prefix}-own-{i}")),
-                    p.name.clone(),
-                    daily.then_some("Everyday"),
-                    is_on(&p.id),
-                    cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
-                ));
+                let on = is_on(&id);
+                let settings = crate::tuning::profile_settings(p);
+                profiles = profiles.child(
+                    pick_surface(format!("{prefix}-own-{i}").into(), on)
+                        .when(i == 0, |d| d.debug_selector(|| "picker-first".into()))
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .child(pick_indicator(on, prefix == "stress"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(text_strong()))
+                                        .child(p.name.clone()),
+                                )
+                                .when(!settings.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .text_color(c(muted()))
+                                            .child(settings),
+                                    )
+                                }),
+                        )
+                        .when(*daily, |d| d.child(badge("Every day", mint())))
+                        .on_click(cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx))),
+                );
             }
             rows.push(
                 div()
                     .px(px(14.))
                     .py(px(12.))
-                    .child(goal_header(
-                        icons::STAR,
-                        "Your profiles",
-                        "Saved and Auto-tune profiles",
-                    ))
-                    .child(chips)
+                    .child(section_label("Your profiles").mt_0().mb_0())
+                    .child(profiles)
                     .into_any_element(),
             );
         }
@@ -1191,8 +1211,7 @@ impl MainView {
             .count();
         let open = presets_open.unwrap_or(own.is_empty() || picked > 0);
         let summary = match picked {
-            0 => String::new(),
-            1 => "1 picked".to_owned(),
+            0 => "Choose a goal and strength".to_owned(),
             n => format!("{n} picked"),
         };
         let mut presets = div().px(px(14.)).py(px(12.)).child(
@@ -1206,19 +1225,13 @@ impl MainView {
                 .tab_index(0)
                 .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, _, cx| on_toggle_presets(this, !open, cx)))
-                .child(div().flex_1().min_w_0().child(goal_header(
-                    icons::BOLT,
-                    "Presets",
-                    "Ready-made settings for your card, from Gentle to Max",
-                )))
-                .when(!open && picked > 0, |d| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(c(muted()))
-                            .child(summary),
-                    )
-                })
+                .child(section_label("Presets").mt_0().mb_0().flex_1())
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(muted()))
+                        .child(summary),
+                )
                 .child(ico_hover(
                     if open {
                         icons::CHEVRON_DOWN
@@ -1231,38 +1244,73 @@ impl MainView {
                 )),
         );
         if open {
-            let mut grid = div().flex().flex_col().gap(px(8.)).mt(px(12.)).pl(px(40.));
-            for (goal, stops) in goals {
+            let mut grid = div().flex().flex_col().gap(px(8.)).mt(px(12.));
+            for (row, (goal, stops)) in goals.into_iter().enumerate() {
                 let (title, _) = goal_copy(goal);
-                let mut line = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+                let mut line = div().flex().items_center().gap(px(5.)).child(
                     div()
                         .flex_none()
-                        .w(px(104.))
+                        .w(px(96.))
                         .flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(5.))
                         .text_size(px(12.5))
                         .text_color(c(text()))
                         .child(ico(goal_icon(goal), 13.).text_color(c(crate::theme::text_soft())))
                         .child(title),
                 );
-                for (risk, id) in stops {
-                    let key = id.as_str().to_string();
+                // Reserve missing tiers so every strength keeps its column.
+                for (col, risk) in STRENGTHS.into_iter().enumerate() {
+                    let Some((_, id)) = stops.iter().find(|(tier, _)| *tier == risk) else {
+                        line = line.child(div().flex_1().min_w_0());
+                        continue;
+                    };
+                    let id = id.clone();
                     let on = is_on(&id);
-                    line = line.child(preset_chip(
-                        SharedString::from(format!("{prefix}-stop-{key}")),
-                        crate::tuning::strength_name(risk),
-                        risk_copy(risk).0,
-                        on,
-                        cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
-                    ));
+                    line = line.child(
+                        pick_surface(format!("{prefix}-stop-{}", id.as_str()).into(), on)
+                            .when(row == 0 && col == 0, |d| {
+                                d.debug_selector(|| "picker-gentle".into())
+                            })
+                            .when(row == 0 && col == 3, |d| {
+                                d.debug_selector(|| "picker-max".into())
+                            })
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .justify_center()
+                            .gap(px(4.))
+                            .text_size(px(11.5))
+                            .text_color(c(text_strong()))
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .flex()
+                                    .justify_center()
+                                    .items_center()
+                                    .when(on, |d| {
+                                        d.child(ico(icons::CHECK, 10.).text_color(c(cyan())))
+                                    })
+                                    .when(!on, |d| {
+                                        d.child(
+                                            div()
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .bg(c(risk_copy(risk).0)),
+                                        )
+                                    }),
+                            )
+                            .child(crate::tuning::strength_name(risk))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| on_pick(this, id.clone(), cx)),
+                            ),
+                    );
                 }
                 grid = grid.child(line);
             }
             presets = presets.child(grid).child(
                 div()
                     .mt(px(10.))
-                    .pl(px(40.))
                     .text_size(px(11.5))
                     .text_color(c(muted()))
                     .child("Stronger presets save more, but fewer cards can run them."),
