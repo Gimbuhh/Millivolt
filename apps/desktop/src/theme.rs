@@ -281,9 +281,18 @@ pub const AMBER_TEXT: u32 = 0xFDE68A;
 pub const CORAL: u32 = 0xF87171;
 pub const CORAL_SOFT: u32 = 0xFCA5A5;
 pub const SLATE: u32 = 0x94A3B8;
-/// Use the Alpine accent for enabled switches.
-pub fn switch_on() -> u32 {
-    mint()
+/// Tracks of a switch, off and on. The thumb is white in both modes, so the tracks are dark enough
+/// for it: **Dark** uses a deeper shade of the accent than its other controls.
+pub const fn switch_tracks(mode: AppTheme, accent: AppAccent) -> (u32, u32) {
+    match (mode, accent) {
+        (AppTheme::Dark, AppAccent::Jade) => (0x3c3c3c, 0x2f8f73),
+        (AppTheme::Dark, AppAccent::Glacier) => (0x3c3c3c, 0x3f86ad),
+        (AppTheme::Dark, AppAccent::Lavender) => (0x3c3c3c, 0x8468b8),
+        (AppTheme::Light, accent) => (0x838a87, accent_color(AppTheme::Light, accent)),
+    }
+}
+pub fn active_switch_tracks() -> (u32, u32) {
+    switch_tracks(active_theme(), AppAccent::ALL[appearance_index() / 2])
 }
 /// Windows 11 caption close-button hover red.
 pub const CLOSE_RED: u32 = 0xC42B1C;
@@ -396,4 +405,32 @@ pub fn notice_bg() -> Hsla {
 
 pub fn tooltip_bg() -> Hsla {
     c(palette().tooltip_bg)
+}
+
+#[cfg(test)]
+#[test]
+fn the_white_switch_thumb_stands_out_on_every_track() {
+    let luminance = |hex: u32| {
+        let channel = |shift: u32| {
+            let v = ((hex >> shift) & 0xff) as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    };
+    for mode in AppTheme::ALL {
+        for accent in AppAccent::ALL {
+            let (off, on) = switch_tracks(mode, accent);
+            for track in [off, on] {
+                let contrast = 1.05 / (luminance(track) + 0.05);
+                assert!(
+                    contrast >= 3.,
+                    "{mode:?} {accent:?} {track:06x}: {contrast}"
+                );
+            }
+        }
+    }
 }

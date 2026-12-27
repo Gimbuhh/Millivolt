@@ -57,7 +57,7 @@ pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 7] = [
 ];
 
 /// The accent's name and its 7TV emote (48 px, sharp at 22 px up to 200% scaling).
-fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
+pub(crate) fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
     static EMOTES: LazyLock<[Arc<Image>; 3]> = LazyLock::new(|| {
         [
             include_bytes!("../icons/accents/glorp.webp").as_slice(),

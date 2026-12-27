@@ -27,7 +27,7 @@ use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, banner, banner_text, button_sm, centered_label,
     centered_text, chip, disclosure, dropdown, focus_ring, group, grouped, ico, ico_hover, icons,
     menu_item, menu_panel, page_header, row, section_label, section_label_with, segmented,
-    segmented_full_width, select_trigger, switch,
+    segmented_full_width, segmented_with_pictures, select_trigger, switch,
 };
 
 const BUILT_IN_PRESETS: [&str; 3] = ["classic-compact", "top-bar", "minimal"];
@@ -1038,6 +1038,10 @@ impl MainView {
         let colors: Vec<(Option<AppAccent>, SharedString)> = std::iter::once((None, "Auto".into()))
             .chain(AppAccent::ALL.map(|accent| (Some(accent), accent.label().into())))
             .collect();
+        let pictures: Vec<_> = colors
+            .iter()
+            .map(|(color, _)| color.map(|accent| crate::settings::accent_label(accent).1))
+            .collect();
         let color_entity = entity.clone();
         let flush = layout.orientation == OverlayOrientation::Horizontal
             && layout.bar_style == BarStyle::CompactFlush;
@@ -1061,9 +1065,10 @@ impl MainView {
             row(
                 "Voltage color",
                 Some("Auto matches your accent".into()),
-                segmented(
+                segmented_with_pictures(
                     "voltage-color",
                     &colors,
+                    &pictures,
                     layout.voltage_color,
                     true,
                     move |color, _, cx| {

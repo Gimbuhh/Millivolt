@@ -3,10 +3,11 @@
 //! SVG icons. GPUI 0.3.0 ships no widget library, so these are hand-built.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight, Hsla,
-    IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px,
-    svg,
+    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight, Hsla, Image,
+    IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, img, prelude::*,
+    px, svg,
 };
+use std::sync::Arc;
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
@@ -354,13 +355,14 @@ pub fn switch(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let (track_off, track_on) = crate::theme::active_switch_tracks();
     let base = div()
         .id(id)
         .flex_none()
         .w(px(36.))
         .h(px(20.))
         .rounded_full()
-        .bg(white(0.13))
+        .bg(c(track_off))
         .child(
             gpui::canvas(
                 move |_, window, _| {
@@ -374,21 +376,12 @@ pub fn switch(
                     if t != f32::from(on) {
                         window.request_animation_frame();
                     }
-                    window.paint_quad(
-                        gpui::fill(bounds, ca(crate::theme::switch_on(), t)).corner_radii(px(10.)),
-                    );
+                    window.paint_quad(gpui::fill(bounds, ca(track_on, t)).corner_radii(px(10.)));
                     let knob = gpui::Bounds::new(
                         gpui::point(bounds.left() + px(2. + 16. * t), bounds.top() + px(2.)),
                         gpui::size(px(16.), px(16.)),
                     );
-                    let ink = c(text_strong()).blend(ca(crate::theme::palette().primary_text, t));
-                    // Keep the thumb distinct as its brightness crosses the track's.
-                    window.paint_quad(
-                        gpui::fill(knob, ink)
-                            .corner_radii(px(8.))
-                            .border_widths(px(1.))
-                            .border_color(ca(0, 1.4 * t * (1. - t))),
-                    );
+                    window.paint_quad(gpui::fill(knob, c(0xffffff)).corner_radii(px(8.)));
                 },
             )
             .size_full(),
@@ -408,7 +401,21 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, 24., on_select)
+    segmented_inner(id_prefix, options, &[], selected, enabled, false, on_select)
+}
+
+/// [`segmented`] with a picture before the labels that have one, in the order of `options`.
+pub fn segmented_with_pictures<T: Copy + PartialEq + 'static>(
+    id_prefix: &'static str,
+    options: &[(T, SharedString)],
+    pictures: &[Option<Arc<Image>>],
+    selected: T,
+    enabled: bool,
+    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    segmented_inner(
+        id_prefix, options, pictures, selected, enabled, false, on_select,
+    )
 }
 
 /// [`segmented`] that fills the width it is given (a side panel's column), with the segments
@@ -420,18 +427,19 @@ pub fn segmented_full_width<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, true, 24., on_select)
+    segmented_inner(id_prefix, options, &[], selected, enabled, true, on_select)
 }
 
 fn segmented_inner<T: Copy + PartialEq + 'static>(
     id_prefix: &'static str,
     options: &[(T, SharedString)],
+    pictures: &[Option<Arc<Image>>],
     selected: T,
     enabled: bool,
     full_width: bool,
-    seg_h: f32,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    let seg_h = 24.;
     let mut group = div()
         .flex()
         .flex_none()
@@ -465,6 +473,13 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
                     .shadow_sm()
             })
             .when(!is_selected, |d| d.text_color(c(muted())))
+            .children(
+                pictures
+                    .get(idx)
+                    .cloned()
+                    .flatten()
+                    .map(|picture| img(picture).flex_none().size(px(16.)).mr(px(5.))),
+            )
             .child(centered_label(label.clone(), 12., seg_h));
         if enabled {
             seg = tab_stop(seg)
