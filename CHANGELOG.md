@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.5.2 - 2026-12-27
+
+Millivolt v1.5.2 lets you choose which overlay presets to cycle through and makes the Top Bar easier to read.
+
+### Overlay
+
+- **Preset cycle** keeps only the layouts you want. You can remove any layout as long as one remains. Classic Compact, Top Bar and Minimal can each be added back with their default settings.
+- **Top Bar** spaces GPU and CPU readings evenly and keeps VRAM and RAM close to their values. Frame time and voltage labels also have more consistent spacing.
+
+### Desktop
+
+- **Auto-tune**, **Benchmark** and **Stress test** use the same flat cards as Tuning. Icons and aligned headings replace the illustrated backgrounds on setup and result cards.
+
 ## v1.5.1 - 2026-12-27
 
 Millivolt v1.5.1 refines the Alpine desktop layout with sans-serif headings, grouped sidebar navigation, calmer preset rows and a clearer active profile card.

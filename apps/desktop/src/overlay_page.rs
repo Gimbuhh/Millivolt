@@ -466,7 +466,7 @@ impl MainView {
             .border_1()
             .border_color(line_strong())
             .overflow_hidden()
-            .child(crate::alpine::landscape(3))
+            .child(crate::alpine::valley())
             .child(hud)
             .when(off, |d| {
                 d.child(
@@ -706,31 +706,82 @@ impl MainView {
                                 26.,
                             ))),
                     )
-                    .when(edited, |d| {
-                        d.child(
-                            centered_text("Edited", 10.5, 26.)
-                                .flex_none()
-                                .text_size(px(10.5))
-                                .text_color(if selected {
-                                    ca(cyan(), 0.75)
-                                } else {
-                                    c(faint())
-                                }),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_none()
+                            .when(edited, |d| {
+                                d.child(
+                                    centered_text("Edited", 10.5, 26.)
+                                        .flex_none()
+                                        .text_size(px(10.5))
+                                        .text_color(if selected {
+                                            ca(cyan(), 0.75)
+                                        } else {
+                                            c(faint())
+                                        }),
+                                )
+                            })
+                            .when(self.snapshot.layouts.len() > 1, |d| {
+                                let remove_id = l.preset_id.clone();
+                                let confirm =
+                                    edited || !BUILT_IN_PRESETS.contains(&l.preset_id.as_str());
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "remove-preset-{}",
+                                            l.preset_id
+                                        )))
+                                        .size(px(20.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .group(ICO_HOST)
+                                        .hover(|s| s.bg(white(0.09)))
+                                        .child(ico_hover(icons::X, 10., faint(), c(text_strong())))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let id = remove_id.clone();
+                                            if confirm {
+                                                this.request_delete(
+                                                    crate::view::DeleteItem::Layout(id),
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.edit_settings(cx, move |core| {
+                                                    core.delete_overlay_layout(&id).map(|_| ())
+                                                });
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let id = id.clone();
                         this.edit_settings(cx, move |core| core.select_overlay_preset(&id));
                     })),
             );
         }
-        // An opt-in copy keeps existing layout cycles and custom presets untouched.
-        if !self.snapshot.layouts.iter().any(|l| {
-            l.preset_id.eq_ignore_ascii_case("minimal") || l.name.eq_ignore_ascii_case("Minimal")
-        }) {
+        // Offer any shipped preset not currently in the user's list so presets can be toggled in
+        // and out without losing the ability to bring them back.
+        for preset_id in BUILT_IN_PRESETS {
+            let Some(shipped) = shipped_overlay_preset(preset_id) else {
+                continue;
+            };
+            if self.snapshot.layouts.iter().any(|l| {
+                l.preset_id.eq_ignore_ascii_case(&shipped.preset_id)
+                    || l.name.eq_ignore_ascii_case(&shipped.name)
+            }) {
+                continue;
+            }
+            let label = format!("+ {}", shipped.name);
             rows = rows.child(
                 div()
-                    .id("add-minimal")
+                    .id(SharedString::from(format!("add-{preset_id}")))
                     .w_full()
                     .h(px(28.))
                     .px(px(10.))
@@ -747,11 +798,10 @@ impl MainView {
                     .focus_visible(focus_ring)
                     .cursor_pointer()
                     .hover(|s| s.text_color(c(text())).border_color(white(0.25)))
-                    .child(centered_text("+ Minimal", 12., 26.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_settings(cx, move |core| {
-                            core.update_overlay_layout(OverlayLayout::minimal())
-                        });
+                    .child(centered_text(label, 12., 26.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let preset = shipped.clone();
+                        this.edit_settings(cx, move |core| core.update_overlay_layout(preset));
                     })),
             );
         }
@@ -1334,30 +1384,48 @@ impl MainView {
             save_row,
             row(
                 if is_built_in {
-                    format!("Reset “{layout_name}”")
+                    format!("Reset or remove “{layout_name}”")
                 } else {
                     format!("Delete “{layout_name}”")
                 },
                 None,
                 if is_built_in {
-                    button_sm(
-                        "layout-reset",
-                        "Reset",
-                        Btn::Secondary,
-                        edited_built_in(layout),
-                        cx.listener(move |this, _, _, cx| {
-                            let active_id = active_id.clone();
-                            this.edit_settings(cx, move |core| {
-                                core.reset_overlay_preset(&active_id)
-                            });
-                        }),
-                    )
+                    let reset_id = active_id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(button_sm(
+                            "layout-reset",
+                            "Reset",
+                            Btn::Secondary,
+                            edited_built_in(layout),
+                            cx.listener(move |this, _, _, cx| {
+                                let reset_id = reset_id.clone();
+                                this.edit_settings(cx, move |core| {
+                                    core.reset_overlay_preset(&reset_id)
+                                });
+                            }),
+                        ))
+                        .child(button_sm(
+                            "layout-delete",
+                            "Remove",
+                            Btn::Danger,
+                            self.snapshot.layouts.len() > 1,
+                            cx.listener(move |this, _, _, cx| {
+                                this.request_delete(
+                                    crate::view::DeleteItem::Layout(active_id.clone()),
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .into_any_element()
                 } else {
                     button_sm(
                         "layout-delete",
                         "Delete",
                         Btn::Danger,
-                        true,
+                        self.snapshot.layouts.len() > 1,
                         cx.listener(move |this, _, _, cx| {
                             this.request_delete(
                                 crate::view::DeleteItem::Layout(active_id.clone()),
@@ -1365,6 +1433,7 @@ impl MainView {
                             );
                         }),
                     )
+                    .into_any_element()
                 },
             )
             .into_any_element(),

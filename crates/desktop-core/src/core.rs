@@ -373,12 +373,21 @@ impl AppCore {
         gaming_clock: Arc<dyn millivolt_shared::Clock>,
     ) -> Arc<Self> {
         let settings = config.paths.load_settings();
-        let layouts = config.paths.load_layouts();
+        let mut layouts = config.paths.load_layouts();
+        layouts.retain(|l| {
+            !settings
+                .hidden_overlay_presets
+                .iter()
+                .any(|h| h == &l.preset_id)
+        });
+        if layouts.is_empty() {
+            layouts.push(OverlayLayout::classic_compact());
+        }
         let active_layout = layouts
             .iter()
             .find(|l| l.preset_id == settings.active_overlay_preset_id)
             .cloned()
-            .unwrap_or_else(OverlayLayout::classic_compact);
+            .unwrap_or_else(|| layouts[0].clone());
         let last_enabled_overlay_mode = match settings.overlay_visibility_mode {
             OverlayVisibilityMode::Off => OverlayVisibilityMode::InGamesOnly,
             enabled => enabled,
@@ -1445,6 +1454,9 @@ impl AppCore {
             }
             g.active_layout = layout.clone();
             g.settings.active_overlay_preset_id = layout.preset_id.clone();
+            g.settings
+                .hidden_overlay_presets
+                .retain(|h| h != &layout.preset_id);
         }
 
         self.send_hub_control(HubControl::UpdateLayout(Box::new(layout)));
@@ -1489,16 +1501,27 @@ impl AppCore {
 
     pub fn delete_overlay_layout(&self, preset_id: &str) -> Result<Vec<OverlayLayout>, String> {
         let mut save_error = None;
-        if preset_id == PRESET_CLASSIC_COMPACT_ID || preset_id == PRESET_TOP_BAR_ID {
-            return Err("cannot delete built-in preset; use reset instead".into());
-        }
-        let _ = self.paths.delete_layout(preset_id);
         let (layouts, next_active) = {
             let mut g = self
                 .state
                 .write()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            if g.layouts.len() <= 1 || !g.layouts.iter().any(|l| l.preset_id == preset_id) {
+                return Err("Keep at least one overlay preset.".into());
+            }
+            let _ = self.paths.delete_layout(preset_id);
             g.layouts.retain(|l| l.preset_id != preset_id);
+            let mut settings_dirty = false;
+            if (preset_id == PRESET_CLASSIC_COMPACT_ID || preset_id == PRESET_TOP_BAR_ID)
+                && !g
+                    .settings
+                    .hidden_overlay_presets
+                    .iter()
+                    .any(|h| h == preset_id)
+            {
+                g.settings.hidden_overlay_presets.push(preset_id.to_owned());
+                settings_dirty = true;
+            }
             let mut switched = None;
             if g.active_layout.preset_id == preset_id {
                 let fallback = g
@@ -1508,8 +1531,11 @@ impl AppCore {
                     .unwrap_or_else(OverlayLayout::classic_compact);
                 g.active_layout = fallback.clone();
                 g.settings.active_overlay_preset_id = fallback.preset_id.clone();
-                save_error = self.persist_live_settings(&g.settings).err();
+                settings_dirty = true;
                 switched = Some(fallback);
+            }
+            if settings_dirty {
+                save_error = self.persist_live_settings(&g.settings).err();
             }
             (g.layouts.clone(), switched)
         };
@@ -3931,6 +3957,64 @@ mod tests {
         assert_eq!(
             reloaded.snapshot().settings.accent,
             millivolt_shared::AppAccent::Glacier
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn built_in_overlay_presets_can_be_removed_and_restored_with_one_kept() {
+        let (core, svc, dir) = temp_core("removable-presets");
+        let ids = |c: &AppCore| -> Vec<String> {
+            c.snapshot()
+                .layouts
+                .into_iter()
+                .map(|l| l.preset_id)
+                .collect()
+        };
+        assert_eq!(
+            ids(&core),
+            vec![PRESET_CLASSIC_COMPACT_ID, PRESET_TOP_BAR_ID]
+        );
+
+        // Removing the active built-in switches to the remaining one and hides it across reloads.
+        core.delete_overlay_layout(PRESET_CLASSIC_COMPACT_ID)
+            .unwrap();
+        assert_eq!(ids(&core), vec![PRESET_TOP_BAR_ID]);
+        assert_eq!(core.snapshot().active_layout.preset_id, PRESET_TOP_BAR_ID);
+
+        // The last remaining preset cannot be removed.
+        assert!(core.delete_overlay_layout(PRESET_TOP_BAR_ID).is_err());
+        assert_eq!(ids(&core), vec![PRESET_TOP_BAR_ID]);
+
+        // Reloading preserves the hidden built-in preset.
+        let reloaded = AppCore::with_service(
+            AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
+            svc,
+        );
+        assert_eq!(ids(&reloaded), vec![PRESET_TOP_BAR_ID]);
+        assert_eq!(
+            reloaded.snapshot().active_layout.preset_id,
+            PRESET_TOP_BAR_ID
+        );
+
+        // Adding the built-in back un-hides it and selects it.
+        reloaded
+            .update_overlay_layout(OverlayLayout::classic_compact())
+            .unwrap();
+        assert_eq!(
+            ids(&reloaded),
+            vec![PRESET_TOP_BAR_ID, PRESET_CLASSIC_COMPACT_ID]
+        );
+        assert_eq!(
+            reloaded.snapshot().active_layout.preset_id,
+            PRESET_CLASSIC_COMPACT_ID
+        );
+        assert!(
+            reloaded
+                .snapshot()
+                .settings
+                .hidden_overlay_presets
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

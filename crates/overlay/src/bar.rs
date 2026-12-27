@@ -12,7 +12,9 @@ const SEPARATOR: f32 = 18.0;
 /// The graph gives up width down to this before the whole bar is drawn smaller.
 pub const MIN_GRAPH: f32 = 56.0;
 const GRAPH_INSET: f32 = 6.5;
-const READING_GAP: f32 = 4.5;
+const READING_GAP: f32 = 8.5;
+const LABEL_VALUE_GAP: f32 = 5.0;
+const MEMORY_PAIR_GAP: f32 = 12.0;
 
 /// The states the bar's window leaves room for, so a changing state never cuts it off.
 const WIDEST_STATES: [(&str, bool); 6] = [
@@ -61,12 +63,12 @@ pub fn build(
             OverlayBlockId::Gpu => {
                 let Some(chip) = &vm.gpu else { continue };
                 bar.separate();
-                bar.hardware("GPU", chip, "9999 MHz", Ink::Gpu);
+                bar.hardware("GPU", chip, Ink::Gpu);
             }
             OverlayBlockId::Cpu => {
                 let Some(chip) = &vm.cpu else { continue };
                 bar.separate();
-                bar.hardware("CPU", chip, "9.99 GHz", Ink::Cpu);
+                bar.hardware("CPU", chip, Ink::Cpu);
             }
             OverlayBlockId::Memory => {
                 let stats: Vec<&MemoryStat> = [&vm.vram, &vm.ram].into_iter().flatten().collect();
@@ -164,8 +166,26 @@ impl Bar<'_> {
         self.items.push(item);
     }
 
-    /// `text` at the right of a slot as wide as `widest`, or wider if the text is, so numbers
-    /// can gain and lose digits without moving what comes after them.
+    fn text(&mut self, text: &str, font: Font, ink: Ink) {
+        let item = self.fonts.left(text, font, ink, self.x, Self::baseline());
+        self.x = item.bounds().right;
+        self.items.push(item);
+    }
+
+    /// `text` at the left of a slot as wide as `widest`, so the gap before it stays even while
+    /// what follows (such as the graph) never moves when digits change.
+    fn value_left(&mut self, text: &str, widest: &str, font: Font, ink: Ink) {
+        let slot = self
+            .fonts
+            .width(widest, font)
+            .max(self.fonts.width(text, font));
+        let item = self.fonts.left(text, font, ink, self.x, Self::baseline());
+        self.x += slot;
+        self.items.push(item);
+    }
+
+    /// `text` at the right of a slot as wide as `widest`, or wider if the text is, so rapidly
+    /// changing numbers (FPS, frame time) can gain and lose digits without moving what follows.
     fn value(&mut self, text: &str, widest: &str, font: Font, ink: Ink) {
         let slot = self
             .fonts
@@ -186,9 +206,9 @@ impl Bar<'_> {
         }
         if let Some(time) = &vm.frametime_text {
             if text {
-                self.x += 6.0;
+                self.x += 8.0;
             }
-            self.value(time, "99.9ms", Font::BarQuiet, Ink::Secondary);
+            self.value_left(time, "99.9ms", Font::BarQuiet, Ink::Secondary);
             text = true;
         }
         if let Some(width) = graph {
@@ -207,7 +227,7 @@ impl Bar<'_> {
         }
     }
 
-    fn hardware(&mut self, tag: &str, chip: &HorizontalHwChip, clock: &str, ink: Ink) {
+    fn hardware(&mut self, tag: &str, chip: &HorizontalHwChip, ink: Ink) {
         self.items.push(Item::Tick {
             rect: Rect {
                 left: self.x,
@@ -219,20 +239,16 @@ impl Bar<'_> {
         });
         self.x += 7.0;
         self.label(tag, ink);
-        self.x += 5.0;
+        self.x += 7.0;
         let mut first = true;
-        for (text, widest) in [
-            (&chip.usage, "100%"),
-            (&chip.temp, "99°"),
-            (&chip.power, "999W"),
-            (&chip.clock, clock),
-            (&chip.fan, "9999 RPM"),
-        ] {
-            let Some(text) = text else { continue };
+        for text in [&chip.usage, &chip.temp, &chip.power, &chip.clock, &chip.fan]
+            .into_iter()
+            .flatten()
+        {
             if !first {
                 self.x += READING_GAP;
             }
-            self.value(text, widest, Font::BarValue, Ink::Text);
+            self.text(text, Font::BarValue, Ink::Text);
             first = false;
         }
     }
@@ -240,11 +256,11 @@ impl Bar<'_> {
     fn memory(&mut self, stats: &[&MemoryStat]) {
         for (i, stat) in stats.iter().enumerate() {
             if i > 0 {
-                self.x += 9.0;
+                self.x += MEMORY_PAIR_GAP;
             }
             self.label(stat.label, Ink::Label);
-            self.x += READING_GAP;
-            self.value(&stat.used, "99.9G", Font::BarValue, Ink::Text);
+            self.x += LABEL_VALUE_GAP;
+            self.text(&stat.used, Font::BarValue, Ink::Text);
         }
     }
 
@@ -253,7 +269,7 @@ impl Bar<'_> {
         let item = self
             .fonts
             .left(&badge.label, Font::BarStrong, ink, self.x, Self::baseline());
-        self.x = item.bounds().right + badge.mark_gap();
+        self.x = item.bounds().right + badge.mark_gap() + 1.5;
         self.items.push(item);
         self.items.push(Item::Mark {
             x: self.x,
