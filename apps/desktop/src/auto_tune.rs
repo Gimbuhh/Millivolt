@@ -1262,15 +1262,23 @@ impl MainView {
                                     )
                                     .child(div().mt(px(3.)).text_size(px(12.)).child(goal_note(g))),
                             )
-                            .child(switch(
-                                SharedString::from(format!("tune-goal-{i}")),
-                                on,
-                                self.busy.is_none(),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.tune_goals[i] = !on;
-                                    cx.notify();
-                                }),
-                            )),
+                            // The outline keeps the track apart from artwork in its own color.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(gpui::white().opacity(0.7))
+                                    .child(switch(
+                                        SharedString::from(format!("tune-goal-{i}")),
+                                        on,
+                                        self.busy.is_none(),
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.tune_goals[i] = !on;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
                     )
                     .into_any_element()
             })
