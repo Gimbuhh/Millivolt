@@ -824,3 +824,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Quality gates:** formatting, Clippy, 767 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
 * **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
 * **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Sixth candidate, with mV logo baseline alignment and updated notices (2026-12-27)
+
+* **Installer:** 16,192,719 bytes, SHA-256 `70f86a6327b77c116a3384f020b292eaa3c3af2fbee887b493dd93b3b3655ba8`, built from `70556a8`. Not code-signed and not published.
+* **Quality gates:** GitHub CI passed on `70556a8` (768 workspace tests passed locally on `9e0206f`; `70556a8` only updated docs, notices and the README overlay image).
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
+* **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.

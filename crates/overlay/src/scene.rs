@@ -29,6 +29,8 @@ pub enum Font {
     Value,
     /// A reading that stands out: 1 % low, frame time, voltage.
     Strong,
+    /// One step smaller than `Strong`, when a long state like `SAFE MODE` shares the memory row.
+    StrongSmall,
     /// A quieter reading: clock and fan speed.
     Quiet,
     /// A name such as `GPU` or `VRAM`.
@@ -43,11 +45,12 @@ pub enum Font {
 }
 
 impl Font {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Hero,
         Self::BarFps,
         Self::Value,
         Self::Strong,
+        Self::StrongSmall,
         Self::Quiet,
         Self::Label,
         Self::Name,
@@ -60,10 +63,10 @@ impl Font {
     pub fn size(self) -> f32 {
         match self {
             Self::Hero => 23.0,
-            Self::BarFps => 14.0,
-            Self::Value | Self::Strong => 12.5,
-            Self::Quiet | Self::Label | Self::Name | Self::BarValue | Self::BarStrong => 11.5,
-            Self::BarQuiet | Self::BarLabel => 10.5,
+            Self::BarFps => 15.0,
+            Self::Value | Self::Strong | Self::BarValue | Self::BarStrong => 12.5,
+            Self::StrongSmall | Self::Quiet | Self::Label | Self::Name => 11.5,
+            Self::BarQuiet | Self::BarLabel => 11.0,
         }
     }
 
@@ -269,6 +272,7 @@ impl Fonts {
                     Font::Hero
                     | Font::BarFps
                     | Font::Strong
+                    | Font::StrongSmall
                     | Font::Label
                     | Font::BarStrong
                     | Font::BarLabel => DWRITE_FONT_WEIGHT_SEMI_BOLD,

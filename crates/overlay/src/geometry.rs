@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn top_bar_height_stays_tightly_bounded_and_centered() {
         let p = placed(&OverlayLayout::top_bar(), 96);
-        assert_eq!(p.height, 32);
+        assert_eq!(p.height, 34);
         assert!(p.width < 2560); // never full-screen
         assert_eq!(p.x, (2560 - p.width as i32) / 2);
         assert_eq!(p.y, 6);

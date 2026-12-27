@@ -587,7 +587,7 @@ impl Card<'_> {
         let font = if self.badge_width(badge, &badge.label, Font::Strong, mark) <= room {
             Font::Strong
         } else {
-            Font::BarStrong
+            Font::StrongSmall
         };
         let label = if self.badge_width(badge, &badge.label, font, mark) <= room {
             badge.label.clone()

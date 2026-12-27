@@ -1119,10 +1119,10 @@ const CARD_RADIUS: f32 = 10.0;
 
 /// The dark edge around text and logo: distance (in steps of about one DIP) and strength of each
 /// ring. A firm inner ring and a faint outer one keep text readable on a bright game.
-const EDGE: [(f32, f32); 2] = [(2.0, 0.07), (1.0, 0.36)];
+const EDGE: [(f32, f32); 2] = [(1.6, 0.08), (1.0, 0.26)];
 /// A soft shade further out, distance in DIP: it darkens the game right behind the readings, so
 /// what shines through the background competes less with them.
-const SHADE: [(f32, f32); 4] = [(5.0, 0.032), (4.0, 0.058), (3.0, 0.079), (2.0, 0.093)];
+const SHADE: [(f32, f32); 1] = [(2.5, 0.04)];
 const EDGE_COLOR: Rgb = (0.012, 0.018, 0.032);
 const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const DIRECTIONS: [(f32, f32); 8] = [

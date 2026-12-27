@@ -633,3 +633,35 @@ fn a_lone_undervolt_row_is_centred() {
     );
     assert!(nothing.items.is_empty());
 }
+
+#[test]
+fn top_bar_puts_usage_before_temperature() {
+    let layout = OverlayLayout::top_bar();
+    let (_, snap) = states().into_iter().next().unwrap();
+    let vm = build_horizontal_view(&layout, snap.as_ref(), None);
+    let gpu = vm.gpu.as_ref().unwrap();
+    let cpu = vm.cpu.as_ref().unwrap();
+    let (gpu_usage, gpu_temp) = (gpu.usage.as_deref().unwrap(), gpu.temp.as_deref().unwrap());
+    let (cpu_usage, cpu_temp) = (cpu.usage.as_deref().unwrap(), cpu.temp.as_deref().unwrap());
+    let x_of = |scene: &Scene, needle: &str| {
+        scene
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, x, .. } if text == needle => Some(*x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {needle:?} in bar"))
+    };
+    for fonts in both_fonts() {
+        let scene = bar::build(&layout, &vm, 120.0, &fonts);
+        assert!(
+            x_of(&scene, gpu_usage) < x_of(&scene, gpu_temp),
+            "GPU usage ({gpu_usage}) should precede temp ({gpu_temp})"
+        );
+        assert!(
+            x_of(&scene, cpu_usage) < x_of(&scene, cpu_temp),
+            "CPU usage ({cpu_usage}) should precede temp ({cpu_temp})"
+        );
+    }
+}
