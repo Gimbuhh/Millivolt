@@ -240,7 +240,7 @@ fn restore_preferences(
         }
         match super::canonicalize_hotkey(&prefs.hotkeys.binding(action).cloned()) {
             Ok(Some(binding))
-                if super::bare_game_key(&binding)
+                if super::reserved_by_windows(&binding)
                     || settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
             {
                 report.shortcuts_skipped += 1

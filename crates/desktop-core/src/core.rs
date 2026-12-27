@@ -1559,9 +1559,9 @@ impl AppCore {
             for action in HotkeyAction::ALL {
                 if let Some(binding) = canonical.binding(action)
                     && g.settings.hotkeys.binding(action) != Some(binding)
-                    && bare_game_key(binding)
+                    && reserved_by_windows(binding)
                 {
-                    return Err("Add a modifier to F1 through F12.".into());
+                    return Err("Windows reserves F12 and Shift+F12. Add Ctrl or Alt.".into());
                 }
             }
             g.settings.hotkeys = canonical;
@@ -2174,9 +2174,8 @@ fn unix_now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn bare_game_key(binding: &str) -> bool {
-    HotkeySpec::parse(binding)
-        .is_ok_and(|key| !key.modifiers.any() && (0x70..=0x7b).contains(&key.vk))
+fn reserved_by_windows(binding: &str) -> bool {
+    HotkeySpec::parse(binding).is_ok_and(|key| key.reserved_by_windows())
 }
 
 fn canonicalize_hotkey(raw: &Option<String>) -> Result<Option<String>, String> {
@@ -3591,13 +3590,20 @@ mod tests {
     }
 
     #[test]
-    fn legacy_function_keys_survive_unrelated_edits() {
-        let (core, _svc, _dir) = temp_core("legacy-function");
+    fn function_keys_work_alone_except_the_ones_windows_reserves() {
+        let (core, _svc, _dir) = temp_core("function-keys");
+        core.update_hotkeys(HotkeyConfig {
+            toggle_overlay: Some("F9".into()),
+            cycle_overlay_preset: Some("Ctrl+F12".into()),
+            ..Default::default()
+        })
+        .unwrap();
         let mut cfg = HotkeyConfig {
-            toggle_overlay: Some("F10".into()),
+            toggle_overlay: Some("F12".into()),
             ..Default::default()
         };
         assert!(core.update_hotkeys(cfg.clone()).is_err());
+        // One saved by an earlier version stays and doesn't block other edits.
         core.state.write().unwrap().settings.hotkeys = cfg.clone();
         cfg.cycle_overlay_preset = Some("F24".into());
         core.update_hotkeys(cfg).unwrap();

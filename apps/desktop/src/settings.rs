@@ -14,8 +14,8 @@ use gpui::{
 };
 use millivolt_shared::{
     AppAccent, AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
-    HotkeyAction, HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus,
-    SafetyState,
+    HotkeyAction, HotkeyConfig, HotkeySpec, OverlayShortcut, OverlayVisibilityMode,
+    PresentMonStatus, SafetyState,
 };
 
 use crate::slider::{Range, with_value};
@@ -74,6 +74,10 @@ fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
     (name, EMOTES[index].clone())
 }
 
+fn taken_key_note(key: &str) -> String {
+    format!("Games don’t receive {key} while Millivolt is running.")
+}
+
 fn action_label(action: HotkeyAction) -> &'static str {
     HOTKEY_ROWS
         .iter()
@@ -97,11 +101,13 @@ pub enum RecorderKey {
     Clear,
     /// Not a usable global shortcut (no modifier, or an unsupported key).
     Invalid,
+    /// F12 or Shift+F12, which Windows keeps for debuggers.
+    Reserved,
     Combo(String),
 }
 
 /// Map a GPUI keystroke to the hotkey syntax `HotkeySpec::parse` accepts: a modifier plus a
-/// key, or a lone F13–F24.
+/// key, or a lone function key.
 pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
     let key = ks.key.as_str();
     if key == "escape" {
@@ -117,10 +123,7 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
             && k.starts_with('f')
             && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) =>
         {
-            (
-                k.to_uppercase(),
-                k[1..].parse::<u32>().is_ok_and(|n| n >= 13),
-            )
+            (k.to_uppercase(), true)
         }
         k if k.len() == 1 && k.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
             (k.to_uppercase(), false)
@@ -153,7 +156,11 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
         return RecorderKey::Invalid;
     }
     parts.push(primary);
-    RecorderKey::Combo(parts.join("+"))
+    let combo = parts.join("+");
+    if HotkeySpec::parse(&combo).is_ok_and(|spec| spec.reserved_by_windows()) {
+        return RecorderKey::Reserved;
+    }
+    RecorderKey::Combo(combo)
 }
 
 pub fn hotkey_for(cfg: &HotkeyConfig, action: HotkeyAction) -> Option<&String> {
@@ -229,8 +236,11 @@ impl MainView {
             }
             RecorderKey::Invalid => {
                 self.recorder_hint = Some(
-                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F13–F24).",
+                    "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F1–F24).",
                 );
+            }
+            RecorderKey::Reserved => {
+                self.recorder_hint = Some("Windows reserves F12 and Shift+F12. Add Ctrl or Alt.");
             }
             RecorderKey::Combo(combo) => {
                 self.cancel_recording();
@@ -707,6 +717,22 @@ impl MainView {
             } else {
                 Some(desc.into())
             };
+            // `RegisterHotKey` keeps the key from every other app, so say so while it is set.
+            let taken = current.as_deref().filter(|combo| {
+                !is_recording
+                    && status_conflict.is_none()
+                    && HotkeySpec::parse(combo).is_ok_and(|spec| spec.takes_key_from_games())
+            });
+            let subtitle = match (subtitle, taken) {
+                (Some(text), Some(key)) => {
+                    let gap = if text.ends_with('.') { " " } else { " \u{b7} " };
+                    Some(format!("{text}{gap}{}", taken_key_note(key)).into())
+                }
+                (None, Some(key)) => Some(taken_key_note(key).into()),
+                (subtitle, None) => subtitle,
+            };
+
+            let has_subtitle = subtitle.is_some();
 
             let keys: AnyElement = if is_recording {
                 div()
@@ -775,7 +801,7 @@ impl MainView {
             let mut item = div().flex().flex_col().child(
                 row(label, subtitle, control)
                     .when(action == HotkeyAction::ToggleOverlay, |r| {
-                        r.min_h(px(42.)).pb(px(0.))
+                        r.min_h(px(42.)).pb(px(if has_subtitle { 7. } else { 0. }))
                     })
                     .when(status_conflict.is_some() && !is_recording, |r| {
                         r.text_color(c(CORAL_SOFT))
@@ -1221,7 +1247,19 @@ mod tests {
         );
         assert_eq!(
             recorder_key(&ks("f10", Modifiers::default())),
-            RecorderKey::Invalid
+            RecorderKey::Combo("F10".into())
+        );
+        // Windows refuses F12 alone and with Shift, but not with Ctrl.
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        for modifiers in [Modifiers::default(), shift] {
+            assert_eq!(recorder_key(&ks("f12", modifiers)), RecorderKey::Reserved);
+        }
+        assert_eq!(
+            recorder_key(&ks("f12", ctrl_shift)),
+            RecorderKey::Combo("Ctrl+Shift+F12".into())
         );
         assert_eq!(
             recorder_key(&ks("f13", Modifiers::default())),

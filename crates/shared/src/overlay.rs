@@ -1188,6 +1188,16 @@ pub enum HotkeyParseError {
 }
 
 impl HotkeySpec {
+    /// F12 and Shift+F12, which Windows keeps for debuggers: `RegisterHotKey` refuses both.
+    pub fn reserved_by_windows(&self) -> bool {
+        self.vk == 0x7B && !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.win
+    }
+
+    /// F1 through F11 without a modifier. Games use these keys, and `RegisterHotKey` keeps them.
+    pub fn takes_key_from_games(&self) -> bool {
+        (0x70..0x7B).contains(&self.vk) && !self.modifiers.any()
+    }
+
     /// Parse an optional hotkey string (`"none"` / `"off"` / `""` => `Ok(None)`).
     pub fn parse_optional(raw: &str) -> Result<Option<Self>, HotkeyParseError> {
         let trimmed = raw.trim();
@@ -1702,6 +1712,20 @@ mod tests {
         let f12 = HotkeySpec::parse("F12").unwrap();
         assert!(!f12.modifiers.any());
         assert_eq!(f12.vk, 0x7B);
+        for (combo, reserved, game_key) in [
+            ("F12", true, false),
+            ("Shift+F12", true, false),
+            ("Ctrl+F12", false, false),
+            ("Ctrl+Shift+F12", false, false),
+            ("F1", false, true),
+            ("F11", false, true),
+            ("Alt+F9", false, false),
+            ("F13", false, false),
+        ] {
+            let spec = HotkeySpec::parse(combo).unwrap();
+            assert_eq!(spec.reserved_by_windows(), reserved, "{combo}");
+            assert_eq!(spec.takes_key_from_games(), game_key, "{combo}");
+        }
 
         assert_eq!(HotkeySpec::parse_optional("none").unwrap(), None);
         assert!(HotkeySpec::parse("O").is_err()); // non-Fn key without modifier

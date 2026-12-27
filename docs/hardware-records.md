@@ -795,3 +795,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal.
 * **Reference machine** (RTX 5070 Ti, driver 610.88, the candidate installed over v1.4.1 by the maintainer): the service restored the everyday profile after the upgrade, and the profiles, favorites, shortcuts and 19 hours of track record were kept. **Try**, **Every day**, **Reset to Stock** and **Undervolt** back on worked with Auto-tune verified profiles, each confirmed by the service state. A **Quick** benchmark with one run each of Stock and the everyday profile finished with 495.8 FPS, 219 W and +35.8% efficiency for the profile, and the restore was confirmed. No driver reset was recorded. Every page was reviewed in **Dark** and **Light**.
 * **Not tested:** removal with **Select all**, the everyday profile at a new sign-in, a driver reset, a stress test, Auto-tune, a game, and Windows 10.
+
+### Second candidate, with the accent and card changes (2026-12-27)
+
+* **Installer:** 16,180,055 bytes, SHA-256 `b6cc3c71c66b50be35ba3f356dae03e30932f2fbda5415c2c22b384ded854751`, built from the code in `9c5cf1c`. Not code-signed and not published.
+* **Windows Sandbox:** the full suite passed again: a fresh install, an upgrade from the published v1.4.1 installer and default removal.
+* **Select all removal:** a temporary copy of the guest script clicked through the uninstaller. The program, service, shortcut, uninstall entry, settings, benchmark data and logs were gone. The guest has no NVIDIA card, so the uninstaller showed its warning that Stock could not be confirmed, as intended.
+* **Linked data folder:** with `C:\ProgramData\Millivolt` replaced by a junction, `setup remove-data` with and without `--keep-logs`, and a silent uninstall, removed only the link. The files it pointed to stayed.

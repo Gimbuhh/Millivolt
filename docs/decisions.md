@@ -169,7 +169,7 @@ Why Millivolt is the way it is. Check the matching section before you change beh
 
 ## v1.5.0 desktop decisions
 
-- New global shortcuts require a modifier for F1 through F12. Bare F13 through F24 are allowed. Keep existing bindings so upgrades do not disrupt established shortcuts.
+- Function keys work as shortcuts without a modifier, as in v1.4.1 (2026-12-27). The user picks the key and knows whether a game uses it, and **Settings** says that games don't receive it. The defaults keep **Ctrl+Shift**. F12 and Shift+F12 need **Ctrl** or **Alt**, because Windows refuses them. This replaces an unreleased rule that required a modifier for F1 through F12. Keep existing bindings.
 - The active label and voltage describe the service copy. Favorites and Stream Deck apply the latest saved settings.
 - Ask before using settings every day after a matching stress failure on this card. A warning cannot replace a required import pass. An imported pass survives driver updates but a later matching failure takes precedence.
 - Track gaming time only from 20 FPS and 30 % GPU usage to avoid counting low-rate desktop windows. Keep virtual-display detection separate. The sign-in switch manages registration and links to Windows Startup apps for overrides.

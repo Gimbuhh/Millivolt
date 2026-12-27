@@ -15,7 +15,6 @@ Millivolt v1.5.0 has a new look with **Dark** and **Light** modes, keeps your pr
 - **Themes**: Glacial, Graphite, Obsidian, Classic and the separate overlay theme are gone. Millivolt opens in **Dark** with **Glorp**, and the overlay stays dark in both modes.
 - **Focus curve editor**: The editor is removed. Saved adaptive profiles still work, including **Capture** and **Rebuild**. Use **Auto-tune** or **New profile** for new settings.
 - **Older stress-test passes**: A pass that stopped short or lacks enough checks no longer counts, so some profiles may need a new stress test.
-- **F1 to F12 shortcuts**: New shortcuts with these keys need a modifier such as **Ctrl**, because Windows takes the key from every game and app. Shortcuts you already have stay.
 
 ### Design and navigation
 
@@ -49,6 +48,7 @@ Millivolt v1.5.0 has a new look with **Dark** and **Light** modes, keeps your pr
 ### Fixes
 
 - **Shortcuts with Shift and a number**: They record correctly on every keyboard layout.
+- **Function-key shortcuts**: **Settings** says when a shortcut such as F9 keeps that key from your games. F12 asks for **Ctrl** or **Alt**, because Windows reserves it.
 - **Visible errors**: Millivolt shows when a setting could not be saved, and when a favorite or reset from the tray or a shortcut fails.
 - **Gaming time**: **Track record** starts counting at 20 FPS and 30% GPU usage, so slow desktop windows no longer count as play.
 - **Startup apps**: A new row in **Settings** opens the Windows page where sign-in start can be blocked.
