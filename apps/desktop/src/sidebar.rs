@@ -90,7 +90,7 @@ fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>
         .collect()
 }
 
-/// What the quick controls' undervolt switch shows and allows. On means the card is tuned (everyday
+/// What the sidebar's Undervolt switch shows and allows. On means the card is tuned (everyday
 /// profile, a profile being tried, or one that didn't confirm); switching off always returns it
 /// to stock. Switching on applies the everyday profile, so it needs one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -748,15 +748,17 @@ impl MainView {
         Some(list)
     }
 
-    pub fn trend_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn trend_panel(&self, window: &gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.snapshot;
+        // Ends where the Power reading does, so it opens above the readings it belongs to.
+        let right = (window.viewport_size().width - self.trend_edge.get()).max(px(12.));
         sidebar_box()
             .id("trend-panel")
             .debug_selector(|| "trend-panel".into())
             .track_focus(&self.panel_focus)
             .absolute()
             .bottom(px(54.))
-            .right(px(160.))
+            .right(right)
             .w(px(370.))
             .bg(crate::theme::menu_bg())
             .shadow_lg()

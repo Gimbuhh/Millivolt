@@ -575,14 +575,6 @@ impl MainView {
     fn render_stress_progress(&mut self, cx: &mut Context<Self>) -> Div {
         let p = &self.snapshot.bench;
         let name = p.profile_name.clone().unwrap_or_default();
-        let readings = format!(
-            "GPU {} · {}{}",
-            p.gpu_temp_c
-                .map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C")),
-            p.gpu_w
-                .map_or_else(|| "n/a".into(), |w| format!("{w:.0} W")),
-            p.fps.map(|f| format!(" · {f:.0} FPS")).unwrap_or_default(),
-        );
         let mut card = group().p(px(18.)).gap(px(14.)).child(
             div()
                 .flex()
@@ -679,19 +671,11 @@ impl MainView {
                 );
             }
         }
-        card.child(
+        card.child(crate::benchmark::live_readings(p)).child(
             div()
-                .flex()
-                .justify_between()
-                .gap(px(12.))
                 .text_size(px(11.5))
-                .text_color(c(muted()))
-                .child(readings)
-                .child(
-                    div()
-                        .text_color(c(faint()))
-                        .child("Keeps running if you close this window"),
-                ),
+                .text_color(c(faint()))
+                .child("Keeps running if you close this window"),
         )
     }
 
@@ -713,29 +697,25 @@ impl MainView {
         );
         rows.insert(
             0,
-            div()
-                .id("stress-stock")
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(14.))
-                .py(px(12.))
-                .cursor_pointer()
-                .hover(|s| s.bg(white(0.03)))
-                .tab_index(0)
-                .focus_visible(crate::widgets::focus_ring)
+            // The same row as a saved profile, so every choice lines up.
+            crate::benchmark::pick_surface("stress-stock".into(), stock)
+                .mx(px(14.))
+                .my(px(12.))
                 .gap(px(10.))
-                .pl(px(25.))
+                .px(px(10.))
+                .py(px(6.))
                 .child(crate::benchmark::pick_indicator(stock, true))
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(13.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(c(text_strong()))
                         .child("Stock")
                         .child(
                             div()
                                 .text_size(px(11.5))
+                                .font_weight(FontWeight::NORMAL)
                                 .text_color(c(muted()))
                                 .child("Factory GPU and memory settings"),
                         ),
@@ -942,7 +922,7 @@ impl MainView {
             plot = plot.child(self.render_stress_minutes(r));
         }
         plot = plot.child(div().text_size(px(13.)).child(verdict_text(r).0));
-        let mut list = group().px(px(12.));
+        let mut list = group().py(px(8.));
         for (i, record) in records.iter().take(4).enumerate() {
             let id = record.id.clone();
             list = list.child(

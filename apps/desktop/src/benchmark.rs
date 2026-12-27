@@ -1,5 +1,5 @@
 //! Benchmark page: queue builder, live progress, results with Unstable and
-//! Regression badges, charts, "Set as everyday profile", and JSON/CSV export.
+//! Regression badges, charts, **Use every day**, and JSON/CSV export.
 //!
 //! The page only renders `AppCore` state and forwards actions; the orchestrator runs in the
 //! desktop backend and keeps going while the window is closed.
@@ -233,6 +233,62 @@ pub(crate) fn step_text(p: &BenchProgress) -> String {
     }
 }
 
+/// How far the queue is, counting the part of the current run that is done. A run is a warm-up,
+/// then two measured phases, so the bar moves during the minutes between finished runs.
+fn run_fraction(p: &BenchProgress) -> f32 {
+    if p.total_runs == 0 {
+        return 0.;
+    }
+    let part = |done: u32, total: u32| (done as f32 / total.max(1) as f32).min(1.);
+    let run = match p.step {
+        BenchStep::WarmingUp { elapsed_s, max_s } => 0.3 * part(elapsed_s, max_s),
+        BenchStep::Measuring {
+            phase,
+            elapsed_s,
+            total_s,
+        } if phase <= 1 => 0.3 + 0.2 * part(elapsed_s, total_s),
+        BenchStep::Measuring {
+            elapsed_s, total_s, ..
+        } => 0.5 + 0.5 * part(elapsed_s, total_s),
+        BenchStep::Capturing {
+            elapsed_s,
+            total_s: Some(total),
+        } => part(elapsed_s, total),
+        BenchStep::Checking => 1.,
+        _ => 0.,
+    };
+    ((p.completed_runs as f32 + run) / p.total_runs as f32).clamp(0., 1.)
+}
+
+/// GPU temperature, power and FPS while a benchmark or stress test runs.
+pub(crate) fn live_readings(p: &BenchProgress) -> Div {
+    let mut tiles = div()
+        .flex()
+        .gap(px(12.))
+        .pt(px(12.))
+        .border_t_1()
+        .border_color(line());
+    for (name, value) in [
+        ("Temperature", opt(p.gpu_temp_c.map(f64::from), 0, " °C")),
+        ("GPU power", opt(p.gpu_w.map(f64::from), 0, " W")),
+        ("Frame rate", opt(p.fps.map(f64::from), 0, " FPS")),
+    ] {
+        tiles = tiles.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(px(12.)).text_color(c(muted())).child(name))
+                .child(
+                    div()
+                        .text_size(px(19.))
+                        .text_color(c(text_strong()))
+                        .child(value),
+                ),
+        );
+    }
+    tiles
+}
+
 fn session_title(s: &BenchSession) -> String {
     let when = millivolt_bench_time(s.created_unix_s);
     let what = match (s.kind, s.definition.mode) {
@@ -365,7 +421,7 @@ pub(crate) fn pick_indicator(on: bool, single: bool) -> Div {
         })
 }
 
-fn pick_surface(id: SharedString, on: bool) -> Stateful<Div> {
+pub(crate) fn pick_surface(id: SharedString, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -716,11 +772,6 @@ impl MainView {
     }
 
     fn render_bench_progress(&mut self, p: &BenchProgress, cx: &mut Context<Self>) -> Div {
-        let fraction = if p.total_runs > 0 {
-            p.completed_runs as f32 / p.total_runs as f32
-        } else {
-            0.0
-        };
         let headline = match (&p.profile_name, p.kind) {
             (Some(name), SessionKind::AutoTune) => format!("Auto-tune \u{b7} {name}"),
             (Some(name), SessionKind::QuickCapture) => format!("Quick capture · {name}"),
@@ -737,19 +788,6 @@ impl MainView {
             .hotkeys
             .toggle_benchmark_capture
             .clone();
-        let readings = format!(
-            "GPU {} · {}{}{}",
-            p.gpu_temp_c
-                .map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C")),
-            p.gpu_w
-                .map_or_else(|| "n/a".into(), |w| format!("{w:.0} W")),
-            p.fps.map(|f| format!(" · {f:.0} FPS")).unwrap_or_default(),
-            if p.temperature_settled {
-                " · temperature settled"
-            } else {
-                ""
-            }
-        );
         let mut card = group()
             .p(px(16.))
             .gap(px(10.))
@@ -788,8 +826,8 @@ impl MainView {
                     .children(window_button(&self.core, "bench-window", cx))
                     .child(button_sm(
                         "bench-abort",
-                        "Abort",
-                        Btn::Danger,
+                        "Stop",
+                        Btn::Secondary,
                         true,
                         cx.listener(|this, _, _, cx| {
                             this.core.abort_benchmark();
@@ -810,7 +848,7 @@ impl MainView {
                             .h_full()
                             .rounded_full()
                             .bg(c(AMBER))
-                            .w(gpui::relative(fraction.clamp(0.0, 1.0))),
+                            .w(gpui::relative(run_fraction(p))),
                     ),
                 )
             })
@@ -820,14 +858,19 @@ impl MainView {
                     .justify_between()
                     .text_size(px(11.5))
                     .text_color(c(muted()))
-                    .child(readings)
+                    .child(if p.temperature_settled {
+                        "Temperature settled"
+                    } else {
+                        ""
+                    })
                     .when(p.total_runs > 0, |d| {
                         d.child(format!(
                             "{} of {} runs done",
                             p.completed_runs, p.total_runs
                         ))
                     }),
-            );
+            )
+            .child(live_readings(p));
 
         if p.mode == Some(BenchMode::GameCapture) {
             let waiting = p.step == BenchStep::WaitingForCapture;
@@ -1339,7 +1382,7 @@ impl MainView {
             .or(sessions.first());
         let history =
             |card| crate::alpine::section(section_label("Previous runs"), card, "run-history");
-        let mut list = group().px(px(12.));
+        let mut list = group().py(px(8.));
         for (i, s) in sessions.iter().enumerate().take(4) {
             let id = s.id.clone();
             list = list.child(
@@ -1422,7 +1465,7 @@ impl MainView {
             .filter(stable)
             .filter_map(|r| r.summary.as_ref()?.mean.fps_per_w)
             .fold(0., f64::max);
-        let mut bars = group().justify_center().px(px(16.)).py(px(10.));
+        let mut bars = group().px(px(16.)).py(px(10.));
         for result in s.results.iter().filter(stable) {
             let value = result.summary.as_ref().and_then(|s| s.mean.fps_per_w);
             let frac = if max > 0. {
@@ -1479,7 +1522,7 @@ impl MainView {
         if sessions.is_empty() {
             return out.child(section_label("Results")).child(
                 div()
-                    .mx(px(4.))
+                    .mx(px(1.))
                     .text_size(px(12.))
                     .text_color(c(muted()))
                     .child("No benchmarks yet."),
@@ -1535,6 +1578,18 @@ impl MainView {
         );
         out = out.child(section_label("Results").items_center().child(picker));
 
+        // Nothing to compare until the first run is in.
+        if running_this
+            && session
+                .results
+                .iter()
+                .all(|r| r.summary.is_none() && r.unstable.is_none())
+        {
+            return out.child(crate::alpine::empty(
+                "Results appear here after the first run.",
+            ));
+        }
+
         // Summary line
         let mut facts: Vec<String> = Vec::new();
         if let Some(gpu) = &session.gpu_name {
@@ -1579,7 +1634,7 @@ impl MainView {
         out = out.child(
             div()
                 .mt(px(10.))
-                .mx(px(4.))
+                .mx(px(1.))
                 .text_size(px(11.5))
                 .text_color(c(muted()))
                 .child(facts.join(" · ")),
@@ -1683,6 +1738,7 @@ impl MainView {
                 .child(header("", 112.)),
         );
         let can_set = !running
+            && !self.core.bench_running()
             && session.kind == SessionKind::Queue
             && self.snapshot.service_connected
             && self.busy.is_none();
@@ -1828,7 +1884,7 @@ impl MainView {
                     .justify_end()
                     .child(button_sm(
                         ("bench-daily", i),
-                        "Set as everyday",
+                        "Use every day",
                         Btn::Secondary,
                         settable,
                         cx.listener(move |this, _, _, cx| {
@@ -1850,7 +1906,7 @@ impl MainView {
             .collect();
         let mut notes = div()
             .mt(px(10.))
-            .mx(px(4.))
+            .mx(px(1.))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -2070,6 +2126,46 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_queue_bar_moves_during_a_run_and_never_goes_back() {
+        let mut p = BenchProgress {
+            total_runs: 2,
+            ..Default::default()
+        };
+        let measuring = |phase, elapsed_s, total_s| BenchStep::Measuring {
+            phase,
+            elapsed_s,
+            total_s,
+        };
+        let mut last = 0.;
+        for (done, step) in [
+            (0, BenchStep::Applying),
+            (
+                0,
+                BenchStep::WarmingUp {
+                    elapsed_s: 20,
+                    max_s: 35,
+                },
+            ),
+            (0, measuring(1, 0, 20)),
+            (0, measuring(1, 20, 20)),
+            (0, measuring(2, 30, 45)),
+            (0, BenchStep::Checking),
+            (1, BenchStep::Applying),
+            (1, measuring(2, 45, 45)),
+            (2, BenchStep::Restoring),
+        ] {
+            p.completed_runs = done;
+            p.step = step;
+            let now = run_fraction(&p);
+            assert!((last..=1.).contains(&now), "{now} after {last}");
+            last = now;
+        }
+        assert_eq!(last, 1.);
+        p.total_runs = 0;
+        assert_eq!(run_fraction(&p), 0.);
+    }
 
     #[test]
     fn envelope_keeps_single_spikes() {

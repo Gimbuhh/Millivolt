@@ -904,10 +904,18 @@ impl MainView {
         panel()
             .child(
                 line_up()
-                    .child(title(heading))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(title(heading))
+                            .child(note(detail)),
+                    )
                     .child(self.profile_backup_buttons(cx)),
             )
-            .child(note(detail))
             .when_some(self.import_preview_note(), |d, preview| d.child(preview))
     }
 
@@ -1239,6 +1247,7 @@ impl MainView {
                             .min_h(px(76.))
                             .px(px(18.))
                             .py(px(8.))
+                            .rounded(px(12.))
                             .bg(gpui::rgba(0x00000030))
                             .child(
                                 div()
@@ -1372,12 +1381,30 @@ impl MainView {
                         line_up()
                             .child(badge("Cold Current \u{b7} Background", AMBER))
                             .child(
-                                note(format!(
-                                    "Elapsed {}",
-                                    clock(self.core.bench_elapsed().as_secs() as u32)
-                                ))
-                                .h(px(22.))
-                                .line_height(crate::theme::cap_centered_line_height(12., 22.)),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(
+                                        note(format!(
+                                            "Elapsed {}",
+                                            clock(self.core.bench_elapsed().as_secs() as u32)
+                                        ))
+                                        .h(px(26.))
+                                        .line_height(
+                                            crate::theme::cap_centered_line_height(12., 26.),
+                                        ),
+                                    )
+                                    .child(button_sm(
+                                        "tune-stop",
+                                        "Stop",
+                                        Btn::Secondary,
+                                        true,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.core.abort_benchmark();
+                                            cx.notify();
+                                        }),
+                                    )),
                             ),
                     )
                     .child(title(heading).text_size(px(19.)))
@@ -1399,21 +1426,12 @@ impl MainView {
             )
             .child(self.curve(profile))
             .child(
-                line_up()
-                    .mt(px(16.))
-                    .child(metric("GPU temperature", temp))
-                    .child(metric("GPU power", power))
-                    .child(metric("GPU clock", mhz))
-                    .child(button(
-                        "tune-stop",
-                        "Stop",
-                        Btn::Danger,
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.core.abort_benchmark();
-                            cx.notify();
-                        }),
-                    )),
+                panel().child(
+                    line_up()
+                        .child(metric("GPU temperature", temp))
+                        .child(metric("GPU power", power))
+                        .child(metric("GPU clock", mhz)),
+                ),
             )
     }
 
@@ -1642,6 +1660,7 @@ impl MainView {
                     .when_some(length, |d, text| d.child(note(text)))
                     .child(
                         line_up()
+                            .justify_end()
                             .child(button(
                                 "tune-cancel",
                                 "Cancel",

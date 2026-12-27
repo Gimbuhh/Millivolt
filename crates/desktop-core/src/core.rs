@@ -762,7 +762,7 @@ impl AppCore {
     fn refuse_while_benchmarking(&self) -> Result<(), ServiceError> {
         if self.bench.is_running() {
             return Err(ServiceError::Validation {
-                message: "A benchmark is running. Abort it first.".into(),
+                message: "A test or Auto-tune is running. Stop it first.".into(),
             });
         }
         Ok(())

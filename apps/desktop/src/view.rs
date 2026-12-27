@@ -100,6 +100,8 @@ pub struct MainView {
     pub trend_metric: TrendMetric,
     pub trend_hover: Option<usize>,
     pub trend_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Right edge of the footer's **Power** reading. The graph lines up with it.
+    pub trend_edge: Rc<Cell<Pixels>>,
 
     // Tuning page
     pub goal: Option<PresetGoal>,
@@ -280,6 +282,7 @@ impl MainView {
             trend_metric: TrendMetric::default(),
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
+            trend_edge: Rc::new(Cell::new(px(0.))),
             goal: None,
             strength_open: false,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
@@ -955,7 +958,7 @@ impl Render for MainView {
             .child(self.render_footer(cx))
             .when_some(self.panel, |d, panel| match panel {
                 Panel::Favorites => d.child(self.favorites_panel(window, cx)),
-                Panel::Trend => d.child(self.trend_panel(cx)),
+                Panel::Trend => d.child(self.trend_panel(window, cx)),
             })
     }
 }
@@ -1375,6 +1378,11 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         let temp = cx.debug_bounds("footer-temp").unwrap();
                         let power = cx.debug_bounds("footer-power").unwrap();
                         assert!(trend.top() > px(44.) && trend.bottom() < temp.top());
+                        // The graph ends where the Power reading does.
+                        assert!(
+                            (trend.right() - power.right()).abs() <= px(1.),
+                            "{width}: {trend:?} {power:?}"
+                        );
                         assert!(
                             temp.left() > px(0.)
                                 && temp.right() < power.left()

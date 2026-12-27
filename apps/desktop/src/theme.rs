@@ -382,9 +382,6 @@ pub fn secondary_btn_hover() -> Hsla {
 pub fn segmented_active_bg() -> Background {
     glass()
 }
-pub fn active_border() -> Hsla {
-    c(mint())
-}
 /// Wire surface gradient endpoints and alpha scale for the Tuning hero.
 pub fn wire_stops() -> (u32, u32, f32) {
     let p = palette();

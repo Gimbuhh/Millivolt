@@ -1003,7 +1003,7 @@ impl MainView {
         let mut rows = div()
             .flex()
             .flex_col()
-            .gap(px(if compact { 1. } else { 5. }))
+            .gap(px(if compact { 5. } else { 9. }))
             .mt(px(if compact { 12. } else { 20. }))
             .child(
                 div()
@@ -1011,7 +1011,7 @@ impl MainView {
                     .items_center()
                     .min_h(px(26.))
                     .justify_between()
-                    .mb(px(if compact { 1. } else { 2. }))
+                    .mb(px(if compact { -3. } else { -2. }))
                     .child(section_label("Choose a preset").mt(px(0.)).mb(px(0.)))
                     .child(
                         div()
@@ -1093,10 +1093,10 @@ impl MainView {
                 .id(SharedString::from(format!("goal-{goal:?}")))
                 .flex()
                 .items_center()
-                .px(px(15.))
+                .px(px(17.))
                 .relative()
                 .overflow_hidden()
-                .min_h(px(if compact { 68. } else { 84. }))
+                .min_h(px(if compact { 64. } else { 80. }))
                 .py(px(8.))
                 .child(crate::alpine::landscape(match goal {
                     PresetGoal::DeepPowerCut => 0,
@@ -1115,11 +1115,8 @@ impl MainView {
                 .tab_index(0)
                 .focus_visible(crate::widgets::focus_ring)
                 .rounded(crate::theme::goal_radius())
-                .border_2()
-                .border_color(white(0.))
+                .group("goal-card")
                 .cursor_pointer()
-                .when(selected, |d| d.border_color(crate::theme::active_border()))
-                .when(!selected, |d| d.hover(|h| h.border_color(c(0xeeeeee))))
                 .child(
                     div()
                         .mr(px(12.))
@@ -1129,6 +1126,21 @@ impl MainView {
                 .child(cell(power, 88., false, comparison.is_some()))
                 .child(cell(fps, 78., false, comparison.is_some()))
                 .child(radio)
+                .child(
+                    // Drawn over the artwork, so a card keeps its size when picked.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(crate::theme::goal_radius())
+                        .border_2()
+                        .border_color(white(0.))
+                        .when(selected, |d| d.border_color(c(0xafffe2)))
+                        .when(!selected, |d| {
+                            d.group_hover("goal-card", |h| h.border_color(ca(0xeeeeee, 0.6)))
+                        }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.goal = toggle_goal_selection(this.goal, goal);
                     cx.notify();
@@ -1187,7 +1199,6 @@ impl MainView {
         )
         .mt(px(0.))
         .mb(px(0.))
-        .mx(px(0.))
         .child(
             div()
                 .text_color(c(
@@ -2156,25 +2167,24 @@ impl MainView {
                      them every day.",
                 ),
             });
-        // A label (with an optional faint hint) over an input of a width that suits its value.
-        let field =
-            |label: &'static str, hint: Option<&'static str>, width: f32, input: AnyElement| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(5.))
-                    .w(px(width))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .text_size(px(11.5))
-                            .child(div().text_color(c(muted())).child(label))
-                            .children(hint.map(|h| div().text_color(c(faint())).child(h))),
-                    )
-                    .child(input)
-            };
+        // A label (with an optional faint hint) over an input. Fields in a row share its width.
+        let field = |label: &'static str, hint: Option<&'static str>, input: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(140.))
+                .gap(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .text_size(px(11.5))
+                        .child(div().text_color(c(muted())).child(label))
+                        .children(hint.map(|h| div().text_color(c(faint())).child(h))),
+                )
+                .child(input)
+        };
         let entity = cx.entity();
         let mem_options: Vec<(MemMode, SharedString)> = vec![
             (MemMode::Stock, "Unchanged".into()),
@@ -2202,35 +2212,32 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .mx(px(14.))
-            .my(px(10.))
             .p(px(14.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(line_strong())
-            .bg(white(0.025))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(text_strong()))
+                    .child(if form.editing.is_some() {
+                        "Edit profile"
+                    } else {
+                        "New profile"
+                    }),
+            )
+            .child(field("Name", None, form.name.clone().into_any_element()))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_x(px(16.))
-                    .gap_y(px(12.))
-                    .child(field(
-                        "Name",
-                        None,
-                        240.,
-                        form.name.clone().into_any_element(),
-                    ))
+                    .gap(px(12.))
                     .child(field(
                         "Voltage cap",
                         Some("400–1200"),
-                        120.,
                         form.mv.clone().into_any_element(),
                     ))
                     .child(field(
                         "Clock at the cap",
                         Some("optional"),
-                        140.,
                         form.mhz.clone().into_any_element(),
                     )),
             )
@@ -2260,9 +2267,9 @@ impl MainView {
             .when_some(saved, |d, profile| {
                 let history = self.core.profile_history(&profile.id);
                 let last = history.len().saturating_sub(1);
-                let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
+                let mut d = d;
                 if last > 0 {
-                    actions = actions.child(button_sm(
+                    d = d.child(div().flex().child(button_sm(
                         "revision-history",
                         if form.history_open {
                             "Hide history"
@@ -2277,22 +2284,8 @@ impl MainView {
                             }
                             cx.notify();
                         }),
-                    ));
+                    )));
                 }
-                let profile_for_improve = profile.clone();
-                let mut d = d.child(actions.child(button_sm(
-                    "improve-custom",
-                    "Improve stability",
-                    Btn::Secondary,
-                    !self.core.bench_running()
-                        && matches!(
-                            self.core.auto_tune_state(),
-                            millivolt_desktop_core::core::AutoTuneState::Idle
-                        ),
-                    cx.listener(move |this, _, _, cx| {
-                        this.improve_stability(profile_for_improve.clone(), cx);
-                    }),
-                )));
                 if last > 0 && form.history_open {
                     let mut list = div()
                         .flex()

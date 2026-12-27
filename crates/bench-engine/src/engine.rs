@@ -786,7 +786,7 @@ impl BenchEngine {
                 info!(session = %id, restore = ?run.queue.restore_status, "benchmark queue aborted");
                 match notice.or(save_err) {
                     Some(n) => self.finish_progress(Some(n)),
-                    None => self.finish_routine("Benchmark aborted."),
+                    None => self.finish_routine("Benchmark stopped."),
                 }
                 BenchOutcome::Aborted { session_id: id }
             }

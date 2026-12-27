@@ -346,7 +346,7 @@ impl MainView {
             row(
                 "Back up settings",
                 Some(
-                    "Saves profiles, favorites, revisions, Auto-tune history, appearance, layouts, shortcuts and ignored games. Leaves out automatic tuning, Safe Mode, local verification, Stream Deck apply mode, Tuning only, window position and service state."
+                    "Profiles, history, appearance, layouts and shortcuts. No safety settings."
                         .into(),
                 ),
                 button_sm(
@@ -363,8 +363,7 @@ impl MainView {
             row(
                 "Restore a backup",
                 Some(
-                    "Shows what changes first. Saved profiles are never replaced, and no GPU \
-                     settings are applied."
+                    "Shows changes first. Keeps saved profiles and GPU settings as they are."
                         .into(),
                 ),
                 button_sm(

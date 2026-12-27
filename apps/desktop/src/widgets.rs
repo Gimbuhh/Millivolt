@@ -250,7 +250,7 @@ pub fn grouped(rows: Vec<AnyElement>) -> Div {
     let mut g = group();
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
-            g = g.child(div().ml(px(14.)).h(px(1.)).bg(line()));
+            g = g.child(div().mx(px(14.)).h(px(1.)).bg(line()));
         }
         g = g.child(r);
     }
@@ -798,7 +798,6 @@ pub fn disclosure(
         .h(px(18.))
         .mt(px(22.))
         .mb(px(8.))
-        .mx(px(4.))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(section()))

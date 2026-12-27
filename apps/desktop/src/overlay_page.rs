@@ -247,7 +247,7 @@ impl MainView {
         ];
         let label = |title: &'static str| {
             div()
-                .mx(px(4.))
+                .mx(px(1.))
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(section()))
@@ -280,7 +280,7 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .mx(px(4.))
+                    .mx(px(1.))
                     .mb(px(8.))
                     .text_size(px(12.))
                     .text_color(c(muted()))
@@ -606,7 +606,7 @@ impl MainView {
         let show_reset = edited_built_in(active);
         let reset_id = active.preset_id.clone();
         div()
-            .mx(px(4.))
+            .mx(px(1.))
             .h(px(22.))
             .flex()
             .items_center()
@@ -1347,7 +1347,7 @@ impl MainView {
         div().flex().flex_col().child(grouped(rows)).child(
             div()
                 .mt(px(10.))
-                .mx(px(4.))
+                .mx(px(1.))
                 .text_size(px(11.5))
                 .text_color(c(faint()))
                 .child(

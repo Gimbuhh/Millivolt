@@ -338,7 +338,7 @@ impl MainView {
             .child(
                 div()
                     .mt(px(18.))
-                    .mx(px(4.))
+                    .mx(px(1.))
                     .text_size(px(11.5))
                     .text_color(c(faint()))
                     .child(

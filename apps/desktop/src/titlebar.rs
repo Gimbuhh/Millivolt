@@ -186,6 +186,19 @@ impl MainView {
                                         "footer-power".into()
                                     }
                                 })
+                                .when(metric == TrendMetric::Power, |d| {
+                                    let edge = self.trend_edge.clone();
+                                    d.relative().child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| edge.set(bounds.right()),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
+                                })
                                 .cursor_pointer()
                                 .tab_index(0)
                                 .focus_visible(crate::widgets::focus_ring)

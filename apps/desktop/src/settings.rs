@@ -16,14 +16,14 @@ use millivolt_shared::{
 
 use crate::slider::{Range, with_value};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line_strong, mint, muted,
-    text, text_soft, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
+    muted, text, text_soft, white,
 };
 use crate::tuning::resolve_profile_title;
 use crate::view::{MainView, NavTab, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, badge, button_sm, chip, grouped, ico_hover, icon_button, icons, keycaps,
-    page_header, row, section_label, segmented, switch,
+    Btn, ICO_HOST, badge, button_sm, centered_label, chip, grouped, ico_hover, icon_button, icons,
+    keycaps, page_header, row, section_label, segmented, switch,
 };
 
 /// The bug report form. It opens in the browser; nothing is filled in or sent.
@@ -379,7 +379,7 @@ impl MainView {
                 }
                 page.child(section_label("Everyday profile"))
                     .child(self.render_startup(cx))
-                    .child(section_label("Crash protection"))
+                    .child(section_label("Protection"))
                     .child(self.render_safety(cx))
             }
             SettingsTab::GamesSensors => page
@@ -390,7 +390,7 @@ impl MainView {
                 .child(
                     div()
                         .mt(px(18.))
-                        .mx(px(4.))
+                        .mx(px(1.))
                         .text_size(px(11.5))
                         .text_color(c(faint()))
                         .child(
@@ -528,15 +528,16 @@ impl MainView {
             );
         }
         grouped(vec![
-            row("Mode", None, self.mode_toggle(cx)).into_any_element(),
-            row("Accent", None, choices).into_any_element(),
             row(
-                "In-game overlay",
-                None,
-                div()
-                    .text_color(c(muted()))
-                    .text_size(px(12.))
-                    .child("Always dark"),
+                "Mode",
+                Some("The in-game overlay is always dark.".into()),
+                self.mode_toggle(cx),
+            )
+            .into_any_element(),
+            row(
+                "Accent",
+                Some("Colors selections, switches and charts.".into()),
+                choices,
             )
             .into_any_element(),
         ])
@@ -698,10 +699,14 @@ impl MainView {
                 match &current {
                     Some(combo) => keycaps(combo).into_any_element(),
                     None => div()
-                        .px(px(4.))
+                        .px(px(9.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(line())
                         .text_size(px(12.))
-                        .text_color(c(faint()))
-                        .child("Not set")
+                        .text_color(c(muted()))
+                        .child(centered_label("Not set", 12., 22.))
                         .into_any_element(),
                 }
             };
@@ -728,19 +733,24 @@ impl MainView {
                     }
                 }));
 
-            let control = div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(recorder)
-                .when(!is_default && !is_recording, |d| {
-                    d.child(icon_button(
-                        ("reset-hk", idx),
-                        icons::RESET,
-                        true,
-                        cx.listener(move |this, _, _, cx| this.reset_hotkey(action, cx)),
-                    ))
-                });
+            let control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(recorder)
+                    // The slot stays when there is nothing to reset, so the shortcuts line up.
+                    .child(div().flex_none().size(px(26.)).when(
+                        !is_default && !is_recording,
+                        |d| {
+                            d.child(icon_button(
+                                ("reset-hk", idx),
+                                icons::RESET,
+                                true,
+                                cx.listener(move |this, _, _, cx| this.reset_hotkey(action, cx)),
+                            ))
+                        },
+                    ));
 
             let mut item = div().flex().flex_col().child(
                 row(label, subtitle, control)
@@ -955,17 +965,7 @@ impl MainView {
                 this.edit_settings(cx, move |core| core.set_tuning_only(!enabled));
             }),
         );
-        let tuning = div()
-            .flex()
-            .items_center()
-            .pl(px(14.))
-            .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
-            .child(
-                row("Tuning only", Some(explanation.into()), toggle)
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .into_any_element();
+        let tuning = row("Tuning only", Some(explanation.into()), toggle).into_any_element();
         // Tuning only can't unload a kernel driver other apps may share, so say it stays.
         let pawnio = self.pawnio_driver_installed().then(|| {
             row(
