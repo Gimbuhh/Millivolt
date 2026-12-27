@@ -854,3 +854,11 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox, before publication:** a fresh install, an upgrade from the published v1.5.0 installer and default removal passed on the downloaded draft: automatic service, five program versions (`1.5.1`), storage and concurrent client checks, and both Stream Deck packages (`1.0.1.0`).
 * **After publication:** the [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.5.1) matched the tested draft at 16,192,708 bytes and SHA-256 `8ca72751aa88c2384bb5b2c032c1ac68c4335c163a1da203938abcc817b140b8`, served as latest alongside signed component list v19 (`components-manifest.json` and `components-manifest.json.minisig` verify with the compiled-in key via `repository_manifest_verifies_with_compiled_in_key`).
 * **Not tested:** the published installer on a live NVIDIA card, a driver reset, a stress test, Auto-tune, removal with **Select all**, and Windows 10.
+
+## v1.5.2 release validation (2026-12-27)
+
+* The [release workflow](https://github.com/Gimbuhh/Millivolt/actions/runs/52169808348) built the installer from `cf044a1` (tag `v1.5.2`). Quality gates, game interaction checks, fresh installation and upgrade from v1.5.1 passed on GitHub.
+* **Attestation.** The downloaded draft installer passed `gh attestation verify` for `release.yml` and `refs/tags/v1.5.2` using the command in DEVELOPMENT.md section 6.
+* **Windows Sandbox.** Fresh installation, upgrade from v1.5.1 and default removal passed with the draft installer. Both runs verified automatic service startup, five program versions (`1.5.2`), storage, concurrent clients and both Stream Deck packages (`1.0.1.0`).
+* **After publication.** The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.5.2) matched the tested draft at 16,199,951 bytes and SHA-256 `1310627a999aa1bc2d40ecdb3e08519d8f641575a2fc514ca2705376bc08691b`. The latest download URLs served manifest v20 and its signature. Both matched the local files and passed `repository_manifest_verifies_with_compiled_in_key`.
+* **Not tested.** Live NVIDIA hardware, driver resets, stress testing, Auto-tune, removal with **Select all** and Windows 10.
