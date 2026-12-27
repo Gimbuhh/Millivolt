@@ -802,3 +802,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox:** the full suite passed again: a fresh install, an upgrade from the published v1.4.1 installer and default removal.
 * **Select all removal:** a temporary copy of the guest script clicked through the uninstaller. The program, service, shortcut, uninstall entry, settings, benchmark data and logs were gone. The guest has no NVIDIA card, so the uninstaller showed its warning that Stock could not be confirmed, as intended.
 * **Linked data folder:** with `C:\ProgramData\Millivolt` replaced by a junction, `setup remove-data` with and without `--keep-logs`, and a silent uninstall, removed only the link. The files it pointed to stayed.
+
+### Third candidate, with function-key shortcuts (2026-12-27)
+
+* **Installer:** 16,183,282 bytes, SHA-256 `b2869d659cf581c70b43fb27c6cd2b705e4bf67f41ea261e411558eef41eacc0`, built from `16cb663`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 763 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
