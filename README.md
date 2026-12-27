@@ -149,7 +149,7 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
   - Closing the window keeps the test running. Use **Show window** to bring it back or **Stop** to cancel.
   - **Cold Current II** reports FPS for general rendering, shader, memory, geometry and mixed loads. Older results keep their original workload name. The window shows workload FPS even when the display presents fewer frames.
   - Press **H** to cycle Cinematic, Compact and Detailed. **Hide HUD** clears the readings. Move the pointer to bring the controls back after three seconds of inactivity. **F11** toggles fullscreen and **Esc** returns to the window. Millivolt remembers the layout, HUD visibility and window placement.
-  - Choose at least two rounds for a built-in FPS comparison against Stock. **Within 1%** means the estimated range fits inside that margin. **Inconclusive** means the test could not establish a difference or a close match. History compares Stock only with compatible tests. Millivolt stores a hash of the GPU identifier and the driver version locally for this check.
+  - Set **Runs per profile** to 2 or more for a built-in FPS comparison against Stock. **Within 1%** means the estimated range fits inside that margin. **Inconclusive** means the test could not establish a difference or a close match. History compares Stock only with compatible tests. Millivolt stores a hash of the GPU identifier and the driver version locally for this check.
   - Select **Run in background** before starting to skip window rendering. Only compare runs that used the same display setting. Older queues and results keep the **Classic** workload.
 - **Stress test:** Test **Stock** or any profile for **10**, **30** or **60 minutes** under changing loads. It stops immediately on a driver reset, crash or calculation error. A pass catches obvious instability quickly, though games can still uncover edge cases.
 
@@ -171,7 +171,7 @@ Use borderless or windowed mode. The overlay cannot appear over an exclusive ful
 - **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
 - **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with a screen beside the game chosen under **Display**, it stays in the corner of that screen.
 - **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
-- **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
+- **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets. Change them under **Settings** → **Controls**. New shortcuts with **F1** to **F12** need a modifier such as **Ctrl**.
 - **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.
 
 ---
