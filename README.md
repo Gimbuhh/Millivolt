@@ -153,6 +153,8 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
   - Select **Run in background** before starting to skip window rendering. Only compare runs that used the same display setting. Older queues and results keep the **Classic** workload.
 - **Stress test:** Test **Stock** or any profile for **10**, **30** or **60 minutes** under changing loads. It stops immediately on a driver reset, crash or calculation error. A pass catches obvious instability quickly, though games can still uncover edge cases.
 
+While a benchmark, stress test or Auto-tune search runs, its page graphs GPU temperature and power from the start, up to the last 10 minutes.
+
 *Fun fact: the **Cold Current** 3D scene used for the built-in benchmark and stress test was built in Blender by GPT-6.3 Astra.*
 
 ---

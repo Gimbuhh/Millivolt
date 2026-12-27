@@ -1362,12 +1362,6 @@ impl MainView {
             })
         }));
         let gpu = self.snapshot.telemetry.as_ref().map(|s| &s.gpu);
-        let temp = gpu
-            .and_then(|g| g.temp_c)
-            .map_or("n/a".into(), |v| format!("{v:.0}\u{b0}C"));
-        let power = gpu
-            .and_then(|g| g.power_w)
-            .map_or("n/a".into(), |v| format!("{v:.0} W"));
         let mhz = gpu
             .and_then(|g| g.clock_mhz)
             .map_or("n/a".into(), |v| format!("{v} MHz"));
@@ -1425,14 +1419,7 @@ impl MainView {
                     .when_some(profile, |d, p| d.child(settings(p))),
             )
             .child(self.curve(profile))
-            .child(
-                panel().child(
-                    line_up()
-                        .child(metric("GPU temperature", temp))
-                        .child(metric("GPU power", power))
-                        .child(metric("GPU clock", mhz)),
-                ),
-            )
+            .child(panel().child(self.live_readings("GPU clock", mhz).pt(px(0.)).border_t_0()))
     }
 
     pub fn render_auto_tune(&self, cx: &mut Context<Self>) -> Div {

@@ -671,7 +671,11 @@ impl MainView {
                 );
             }
         }
-        card.child(crate::benchmark::live_readings(p)).child(
+        card.child(self.live_readings(
+            "Frame rate",
+            crate::benchmark::opt(p.fps.map(f64::from), 0, " FPS"),
+        ))
+        .child(
             div()
                 .text_size(px(11.5))
                 .text_color(c(faint()))

@@ -39,55 +39,67 @@ pub enum TrendMetric {
 }
 
 impl TrendMetric {
-    fn unit(self) -> &'static str {
+    pub(crate) fn unit(self) -> &'static str {
         match self {
             Self::Temperature => "°C",
             Self::Power => "W",
         }
     }
 
-    fn color(self) -> u32 {
+    pub(crate) fn color(self) -> u32 {
         match self {
             Self::Temperature => gpu_accent(),
             Self::Power => cyan(),
         }
     }
 
-    fn format(self, v: f32) -> String {
+    pub(crate) fn format(self, v: f32) -> String {
         format!("{v:.0}")
     }
 }
 
-/// One drawable point: position along the minute (0..=1) and the reading.
+/// One drawable point: position along the graph (0..=1) and the reading.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct TrendPoint {
-    x: f32,
-    value: f32,
-    age_s: u64,
+pub(crate) struct TrendPoint {
+    pub x: f32,
+    pub value: f32,
+    pub age_s: u64,
 }
 
-/// Points for `metric`, positioned by time so a partial minute fills in from the right. A
-/// missing reading becomes `None`, which breaks the line rather than drawing a fake value.
-fn trend_points(trend: &GpuTrend, metric: TrendMetric) -> Vec<Option<TrendPoint>> {
+/// A longer pause between samples (the PC slept, readings stopped) breaks the line.
+const TREND_GAP_MS: u64 = 5_000;
+
+/// Points for `metric` in the last `window_ms`, positioned by time so a partly filled graph
+/// grows from the right. A missing reading or a pause becomes `None`, which breaks the line
+/// rather than drawing a fake value.
+pub(crate) fn trend_points(
+    trend: &GpuTrend,
+    metric: TrendMetric,
+    window_ms: u64,
+) -> Vec<Option<TrendPoint>> {
     let Some(latest) = trend.samples().last().map(|s| s.t_ms) else {
         return Vec::new();
     };
-    trend
-        .samples()
-        .map(|s| {
-            let value = match metric {
-                TrendMetric::Temperature => s.temp_c,
-                TrendMetric::Power => s.power_w,
-            }?;
-            Some(TrendPoint {
-                // Measured back from the newest sample, so it is right-aligned even when the
-                // clock started less than a minute ago.
-                x: 1.0 - (latest - s.t_ms).min(TREND_WINDOW_MS) as f32 / TREND_WINDOW_MS as f32,
-                value,
-                age_s: (latest - s.t_ms).div_ceil(1000),
-            })
-        })
-        .collect()
+    let mut points = Vec::new();
+    let mut previous = None;
+    for s in trend.samples().filter(|s| latest - s.t_ms <= window_ms) {
+        if previous.is_some_and(|t| s.t_ms - t > TREND_GAP_MS) {
+            points.push(None);
+        }
+        previous = Some(s.t_ms);
+        let value = match metric {
+            TrendMetric::Temperature => s.temp_c,
+            TrendMetric::Power => s.power_w,
+        };
+        points.push(value.map(|value| TrendPoint {
+            // Measured back from the newest sample, so it is right-aligned even when the clock
+            // started less than a window ago.
+            x: 1.0 - (latest - s.t_ms) as f32 / window_ms as f32,
+            value,
+            age_s: (latest - s.t_ms).div_ceil(1000),
+        }));
+    }
+    points
 }
 
 /// The title bar's Undervolt switch as `(on, enabled)`. On means the card is tuned (everyday
@@ -617,7 +629,7 @@ impl MainView {
             TrendMetric::Power => gpu.and_then(|g| g.power_w),
         }
         .filter(|v| v.is_finite());
-        let points = trend_points(&self.trend, metric);
+        let points = trend_points(&self.trend, metric, TREND_WINDOW_MS);
         let values: Vec<f32> = points.iter().flatten().map(|p| p.value).collect();
         let range = values
             .iter()
@@ -804,7 +816,7 @@ impl MainView {
     }
 }
 
-fn paint_trend(
+pub(crate) fn paint_trend(
     window: &mut gpui::Window,
     bounds: Bounds<Pixels>,
     points: &[Option<TrendPoint>],
@@ -969,6 +981,7 @@ mod tests {
         let pts = trend_points(
             &trend_with(&[Some(50.0), None, Some(52.0)]),
             TrendMetric::Temperature,
+            TREND_WINDOW_MS,
         );
         assert_eq!(pts.len(), 3);
         assert!(pts[1].is_none(), "missing reading must stay a gap");
@@ -979,6 +992,24 @@ mod tests {
         // Two seconds of history sit at the right end of a one-minute axis.
         assert!(first.x > 0.96 && first.x < 0.97, "{}", first.x);
         assert_eq!(first.age_s, 2);
+    }
+
+    #[test]
+    fn points_stay_inside_the_window_and_break_at_a_pause() {
+        let mut trend = GpuTrend::default();
+        let mut snap = MockTelemetry::default().snapshot;
+        snap.gpu.temp_c = Some(60.0);
+        for s in (0..=100).chain(130..=140) {
+            snap.timestamp_ms = s * 1_000;
+            trend.push(&snap);
+        }
+        // Seconds 80 to 100, the pause, then 130 to 140.
+        let pts = trend_points(&trend, TrendMetric::Temperature, TREND_WINDOW_MS);
+        assert_eq!(pts.len(), 21 + 1 + 11);
+        assert!(pts[21].is_none());
+        assert_eq!(pts[0].map(|p| (p.x, p.age_s)), Some((0.0, 60)));
+        let all = trend_points(&trend, TrendMetric::Temperature, 600_000);
+        assert_eq!(all.len(), 101 + 1 + 11);
     }
 
     #[test]
@@ -1044,6 +1075,6 @@ mod tests {
 
     #[test]
     fn empty_trend_has_no_points() {
-        assert!(trend_points(&GpuTrend::default(), TrendMetric::Power).is_empty());
+        assert!(trend_points(&GpuTrend::default(), TrendMetric::Power, TREND_WINDOW_MS).is_empty());
     }
 }

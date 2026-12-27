@@ -1,14 +1,17 @@
-//! Last-minute GPU temperature and power history for the desktop sidebar graph.
+//! Recent GPU temperature and power for the desktop's graphs: the last minute in the footer, and
+//! up to ten minutes while a test runs, long enough to see the temperature level off.
 //!
-//! The backend keeps one so a newly opened window can draw a full minute straight away; the
-//! window keeps its own copy and appends the snapshots it receives. Thinned to one sample per
-//! second, so it holds at most ~60 entries. Unavailable readings stay `None`.
+//! The backend keeps one so a newly opened window can draw it straight away; the window keeps its
+//! own copy and appends the snapshots it receives. Thinned to one sample per second, so it holds
+//! at most ~600 entries. Unavailable readings stay `None`.
 
 use std::collections::VecDeque;
 
 use millivolt_shared::TelemetrySnapshot;
 
 /// How much history is kept.
+pub const TREND_KEEP_MS: u64 = 600_000;
+/// How much of it the footer's graph shows.
 pub const TREND_WINDOW_MS: u64 = 60_000;
 /// Minimum spacing between kept samples.
 pub const TREND_STEP_MS: u64 = 1_000;
@@ -48,7 +51,7 @@ impl GpuTrend {
         while self
             .samples
             .front()
-            .is_some_and(|f| sample.t_ms - f.t_ms > TREND_WINDOW_MS)
+            .is_some_and(|f| sample.t_ms - f.t_ms > TREND_KEEP_MS)
         {
             self.samples.pop_front();
         }
@@ -80,15 +83,15 @@ mod tests {
     }
 
     #[test]
-    fn thins_to_one_sample_per_second_and_keeps_one_minute() {
+    fn thins_to_one_sample_per_second_and_keeps_ten_minutes() {
         let mut trend = GpuTrend::default();
-        for i in 0..400 {
+        for i in 0..2_800 {
             trend.push_sample(s(i * 250, Some(50.0)));
         }
-        // 0..99_750 ms at 1 s spacing, last 60 s kept (inclusive edges).
-        assert_eq!(trend.len(), 61);
+        // 0..699_750 ms at 1 s spacing, last 600 s kept (inclusive edges).
+        assert_eq!(trend.len(), 601);
         let first = trend.samples().next().map(|x| x.t_ms);
-        assert_eq!(first, Some(39_000));
+        assert_eq!(first, Some(99_000));
     }
 
     #[test]

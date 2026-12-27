@@ -23,6 +23,7 @@ mod auto_tune;
 mod benchmark;
 mod components;
 mod file_recovery;
+mod live;
 mod overlay_page;
 mod overlay_preview;
 mod settings;

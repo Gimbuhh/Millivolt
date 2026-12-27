@@ -260,35 +260,6 @@ fn run_fraction(p: &BenchProgress) -> f32 {
     ((p.completed_runs as f32 + run) / p.total_runs as f32).clamp(0., 1.)
 }
 
-/// GPU temperature, power and FPS while a benchmark or stress test runs.
-pub(crate) fn live_readings(p: &BenchProgress) -> Div {
-    let mut tiles = div()
-        .flex()
-        .gap(px(12.))
-        .pt(px(12.))
-        .border_t_1()
-        .border_color(line());
-    for (name, value) in [
-        ("Temperature", opt(p.gpu_temp_c.map(f64::from), 0, " °C")),
-        ("GPU power", opt(p.gpu_w.map(f64::from), 0, " W")),
-        ("Frame rate", opt(p.fps.map(f64::from), 0, " FPS")),
-    ] {
-        tiles = tiles.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(px(12.)).text_color(c(muted())).child(name))
-                .child(
-                    div()
-                        .text_size(px(19.))
-                        .text_color(c(text_strong()))
-                        .child(value),
-                ),
-        );
-    }
-    tiles
-}
-
 fn session_title(s: &BenchSession) -> String {
     let when = millivolt_bench_time(s.created_unix_s);
     let what = match (s.kind, s.definition.mode) {
@@ -870,7 +841,7 @@ impl MainView {
                         ))
                     }),
             )
-            .child(live_readings(p));
+            .child(self.live_readings("Frame rate", opt(p.fps.map(f64::from), 0, " FPS")));
 
         if p.mode == Some(BenchMode::GameCapture) {
             let waiting = p.step == BenchStep::WaitingForCapture;

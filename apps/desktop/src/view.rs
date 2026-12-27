@@ -1502,3 +1502,49 @@ fn favorites_and_footer_popovers(cx: &mut gpui::TestAppContext) {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn running_tests_show_both_graphs(cx: &mut gpui::TestAppContext) {
+    use millivolt_desktop_core::{
+        core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
+    };
+    use millivolt_shared::SessionKind;
+    let root = std::env::temp_dir().join(format!("millivolt-live-{}", std::process::id()));
+    let core = AppCore::with_service(
+        AppCoreConfig::headless_test(DesktopPaths::from_root(root.clone())),
+        Arc::new(MockServiceBridge::new()),
+    );
+    core.refresh_service_state(false);
+    let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
+    for (page, kind) in [
+        (NavTab::Benchmark, SessionKind::Queue),
+        (NavTab::StressTest, SessionKind::StressTest),
+    ] {
+        for width in [900., 1280.] {
+            cx.simulate_resize(gpui::size(px(width), px(820.)));
+            view.update(cx, |v, cx| {
+                v.tab = page;
+                v.snapshot.bench.running = true;
+                v.snapshot.bench.kind = kind;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds("live-readings").unwrap();
+            let temp = cx.debug_bounds("live-temp").unwrap();
+            let power = cx.debug_bounds("live-power").unwrap();
+            let extra = cx.debug_bounds("live-extra").unwrap();
+            assert_eq!((temp.top(), temp.top()), (power.top(), extra.top()));
+            assert!((temp.size.width - power.size.width).abs() <= px(1.));
+            assert!(temp.size.width >= px(200.), "{width}: {temp:?}");
+            assert!(
+                temp.right() < power.left()
+                    && power.right() < extra.left()
+                    && extra.right() <= row.right() + px(1.)
+                    && row.right() < px(width),
+                "{width}: {temp:?} {power:?} {extra:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -1287,7 +1287,7 @@ impl AppCore {
         }
     }
 
-    /// Last minute of GPU temperature/power, for the sidebar graph of a newly opened window.
+    /// Recent GPU temperature and power, for the graphs of a newly opened window.
     pub fn gpu_trend(&self) -> GpuTrend {
         match self.state.read() {
             Ok(g) => g.gpu_trend.clone(),
