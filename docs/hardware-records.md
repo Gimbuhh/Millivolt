@@ -838,3 +838,11 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Quality gates:** formatting, Clippy, all 769 workspace tests (14 hardware tests ignored), Stream Deck plugin checks and packaging (22 tests, `1.0.1.0`), release-notes check, third-party notices check, and game interaction policy and import checks passed.
 * **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
 * **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.
+
+## v1.5.0 release validation (2026-12-27)
+
+* [Release workflow](https://github.com/Gimbuhh/Millivolt/actions/runs/52119039950) built the installer from `059ff22` (tag `v1.5.0`). Quality gates, game interaction checks, fresh installation and upgrade from v1.4.1 passed on GitHub.
+* **Attestation:** `gh attestation verify` with the command in DEVELOPMENT.md section 6 returned 0 on the downloaded draft installer for `release.yml` and `refs/tags/v1.5.0`.
+* **Windows Sandbox, before publication:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed on the downloaded draft: automatic service, five program versions (`1.5.0`), storage and concurrent client checks, and both Stream Deck packages (`1.0.1.0`).
+* **After publication:** the [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.5.0) matched the tested draft at 16,187,202 bytes and SHA-256 `77e3a631bace188608287fdf10e41c85c7fdefb6208dc04fbc0a80f551f83859`, served as latest alongside signed component list v18 (`components-manifest.json` and `components-manifest.json.minisig` match the local files and verify with the compiled-in key).
+* **Not tested:** the published installer on a live NVIDIA card, a driver reset, a stress test, Auto-tune, pressing a function-key shortcut in a game, and Windows 10.
