@@ -108,7 +108,6 @@ pub struct MainView {
     pub selected_family: Option<String>,
     pub family_menu_open: bool,
     pub custom_form: Option<CustomForm>,
-    pub focus_curve: Option<crate::tuning::FocusCurve>,
     pub tuning_advanced: bool,
 
     /// The window is too narrow for two card columns (set on every render).
@@ -287,7 +286,6 @@ impl MainView {
             selected_family: preset.map(|p| p.family.clone()),
             family_menu_open: false,
             custom_form: None,
-            focus_curve: None,
             tuning_advanced: false,
             recording: None,
             recorder_hint: None,
@@ -1052,7 +1050,15 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
             let mut measured = run.stock;
             measured.fps += i as f64;
             measured.watts -= 20.;
-            v.snapshot.settings.custom_profiles.push(profile.clone());
+            let mut custom = profile.clone();
+            custom.name = format!("Auto-tuned {} ({})", i + 1, goal.name());
+            custom.curve = millivolt_shared::CurveSpec::Custom {
+                max_mv: 850 + i as u32 * 50,
+                mhz_at_max: Some(2750),
+            };
+            custom.description.clear();
+            custom.memory = millivolt_shared::MemorySpec::OffsetMhz(3000);
+            v.snapshot.settings.custom_profiles.push(custom);
             run.results.push(AutoTuneRecommendation {
                 goals: vec![goal],
                 profile,
@@ -1268,9 +1274,11 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                             });
                             cx.run_until_parked();
                             assert_eq!(profiles, cx.debug_bounds("profile-column").unwrap());
+                            let overflow =
+                                view.read_with(cx, |v, _| v.profile_scroll.max_offset().y);
                             assert!(
-                                view.read_with(cx, |v, _| v.profile_scroll.max_offset().y > px(0.)
-                                    || mode == millivolt_shared::CollectionView::List)
+                                overflow <= px(1.),
+                                "{mode:?} at {width} needs {overflow:?} of scrolling"
                             );
                         }
                         view.update(cx, |v, cx| v.open_custom_form(None, cx));

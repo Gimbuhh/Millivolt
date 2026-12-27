@@ -458,12 +458,13 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
 }
 
 #[test]
-fn focus_copy_preserves_favorites_and_daily_until_explicit_adoption() {
+fn adaptive_copy_preserves_favorites_and_daily_until_explicit_adoption() {
     use millivolt_shared::{ApplyMode, PresetId, adaptive};
     let (core, dir) = temp_core("focus");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
-    let (reference, limit) = core.focus_device().unwrap();
-    assert_eq!(limit, 1500);
+    let device = core.tune_device().unwrap();
+    assert_eq!(device.memory_limit, Some(1500));
+    let reference = device.reference;
     let preset = PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let original = core
         .resolve_profile(&ProfileId::new(preset.as_str()).unwrap())
@@ -1181,7 +1182,7 @@ fn adaptive_profiles_are_rebuilt_after_another_capture() {
     let gpu = GpuSelector::Index(0);
     let (from, dir) = temp_core("adaptive-from");
     from.capture_reference_curve(gpu).unwrap();
-    let (reference, _) = from.focus_device().unwrap();
+    let reference = from.tune_device().unwrap().reference;
     let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
     // The curve the profile was made from: one unrelated bin read 1 MHz lower.
@@ -1241,7 +1242,7 @@ fn rebuilding_an_untested_import_keeps_it_held_back() {
     use millivolt_shared::adaptive;
     let (core, _dir) = temp_core("adaptive-gated");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
-    let (reference, _) = core.focus_device().unwrap();
+    let reference = core.tune_device().unwrap().reference;
     let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
     let mut earlier = reference.clone();

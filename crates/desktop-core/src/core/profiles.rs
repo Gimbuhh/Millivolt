@@ -31,10 +31,10 @@ const NEEDS_REFERENCE: &str = "Imported settings are checked against this card's
 /// Imported settings without a full stress-test pass on this card.
 const NEEDS_STRESS_PASS: &str = "Imported settings need a full stress test on this card before you use them every day. Run one on the Stress test page.";
 
-/// Adaptive (Focus) profiles need the Stock curve before anything can be applied.
+/// Adaptive profiles need the Stock curve before anything can be applied.
 const ADAPTIVE_NEEDS_REFERENCE: &str = "This adaptive profile needs this card's Stock curve, which isn't saved yet. Choose Capture under Advanced > Stock reference while the card is idle and cool.";
 
-/// An adaptive (Focus) profile only fits the exact Stock curve it was made from.
+/// An adaptive profile only fits the exact Stock curve it was made from.
 const NEEDS_REBUILD: &str = "This profile was made from another Stock curve than the one saved now. Choose Rebuild on it under Custom profiles, run a stress test, then choose Every day again.";
 
 fn is_adaptive(p: &TuningProfile) -> bool {
@@ -1175,7 +1175,7 @@ impl AppCore {
             return Ok(());
         }
         let rebuilt = millivolt_shared::adaptive::rebuild(&reference, saved).map_err(|_| {
-            "This profile can't be rebuilt from the saved Stock curve. Make a new one with the Focus curve editor."
+            "This profile can't be rebuilt from the saved Stock curve. Choose another profile or create a new one on Tuning."
         })?;
         let before = std::mem::replace(saved, rebuilt.clone());
         // Imported settings that weren't tested on this card stay held back.

@@ -2,8 +2,6 @@
 //! vetted preset risk tiers, Try/Every-day apply buttons, custom profiles with Import and Export,
 //! and an Advanced section for the card family and the stock reference curve.
 
-mod focus;
-pub(crate) use focus::FocusCurve;
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, IntoElement, SharedString, Subscription, div,
     prelude::*, px, relative,
@@ -21,15 +19,16 @@ use millivolt_shared::{
 
 use crate::text_field::{Submit, TextField};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
-    muted, text, text_soft, text_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cyan, faint, line, line_strong, mint, muted, text,
+    text_soft, text_strong, white,
 };
 use crate::view::{MainView, NavTab};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
     button_sm_with_icon, card_bg, centered_text, disclosure, dropdown, error_line, grouped, ico,
     ico_hover, icon_button_md, icons, menu_item, menu_panel, page_header, row, row_with_badge,
-    section_label, segmented, segmented_sm, select_trigger, star_button, star_button_md,
+    section_label, section_label_with, segmented, segmented_sm, select_trigger, star_button,
+    star_button_md,
 };
 
 /// Value carried while a custom profile row is being dragged to reorder.
@@ -523,9 +522,6 @@ impl MainView {
     }
 
     pub fn render_tuning(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
-        if let Some(editor) = &self.focus_curve {
-            return self.render_focus(editor, cx);
-        }
         div()
             .flex()
             .flex_col()
@@ -547,7 +543,16 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(section_label("Custom profiles"))
+                    .child(section_label_with(
+                        "Custom profiles",
+                        if self.split_profiles()
+                            && !self.snapshot.settings.custom_profiles.is_empty()
+                        {
+                            format!("{} saved", self.snapshot.settings.custom_profiles.len())
+                        } else {
+                            String::new()
+                        },
+                    ))
                     .child(self.render_custom_profiles(cx));
                 if self.split_profiles() {
                     div()
@@ -559,7 +564,6 @@ impl MainView {
                     div().child(presets).child(custom)
                 }
             })
-            .child(self.focus_entry(cx))
             .children(self.render_track_record(cx))
             .child(disclosure(
                 "tuning-advanced",
@@ -1508,14 +1512,6 @@ impl MainView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .when(self.goal.is_some(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(c(muted()))
-                        .child("Classic preset"),
-                )
-            })
             .child(actions)
             .when_some(note, |d, note| {
                 d.child(div().text_size(px(12.)).text_color(c(muted())).child(note))
@@ -1685,7 +1681,8 @@ impl MainView {
         };
         let toolbar = div()
             .flex()
-            .when(self.split_profiles(), |d| d.flex_col())
+            .flex_wrap()
+            .justify_between()
             .items_center()
             .gap(px(12.))
             .min_h(px(46.))
@@ -1693,12 +1690,14 @@ impl MainView {
             .py(px(10.))
             .child(
                 div()
-                    .when(!self.split_profiles(), |d| d.flex_1())
+                    .flex_none()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().text_size(px(13.)).text_color(c(text())).child(count))
+                    .when(saved == 0 || !self.split_profiles(), |d| {
+                        d.child(div().text_size(px(13.)).text_color(c(text())).child(count))
+                    })
                     .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
             )
             .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
@@ -1775,7 +1774,7 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        // A card shows this in its heading already.
+                        // Cards place the status beside the actions.
                         .when(!cards_view, |d| {
                             d.child(badge("In use · every day", mint()))
                         })
@@ -1831,22 +1830,6 @@ impl MainView {
                             }),
                         ))
                         .into_any_element()
-                })
-                .when(matches!(profile.curve, CurveSpec::AdaptiveV1 { .. }), |d| {
-                    let source = profile.clone();
-                    d.child(button_sm(
-                        ("focus-copy", idx),
-                        "Focus",
-                        Btn::Secondary,
-                        self.busy.is_none() && s.service_connected && !s.bench.running,
-                        cx.listener(move |this, _, _, cx| {
-                            this.open_focus(
-                                focus::FocusSource::Copy(source.clone()),
-                                format!("{} copy", source.name),
-                                cx,
-                            );
-                        }),
-                    ))
                 })
                 .when(cards_view, |d| {
                     let source = profile.clone();
@@ -2108,7 +2091,7 @@ impl MainView {
                 .child(
                     div()
                         .id("saved-profiles")
-                        .h(px(302.))
+                        .h(px(if saved >= 3 { 380. } else { 302. }))
                         .flex_none()
                         .overflow_y_scroll()
                         .track_scroll(&self.profile_scroll)
@@ -2118,18 +2101,10 @@ impl MainView {
         if !cards_view || cards.is_empty() {
             return collection(grouped(rows));
         }
-        // The edit form opens right below the row of the card it edits, across the whole grid.
-        let columns = if self.narrow || self.split_profiles() {
-            1
-        } else {
-            2
-        };
         if let Some((index, form)) = card_form {
-            let at = ((index / columns + 1) * columns).min(cards.len());
             cards.insert(
-                at,
+                index + 1,
                 grouped(vec![form])
-                    .col_span_full()
                     .border_color(ca(cyan(), 0.7))
                     .into_any_element(),
             );
@@ -2138,15 +2113,9 @@ impl MainView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(px(8.))
                 .when(!rows.is_empty(), |d| d.child(grouped(rows)))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(columns as u16)
-                        .gap(px(10.))
-                        .children(cards),
-                ),
+                .children(cards),
         )
     }
 
@@ -2613,16 +2582,8 @@ fn profile_card(
     tools: Div,
     actions: Div,
 ) -> gpui::Stateful<Div> {
-    let specs = spec_cells(profile).into_iter().map(|(label, value)| {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(2.))
-            .child(div().text_size(px(11.)).text_color(c(faint())).child(label))
-            .child(div().text_size(px(14.)).text_color(c(text())).child(value))
-    });
+    let [(_, voltage), (_, clock), (_, memory)] = spec_cells(profile);
+    let settings = format!("{voltage} / {clock} \u{b7} {memory} VRAM");
     div()
         .id(SharedString::from(format!(
             "custom-card-{}",
@@ -2630,68 +2591,57 @@ fn profile_card(
         )))
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .p(px(14.))
+        .gap(px(3.))
+        .px(px(11.))
+        .py(px(8.))
         .min_w_0()
-        .rounded(px(13.))
+        .rounded(px(12.))
         .bg(crate::widgets::card_bg())
         .border_1()
         .border_color(line())
-        // Every card has the same lines (name, tags, settings, vs Stock, evidence, actions), so
-        // cards side by side line up whatever their tags say.
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(6.))
+                .items_center()
+                .gap(px(5.))
+                .when_some(grip, |d, grip| d.child(grip).ml(px(-5.)))
                 .child(
-                    // With two or more saved profiles a grip before the name drags the card. The
-                    // favorite, export, edit and delete buttons sit at the right of the name, and
-                    // the negative margins keep their padding from making the line taller.
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .when_some(grip, |d, grip| d.child(grip).ml(px(-5.)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(text_strong()))
-                                .child(profile.name.clone()),
-                        )
-                        .child(tools.my(px(-4.)).mr(px(-6.))),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(text_strong()))
+                        .child(profile.name.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(match tag {
-                            Some((label, color)) => badge(label, color),
-                            None => badge("Custom", crate::theme::SLATE),
-                        })
-                        .when_some(status, |d, (label, color)| d.child(badge(label, color))),
-                ),
+                .when_some(tag, |d, (label, color)| d.child(badge(label, color)))
+                .child(tools.my(px(-3.)).mr(px(-5.))),
         )
-        .child(div().flex().gap(px(10.)).children(specs))
-        // Measured against Stock (Auto-tune or a Cold Current benchmark), on every card.
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(4.))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(c(muted()))
+                .child(settings)
+                .when_some(evidence, |d, (label, color)| {
+                    d.child(div().text_color(c(color)).child(label))
+                }),
+        )
         .child(match delta {
-            Some(delta) => crate::trace::delta_badges(delta),
-            None => div().child(
-                centered_text("Not compared with Stock yet", 12., 22.)
-                    .text_size(px(12.))
-                    .text_color(c(faint())),
-            ),
+            Some(delta) => crate::trace::delta_badges(delta, true),
+            None => centered_text("Not compared with Stock yet", 12., 22.)
+                .text_size(px(12.))
+                .text_color(c(faint())),
         })
-        .when_some(evidence, |d, (label, color)| {
-            d.child(div().text_size(px(12.)).text_color(c(color)).child(label))
-        })
-        // In a grid row the shorter card's actions stay level with its neighbour's.
-        .child(actions.flex_wrap().mt_auto())
+        .child(actions.flex_wrap().when_some(status, |d, (label, color)| {
+            d.child(badge(label, color).ml_auto())
+        }))
 }
 
 fn mem_unit(mode: MemMode) -> &'static str {

@@ -292,7 +292,7 @@ fn curve_widget(data: HeroCurve, compact: bool) -> Div {
 
 /// Measured FPS and power change as badges, then "vs Stock" (the Tuning hero and the profile
 /// cards).
-pub fn delta_badges(delta: HeroDelta) -> Div {
+pub fn delta_badges(delta: HeroDelta, compact: bool) -> Div {
     let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
     let same_power = millivolt_desktop_core::core::same_power_as_stock(delta.power_pct);
     let power_color = if delta.power_pct < 0.0 && !same_power {
@@ -303,7 +303,7 @@ pub fn delta_badges(delta: HeroDelta) -> Div {
     div()
         .flex()
         .items_center()
-        .flex_wrap()
+        .when(!compact, |d| d.flex_wrap())
         .gap(px(6.))
         .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
         // "vs Stock" follows, so a change within the noise reads "Same power", not
@@ -318,6 +318,7 @@ pub fn delta_badges(delta: HeroDelta) -> Div {
         ))
         .child(
             crate::widgets::centered_text(format!("vs Stock \u{b7} {}", delta.source), 11., 22.)
+                .when(compact, |d| d.flex_1().min_w_0().truncate())
                 .text_size(px(11.))
                 .text_color(c(faint())),
         )
@@ -366,7 +367,9 @@ pub fn hero(
                     .child(detail),
             )
         })
-        .when_some(delta, |d, delta| d.child(delta_badges(delta).mt(px(7.))));
+        .when_some(delta, |d, delta| {
+            d.child(delta_badges(delta, false).mt(px(7.)))
+        });
 
     div()
         .mt(px(if compact { 8. } else { 12. }))

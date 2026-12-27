@@ -478,17 +478,6 @@ impl AppCore {
 
     /// Both documents come from the service. Neither cached UI state nor the
     /// checkpoint is authoritative for the current card.
-    /// Focus and Auto-tune use the same live identity and driver limit checks.
-    pub fn focus_device(&self) -> Result<(millivolt_shared::ReferenceCurveDocument, i32), String> {
-        let d = self.tune_device()?;
-        Ok((
-            d.reference,
-            d.memory_limit
-                .unwrap_or(0)
-                .clamp(0, millivolt_shared::MAX_MEM_OFFSET_MHZ),
-        ))
-    }
-
     pub(crate) fn tune_device(&self) -> Result<Device, String> {
         let gpu = GpuSelector::Index(0);
         let reference = match self

@@ -66,14 +66,9 @@ The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Har
 
 ## Adaptive curves
 
-On **Tuning**, select Efficiency, Balanced or Performance and a **Strength**. The **Classic preset** controls keep their original settings. The separate adaptive preview starts with Stock memory and uses your saved factory curve. These are estimates. If you need a reference, return to Stock and choose **Advanced** > **Stock reference** > **Capture** while the card is idle and cool.
+You can still use saved adaptive profiles. Each fits only the Stock curve it was made from. If you need a new reference, return to Stock and choose **Tuning** > **Advanced** > **Stock reference** > **Capture** while the card is idle and cool. After a new capture, choose **Rebuild** on the profile and run a stress test again.
 
-Open **Focus curve editor** to inspect the proposed curve. Move over the chart to compare points, drag to choose a target or enter a voltage and clock. The step buttons move between captured values. Memory stays at zero if Millivolt cannot verify the card's offset limit.
-
-- **Undo**, **Redo** and **Reset** affect the draft. **Back to presets** discards it. None of these actions reverses an earlier apply.
-- **Save as copy** creates a custom profile without applying it. **Focus** beside an adaptive custom profile opens another draft.
-- An adaptive profile fits only the Stock curve it was made from. After a new **Capture**, choose **Rebuild** on the profile and run a stress test again.
-- **Try until reboot** applies the draft temporarily. **Use every day** applies it and saves it as your everyday profile. Save your work before testing. A valid curve can still cause instability.
+For a new profile, use **Auto-tune** or choose **New profile** on **Tuning** to enter a voltage cap, clock and memory settings.
 
 The optional `--adaptive` flag on `millivolt-cli apply` uses the stored Stock curve. It requires both `--mv` and `--mhz` at supported values. Memory adjustments use `--mem-offset` in MHz. This command applies settings immediately. The default lasts until reboot. Use only settings you intend to test. A matching read-back does not guarantee stability.
 
