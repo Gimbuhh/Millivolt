@@ -1,7 +1,4 @@
-//! Sidebar: navigation, quick controls (overlay and undervolt switches, plus the starred
-//! favorite profiles) and the GPU card with a last-minute temperature/power graph. Switching the
-//! undervolt off returns the card to stock from any state.
-
+//! Navigation, sidebar switches, favorite profiles and the footer GPU trend.
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
@@ -25,7 +22,13 @@ pub const SIDEBAR_WIDTH: f32 = 98.;
 
 const BADGE_TEXT_SIZE: f32 = 11.;
 
-const GRAPH_HEIGHT: f32 = 52.;
+const GRAPH_HEIGHT: f32 = 78.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Favorites,
+    Trend,
+}
 
 /// Which reading the GPU graph shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -162,10 +165,10 @@ impl MainView {
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
         // Reserve room for both switches before sizing the eight navigation buttons.
-        let item_h = if h >= 604. {
-            ((h - 172.) / 8.).floor().min(68.)
+        let item_h = if h >= 640. {
+            ((h - 208.) / 8.).floor().min(68.)
         } else {
-            ((h - 142.) / 8.).floor().clamp(36., 53.)
+            ((h - 154.) / 8.).floor().clamp(36., 53.)
         };
         let spacious = item_h >= 54.;
         // One job runs at a time; its page gets an amber "running" dot.
@@ -227,8 +230,8 @@ impl MainView {
             .child(self.render_quick_controls(spacious, cx))
             .child(
                 div()
-                    .id("quick-controls")
-                    .debug_selector(|| "quick-button".into())
+                    .id("favorites-button")
+                    .debug_selector(|| "favorites-button".into())
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -238,20 +241,30 @@ impl MainView {
                     .h(px(item_h))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .text_color(c(if self.quick_open { mint() } else { muted() }))
+                    .text_color(c(if self.panel == Some(Panel::Favorites) {
+                        mint()
+                    } else {
+                        muted()
+                    }))
                     .hover(|s| s.bg(white(0.06)))
                     .tab_index(0)
                     .focus_visible(crate::widgets::focus_ring)
                     .child(
-                        ico(icons::QUICK_CONTROLS, if spacious { 20. } else { 17. })
-                            .text_color(c(if self.quick_open { mint() } else { muted() })),
+                        ico(icons::STAR, if spacious { 20. } else { 17. }).text_color(c(
+                            if self.panel == Some(Panel::Favorites) {
+                                mint()
+                            } else {
+                                muted()
+                            },
+                        )),
                     )
-                    .child(crate::widgets::centered_text("Quick controls", 12., 16.))
+                    .child(crate::widgets::centered_text("Favorites", 12., 16.))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.quick_open = !this.quick_open;
+                        this.panel =
+                            (this.panel != Some(Panel::Favorites)).then_some(Panel::Favorites);
                         this.editing_favorites = false;
-                        if this.quick_open {
-                            this.quick_focus.focus(window, cx);
+                        if this.panel.is_some() {
+                            this.panel_focus.focus(window, cx);
                         }
                         cx.notify();
                     })),
@@ -370,7 +383,11 @@ impl MainView {
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
     }
 
-    pub fn quick_panel(&self, window: &gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn favorites_panel(
+        &self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let full = self
             .snapshot
             .settings
@@ -379,13 +396,13 @@ impl MainView {
             .all(Option::is_some);
         let editing = self.editing_favorites;
         div()
-            .id("quick-panel")
-            .track_focus(&self.quick_focus)
-            .debug_selector(|| "quick-panel".into())
+            .id("favorites-panel")
+            .track_focus(&self.panel_focus)
+            .debug_selector(|| "favorites-panel".into())
             .absolute()
             .left(px(SIDEBAR_WIDTH + 8.))
             .bottom(px(54.))
-            .w(px(332.))
+            .w(px(354.))
             .max_h(window.viewport_size().height - px(110.))
             .overflow_y_scroll()
             .occlude()
@@ -433,13 +450,18 @@ impl MainView {
                     div()
                         .text_size(px(12.))
                         .text_color(c(muted()))
-                        .child("Save up to three profiles for quick access.")
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        .py(px(16.))
+                        .child(ico(icons::STAR, 22.).text_color(c(mint())))
+                        .child("Star up to three profiles or presets here.")
                 }))
-                .child(self.render_gpu_card(cx))
             })
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 if event.position.x >= px(SIDEBAR_WIDTH) {
-                    this.quick_open = false;
+                    this.panel = None;
                     cx.notify();
                 }
             }))
@@ -561,7 +583,7 @@ impl MainView {
                 .flex_col()
                 .items_center()
                 .gap(px(if spacious { 5. } else { 2. }))
-                .py(px(if spacious { 6. } else { 3. }))
+                .py(px(if spacious { 8. } else { 3. }))
         };
         let title = |label: &'static str| {
             crate::widgets::centered_text(label, 12., 16.)
@@ -593,7 +615,8 @@ impl MainView {
             .flex()
             .flex_col()
             .flex_none()
-            .mx(px(6.))
+            .mx(px(9.))
+            .mb(px(if spacious { 16. } else { 12. }))
             .rounded(px(12.))
             .bg(crate::widgets::card_bg())
             .border_1()
@@ -633,7 +656,7 @@ impl MainView {
             )
     }
 
-    /// Starred profiles in Quick controls; picking one makes it the everyday profile.
+    /// Starred profiles in Favorites; picking one makes it the everyday profile.
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.snapshot;
         let favorites = favorite_entries(&s.settings);
@@ -644,65 +667,108 @@ impl MainView {
         let can_apply = self.busy.is_none()
             && !s.bench.running
             && svc.is_some_and(|v| !matches!(v.safety, SafetyState::SafeMode { .. }));
-        let daily_active = match applied_profile(s) {
-            (Some(id), true) => Some(id),
-            _ => None,
-        };
-
-        let mut list = div().flex().flex_col().pb(px(6.)).mt(px(-3.));
+        let (current, everyday) = applied_profile(s);
+        let mut list = div().flex().flex_col().gap(px(6.));
         for fav in favorites {
-            let active = daily_active.as_ref() == Some(&fav.profile_id);
-            let clickable = can_apply && !active;
-            let id = fav.profile_id.clone();
-            list =
-                list.child(
-                    div()
-                        .id(("favorite", fav.slot))
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .h(px(24.))
-                        .mx(px(5.))
-                        .pl(px(7.))
-                        .pr(px(8.))
-                        .rounded(px(6.))
-                        .text_size(px(11.5))
-                        // The profile in use gets a check in place of its star, so every label
-                        // has the same room.
-                        .child(div().flex_none().w(px(11.)).flex().justify_center().child(
-                            if active {
-                                ico(icons::CHECK, 11.).text_color(c(mint()))
-                            } else {
-                                ico(icons::STAR_FILL, 9.).text_color(ca(AMBER, 0.85))
-                            },
-                        ))
-                        .child(
-                            crate::widgets::centered_text(fav.label, 11.5, 24.)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(if active { c(text_strong()) } else { c(muted()) }),
-                        )
-                        .when(active, |d| d.bg(white(0.04)))
-                        .when(clickable, |d| {
-                            d.tab_index(0)
-                                .focus_visible(crate::widgets::focus_ring)
-                                .cursor_pointer()
-                                .hover(|st| st.bg(white(0.045)).text_color(c(text())))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.apply_favorite(id.clone(), cx);
-                                }))
-                        })
-                        .when(!can_apply, |d| d.opacity(0.5)),
-                );
+            let active = svc.is_some() && current.as_ref() == Some(&fav.profile_id);
+            let clickable = can_apply && !(active && everyday);
+            let id = fav.profile_id;
+            let Some(profile) = self.core.profile_for_apply(&id) else {
+                continue;
+            };
+            let [(_, mut voltage), (_, mut clock), (_, memory)] =
+                crate::tuning::spec_cells(&profile);
+            if let millivolt_shared::CurveSpec::Preset { preset_id } = &profile.curve
+                && let Some(p) = crate::tuning::preset_for_id(&s.vetted_presets, preset_id.as_str())
+            {
+                voltage = format!("{} mV", p.max_mv);
+                clock = p.mhz_pct.map_or("Factory".into(), |v| format!("{v:+}%"));
+            }
+            list = list.child(
+                div()
+                    .id(("favorite", fav.slot))
+                    .when(fav.slot == 0, |d| {
+                        d.debug_selector(|| "favorite-card".into())
+                    })
+                    .flex_none()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if active { ca(mint(), 0.45) } else { line() })
+                    .bg(if active {
+                        ca(mint(), 0.08)
+                    } else {
+                        white(0.025)
+                    })
+                    .px(px(10.))
+                    .py(px(9.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(fav.label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(c(if active { mint() } else { muted() }))
+                                    .child(match (active, everyday) {
+                                        (true, true) => "In use",
+                                        (true, false) => "Trying / Use every day",
+                                        _ => "Use every day",
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(3.))
+                            .text_size(px(11.5))
+                            .text_color(c(muted()))
+                            .child(format!("{voltage} / {clock} \u{b7} {memory} VRAM")),
+                    )
+                    .when(clickable, |d| {
+                        d.tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(white(0.045)).text_color(c(text())))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_favorite(id.clone(), cx);
+                            }))
+                    })
+                    .when(!can_apply, |d| d.opacity(0.5)),
+            );
         }
         Some(list)
     }
 
-    fn render_gpu_card(&self, cx: &mut Context<Self>) -> Div {
+    pub fn trend_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.snapshot;
         sidebar_box()
-            .mt(px(8.))
+            .id("trend-panel")
+            .debug_selector(|| "trend-panel".into())
+            .track_focus(&self.panel_focus)
+            .absolute()
+            .bottom(px(54.))
+            .right(px(160.))
+            .w(px(370.))
+            .bg(crate::theme::menu_bg())
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.position.y < window.viewport_size().height - px(44.) {
+                        this.panel = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .px(px(12.))
             .py(px(11.))
             .when(!s.service_connected, |d| {
@@ -737,34 +803,26 @@ impl MainView {
             .trend_hover
             .and_then(|i| points.get(i).copied().flatten());
 
-        let pick = |m: TrendMetric, label: &'static str, cx: &mut Context<Self>| {
-            let on = metric == m;
-            div()
-                .id(label)
-                .px(px(1.))
-                .cursor_pointer()
-                .text_color(if on {
-                    c(crate::theme::text_soft())
-                } else {
-                    c(faint())
-                })
-                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| {
-                    d.hover(|s| s.text_color(c(crate::theme::text_soft())))
-                })
-                .child(label)
-                .tab_index(0)
-                .focus_visible(crate::widgets::focus_ring)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.trend_metric = m;
+        let entity = cx.entity();
+        let picker = crate::widgets::segmented(
+            "footer-trend",
+            &[
+                (TrendMetric::Temperature, "Temperature".into()),
+                (TrendMetric::Power, "Power".into()),
+            ],
+            metric,
+            true,
+            move |metric, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.trend_metric = metric;
                     this.trend_hover = None;
                     cx.notify();
-                }))
-        };
-
+                });
+            },
+        );
         let header = div()
             .flex()
-            .items_end()
+            .items_center()
             .justify_between()
             .child(
                 div()
@@ -789,18 +847,7 @@ impl MainView {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .pb(px(3.))
-                    .text_size(px(11.))
-                    .text_color(c(faint()))
-                    .child(pick(TrendMetric::Temperature, "Temp", cx))
-                    .child("·")
-                    .child(pick(TrendMetric::Power, "Power", cx)),
-            );
+            .child(picker);
 
         let body = if values.len() >= 2 {
             let (lo, hi) = range.unwrap_or((0.0, 1.0));
@@ -817,9 +864,10 @@ impl MainView {
             div().into_any_element()
         };
 
-        div().child(header).child(body).when_some(
-            range.filter(|_| values.len() >= 2),
-            |d, (lo, hi)| {
+        div()
+            .child(header)
+            .child(body)
+            .when_some(range, |d, (lo, hi)| {
                 d.child(
                     div()
                         .mt(px(3.))
@@ -829,14 +877,14 @@ impl MainView {
                         .text_color(c(faint()))
                         .child("Last minute")
                         .child(format!(
-                            "{}–{} {}",
+                            "Min {} {}    Max {} {}",
                             metric.format(lo),
+                            metric.unit(),
                             metric.format(hi),
                             metric.unit()
                         )),
                 )
-            },
-        )
+            })
     }
 
     fn render_graph(
@@ -997,7 +1045,7 @@ fn paint_trend(
     }
 }
 
-/// Bordered box used for the quick controls and the GPU card.
+/// Surface for the footer graph.
 fn sidebar_box() -> Div {
     div()
         .flex()

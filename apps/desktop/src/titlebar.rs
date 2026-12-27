@@ -6,6 +6,7 @@ use gpui::{
 use millivolt_desktop_core::core::{DesktopStateSnapshot, TrayVisualState};
 use millivolt_shared::{ActiveTuningState, GpuStats, SafetyState, SessionKind};
 
+use crate::sidebar::{Panel, TrendMetric};
 use crate::theme::{
     AMBER, CLOSE_RED, CORAL, SLATE, c, ca, line, mint, muted, text_soft, text_strong, white,
 };
@@ -159,7 +160,13 @@ impl MainView {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (label, value))| {
+                        let metric = match label {
+                            "GPU" => Some(TrendMetric::Temperature),
+                            "Power" => Some(TrendMetric::Power),
+                            _ => None,
+                        };
                         div()
+                            .id(("footer-reading", i))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -169,6 +176,38 @@ impl MainView {
                             .px(px(10.))
                             .when(i > 0, |d| d.border_l_1().border_color(line()))
                             .text_size(px(12.))
+                            .when_some(metric, |d, metric| {
+                                let active =
+                                    self.panel == Some(Panel::Trend) && self.trend_metric == metric;
+                                d.debug_selector(move || {
+                                    if metric == TrendMetric::Temperature {
+                                        "footer-temp".into()
+                                    } else {
+                                        "footer-power".into()
+                                    }
+                                })
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .focus_visible(crate::widgets::focus_ring)
+                                .hover(|s| s.bg(white(0.06)))
+                                .child(
+                                    crate::widgets::ico(icons::TREND, 14.)
+                                        .text_color(c(if active { mint() } else { muted() })),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.panel = (!active).then_some(Panel::Trend);
+                                        this.trend_metric = metric;
+                                        this.trend_hover = None;
+                                        if active {
+                                            this.focus.focus(window, cx);
+                                        } else {
+                                            this.panel_focus.focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            })
                             .child(centered_text(label, 12., 26.).text_color(c(muted())))
                             .child(
                                 centered_text(value, 12., 26.)

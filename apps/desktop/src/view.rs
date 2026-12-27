@@ -22,7 +22,7 @@ use tracing::warn;
 
 use crate::overlay_preview::HudPreview;
 use crate::settings::PendingConflict;
-use crate::sidebar::TrendMetric;
+use crate::sidebar::{Panel, TrendMetric};
 use crate::text_field::{Submit, TextField};
 use crate::theme::{CORAL, CORAL_SOFT, app_bg, c, ca, mica_tint, mint, text, white};
 use crate::tuning::{CustomForm, applied_profile, initial_preset_selection, preset_for_id};
@@ -114,9 +114,9 @@ pub struct MainView {
     pub narrow: bool,
     pub wide: bool,
     pub split_tuning: bool,
-    pub quick_open: bool,
+    pub panel: Option<Panel>,
     pub editing_favorites: bool,
-    pub quick_focus: FocusHandle,
+    pub panel_focus: FocusHandle,
 
     // Settings page
     pub settings_tab: crate::settings::SettingsTab,
@@ -310,9 +310,9 @@ impl MainView {
             narrow: false,
             wide: false,
             split_tuning: false,
-            quick_open: false,
+            panel: None,
             editing_favorites: false,
-            quick_focus: cx.focus_handle(),
+            panel_focus: cx.focus_handle(),
             snapshot,
             last_window_bounds,
             bounds_save_task: None,
@@ -510,8 +510,8 @@ impl MainView {
         // Keyboard navigation: Tab and Shift+Tab move between controls; Enter or Space
         // clicks the focused one (GPUI's keyboard click).
         let ks = &event.keystroke;
-        if ks.key == "escape" && self.quick_open {
-            self.quick_open = false;
+        if ks.key == "escape" && self.panel.is_some() {
+            self.panel = None;
             self.focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
@@ -612,7 +612,7 @@ impl MainView {
     }
 
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
-        self.quick_open = false;
+        self.panel = None;
         let same_tab = self.tab == tab;
         let leaving_tune_history = self.tab == NavTab::AutoTune && self.tune_history_open;
         self.cancel_recording();
@@ -953,7 +953,10 @@ impl Render for MainView {
                     ),
             )
             .child(self.render_footer(cx))
-            .when(self.quick_open, |d| d.child(self.quick_panel(window, cx)))
+            .when_some(self.panel, |d, panel| match panel {
+                Panel::Favorites => d.child(self.favorites_panel(window, cx)),
+                Panel::Trend => d.child(self.trend_panel(cx)),
+            })
     }
 }
 
@@ -1167,7 +1170,7 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     for selector in [
                         "rail-overlay",
                         "rail-undervolt",
-                        "quick-button",
+                        "favorites-button",
                         "selected-page",
                     ] {
                         let bounds = cx
@@ -1185,10 +1188,10 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     }
                     let overlay = cx.debug_bounds("rail-overlay").unwrap();
                     let undervolt = cx.debug_bounds("rail-undervolt").unwrap();
-                    let quick = cx.debug_bounds("quick-button").unwrap();
+                    let quick = cx.debug_bounds("favorites-button").unwrap();
                     assert!(
                         overlay.bottom() <= undervolt.top() + px(0.01)
-                            && undervolt.bottom() <= quick.top() + px(0.01),
+                            && undervolt.bottom() + px(11.) <= quick.top(),
                         "{height} {overlay:?} {undervolt:?} {quick:?}"
                     );
                     assert_eq!(overlay.size, undervolt.size);
@@ -1347,24 +1350,38 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         }
                         view.update(cx, |v, cx| {
                             v.custom_form = None;
-                            v.quick_open = true;
+                            v.panel = Some(Panel::Favorites);
                             cx.notify();
                         });
                         cx.run_until_parked();
-                        let panel = cx.debug_bounds("quick-panel").unwrap();
+                        let panel = cx.debug_bounds("favorites-panel").unwrap();
                         assert!(panel.top() >= px(45.) && panel.right() <= px(width));
                         view.update(cx, |v, cx| {
                             v.editing_favorites = true;
                             cx.notify();
                         });
                         cx.run_until_parked();
-                        let panel = cx.debug_bounds("quick-panel").unwrap();
+                        let panel = cx.debug_bounds("favorites-panel").unwrap();
                         let picker = cx.debug_bounds("favorite-picker").unwrap();
                         assert!(picker.left() >= panel.left() && picker.right() <= panel.right());
                         assert!(picker.size.height > px(0.) && panel.bottom() <= px(height));
                         view.update(cx, |v, cx| {
                             v.editing_favorites = false;
-                            v.quick_open = false;
+                            v.panel = Some(Panel::Trend);
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        let trend = cx.debug_bounds("trend-panel").unwrap();
+                        let temp = cx.debug_bounds("footer-temp").unwrap();
+                        let power = cx.debug_bounds("footer-power").unwrap();
+                        assert!(trend.top() > px(44.) && trend.bottom() < temp.top());
+                        assert!(
+                            temp.left() > px(0.)
+                                && temp.right() < power.left()
+                                && power.right() < px(width)
+                        );
+                        view.update(cx, |v, cx| {
+                            v.panel = None;
                             cx.notify();
                         });
                         cx.run_until_parked();
@@ -1392,7 +1409,7 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
 
 #[cfg(all(test, debug_assertions))]
 #[gpui::test]
-fn quick_favorites_add_and_remove(cx: &mut gpui::TestAppContext) {
+fn favorites_and_footer_popovers(cx: &mut gpui::TestAppContext) {
     use millivolt_desktop_core::{
         core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
     };
@@ -1407,14 +1424,19 @@ fn quick_favorites_add_and_remove(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(gpui::size(px(1050.), px(720.)));
     cx.run_until_parked();
     for (selector, expected) in [
-        ("quick-button", 0),
+        ("favorites-button", 0),
         ("edit-favorites", 0),
         ("first-choice", 1),
+        ("edit-favorites", 1),
+        ("edit-favorites", 0),
         ("first-choice", 0),
     ] {
         let bounds = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(bounds.center(), Default::default());
         cx.run_until_parked();
+        if expected == 1 && selector == "edit-favorites" {
+            assert!(cx.debug_bounds("favorite-card").is_some());
+        }
         if selector == "first-choice" {
             let count = view.read_with(cx, |v, _| {
                 v.snapshot
@@ -1425,6 +1447,24 @@ fn quick_favorites_add_and_remove(cx: &mut gpui::TestAppContext) {
                     .count()
             });
             assert_eq!(count, expected);
+        }
+    }
+    for (selector, metric) in [
+        ("footer-temp", Some(TrendMetric::Temperature)),
+        ("footer-power", Some(TrendMetric::Power)),
+        ("footer-power", None),
+    ] {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        let actual = view.read_with(cx, |v, _| {
+            (v.panel == Some(Panel::Trend)).then_some(v.trend_metric)
+        });
+        assert_eq!(actual, metric);
+        assert!(cx.debug_bounds("favorites-panel").is_none());
+        if metric.is_some() {
+            let graph = cx.debug_bounds("trend-panel").unwrap();
+            assert!(graph.bottom() < bounds.top() && graph.size.height > px(40.));
         }
     }
     let _ = std::fs::remove_dir_all(root);
