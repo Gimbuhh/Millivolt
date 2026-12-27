@@ -817,3 +817,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
 * **In a game:** the maintainer saw the overlay's voltage in the chosen color (Blorp) on the reference machine, with the build from `b5fe7e6`. The overlay code is the same in this candidate.
 * **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Fifth candidate, without the accent line on selected buttons (2026-12-27)
+
+* **Installer:** 16,190,560 bytes, SHA-256 `27f7c9d7e80980d0262673a1426dff2a38cd7b509447010e9d0539ec7f92362e`, built from `19afcff`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 767 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
