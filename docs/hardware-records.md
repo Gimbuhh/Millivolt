@@ -780,3 +780,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.4.1) matched the tested draft at 16,072,779 bytes and SHA-256 `30cb214afb3937b4726d8d4382d9a2e67c0ad6932af95855c66dd18c6861dbaf`.
 * The initial signed component list v16 still offered v1.4.0. The maintainer published v17 pointing to the tested v1.4.1 installer. The local manifest and signature match both asset digests on the latest release.
 * These checks did not exercise a live GPU, a driver reset, Auto-tune or a game.
+
+## v1.5.0 Sandbox check before the release candidate (2026-12-27)
+
+* **Test installer:** 16,165,769 bytes, SHA-256 `883cdd8245cb74dc1cc86ae9ddc12d4afb3f39056c4228c8f2539d9a8f633041`, built from `211bbcc` with only the version changed to 1.5.0. It was not committed or published. The release candidate needs its own run.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal. The upgrade kept the trusted state and the settings file.
+* **Settings from v1.4.1:** the v1.4.1 app opened with a prepared `settings.json` (Graphite theme, **List** view, the overlay always on, F7 and Ctrl+Alt+2 shortcuts, a custom profile as favorite). After the upgrade the new app opened twice in **Dark** with the profile, its star and the overlay in place (screenshots reviewed). No setting was lost and no damaged-file message appeared. The app did not rewrite the file, so the old theme name stayed in it.
+* **Not tested:** changing and saving a setting after the upgrade, pressing the shortcuts, PresentMon, tuning, and Windows 10.
