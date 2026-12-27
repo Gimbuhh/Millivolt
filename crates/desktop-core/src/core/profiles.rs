@@ -1710,14 +1710,13 @@ impl AppCore {
                 None => g.layouts.push(layout.clone()),
             }
         }
-        let mut live = g
+        let live = g
             .layouts
             .iter()
             .find(|l| l.preset_id == g.active_layout.preset_id)
             .cloned()
             .unwrap_or_else(|| g.active_layout.clone());
         g.active_layout = live.clone();
-        live.theme = g.settings.effective_overlay_theme();
         let ignored = g.settings.ignored_game_exes.clone();
         drop(g);
         if restored.games_added > 0 {

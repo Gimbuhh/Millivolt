@@ -330,6 +330,10 @@ impl MainView {
             scene: self.stress.scene,
         };
         let result = self.core.start_stress_test(def);
+        if result.is_ok() {
+            // The running card with Stop is at the top.
+            self.scroll_tab_to_top(NavTab::StressTest);
+        }
         self.stress.viewing = None;
         self.local_result(result, cx);
         self.refresh_bench(cx);

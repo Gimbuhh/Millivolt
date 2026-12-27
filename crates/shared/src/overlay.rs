@@ -406,7 +406,8 @@ pub struct OverlayLayout {
     /// Show the active undervolt indicator (the `mV` mark with e.g. `950` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
-    /// Visual colour palette applied to the overlay surface and metrics.
+    /// Not used since v1.5.0: the overlay has one palette. Kept because layouts reject unknown
+    /// fields, so older layout files and backups still load, also in older versions.
     #[serde(default)]
     pub theme: AppTheme,
     /// Display order of top-level HUD blocks (populated with canonical defaults if omitted).

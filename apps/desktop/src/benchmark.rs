@@ -489,6 +489,10 @@ impl MainView {
             scene: self.bench.scene,
         };
         let result = self.core.start_benchmark(def);
+        if result.is_ok() {
+            // The running card with Stop is at the top.
+            self.scroll_tab_to_top(crate::view::NavTab::Benchmark);
+        }
         self.bench.viewing = None;
         self.local_result(result, cx);
     }

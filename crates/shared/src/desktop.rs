@@ -360,11 +360,6 @@ impl AppSettings {
         }
     }
 
-    /// The overlay always uses dark surfaces, including in light mode.
-    pub fn effective_overlay_theme(&self) -> AppTheme {
-        AppTheme::Dark
-    }
-
     /// Validate every field in [`AppSettings`].
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
         if self.schema_version != APP_SETTINGS_SCHEMA_VERSION {

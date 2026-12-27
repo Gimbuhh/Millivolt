@@ -1419,7 +1419,7 @@ impl AppCore {
     /// Show `layout` without saving it.
     pub fn show_overlay_layout(&self, layout: OverlayLayout) -> Result<(), String> {
         layout.validate().map_err(|e| e.to_string())?;
-        let live_layout = {
+        {
             let mut g = self
                 .state
                 .write()
@@ -1435,19 +1435,16 @@ impl AppCore {
             }
             g.active_layout = layout.clone();
             g.settings.active_overlay_preset_id = layout.preset_id.clone();
-            let mut live = layout.clone();
-            live.theme = g.settings.effective_overlay_theme();
-            live
-        };
+        }
 
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(live_layout)));
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(layout)));
         self.emit_state_changed();
         Ok(())
     }
 
     pub fn select_overlay_preset(&self, preset_id: &str) -> Result<OverlayLayout, String> {
         let save_error;
-        let (chosen, live_layout) = {
+        let chosen = {
             let mut g = self
                 .state
                 .write()
@@ -1461,11 +1458,9 @@ impl AppCore {
             g.active_layout = found.clone();
             g.settings.active_overlay_preset_id = found.preset_id.clone();
             save_error = self.persist_live_settings(&g.settings).err();
-            let mut live = found.clone();
-            live.theme = g.settings.effective_overlay_theme();
-            (found, live)
+            found
         };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(live_layout)));
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(chosen.clone())));
         self.emit_state_changed();
         if let Some(e) = save_error {
             return Err(e);
@@ -1504,9 +1499,7 @@ impl AppCore {
                 g.active_layout = fallback.clone();
                 g.settings.active_overlay_preset_id = fallback.preset_id.clone();
                 save_error = self.persist_live_settings(&g.settings).err();
-                let mut live = fallback;
-                live.theme = g.settings.effective_overlay_theme();
-                switched = Some(live);
+                switched = Some(fallback);
             }
             (g.layouts.clone(), switched)
         };
@@ -1521,7 +1514,7 @@ impl AppCore {
     }
 
     pub fn cycle_overlay_preset(&self) -> OverlayLayout {
-        let (next, live_layout) = {
+        let next = {
             let mut g = match self.state.write() {
                 Ok(guard) => guard,
                 Err(p) => p.into_inner(),
@@ -1540,11 +1533,9 @@ impl AppCore {
             g.active_layout = chosen.clone();
             g.settings.active_overlay_preset_id = chosen.preset_id.clone();
             self.persist_settings_logged(&g.settings);
-            let mut live = chosen.clone();
-            live.theme = g.settings.effective_overlay_theme();
-            (chosen, live)
+            chosen
         };
-        self.send_hub_control(HubControl::UpdateLayout(Box::new(live_layout)));
+        self.send_hub_control(HubControl::UpdateLayout(Box::new(next.clone())));
         self.emit_state_changed();
         next
     }
@@ -2612,10 +2603,8 @@ fn run_hub_loop(
             Ok(guard) => guard,
             Err(p) => p.into_inner(),
         };
-        let mut initial_layout = g.active_layout.clone();
-        initial_layout.theme = g.settings.effective_overlay_theme();
         (
-            initial_layout,
+            g.active_layout.clone(),
             g.settings.effective_overlay_mode(),
             g.settings.cpu_sensor_backend,
             g.settings.manual_pid,
@@ -3894,10 +3883,6 @@ mod tests {
         core.set_accent(millivolt_shared::AppAccent::Glacier)
             .unwrap();
         core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
-        assert_eq!(
-            core.snapshot().settings.effective_overlay_theme(),
-            millivolt_shared::AppTheme::Dark
-        );
         let reloaded = AppCore::with_service(
             AppCoreConfig::headless_test(DesktopPaths::from_root(dir.clone())),
             svc,

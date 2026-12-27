@@ -1020,7 +1020,7 @@ pub(super) fn measurement_context(mock: bool) -> millivolt_shared::MeasurementCo
     millivolt_shared::MeasurementContext::current(identity)
 }
 
-const MOCK_ADAPTER: &str = "NVIDIA GeForce RTX 5070 Ti (Mock)";
+const MOCK_ADAPTER: &str = "NVIDIA GeForce RTX 5070 Ti";
 
 impl BenchEnv for ChannelEnv {
     fn tuned_gpu_name(&self) -> Option<String> {

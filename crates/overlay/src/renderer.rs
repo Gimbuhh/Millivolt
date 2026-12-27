@@ -13,8 +13,8 @@
 use std::rc::Rc;
 
 use millivolt_shared::{
-    AppTheme, BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout,
-    OverlayOrientation, TelemetrySnapshot,
+    BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout, OverlayOrientation,
+    TelemetrySnapshot,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{CloseHandle, D2DERR_RECREATE_TARGET, HANDLE, HWND};
@@ -351,7 +351,7 @@ impl HudPainter {
             View::Card(vm) => card::build(layout, vm, &self.fonts),
             View::Bar(vm) => bar::build(layout, vm, canvas.bar_graph_width, &self.fonts),
         };
-        let colors = Palette::of(layout.theme);
+        let colors = Palette::new();
         let opacity = layout.opacity.clamp(0.2, 1.0);
 
         // SAFETY: Valid COM objects; the target is always unbound again before returning.
@@ -758,7 +758,7 @@ impl HudPainter {
             true,
         )?;
         let curve = self.path_through(line(), false)?;
-        let colors = Palette::of(frame.layout.theme);
+        let colors = Palette::new();
         // SAFETY: Called inside active `BeginDraw` / `EndDraw`; the clip is balanced.
         unsafe {
             self.d2d_ctx.PushAxisAlignedClip(
@@ -1145,7 +1145,7 @@ const fn hex(rgb: u32) -> Rgb {
     )
 }
 
-/// Overlay colours of a theme. Text is HDR/OLED-safe off-white, never `#FFFFFF`, and nothing but
+/// Overlay colours. Text is HDR/OLED-safe off-white, never `#FFFFFF`, and nothing but
 /// the background and its border fades with **Opacity**.
 struct Palette {
     background: Rgb,
@@ -1162,7 +1162,7 @@ struct Palette {
 }
 
 impl Palette {
-    fn of(_theme: AppTheme) -> Self {
+    fn new() -> Self {
         Self {
             background: hex(0x141414),
             text: hex(0xE7EDF5),

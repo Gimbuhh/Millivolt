@@ -869,7 +869,6 @@ impl Render for MainView {
             let frames = self.core.preview_frames();
             self.hud_preview.prepare(
                 &self.snapshot.active_layout,
-                self.snapshot.settings.effective_overlay_theme(),
                 self.snapshot.telemetry.as_ref(),
                 &frames,
                 window,

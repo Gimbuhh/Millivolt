@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{App, RenderImage, Window};
 use millivolt_overlay::renderer::OffscreenHud;
 use millivolt_shared::{
-    AppTheme, BarStyle, FrameRingBuffer, OverlayLayout, OverlayOrientation, TelemetrySnapshot,
+    BarStyle, FrameRingBuffer, OverlayLayout, OverlayOrientation, TelemetrySnapshot,
 };
 use tracing::warn;
 
@@ -78,7 +78,6 @@ impl HudPreview {
     pub fn prepare(
         &mut self,
         layout: &OverlayLayout,
-        theme: AppTheme,
         snapshot: Option<&TelemetrySnapshot>,
         frames: &FrameRingBuffer,
         window: &mut Window,
@@ -89,9 +88,6 @@ impl HudPreview {
         }
         self.last_geometry = Some(Self::geometry(window));
         self.dirty = false;
-        let mut themed_layout = layout.clone();
-        themed_layout.theme = theme;
-        let layout = &themed_layout;
         let renderer = match self.renderer.as_mut() {
             Some(r) => r,
             None => match OffscreenHud::new() {
