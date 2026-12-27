@@ -869,7 +869,7 @@ impl MainView {
             return Some("Wait for the component update to finish.");
         }
         if self.snapshot.bench.paused.is_some() {
-            return Some("Finish or discard the paused benchmark first.");
+            return Some("Resume or finish the paused benchmark first.");
         }
         if !s.reference_curve_stored && s.active_tuning != ActiveTuningState::Stock {
             return Some("Return to Stock to capture your first reference curve.");

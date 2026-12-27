@@ -1579,7 +1579,7 @@ impl MainView {
         out = out.child(section_label("Results").items_center().child(picker));
 
         // Nothing to compare until the first run is in.
-        if running_this
+        if (running_this || paused_this)
             && session
                 .results
                 .iter()

@@ -917,7 +917,7 @@ impl MainView {
                 ("Peak temperature", opt(r.max_temp_c(), 0, " °C")),
             ],
         );
-        let mut plot = group().justify_center().p(px(14.)).gap(px(8.));
+        let mut plot = group().p(px(14.)).gap(px(8.));
         if r.minutes_log.iter().any(|m| m.sustained_fps.is_some()) {
             plot = plot.child(self.render_stress_minutes(r));
         }
