@@ -185,8 +185,6 @@ struct Preferences {
     )]
     layouts: Vec<OverlayLayout>,
     #[serde(default)]
-    profiles_view: CollectionView,
-    #[serde(default)]
     results_view: CollectionView,
 }
 
@@ -205,7 +203,6 @@ impl Preferences {
                 .take(MAX_BACKUP_LAYOUTS)
                 .cloned()
                 .collect(),
-            profiles_view: settings.profiles_view,
             results_view: settings.results_view,
         }
     }
@@ -236,7 +233,6 @@ fn restore_preferences(
     settings.theme = prefs.theme;
     settings.accent = prefs.accent;
     settings.overlay_shortcut = prefs.overlay_shortcut;
-    settings.profiles_view = prefs.profiles_view;
     settings.results_view = prefs.results_view;
     for action in HotkeyAction::ALL {
         if action == HotkeyAction::ResetToStock {
@@ -1483,11 +1479,6 @@ impl AppCore {
     /// Write every custom profile and the favorite slots to `path`.
     pub fn export_profiles(&self, path: &Path) -> Result<String, String> {
         self.write_backup(path, false)
-    }
-
-    /// Cards or List for **Custom profiles** (remembered).
-    pub fn set_profiles_view(&self, view: CollectionView) -> Result<(), String> {
-        self.update_view(|s| s.profiles_view = view)
     }
 
     /// Cards or Table for Auto-tune results (remembered).

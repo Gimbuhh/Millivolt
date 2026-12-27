@@ -1156,7 +1156,6 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         } else {
                             millivolt_shared::CollectionView::Cards
                         };
-                        v.snapshot.settings.profiles_view = v.snapshot.settings.results_view;
                         v.tab = page;
                         cx.notify();
                     });
@@ -1264,21 +1263,44 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         let before = cx.debug_bounds("preset-column").unwrap();
                         let profiles = cx.debug_bounds("profile-column").unwrap();
                         assert_eq!(profiles.left() >= before.right(), width >= 1050.);
-                        for mode in [
-                            millivolt_shared::CollectionView::Cards,
-                            millivolt_shared::CollectionView::List,
-                        ] {
+                        let original =
+                            view.read_with(cx, |v, _| v.snapshot.settings.custom_profiles.clone());
+                        for count in [1, 2, 4, 3] {
                             view.update(cx, |v, cx| {
-                                v.snapshot.settings.profiles_view = mode;
+                                let profiles = &mut v.snapshot.settings.custom_profiles;
+                                *profiles = original.iter().take(count).cloned().collect();
+                                if count == 4 {
+                                    let mut fourth = original[0].clone();
+                                    fourth.id = millivolt_shared::ProfileId::new("fourth").unwrap();
+                                    profiles.push(fourth);
+                                }
                                 cx.notify();
                             });
                             cx.run_until_parked();
-                            assert_eq!(profiles, cx.debug_bounds("profile-column").unwrap());
+                            let viewport = cx.debug_bounds("saved-profiles").unwrap();
+                            let improve = cx.debug_bounds("first-improve").unwrap();
+                            assert!(
+                                (viewport.right() - improve.right() - px(12.)).abs() <= px(1.),
+                                "{improve:?} in {viewport:?}"
+                            );
+                            if width >= 1050. {
+                                let preset = cx.debug_bounds("first-preset").unwrap();
+                                assert!(
+                                    (preset.top() - viewport.top()).abs() <= px(1.),
+                                    "{width}: {preset:?} {viewport:?}"
+                                );
+                            }
                             let overflow =
                                 view.read_with(cx, |v, _| v.profile_scroll.max_offset().y);
+                            assert_eq!(
+                                overflow > px(1.),
+                                count > 3,
+                                "{count} at {width}: {overflow:?}"
+                            );
                             assert!(
-                                overflow <= px(1.),
-                                "{mode:?} at {width} needs {overflow:?} of scrolling"
+                                (viewport.size.height - px((count.min(3) * 128 - 8) as f32)).abs()
+                                    <= px(1.),
+                                "{count} at {width}: {viewport:?}"
                             );
                         }
                         view.update(cx, |v, cx| v.open_custom_form(None, cx));

@@ -229,9 +229,9 @@ pub struct AppSettings {
     /// Remembered desktop window size, position, and maximized state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedWindowBounds>,
-    /// How **Custom profiles** on the Tuning page is shown.
-    #[serde(default)]
-    pub profiles_view: CollectionView,
+    /// Accept the retired profile selector without allowing arbitrary unknown settings.
+    #[serde(default, rename = "profiles_view", skip_serializing)]
+    pub legacy_profiles_view: Option<CollectionView>,
     /// How finished Auto-tune results are shown (List is the table).
     #[serde(default)]
     pub results_view: CollectionView,
@@ -330,7 +330,7 @@ impl Default for AppSettings {
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
             window_bounds: None,
-            profiles_view: CollectionView::List,
+            legacy_profiles_view: None,
             results_view: CollectionView::Cards,
             known_driver: None,
         }
@@ -790,15 +790,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_profiles_use_list_and_saved_cards_stay_selected() {
-        let mut settings = AppSettings::default();
-        assert_eq!(settings.profiles_view, CollectionView::List);
+    fn retired_profile_view_does_not_change_results() {
+        let settings = AppSettings::from_json_str(
+            r#"{"schema_version":1,"profiles_view":"list","results_view":"cards"}"#,
+        )
+        .unwrap();
         assert_eq!(settings.results_view, CollectionView::Cards);
-        settings.profiles_view = CollectionView::Cards;
-        let saved = serde_json::to_string(&settings).unwrap();
-        assert_eq!(
-            AppSettings::from_json_str(&saved).unwrap().profiles_view,
-            CollectionView::Cards
+        assert!(
+            serde_json::to_value(settings)
+                .unwrap()
+                .get("profiles_view")
+                .is_none()
         );
     }
 

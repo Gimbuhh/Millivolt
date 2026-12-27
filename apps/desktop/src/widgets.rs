@@ -263,31 +263,10 @@ pub fn row(
     subtitle: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
-    row_with_badge(title, None, subtitle, control)
-}
-
-pub fn row_with_badge(
-    title: impl Into<SharedString>,
-    tag: Option<(&'static str, u32)>,
-    subtitle: Option<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    let heading = match tag {
-        Some((label, color)) => div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                centered_text(title.into(), 13., 22.)
-                    .text_size(px(13.))
-                    .text_color(c(text())),
-            )
-            .child(badge(label, color)),
-        None => div()
-            .text_size(px(13.))
-            .text_color(c(text()))
-            .child(title.into()),
-    };
+    let heading = div()
+        .text_size(px(13.))
+        .text_color(c(text()))
+        .child(title.into());
     div()
         .flex()
         .items_center()
@@ -358,17 +337,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     segmented_inner(id_prefix, options, selected, enabled, false, 24., on_select)
-}
-
-/// Compact [`segmented`] as tall as the 26 px small buttons, for toolbars that mix the two.
-pub fn segmented_sm<T: Copy + PartialEq + 'static>(
-    id_prefix: &'static str,
-    options: &[(T, SharedString)],
-    selected: T,
-    enabled: bool,
-    on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
-) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, 20., on_select)
 }
 
 /// [`segmented`] that fills the width it is given (a side panel's column), with the segments

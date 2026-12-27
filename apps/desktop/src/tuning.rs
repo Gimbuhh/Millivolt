@@ -13,8 +13,8 @@ use millivolt_desktop_core::preset_families::{
     guess_family_for_gpu, preset_families, short_family_label,
 };
 use millivolt_shared::{
-    ActiveTuningState, ApplyMode, CollectionView, CurveSpec, GpuSelector, MemorySpec, PresetGoal,
-    PresetId, PresetRiskTier, ProfileId, SafeModeReason, SafetyState, StorageHealth, TuningProfile,
+    ActiveTuningState, ApplyMode, CurveSpec, GpuSelector, MemorySpec, PresetGoal, PresetId,
+    PresetRiskTier, ProfileId, SafeModeReason, SafetyState, StorageHealth, TuningProfile,
 };
 
 use crate::text_field::{Submit, TextField};
@@ -26,9 +26,8 @@ use crate::view::{MainView, NavTab};
 use crate::widgets::{
     Btn, DragGhost, ICO_HOST, REORDER_CURSOR, badge, banner, banner_text, button, button_sm,
     button_sm_with_icon, card_bg, centered_text, disclosure, dropdown, error_line, grouped, ico,
-    ico_hover, icon_button_md, icons, menu_item, menu_panel, page_header, row, row_with_badge,
-    section_label, section_label_with, segmented, segmented_sm, select_trigger, star_button,
-    star_button_md,
+    ico_hover, icon_button_md, icons, menu_item, menu_panel, page_header, row, section_label,
+    segmented, select_trigger, star_button, star_button_md,
 };
 
 /// Value carried while a custom profile row is being dragged to reorder.
@@ -543,18 +542,8 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(section_label_with(
-                        "Custom profiles",
-                        if self.split_profiles()
-                            && !self.snapshot.settings.custom_profiles.is_empty()
-                        {
-                            format!("{} saved", self.snapshot.settings.custom_profiles.len())
-                        } else {
-                            String::new()
-                        },
-                    ))
-                    .child(self.render_custom_profiles(cx));
-                if self.split_profiles() {
+                    .child(self.render_custom_profiles(compact, cx));
+                if self.split_tuning {
                     div()
                         .flex()
                         .gap(px(if self.wide { 24. } else { 16. }))
@@ -1019,7 +1008,8 @@ impl MainView {
             .child(
                 div()
                     .flex()
-                    .items_end()
+                    .items_center()
+                    .min_h(px(26.))
                     .justify_between()
                     .mb(px(if compact { 1. } else { 2. }))
                     .child(section_label("Choose a preset").mt(px(0.)).mb(px(0.)))
@@ -1143,7 +1133,9 @@ impl MainView {
                     this.goal = toggle_goal_selection(this.goal, goal);
                     cx.notify();
                 }));
-            rows = rows.child(row);
+            rows = rows.child(row.when(goal == GOALS[0], |d| {
+                d.debug_selector(|| "first-preset".into())
+            }));
         }
         let hint = if measured {
             "Words show goals. Percentages compare this strength with Stock in Cold Current."
@@ -1662,43 +1654,30 @@ impl MainView {
         ])
     }
 
-    /// Your own and Auto-tuned profiles, always visible, with backup and **New profile**.
-    fn split_profiles(&self) -> bool {
-        self.split_tuning
-    }
-
-    fn render_custom_profiles(&self, cx: &mut Context<Self>) -> Div {
+    fn render_custom_profiles(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref();
         let new_form = self.custom_form.as_ref().filter(|f| f.editing.is_none());
         let new_open = new_form.is_some();
         let saved = s.settings.custom_profiles.len();
-        // The count and how the list looks on the left, what to do with profiles on the right.
-        let count = match saved {
-            0 => "No saved profiles yet".to_owned(),
-            1 => "1 saved profile".to_owned(),
-            n => format!("{n} saved profiles"),
+        let title = if saved == 0 || (self.split_tuning && !self.wide) {
+            "Custom profiles".to_string()
+        } else {
+            format!("Custom profiles ({saved})")
         };
         let toolbar = div()
             .flex()
             .flex_wrap()
             .justify_between()
             .items_center()
-            .gap(px(12.))
-            .min_h(px(46.))
-            .px(px(14.))
-            .py(px(10.))
+            .mt(px(if compact { 12. } else { 20. }))
+            .gap(px(6.))
             .child(
-                div()
-                    .flex_none()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .when(saved == 0 || !self.split_profiles(), |d| {
-                        d.child(div().text_size(px(13.)).text_color(c(text())).child(count))
-                    })
-                    .when(saved > 0, |d| d.child(self.profiles_view_toggle(cx))),
+                section_label(title)
+                    .mt(px(0.))
+                    .mb(px(0.))
+                    .flex_1()
+                    .min_w(px(110.)),
             )
             .child(self.profile_backup_buttons(cx).child(button_sm_with_icon(
                 "new-custom",
@@ -1724,10 +1703,7 @@ impl MainView {
         let in_safe_mode = matches!(svc.map(|v| &v.safety), Some(SafetyState::SafeMode { .. }));
         let can_apply =
             self.busy.is_none() && s.service_connected && !in_safe_mode && !s.bench.running;
-        let cards_view = s.settings.profiles_view == CollectionView::Cards;
         let mut cards: Vec<AnyElement> = Vec::new();
-        // The edit form and the index of the card it edits.
-        let mut card_form: Option<(usize, AnyElement)> = None;
         for (idx, profile) in s.settings.custom_profiles.iter().enumerate() {
             let is_active = active_id.as_ref() == Some(&profile.id)
                 && s.service_state
@@ -1744,11 +1720,8 @@ impl MainView {
                 .custom_form
                 .as_ref()
                 .is_some_and(|f| f.editing.as_ref() == Some(&profile.id));
-            let control = div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(if self.needs_rebuild(profile) && !is_active {
+            let control = div().flex().items_center().gap(px(6.)).child(
+                if self.needs_rebuild(profile) && !is_active {
                     let id = profile.id.clone();
                     button_sm(
                         ("c-rebuild", idx),
@@ -1774,10 +1747,6 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        // Cards place the status beside the actions.
-                        .when(!cards_view, |d| {
-                            d.child(badge("In use · every day", mint()))
-                        })
                         .child(button_sm(
                             ("c-try-now", idx),
                             "Try",
@@ -1794,9 +1763,6 @@ impl MainView {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .when(!cards_view, |d| {
-                            d.child(badge("In use · until reboot", mint()))
-                        })
                         .child(button_sm(
                             ("c-daily-now", idx),
                             "Every day",
@@ -1830,20 +1796,34 @@ impl MainView {
                             }),
                         ))
                         .into_any_element()
-                })
-                .when(cards_view, |d| {
-                    let source = profile.clone();
-                    d.child(button_sm(
-                        ("c-improve", idx),
-                        "Improve stability",
-                        Btn::Secondary,
-                        self.busy.is_none() && s.service_connected && !s.bench.running,
-                        cx.listener(move |this, _, _, cx| {
-                            this.improve_stability(source.clone(), cx)
-                        }),
+                },
+            );
+            let source = profile.clone();
+            let control = control
+                .when(is_active, |d| {
+                    d.child(badge(
+                        if active_daily {
+                            "In use \u{b7} every day"
+                        } else {
+                            "In use \u{b7} until reboot"
+                        },
+                        mint(),
                     ))
-                });
-            // Favorite, export, edit and delete: beside the name on a card, at the end of a row.
+                })
+                .child(
+                    div()
+                        .ml_auto()
+                        .when(idx == 0, |d| d.debug_selector(|| "first-improve".into()))
+                        .child(button_sm(
+                            ("c-improve", idx),
+                            "Improve stability",
+                            Btn::Secondary,
+                            self.busy.is_none() && s.service_connected && !s.bench.running,
+                            cx.listener(move |this, _, _, cx| {
+                                this.improve_stability(source.clone(), cx)
+                            }),
+                        )),
+                );
             let tools = div()
                 .flex()
                 .flex_none()
@@ -1894,37 +1874,13 @@ impl MainView {
                         );
                     }),
                 ));
-            let (control, card_tools) = if cards_view {
-                (control, Some(tools))
-            } else {
-                (control.child(tools.ml_auto()), None)
-            };
             let tag = self.profile_tag(profile);
-            let subtitle = profile_subtitle(profile);
-            let sub = (!subtitle.is_empty()).then(|| SharedString::from(subtitle));
-            if cards_view {
-                let evidence = self.profile_evidence(profile);
-                let delta = self.hero_delta(&profile.id);
-                let drop_id = profile.id.clone();
-                let grip = (saved > 1).then(|| reorder_grip(profile).into_any_element());
-                cards.push(
-                    profile_card(
-                        profile,
-                        grip,
-                        is_active.then_some((
-                            if active_daily {
-                                "In use · every day"
-                            } else {
-                                "In use · until reboot"
-                            },
-                            mint(),
-                        )),
-                        tag,
-                        delta,
-                        evidence,
-                        card_tools.unwrap_or_else(div),
-                        control,
-                    )
+            let evidence = self.profile_evidence(profile);
+            let delta = self.hero_delta(&profile.id);
+            let drop_id = profile.id.clone();
+            let grip = (saved > 1).then(|| reorder_grip(profile).into_any_element());
+            cards.push(
+                profile_card(profile, grip, None, tag, delta, evidence, tools, control)
                     .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
                     .when(editing_this, |d| d.border_color(ca(cyan(), 0.7)))
                     .when(saved > 1, |d| {
@@ -1942,84 +1898,13 @@ impl MainView {
                         ))
                     })
                     .into_any_element(),
+            );
+            if editing_this && let Some(form) = self.custom_form.as_ref() {
+                cards.push(
+                    grouped(vec![self.revealed_custom_form(form, cx).into_any_element()])
+                        .border_color(ca(cyan(), 0.7))
+                        .into_any_element(),
                 );
-                if editing_this && let Some(form) = self.custom_form.as_ref() {
-                    card_form = Some((
-                        cards.len() - 1,
-                        self.revealed_custom_form(form, cx).into_any_element(),
-                    ));
-                }
-                continue;
-            }
-            let row_el: AnyElement = if saved > 1 || self.split_profiles() {
-                let drop_id = profile.id.clone();
-                let heading = match tag {
-                    Some((label, color)) => div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            centered_text(profile.name.clone(), 13., 22.)
-                                .text_size(px(13.))
-                                .text_color(c(text())),
-                        )
-                        .child(badge(label, color)),
-                    None => div()
-                        .text_size(px(13.))
-                        .text_color(c(text()))
-                        .child(profile.name.clone()),
-                };
-                div()
-                    .id(SharedString::from(format!(
-                        "custom-row-{}",
-                        profile.id.as_str()
-                    )))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .min_h(px(46.))
-                    .pl(px(8.))
-                    .pr(px(14.))
-                    .py(px(10.))
-                    .drag_over::<DraggedProfile>(|style, _, _, _| style.bg(ca(cyan(), 0.08)))
-                    .on_drop(cx.listener(move |this, dragged: &DraggedProfile, _, cx| {
-                        let source = dragged.0.clone();
-                        let drop_id = drop_id.clone();
-                        this.edit_settings(cx, move |core| {
-                            core.reorder_custom_profile(&source, &drop_id)
-                        });
-                    }))
-                    .when(saved > 1, |d| d.child(reorder_grip(profile)))
-                    .when(self.split_profiles(), |d| d.flex_wrap())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(heading)
-                            .when_some(sub, |d, s| {
-                                d.child(
-                                    div()
-                                        .mt(px(1.))
-                                        .text_size(px(11.5))
-                                        .text_color(c(muted()))
-                                        .child(s),
-                                )
-                            }),
-                    )
-                    .child(control.when(self.split_profiles(), |d| d.w_full().flex_wrap()))
-                    .into_any_element()
-            } else {
-                row_with_badge(profile.name.clone(), tag, sub, control).into_any_element()
-            };
-            rows.push(row_el);
-            if let Some(form) = self
-                .custom_form
-                .as_ref()
-                .filter(|f| f.editing.as_ref() == Some(&profile.id))
-            {
-                rows.push(self.revealed_custom_form(form, cx).into_any_element());
             }
         }
         // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
@@ -2031,111 +1916,61 @@ impl MainView {
             } else {
                 "Saved when you confirm"
             };
-            if cards_view {
-                cards.push(
-                    profile_card(
-                        profile,
-                        None,
-                        Some(("New", mint())),
-                        tag,
-                        self.hero_delta(&profile.id),
-                        None,
-                        div(),
-                        div().child(
-                            centered_text(when, 12., 26.)
-                                .text_size(px(12.))
-                                .text_color(c(faint())),
-                        ),
-                    )
-                    .opacity(0.6)
-                    .border_dashed()
-                    .border_color(ca(mint(), 0.55))
-                    .into_any_element(),
-                );
-            } else {
-                let subtitle = profile_subtitle(profile);
-                rows.push(
-                    row_with_badge(
-                        profile.name.clone(),
-                        tag,
-                        (!subtitle.is_empty()).then(|| SharedString::from(subtitle)),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(badge("New", mint()))
-                            .child(
-                                centered_text(when, 12., 26.)
-                                    .text_size(px(12.))
-                                    .text_color(c(faint())),
-                            ),
-                    )
-                    .opacity(0.6)
-                    // Saved rows start after a drag handle when there are two or more.
-                    .when(saved > 1, |d| d.pl(px(36.)))
-                    .into_any_element(),
-                );
-            }
-        }
-        if saved == 0 && cards.is_empty() {
-            rows.insert(0, toolbar);
-            return grouped(rows);
-        }
-        // Keep the toolbar and the page below the collection stationary in both views.
-        let collection = |body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(grouped(vec![toolbar]))
-                .child(
-                    div()
-                        .id("saved-profiles")
-                        .h(px(if saved >= 3 { 380. } else { 302. }))
-                        .flex_none()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.profile_scroll)
-                        .child(body),
+            cards.push(
+                profile_card(
+                    profile,
+                    None,
+                    Some(("New", mint())),
+                    tag,
+                    self.hero_delta(&profile.id),
+                    None,
+                    div(),
+                    div().child(
+                        centered_text(when, 12., 26.)
+                            .text_size(px(12.))
+                            .text_color(c(faint())),
+                    ),
                 )
-        };
-        if !cards_view || cards.is_empty() {
-            return collection(grouped(rows));
-        }
-        if let Some((index, form)) = card_form {
-            cards.insert(
-                index + 1,
-                grouped(vec![form])
-                    .border_color(ca(cyan(), 0.7))
-                    .into_any_element(),
+                .opacity(0.6)
+                .border_dashed()
+                .border_color(ca(mint(), 0.55))
+                .into_any_element(),
             );
         }
-        collection(
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 2. } else { 7. }))
+            .child(toolbar);
+        if cards.is_empty() {
+            if rows.is_empty() {
+                rows.push(
+                    div()
+                        .p(px(14.))
+                        .text_size(px(13.))
+                        .text_color(c(muted()))
+                        .child("No saved profiles yet")
+                        .into_any_element(),
+                );
+            }
+            return section.child(grouped(rows));
+        }
+        section.child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when(!rows.is_empty(), |d| d.child(grouped(rows)))
-                .children(cards),
-        )
-    }
-
-    /// **Cards** or **List** beside the Custom profiles buttons.
-    fn profiles_view_toggle(&self, cx: &mut Context<Self>) -> Div {
-        let view = cx.entity().downgrade();
-        segmented_sm(
-            "profiles-view",
-            &[
-                (CollectionView::List, "List".into()),
-                (CollectionView::Cards, "Cards".into()),
-            ],
-            self.snapshot.settings.profiles_view,
-            true,
-            move |v, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.profile_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    this.edit_settings(cx, move |core| core.set_profiles_view(v));
-                });
-            },
+                .id("saved-profiles")
+                .debug_selector(|| "saved-profiles".into())
+                .max_h(px(3. * PROFILE_CARD_HEIGHT + 2. * PROFILE_CARD_GAP))
+                .flex_none()
+                .overflow_y_scroll()
+                .track_scroll(&self.profile_scroll)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(PROFILE_CARD_GAP))
+                        .when(!rows.is_empty(), |d| d.child(grouped(rows)))
+                        .children(cards),
+                ),
         )
     }
 
@@ -2255,7 +2090,7 @@ impl MainView {
     /// edits stays in sight when there is room.
     fn revealed_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
         let reveal = form.reveal.clone();
-        let split = self.split_profiles();
+        let split = self.split_tuning;
         let form_is_new = form.editing.is_none();
         let handle = if self.snapshot.settings.custom_profiles.is_empty() {
             self.scroll_handles[self.tab as usize].clone()
@@ -2571,6 +2406,9 @@ fn reorder_grip(profile: &TuningProfile) -> gpui::Stateful<Div> {
         })
 }
 
+const PROFILE_CARD_HEIGHT: f32 = 120.;
+const PROFILE_CARD_GAP: f32 = 8.;
+
 #[allow(clippy::too_many_arguments)]
 fn profile_card(
     profile: &TuningProfile,
@@ -2591,6 +2429,7 @@ fn profile_card(
         )))
         .flex()
         .flex_col()
+        .min_h(px(PROFILE_CARD_HEIGHT))
         .gap(px(3.))
         .px(px(11.))
         .py(px(8.))
@@ -2639,9 +2478,16 @@ fn profile_card(
                 .text_size(px(12.))
                 .text_color(c(faint())),
         })
-        .child(actions.flex_wrap().when_some(status, |d, (label, color)| {
-            d.child(badge(label, color).ml_auto())
-        }))
+        .child(
+            actions
+                .mt_auto()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .when_some(status, |d, (label, color)| {
+                    d.child(badge(label, color).ml_auto())
+                }),
+        )
 }
 
 fn mem_unit(mode: MemMode) -> &'static str {
@@ -3061,14 +2907,6 @@ pub fn resolve_profile_title(id: Option<&ProfileId>, s: &DesktopStateSnapshot) -
         };
     }
     id.as_str().to_string()
-}
-
-pub fn profile_subtitle(profile: &TuningProfile) -> String {
-    let trimmed = profile.description.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_owned();
-    }
-    profile_settings(profile)
 }
 
 /// The settings alone ("850 mV cap @ 2700 MHz · +1000 MHz memory"), never the description.

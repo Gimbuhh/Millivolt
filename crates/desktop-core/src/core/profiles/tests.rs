@@ -855,7 +855,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
         g.settings.theme = AppTheme::Light;
         g.settings.accent = millivolt_shared::AppAccent::Lavender;
         g.settings.overlay_shortcut = OverlayShortcut::default();
-        g.settings.profiles_view = CollectionView::List;
+        g.settings.results_view = CollectionView::List;
         g.settings.ignored_game_exes = vec!["launcher.exe".into()];
         g.settings.ws_apply_mode = ApplyMode::Daily;
         g.settings.tuning_only = true;
@@ -916,7 +916,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     let s = to.snapshot();
     assert_eq!(s.settings.theme, AppTheme::Light);
     assert_eq!(s.settings.accent, millivolt_shared::AppAccent::Lavender);
-    assert_eq!(s.settings.profiles_view, CollectionView::List);
+    assert_eq!(s.settings.results_view, CollectionView::List);
     assert_eq!(
         s.settings.ignored_game_exes,
         vec!["launcher.exe".to_string()]
@@ -996,7 +996,6 @@ fn a_backup_never_replaces_a_customized_overlay_layout() {
         overlay_shortcut: OverlayShortcut::default(),
         ignored_game_exes: vec!["C:\\bad\\path.exe".into(), "ok.exe".into()],
         layouts: vec![incoming, new_one],
-        profiles_view: CollectionView::Cards,
         results_view: CollectionView::Cards,
     };
     let mut settings = AppSettings::default();
