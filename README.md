@@ -23,7 +23,14 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers the **v1.5.0 development branch**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/tuning-light.webp">
+  <img src="docs/images/tuning.webp" alt="The Tuning page with an everyday profile in use, the Efficiency, Balanced and Performance presets on the left and three custom profiles on the right">
+</picture>
+
+*The **Tuning** page. Millivolt has **Dark** and **Light** modes and three accent colors.*
+
+> This guide covers **v1.5.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
 
 ---
 
@@ -64,6 +71,16 @@ The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Har
 
 ---
 
+## Around the window
+
+- **Favorites:** Click the active profile in the title bar. Selecting a favorite makes it your everyday profile. To change the list, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing the list applies nothing.
+- **Undervolt:** The switch in the title bar turns your everyday profile off and on.
+- **Overlay:** The switch in the sidebar’s **Overlay** button hides and restores the overlay.
+- **Last minute:** Select **GPU** or **Power** in the footer for a graph with the minimum and maximum. Select it again or press **Esc** to close it.
+- **Appearance:** Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**, and **Jade**, **Glacier** or **Lavender** under **Accent**. Themes from earlier versions open in **Dark** with **Jade**. The overlay stays dark in both modes.
+
+---
+
 ## Adaptive curves
 
 You can still use saved adaptive profiles. Each fits only the Stock curve it was made from. If you need a new reference, return to Stock and choose **Tuning** > **Advanced** > **Stock reference** > **Capture** while the card is idle and cool. After a new capture, choose **Rebuild** on the profile and run a stress test again.
@@ -76,9 +93,12 @@ Adaptive profiles keep low clocks at Stock and gradually increase the offset tow
 
 ## Auto-tune
 
-![Millivolt Auto-tune Past runs showing Efficiency, Balanced and Performance results compared with Stock alongside the Stock vs. Target clock curve](docs/images/auto-tune.webp)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/auto-tune-light.webp">
+  <img src="docs/images/auto-tune.webp" alt="Past runs on the Auto-tune page with an Efficiency result: 820 mV, 1.1% more FPS and 25.4% less GPU power than Stock">
+</picture>
 
-*All three verified Auto-tune results from one run (shown side by side here; stacked vertically in the app), comparing FPS, GPU power and the target voltage/clock curve against Stock.*
+*A finished run under **Past runs**. The results are from an RTX 5070 Ti; the live readings in the footer are simulated. **Balanced** and **Performance** follow below: this run measured 3.6% more FPS at 13.8% less power, and 7.1% more FPS at the same power.*
 
 Auto-tune searches your card for a stable undervolt automatically and verifies each result against **Stock**, so you don't have to guess voltage and clock values by hand.
 
@@ -96,12 +116,22 @@ Auto-tune searches your card for a stable undervolt automatically and verifies e
 2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three goals took **43 minutes** (the start screen estimates about 45 minutes, and actual time varies by card).
 3. Review the results before anything is applied:
    - **Save profile** saves a result under **Tuning** → **Custom profiles**.
-   - **Favorite** also adds it to **Favorites** and to Stream Deck shortcuts. Click the active profile in the title bar to open **Favorites**. There, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing favorites applies nothing. Selecting a favorite outside the editor makes it your everyday profile.
-   - Select **GPU** or **Power** in the footer to see the last minute of readings, including the minimum and maximum. Select the same reading again or press **Esc** to close the graph.
+   - **Favorite** also adds it to **Favorites** and to Stream Deck shortcuts.
    - **Make it my everyday profile** applies it now and at sign-in.
    - **Improve stability** lets you choose a symptom and review a temporary copy before testing. If the problem also happens at Stock, check the driver and run a separate Stock stress test first.
 
-Completed searches are archived automatically under **Past runs**, which shows the Millivolt version that ran each search, and where you can view the full comparison charts and voltage curve again, save or favorite any result, or **Export** one run’s profiles. Use **Export** and **Import** on **Tuning** or **Auto-tune** to back up profiles and favorites (the export button on a profile saves just that one), or **Back up** under **Settings** → **General** to include light or dark mode, accent, overlay layouts, keyboard shortcuts and ignored games too. A backup leaves out sign-in settings, Safe Mode, **Tuning only**, local verification and the Stream Deck apply mode. **Restore** shows what changes first; it never applies GPU settings, replaces a saved profile or changes automatic tuning, Safe Mode or verification. **Custom profiles** shows up to three cards at once. Scroll within the section for more. Auto-tune remembers whether you prefer cards or a table for results. **Improve stability** opens from a custom profile, a failed stress test or Auto-tune. Review the import, then choose **Confirm import**: on **Tuning**, the profiles it adds show faded with a **New** badge until you confirm or cancel. Existing profiles stay unchanged. Backups include earlier revisions and Auto-tune results. Restoring a v1.4.0 backup in v1.3.1 skips the saved overlay layouts. **Restore** preserves the local **Emergency reset to Stock** shortcut. The profile editor shows **History** and **Restore as copy**. Copies stay inactive until you apply them. **Past runs** lists imported measurements separately. Imported settings need a full stress-test pass on this graphics card before everyday use, with any driver. An export includes each profile's latest full pass, so importing it on the same card (after reinstalling Windows, for example) needs no new stress test. Adaptive profiles usually need **Capture** and **Rebuild** first, then a stress test. Leaving Safe Mode keeps automatic application paused until you explicitly apply a profile again.
+Completed searches are saved under **Past runs**, with the Millivolt version that ran them. Open one to see its comparisons and voltage curve again, save or favorite a result, or **Export** its profiles. Finished results can be shown as cards or a table, and Auto-tune remembers your choice.
+
+### Custom profiles, export and backup
+
+- **Custom profiles** on **Tuning** shows up to three cards at once. Scroll within the section for more. **Improve stability** opens from a profile, a failed stress test or Auto-tune.
+- **History** in the profile editor lists earlier revisions. **Restore as copy** adds one as a new profile, which stays inactive until you apply it.
+- **Export** and **Import** on **Tuning** or **Auto-tune** move profiles and favorites between installs. The export button on a profile saves just that one. Imported profiles show faded with a **New** badge until you choose **Confirm import**. Existing profiles stay unchanged.
+- **Back up** under **Settings** → **General** also includes profile revisions, Auto-tune results, light or dark mode, accent, overlay layouts, keyboard shortcuts and ignored games. It leaves out sign-in settings, Safe Mode, **Tuning only**, local verification and the Stream Deck apply mode.
+- **Restore** shows what changes first. It never applies GPU settings, replaces a saved profile or changes automatic tuning, Safe Mode, verification or your **Emergency reset to Stock** shortcut. A v1.4.0 backup restored in v1.3.1 skips the saved overlay layouts.
+- **Imported settings need a full stress-test pass** on this graphics card before everyday use, with any driver. An export includes each profile's latest full pass, so importing it on the same card (after reinstalling Windows, for example) needs no new test. Adaptive profiles usually need **Capture** and **Rebuild** first, then a stress test. **Past runs** lists imported measurements separately.
+
+After you leave Safe Mode, automatic tuning stays paused until you apply a profile again.
 
 <details>
 <summary>How Auto-tune tests your card</summary>
@@ -140,7 +170,6 @@ Use borderless or windowed mode. The overlay cannot appear over an exclusive ful
 - **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with a screen beside the game chosen under **Display**, it stays in the corner of that screen.
 - **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
 - **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
-- **Appearance**. Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**. Pick **Jade**, **Glacier** or **Lavender** under **Accent**. Switching modes keeps your accent. Older themes open in **Dark** with **Jade**. The overlay stays dark in both modes.
 - **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.
 
 ---
@@ -199,7 +228,7 @@ Because game and tournament rules vary (even in some single-player modes), you c
 - **Tuning only (safest option):** Stops the overlay process, game detection, frame monitoring and in-game capture while keeping GPU tuning, hardware sensors and built-in tests working. Finish any active test first. Affected Stream Deck keys (FPS/frame readings, overlay controls and capture) show **Tuning only** while paused; shortcuts and Stream Deck keys can’t re-enable the overlay until you turn **Tuning only** off, which restores your previous overlay mode.
 - **Overlay → Off:** Stops the overlay process completely while leaving game detection and frame readings running. Visible overlays can appear in recordings, even with older layouts that previously tried to hide them.
 - **Tray → Quit:** Closes the desktop app and monitoring completely (your applied undervolt stays active). Neither **Tuning only** nor **Quit** stops shared services or unloads drivers. If you don’t want PresentMon or PawnIO installed at all, you can skip them during setup or remove them anytime on **Updates**.
-- **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power. **Update** on **Updates** also replaces an older PawnIO that another app installed, after asking, and a restart finishes it. **Settings** → **Games** notes that PawnIO stays installed when **Tuning only** is on.
+- **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power. **Update** on **Updates** also replaces an older PawnIO that another app installed, after asking, and a restart finishes it. **Settings** → **Games & sensors** notes that PawnIO stays installed when **Tuning only** is on.
 
 Read [docs/anti-cheat.md](docs/anti-cheat.md) for publisher guidance, technical findings and remaining checks. No review can guarantee every game will accept every configuration.
 
