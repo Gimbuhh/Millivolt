@@ -1,4 +1,4 @@
-//! Navigation, sidebar switches, favorite profiles and the footer GPU trend.
+//! Navigation, the overlay switch, favorite profiles and the footer GPU trend.
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
@@ -112,8 +112,8 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        // Reserve room for the padding and the Overlay switch before sizing the eight buttons.
-        let item_h = ((h - 64.) / 8.).floor().clamp(36., 68.);
+        // Reserve room for the padding and the Overlay switch before sizing the seven buttons.
+        let item_h = ((h - 64.) / 7.).floor().clamp(36., 68.);
         let spacious = item_h >= 54.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
@@ -163,47 +163,6 @@ impl MainView {
             ))
             .child(self.overlay_nav_item(item_h, cx))
             .child(div().flex_1().min_h(px(4.)))
-            .child(
-                div()
-                    .id("favorites-button")
-                    .debug_selector(|| "favorites-button".into())
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(if spacious { 5. } else { 1. }))
-                    .h(px(item_h))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(c(if self.panel == Some(Panel::Favorites) {
-                        mint()
-                    } else {
-                        muted()
-                    }))
-                    .hover(|s| s.bg(white(0.06)))
-                    .tab_index(0)
-                    .focus_visible(crate::widgets::focus_ring)
-                    .child(
-                        ico(icons::STAR, if spacious { 20. } else { 17. }).text_color(c(
-                            if self.panel == Some(Panel::Favorites) {
-                                mint()
-                            } else {
-                                muted()
-                            },
-                        )),
-                    )
-                    .child(crate::widgets::centered_text("Favorites", 12., 16.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.panel =
-                            (this.panel != Some(Panel::Favorites)).then_some(Panel::Favorites);
-                        this.editing_favorites = false;
-                        if this.panel.is_some() {
-                            this.panel_focus.focus(window, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -350,6 +309,7 @@ impl MainView {
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
     }
 
+    /// Opens below the active profile in the title bar and lines up with its right edge.
     pub fn favorites_panel(
         &self,
         window: &gpui::Window,
@@ -362,13 +322,15 @@ impl MainView {
             .iter()
             .all(Option::is_some);
         let editing = self.editing_favorites;
+        let button = self.profile_bounds.get();
+        let right = (window.viewport_size().width - button.right()).max(px(12.));
         div()
             .id("favorites-panel")
             .track_focus(&self.panel_focus)
             .debug_selector(|| "favorites-panel".into())
             .absolute()
-            .left(px(SIDEBAR_WIDTH + 8.))
-            .bottom(px(54.))
+            .right(right)
+            .top(px(52.))
             .w(px(354.))
             .max_h(window.viewport_size().height - px(110.))
             .overflow_y_scroll()
@@ -427,7 +389,8 @@ impl MainView {
                 }))
             })
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if event.position.x >= px(SIDEBAR_WIDTH) {
+                // A click on the profile button closes the menu itself.
+                if !this.profile_bounds.get().contains(&event.position) {
                     this.panel = None;
                     cx.notify();
                 }

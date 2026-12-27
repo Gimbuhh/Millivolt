@@ -1129,9 +1129,6 @@ impl MainView {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref().filter(|_| s.service_connected);
         let can_act = s.service_connected && self.busy.is_none();
-        let at_stock = svc.is_none_or(|v| {
-            matches!(v.active_tuning, millivolt_shared::ActiveTuningState::Stock) && v.daily_paused
-        });
         let crashes = svc.map(|v| v.unclean_stops_24h + v.driver_resets_24h);
         grouped(vec![
             row(
@@ -1149,33 +1146,6 @@ impl MainView {
                         if n >= 2 { CORAL } else { AMBER },
                     ),
                 },
-            )
-            .into_any_element(),
-            row(
-                "Reset GPU to Stock",
-                Some(
-                    "Factory settings now. The everyday profile stays saved and paused at sign-in \
-                     until you turn Undervolt on."
-                        .into(),
-                ),
-                button_sm(
-                    "safety-reset",
-                    "Reset to Stock",
-                    Btn::Secondary,
-                    can_act && !at_stock,
-                    cx.listener(|this, _, _, cx| {
-                        this.run_action(
-                            "reset",
-                            Some("Your GPU is at Stock. The everyday profile is paused"),
-                            cx,
-                            |core| {
-                                core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            },
-                        );
-                    }),
-                ),
             )
             .into_any_element(),
             row(

@@ -69,7 +69,7 @@ impl MainView {
                             .items_center()
                             .gap(px(8.))
                             .pl(px(13.))
-                            .pr(px(14.))
+                            .pr(px(4.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(crate::sidebar::brand())
                             .child(div().flex_1())
@@ -87,31 +87,11 @@ impl MainView {
                                         .text_color(c(AMBER))
                                         .child(centered_label("Demo data", 10.5, 20.)),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.))
-                                    .max_w(px(380.))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(px(6.))
-                                            .rounded_full()
-                                            .bg(c(status_dot)),
-                                    )
-                                    .child(
-                                        centered_text(status_label, 12., 22.)
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(c(text_soft())),
-                                    ),
-                            ),
+                            }),
                     )
-                    // Outside the drag area, or Windows would move the window instead.
+                    // The profile and the switch are outside the drag area, or Windows would move
+                    // the window instead.
+                    .child(self.profile_button(status_label, status_dot, cx))
                     .child(
                         div()
                             .debug_selector(|| "titlebar-undervolt".into())
@@ -119,6 +99,7 @@ impl MainView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .ml(px(6.))
                             .pl(px(14.))
                             .mr(px(18.))
                             .border_l_1()
@@ -165,6 +146,60 @@ impl MainView {
                         true,
                     )),
             )
+    }
+
+    /// The active profile. Opens the favorites.
+    fn profile_button(
+        &self,
+        label: SharedString,
+        dot: u32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let open = self.panel == Some(Panel::Favorites);
+        let bounds = self.profile_bounds.clone();
+        div()
+            .id("profile-button")
+            .debug_selector(|| "profile-button".into())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .h(px(28.))
+            .px(px(8.))
+            .min_w_0()
+            .max_w(px(380.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(crate::widgets::focus_ring)
+            .when(open, |d| d.bg(white(0.09)))
+            .hover(|s| s.bg(white(0.06)))
+            .child(
+                gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(c(dot)))
+            .child(
+                centered_text(label, 12., 22.)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(c(text_soft())),
+            )
+            .child(crate::widgets::ico(icons::CHEVRON_DOWN, 12.).text_color(c(muted())))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.panel = (!open).then_some(Panel::Favorites);
+                this.editing_favorites = false;
+                if open {
+                    this.focus.focus(window, cx);
+                } else {
+                    this.panel_focus.focus(window, cx);
+                }
+                cx.notify();
+            }))
     }
 
     pub fn render_footer(&self, cx: &mut Context<Self>) -> Div {

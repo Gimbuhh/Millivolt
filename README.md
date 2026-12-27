@@ -96,7 +96,7 @@ Auto-tune searches your card for a stable undervolt automatically and verifies e
 2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three goals took **43 minutes** (the start screen estimates about 45 minutes, and actual time varies by card).
 3. Review the results before anything is applied:
    - **Save profile** saves a result under **Tuning** → **Custom profiles**.
-   - **Favorite** also adds it to **Favorites** in the sidebar and to Stream Deck shortcuts. In **Favorites**, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing favorites applies nothing. Selecting a favorite outside the editor makes it your everyday profile.
+   - **Favorite** also adds it to **Favorites** and to Stream Deck shortcuts. Click the active profile in the title bar to open **Favorites**. There, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing favorites applies nothing. Selecting a favorite outside the editor makes it your everyday profile.
    - Select **GPU** or **Power** in the footer to see the last minute of readings, including the minimum and maximum. Select the same reading again or press **Esc** to close the graph.
    - **Make it my everyday profile** applies it now and at sign-in.
    - **Improve stability** lets you choose a symptom and review a temporary copy before testing. If the problem also happens at Stock, check the driver and run a separate Stock stress test first.

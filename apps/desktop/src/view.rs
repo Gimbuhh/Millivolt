@@ -102,6 +102,8 @@ pub struct MainView {
     pub trend_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Right edge of the footer's **Power** reading. The graph lines up with it.
     pub trend_edge: Rc<Cell<Pixels>>,
+    /// The active profile in the title bar. The favorites open below it.
+    pub profile_bounds: Rc<Cell<Bounds<Pixels>>>,
 
     // Tuning page
     pub goal: Option<PresetGoal>,
@@ -283,6 +285,7 @@ impl MainView {
             trend_hover: None,
             trend_bounds: Rc::new(Cell::new(Bounds::default())),
             trend_edge: Rc::new(Cell::new(px(0.))),
+            profile_bounds: Rc::new(Cell::new(Bounds::default())),
             goal: None,
             strength_open: false,
             strength: preset.map_or(PresetRiskTier::Moderate, |p| p.risk),
@@ -655,16 +658,21 @@ impl MainView {
     }
 
     pub fn reset_to_stock(&mut self, cx: &mut Context<Self>) {
-        self.run_action(
-            "reset",
-            Some("Graphics card is back at stock"),
-            cx,
-            |core| {
-                core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
+        // Undervolt can't be turned on in Safe Mode or without an everyday profile.
+        let can_return = self.snapshot.service_state.as_ref().is_some_and(|v| {
+            v.daily_profile.is_some()
+                && !matches!(v.safety, millivolt_shared::SafetyState::SafeMode { .. })
+        });
+        let message = if can_return {
+            "Your GPU is at Stock. Turn Undervolt on to use your everyday profile again"
+        } else {
+            "Your GPU is at Stock"
+        };
+        self.run_action("reset", Some(message), cx, |core| {
+            core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// Re-apply the stored everyday profile (the title bar's Undervolt switch).
@@ -1185,7 +1193,7 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     for selector in [
                         "overlay-switch",
                         "titlebar-undervolt",
-                        "favorites-button",
+                        "profile-button",
                         "selected-page",
                     ] {
                         let bounds = cx
@@ -1203,10 +1211,13 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     }
                     let overlay = cx.debug_bounds("overlay-switch").unwrap();
                     let undervolt = cx.debug_bounds("titlebar-undervolt").unwrap();
-                    let quick = cx.debug_bounds("favorites-button").unwrap();
+                    let profile = cx.debug_bounds("profile-button").unwrap();
                     assert!(
-                        overlay.bottom() < quick.top() && undervolt.bottom() <= px(47.),
-                        "{height} {overlay:?} {undervolt:?} {quick:?}"
+                        overlay.top() > px(47.)
+                            && undervolt.bottom() <= px(47.)
+                            && profile.bottom() <= px(47.)
+                            && profile.right() <= undervolt.left(),
+                        "{width} {overlay:?} {undervolt:?} {profile:?}"
                     );
                     if page == NavTab::Overlay {
                         let screen = cx.debug_bounds("preview-screen").unwrap();
@@ -1368,7 +1379,9 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         });
                         cx.run_until_parked();
                         let panel = cx.debug_bounds("favorites-panel").unwrap();
-                        assert!(panel.top() >= px(45.) && panel.right() <= px(width));
+                        assert!(panel.top() >= px(47.) && panel.left() >= px(0.));
+                        let button = cx.debug_bounds("profile-button").unwrap();
+                        assert!((panel.right() - button.right()).abs() <= px(1.));
                         view.update(cx, |v, cx| {
                             v.editing_favorites = true;
                             cx.notify();
@@ -1442,7 +1455,9 @@ fn favorites_and_footer_popovers(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(gpui::size(px(1050.), px(720.)));
     cx.run_until_parked();
     for (selector, expected) in [
-        ("favorites-button", 0),
+        ("profile-button", 0),
+        ("profile-button", 0),
+        ("profile-button", 0),
         ("edit-favorites", 0),
         ("first-choice", 1),
         ("edit-favorites", 1),
