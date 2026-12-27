@@ -531,6 +531,7 @@ impl MainView {
             .child(self.render_status_card(compact, cx))
             .child({
                 let presets = div()
+                    .debug_selector(|| "preset-column".into())
                     .flex()
                     .flex_col()
                     .min_w_0()
@@ -539,6 +540,7 @@ impl MainView {
                     .when(self.strength_open, |d| d.child(self.render_strength(cx)))
                     .child(self.render_apply_row(cx));
                 let custom = div()
+                    .debug_selector(|| "profile-column".into())
                     .flex()
                     .flex_col()
                     .min_w_0()
@@ -547,8 +549,8 @@ impl MainView {
                 if self.split_profiles() {
                     div()
                         .flex()
-                        .gap(px(24.))
-                        .child(presets.w(gpui::relative(0.54)))
+                        .gap(px(if self.wide { 24. } else { 16. }))
+                        .child(presets.w(gpui::relative(0.54)).flex_none())
                         .child(custom.flex_1())
                 } else {
                     div().child(presets).child(custom)
@@ -556,14 +558,6 @@ impl MainView {
             })
             .child(self.focus_entry(cx))
             .children(self.render_track_record(cx))
-            .child(section_label("Quick controls"))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(16.))
-                    .child(div().flex_1().child(self.render_quick_controls(cx)))
-                    .child(div().flex_1().children(self.render_gpu_card(true, cx))),
-            )
             .child(disclosure(
                 "tuning-advanced",
                 "Advanced",
@@ -1118,17 +1112,16 @@ impl MainView {
                         .top_0()
                         .left_0()
                         .size_full()
+                        .rounded(px(12.))
                         .bg(ca(0x061516, 0.44)),
                 )
                 .tab_index(0)
                 .focus_visible(crate::widgets::focus_ring)
                 .rounded(crate::theme::goal_radius())
-                .border_1()
+                .border_2()
                 .border_color(white(0.))
                 .cursor_pointer()
-                .when(selected, |d| {
-                    d.border_2().border_color(crate::theme::active_border())
-                })
+                .when(selected, |d| d.border_color(crate::theme::active_border()))
                 .when(!selected, |d| d.hover(|h| h.border_color(c(0xeeeeee))))
                 .child(
                     div()
@@ -1672,9 +1665,7 @@ impl MainView {
 
     /// Your own and Auto-tuned profiles, always visible, with backup and **New profile**.
     fn split_profiles(&self) -> bool {
-        self.wide
-            && self.custom_form.is_none()
-            && self.snapshot.settings.profiles_view == CollectionView::Cards
+        self.split_tuning
     }
 
     fn render_custom_profiles(&self, cx: &mut Context<Self>) -> Div {
@@ -1975,7 +1966,7 @@ impl MainView {
                 }
                 continue;
             }
-            let row_el: AnyElement = if saved > 1 {
+            let row_el: AnyElement = if saved > 1 || self.split_profiles() {
                 let drop_id = profile.id.clone();
                 let heading = match tag {
                     Some((label, color)) => div()
@@ -2013,7 +2004,8 @@ impl MainView {
                             core.reorder_custom_profile(&source, &drop_id)
                         });
                     }))
-                    .child(reorder_grip(profile))
+                    .when(saved > 1, |d| d.child(reorder_grip(profile)))
+                    .when(self.split_profiles(), |d| d.flex_wrap())
                     .child(
                         div()
                             .flex()
@@ -2031,7 +2023,7 @@ impl MainView {
                                 )
                             }),
                     )
-                    .child(control)
+                    .child(control.when(self.split_profiles(), |d| d.w_full().flex_wrap()))
                     .into_any_element()
             } else {
                 row_with_badge(profile.name.clone(), tag, sub, control).into_any_element()
@@ -2268,11 +2260,13 @@ impl MainView {
     /// edits stays in sight when there is room.
     fn revealed_custom_form(&self, form: &CustomForm, cx: &mut Context<Self>) -> Div {
         let reveal = form.reveal.clone();
+        let split = self.split_profiles();
+        let form_is_new = form.editing.is_none();
         let handle = self.scroll_handles[self.tab as usize].clone();
         div()
             .on_children_prepainted(move |bounds, window, _| {
                 let tries = reveal.replace(0);
-                if tries == 0 {
+                if tries == 0 || (split && form_is_new) {
                     return;
                 }
                 let Some(form) = bounds.first() else {

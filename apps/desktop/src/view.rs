@@ -113,6 +113,9 @@ pub struct MainView {
     /// The window is too narrow for two card columns (set on every render).
     pub narrow: bool,
     pub wide: bool,
+    pub split_tuning: bool,
+    pub quick_open: bool,
+    pub quick_focus: FocusHandle,
 
     // Settings page
     pub settings_tab: crate::settings::SettingsTab,
@@ -305,6 +308,9 @@ impl MainView {
             settings_tab: crate::settings::SettingsTab::default(),
             narrow: false,
             wide: false,
+            split_tuning: false,
+            quick_open: false,
+            quick_focus: cx.focus_handle(),
             snapshot,
             last_window_bounds,
             bounds_save_task: None,
@@ -502,6 +508,13 @@ impl MainView {
         // Keyboard navigation: Tab and Shift+Tab move between controls; Enter or Space
         // clicks the focused one (GPUI's keyboard click).
         let ks = &event.keystroke;
+        if ks.key == "escape" && self.quick_open {
+            self.quick_open = false;
+            self.focus.focus(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if ks.key == "escape"
             && (self.family_menu_open
                 || self.display_menu_open
@@ -597,6 +610,7 @@ impl MainView {
     }
 
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.quick_open = false;
         let same_tab = self.tab == tab;
         let leaving_tune_history = self.tab == NavTab::AutoTune && self.tune_history_open;
         self.cancel_recording();
@@ -835,7 +849,8 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::theme::set_active_theme(self.snapshot.settings.theme);
         // Sidebar, page padding and two 280 px cards need about 860 px.
-        self.wide = f32::from(window.viewport_size().width) >= 1200.;
+        self.wide = f32::from(window.viewport_size().width) >= 1280.;
+        self.split_tuning = window.viewport_size().width >= px(1050.);
         self.narrow = f32::from(window.viewport_size().width) < 860.;
         if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
             let frames = self.core.preview_frames();
@@ -878,7 +893,7 @@ impl Render for MainView {
             .font_family(crate::theme::ui_font())
             .text_color(c(text()))
             .flex_col()
-            .child(self.render_titlebar(window, cx))
+            .child(self.render_titlebar(window))
             .child(
                 div()
                     .flex()
@@ -936,6 +951,7 @@ impl Render for MainView {
                     ),
             )
             .child(self.render_footer(cx))
+            .when(self.quick_open, |d| d.child(self.quick_panel(window, cx)))
     }
 }
 
@@ -1046,7 +1062,12 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
     for mode in millivolt_shared::AppTheme::ALL {
         for scale in [1., 1.25, 1.5, 1.75, 2.] {
             cx.simulate_scale_factor_change(scale);
-            for (width, height) in [(900., 620.), (1200., 800.), (1920. / scale, 1040. / scale)] {
+            for (width, height) in [
+                (900., 620.),
+                (1050., 720.),
+                (1280., 820.),
+                (1920. / scale, 1040. / scale),
+            ] {
                 cx.simulate_resize(gpui::size(px(width), px(height)));
                 for page in [
                     NavTab::Settings,
@@ -1065,11 +1086,12 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         } else {
                             millivolt_shared::CollectionView::Cards
                         };
+                        v.snapshot.settings.profiles_view = v.snapshot.settings.results_view;
                         v.tab = page;
                         cx.notify();
                     });
                     cx.run_until_parked();
-                    for selector in ["mode-toggle", "selected-page"] {
+                    for selector in ["quick-button", "selected-page"] {
                         let bounds = cx
                             .debug_bounds(selector)
                             .expect("visible navigation control");
@@ -1082,6 +1104,31 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                                 && bounds.size.height > px(0.),
                             "{selector} at {width} x {height}: {bounds:?}"
                         );
+                    }
+                    if page == NavTab::Tuning {
+                        let before = cx.debug_bounds("preset-column").unwrap();
+                        let profiles = cx.debug_bounds("profile-column").unwrap();
+                        assert_eq!(profiles.left() >= before.right(), width >= 1050.);
+                        view.update(cx, |v, cx| v.open_custom_form(None, cx));
+                        cx.run_until_parked();
+                        let after = cx.debug_bounds("preset-column").unwrap();
+                        assert_eq!(before.size.width, after.size.width);
+                        if width >= 1050. {
+                            assert_eq!(before.origin, after.origin);
+                        }
+                        view.update(cx, |v, cx| {
+                            v.custom_form = None;
+                            v.quick_open = true;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        let panel = cx.debug_bounds("quick-panel").unwrap();
+                        assert!(panel.top() >= px(45.) && panel.right() <= px(width));
+                        view.update(cx, |v, cx| {
+                            v.quick_open = false;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
                     }
                     let scroll = cx
                         .debug_bounds("page-scroll")

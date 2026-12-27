@@ -17,6 +17,7 @@ pub fn landscape(index: usize) -> impl IntoElement {
         .top_0()
         .left_0()
         .size_full()
+        .rounded(px(12.))
         .object_fit(ObjectFit::Cover)
 }
 

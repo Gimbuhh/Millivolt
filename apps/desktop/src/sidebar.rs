@@ -23,6 +23,7 @@ use crate::widgets::{centered_label, ico, icons, switch};
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
 pub const SIDEBAR_WIDTH: f32 = 98.;
 
+const QUICK_ICON: &[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>"#;
 const BADGE_TEXT_SIZE: f32 = 11.;
 
 const GRAPH_HEIGHT: f32 = 52.;
@@ -161,7 +162,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        let spacious = h >= 530.;
+        let spacious = h >= 590.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -228,6 +229,33 @@ impl MainView {
                 cx,
             ))
             .child(div().flex_1().min_h(px(10.)))
+            .child(
+                div()
+                    .id("quick-controls")
+                    .debug_selector(|| "quick-button".into())
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .h(px(if spacious { 68. } else { 53. }))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(c(if self.quick_open { mint() } else { muted() }))
+                    .hover(|s| s.bg(white(0.06)))
+                    .tab_index(0)
+                    .focus_visible(crate::widgets::focus_ring)
+                    .child(ico(QUICK_ICON, 19.))
+                    .child("Quick controls")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.quick_open = !this.quick_open;
+                        if this.quick_open {
+                            this.quick_focus.focus(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -342,8 +370,43 @@ impl MainView {
             .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
     }
 
+    pub fn quick_panel(&self, window: &gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("quick-panel")
+            .track_focus(&self.quick_focus)
+            .debug_selector(|| "quick-panel".into())
+            .absolute()
+            .left(px(SIDEBAR_WIDTH + 8.))
+            .bottom(px(54.))
+            .w(px(332.))
+            .max_h(window.viewport_size().height - px(110.))
+            .overflow_y_scroll()
+            .occlude()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(crate::theme::line_strong())
+            .shadow_lg()
+            .bg(crate::theme::menu_bg())
+            .p(px(12.))
+            .child(
+                div()
+                    .mb(px(10.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Quick controls"),
+            )
+            .child(self.render_quick_controls(cx))
+            .child(self.render_gpu_card(cx))
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.position.x >= px(SIDEBAR_WIDTH) {
+                    this.quick_open = false;
+                    cx.notify();
+                }
+            }))
+    }
+
     /// Overlay on/off (same toggle as the hotkey) and undervolt on/off.
-    pub fn render_quick_controls(&self, cx: &mut Context<Self>) -> Div {
+    fn render_quick_controls(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let mode = s.overlay_visibility_mode;
         let overlay_on = mode != OverlayVisibilityMode::Off;
@@ -419,8 +482,7 @@ impl MainView {
                 overlay_on,
                 !s.settings.tuning_only,
                 cx.listener(|this, _, _, cx| {
-                    this.core.toggle_overlay();
-                    this.refresh(cx);
+                    this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
                 }),
             )))
             .child(
@@ -510,27 +572,22 @@ impl MainView {
         Some(list)
     }
 
-    pub fn render_gpu_card(&self, show_trend: bool, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_gpu_card(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        if !show_trend && s.service_connected {
-            return None;
-        }
-        Some(
-            sidebar_box()
-                .mt(px(8.))
-                .px(px(12.))
-                .py(px(11.))
-                .when(!s.service_connected, |d| {
-                    d.child(
-                        div()
-                            .when(show_trend, |d| d.mb(px(6.)))
-                            .text_size(px(11.5))
-                            .text_color(c(CORAL))
-                            .child(crate::widgets::service_unavailable_text(s).0),
-                    )
-                })
-                .when(show_trend, |d| d.child(self.render_trend(cx))),
-        )
+        sidebar_box()
+            .mt(px(8.))
+            .px(px(12.))
+            .py(px(11.))
+            .when(!s.service_connected, |d| {
+                d.child(
+                    div()
+                        .mb(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(c(CORAL))
+                        .child(crate::widgets::service_unavailable_text(s).0),
+                )
+            })
+            .child(self.render_trend(cx))
     }
 
     fn render_trend(&self, cx: &mut Context<Self>) -> Div {

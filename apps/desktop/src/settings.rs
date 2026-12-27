@@ -479,10 +479,10 @@ impl MainView {
         ])
     }
 
-    pub fn mode_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
+    fn mode_toggle(&self, cx: &mut Context<Self>) -> Div {
         let view = cx.weak_entity();
         segmented(
-            id,
+            "settings-mode",
             &[
                 (AppTheme::Dark, "Dark".into()),
                 (AppTheme::Light, "Light".into()),
@@ -501,7 +501,7 @@ impl MainView {
         crate::widgets::group().child(row(
             "Appearance",
             Some("The in-game overlay stays dark.".into()),
-            self.mode_toggle("settings-mode", cx),
+            self.mode_toggle(cx),
         ))
     }
 

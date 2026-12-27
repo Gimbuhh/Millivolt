@@ -633,7 +633,7 @@ impl MainView {
             .flex_col()
             .gap(px(10.))
             .child(
-                div().relative().overflow_hidden().rounded(px(9.)).bg(c(0x173434))
+                div().relative().overflow_hidden().rounded(px(12.)).bg(c(0x173434))
                 .child(crate::alpine::landscape(result.goals.first().copied().map_or(1,goal_display_rank)))
                 .child(div().relative().px(px(15.)).py(px(16.)).flex().flex_col().gap(px(4.)).text_color(c(0xffffff))
                 .child(div().font_family("Georgia").text_size(px(23.)).child(heading))

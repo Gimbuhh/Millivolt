@@ -35,8 +35,8 @@ const ICON_UNDERVOLT_PNG: &[u8] = include_bytes!("../icons/tray-undervolt.png");
 const ICON_BENCHMARK_PNG: &[u8] = include_bytes!("../icons/tray-benchmark.png");
 const ICON_SAFEMODE_PNG: &[u8] = include_bytes!("../icons/tray-safemode.png");
 
-const DEFAULT_WINDOW_WIDTH: f32 = 1160.0;
-const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
+const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 820.0;
 const MIN_WINDOW_WIDTH: f32 = 900.0;
 const MIN_WINDOW_HEIGHT: f32 = 620.0;
 
@@ -399,15 +399,20 @@ fn restored_window_options(
     saved: Option<&SavedWindowBounds>,
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
+    let initial = || {
+        let mut size = size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT));
+        let bounds = if let Some(display) = cx.primary_display() {
+            let area = display.visible_bounds();
+            size.width = size.width.min(area.size.width);
+            size.height = size.height.min(area.size.height);
+            Bounds::centered_at(area.center(), size)
+        } else {
+            Bounds::centered(None, size, cx)
+        };
+        (None, WindowBounds::Windowed(bounds))
+    };
     let Some(saved) = saved else {
-        return (
-            None,
-            WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            )),
-        );
+        return initial();
     };
     let primary_id = cx.primary_display().map(|d| d.id());
     let displays: Vec<DisplayGeometry> = cx
@@ -421,16 +426,7 @@ fn restored_window_options(
         })
         .collect();
     let primary_idx = primary_id.and_then(|pid| displays.iter().position(|d| d.id == pid));
-    resolve_restored_window(saved, &displays, primary_idx).unwrap_or_else(|| {
-        (
-            None,
-            WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            )),
-        )
-    })
+    resolve_restored_window(saved, &displays, primary_idx).unwrap_or_else(initial)
 }
 
 /// Resolve saved bounds against the currently connected displays so the restored window is
