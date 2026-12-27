@@ -809,3 +809,11 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Quality gates:** formatting, Clippy, 763 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
 * **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
 * **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Fourth candidate, with Voltage color and the new switches (2026-12-27)
+
+* **Installer:** 16,189,937 bytes, SHA-256 `d7a2777582fb056ea9ee70ef92666fc9ac10a7bf6335449cd1c50e23e011bfdb`, built from `4004d11`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 767 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **In a game:** the maintainer saw the overlay's voltage in the chosen color (Blorp) on the reference machine, with the build from `b5fe7e6`. The overlay code is the same in this candidate.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
