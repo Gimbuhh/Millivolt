@@ -1153,7 +1153,12 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                         cx.notify();
                     });
                     cx.run_until_parked();
-                    for selector in ["quick-button", "selected-page"] {
+                    for selector in [
+                        "rail-overlay",
+                        "rail-undervolt",
+                        "quick-button",
+                        "selected-page",
+                    ] {
                         let bounds = cx
                             .debug_bounds(selector)
                             .expect("visible navigation control");
@@ -1165,6 +1170,21 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                                 && bounds.size.width > px(0.)
                                 && bounds.size.height > px(0.),
                             "{selector} at {width} x {height}: {bounds:?}"
+                        );
+                    }
+                    let overlay = cx.debug_bounds("rail-overlay").unwrap();
+                    let undervolt = cx.debug_bounds("rail-undervolt").unwrap();
+                    let quick = cx.debug_bounds("quick-button").unwrap();
+                    assert!(
+                        overlay.bottom() <= undervolt.top() + px(0.01)
+                            && undervolt.bottom() <= quick.top() + px(0.01),
+                        "{height} {overlay:?} {undervolt:?} {quick:?}"
+                    );
+                    if page == NavTab::Settings {
+                        let settings = cx.debug_bounds("selected-page").unwrap();
+                        assert!(
+                            settings.bottom() <= px(height - 35.),
+                            "Settings at {height}: {settings:?}"
                         );
                     }
                     if page == NavTab::Settings && width >= 860. {

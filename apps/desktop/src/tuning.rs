@@ -2156,8 +2156,8 @@ impl MainView {
         segmented_sm(
             "profiles-view",
             &[
-                (CollectionView::Cards, "Cards".into()),
                 (CollectionView::List, "List".into()),
+                (CollectionView::Cards, "Cards".into()),
             ],
             self.snapshot.settings.profiles_view,
             true,

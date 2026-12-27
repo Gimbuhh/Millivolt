@@ -161,7 +161,13 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let h = f32::from(sidebar_height);
-        let spacious = h >= 590.;
+        // Reserve room for both switches before sizing the eight navigation buttons.
+        let item_h = if h >= 604. {
+            ((h - 172.) / 8.).floor().min(68.)
+        } else {
+            ((h - 142.) / 8.).floor().clamp(36., 53.)
+        };
+        let spacious = item_h >= 54.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -175,29 +181,19 @@ impl MainView {
             .overflow_y_scroll()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .pb(px(12.))
+            .pb(px(if spacious { 12. } else { 2. }))
             .border_r_1()
             .border_color(line())
             .bg(crate::theme::sidebar_bg())
-            .pt(px(14.))
-            // Short windows tighten nav
-            // spacing and swap group headers for thin lines so quick controls still fit.
-            .child(self.nav_item(
-                NavTab::Tuning,
-                "Tuning",
-                icons::BOLT,
-                0,
-                false,
-                spacious,
-                cx,
-            ))
+            .pt(px(if spacious { 14. } else { 2. }))
+            .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, item_h, cx))
             .child(self.nav_item(
                 NavTab::AutoTune,
                 "Auto-tune",
                 icons::WAND,
                 0,
                 job.running && job.kind == SessionKind::AutoTune,
-                spacious,
+                item_h,
                 cx,
             ))
             .child(self.nav_item(
@@ -206,7 +202,7 @@ impl MainView {
                 icons::BENCHMARK,
                 0,
                 bench_running,
-                spacious,
+                item_h,
                 cx,
             ))
             .child(self.nav_item(
@@ -215,7 +211,7 @@ impl MainView {
                 icons::PULSE,
                 0,
                 stress_running,
-                spacious,
+                item_h,
                 cx,
             ))
             .child(self.nav_item(
@@ -224,10 +220,11 @@ impl MainView {
                 icons::OVERLAY,
                 0,
                 false,
-                spacious,
+                item_h,
                 cx,
             ))
-            .child(div().flex_1().min_h(px(10.)))
+            .child(div().flex_1().min_h(px(4.)))
+            .child(self.render_quick_controls(spacious, cx))
             .child(
                 div()
                     .id("quick-controls")
@@ -237,8 +234,8 @@ impl MainView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(5.))
-                    .h(px(if spacious { 68. } else { 53. }))
+                    .gap(px(if spacious { 5. } else { 1. }))
+                    .h(px(item_h))
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(c(if self.quick_open { mint() } else { muted() }))
@@ -249,7 +246,7 @@ impl MainView {
                         ico(icons::QUICK_CONTROLS, if spacious { 20. } else { 17. })
                             .text_color(c(if self.quick_open { mint() } else { muted() })),
                     )
-                    .child("Quick controls")
+                    .child(crate::widgets::centered_text("Quick controls", 12., 16.))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.quick_open = !this.quick_open;
                         if this.quick_open {
@@ -268,7 +265,7 @@ impl MainView {
                         .as_ref()
                         .map_or(0, |o| o.updates_waiting()),
                     false,
-                    spacious,
+                    item_h,
                     cx,
                 ),
             )
@@ -278,7 +275,7 @@ impl MainView {
                 icons::SETTINGS,
                 0,
                 false,
-                spacious,
+                item_h,
                 cx,
             ))
     }
@@ -291,11 +288,11 @@ impl MainView {
         icon: &'static [u8],
         badge: usize,
         running: bool,
-        spacious: bool,
+        item_h: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
-        let item_h = if spacious { 68. } else { 53. };
+        let spacious = item_h >= 54.;
         let icon_sz = if spacious { 20. } else { 17. };
         div()
             .id(label)
@@ -305,7 +302,7 @@ impl MainView {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(px(5.))
+            .gap(px(if spacious { 5. } else { 1. }))
             .h(px(item_h))
             .text_size(px(12.))
             .tab_index(0)
@@ -395,9 +392,14 @@ impl MainView {
                     .mb(px(10.))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Quick controls"),
+                    .child("Favorites and GPU trend"),
             )
-            .child(self.render_quick_controls(cx))
+            .child(self.render_favorites(cx).unwrap_or_else(|| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(c(muted()))
+                    .child("Star a profile on Tuning to see it here.")
+            }))
             .child(self.render_gpu_card(cx))
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 if event.position.x >= px(SIDEBAR_WIDTH) {
@@ -408,7 +410,7 @@ impl MainView {
     }
 
     /// Overlay on/off (same toggle as the hotkey) and undervolt on/off.
-    fn render_quick_controls(&self, cx: &mut Context<Self>) -> Div {
+    fn render_quick_controls(&self, spacious: bool, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let mode = s.overlay_visibility_mode;
         let overlay_on = mode != OverlayVisibilityMode::Off;
@@ -436,36 +438,32 @@ impl MainView {
         let row = || {
             div()
                 .flex()
+                .flex_none()
+                .flex_col()
                 .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
+                .gap(px(if spacious { 4. } else { 2. }))
+                .py(px(if spacious { 7. } else { 3. }))
         };
         let row_text = |title: &'static str, sub: SharedString, warning: Option<u32>| {
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_w_0()
+                .items_center()
+                .text_center()
                 .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(text()))
-                        .child(title),
+                    crate::widgets::centered_text(title, 12., 16.)
+                        .text_size(px(12.))
+                        .text_color(c(text())),
                 )
                 .child(
                     div()
-                        .mt(px(1.))
                         .text_size(px(11.))
+                        .line_height(px(14.))
                         .text_color(c(warning.unwrap_or_else(muted)))
-                        .truncate()
                         .child(sub),
                 )
         };
 
-        let favorites = self.render_favorites(cx);
         let overlay_label = row_text("Overlay", overlay_sub.into(), None);
         let overlay_label = if s.settings.tuning_only {
             overlay_label
@@ -478,19 +476,29 @@ impl MainView {
         } else {
             overlay_label.into_any_element()
         };
-        sidebar_box()
-            .child(row().child(overlay_label).child(switch(
-                "quick-overlay-switch",
-                overlay_on,
-                !s.settings.tuning_only,
-                cx.listener(|this, _, _, cx| {
-                    this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
-                }),
-            )))
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .mx(px(5.))
+            .border_y_1()
+            .border_color(line())
             .child(
                 row()
-                    .border_t_1()
-                    .border_color(line())
+                    .debug_selector(|| "rail-overlay".into())
+                    .child(overlay_label)
+                    .child(switch(
+                        "quick-overlay-switch",
+                        overlay_on,
+                        !s.settings.tuning_only,
+                        cx.listener(|this, _, _, cx| {
+                            this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
+                        }),
+                    )),
+            )
+            .child(
+                row()
+                    .debug_selector(|| "rail-undervolt".into())
                     .child(row_text("Undervolt", uv_sub, uv_warn))
                     .child(switch(
                         "quick-undervolt-switch",
@@ -505,10 +513,9 @@ impl MainView {
                         }),
                     )),
             )
-            .children(favorites)
     }
 
-    /// Starred profiles under the undervolt switch; picking one makes it the everyday profile.
+    /// Starred profiles in Quick controls; picking one makes it the everyday profile.
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.snapshot;
         let favorites = favorite_entries(&s.settings);
