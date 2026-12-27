@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{App, Background, Hsla, Pixels, Rgba, SharedString, px, rgb};
-use millivolt_shared::AppTheme;
+use millivolt_shared::{AppAccent, AppTheme};
 
 static UI_FONT: OnceLock<SharedString> = OnceLock::new();
 
@@ -69,17 +69,37 @@ pub fn ui_font() -> SharedString {
 /// Active desktop theme (always read and written on the GPUI UI thread).
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 
-pub fn set_active_theme(theme: AppTheme) {
-    ACTIVE_THEME.store(u8::from(theme == AppTheme::Light), Ordering::Relaxed);
+pub fn set_active_theme(theme: AppTheme, accent: AppAccent) {
+    ACTIVE_THEME.store(
+        (accent as u8) * 2 + u8::from(theme == AppTheme::Light),
+        Ordering::Relaxed,
+    );
 }
 
-/// Currently active desktop theme.
+pub fn appearance_index() -> usize {
+    usize::from(ACTIVE_THEME.load(Ordering::Relaxed))
+}
+
 pub fn active_theme() -> AppTheme {
-    if ACTIVE_THEME.load(Ordering::Relaxed) == 1 {
+    if appearance_index() % 2 == 1 {
         AppTheme::Light
     } else {
         AppTheme::Dark
     }
+}
+
+pub const fn accent_color(mode: AppTheme, accent: AppAccent) -> u32 {
+    match (mode, accent) {
+        (AppTheme::Dark, AppAccent::Jade) => 0x86d9bc,
+        (AppTheme::Dark, AppAccent::Glacier) => 0xa5d4e8,
+        (AppTheme::Dark, AppAccent::Lavender) => 0xbdb2ef,
+        (AppTheme::Light, AppAccent::Jade) => 0x177059,
+        (AppTheme::Light, AppAccent::Glacier) => 0x27688d,
+        (AppTheme::Light, AppAccent::Lavender) => 0x70519a,
+    }
+}
+pub fn accent() -> u32 {
+    accent_color(active_theme(), AppAccent::ALL[appearance_index() / 2])
 }
 
 /// Colour, surface and control-shape tokens for one desktop theme.
@@ -101,10 +121,7 @@ pub struct Palette {
     pub muted: u32,
     pub faint: u32,
     pub section: u32,
-    pub gpu_accent: u32,
     pub cpu_accent: u32,
-    pub cyan: u32,
-    pub mint: u32,
     pub line_hex: u32,
     pub line_alpha: f32,
     pub line_strong_hex: u32,
@@ -116,9 +133,6 @@ pub struct Palette {
     pub primary_text: u32,
     pub secondary_hover_hex: u32,
     pub secondary_hover_alpha: f32,
-    pub dark_logo: bool,
-    pub wire_start: u32,
-    pub wire_end: u32,
     pub wire_alpha: f32,
 }
 
@@ -139,10 +153,7 @@ const DARK: Palette = Palette {
     muted: 0xbbbbbb,
     faint: 0xa0a0a0,
     section: 0xeeeeee,
-    gpu_accent: 0x7fe6c0,
     cpu_accent: 0xc4b5fd,
-    cyan: 0x7fe6c0,
-    mint: 0x7fe6c0,
     line_hex: 0x333333,
     line_alpha: 1.,
     line_strong_hex: 0x535353,
@@ -154,9 +165,6 @@ const DARK: Palette = Palette {
     primary_text: 0x101010,
     secondary_hover_hex: 0x383838,
     secondary_hover_alpha: 1.,
-    dark_logo: true,
-    wire_start: 0x528b79,
-    wire_end: 0x7fe6c0,
     wire_alpha: 1.,
 };
 const LIGHT: Palette = Palette {
@@ -176,10 +184,7 @@ const LIGHT: Palette = Palette {
     muted: 0x54666a,
     faint: 0x617374,
     section: 0x193637,
-    gpu_accent: 0x147454,
     cpu_accent: 0x695498,
-    cyan: 0x147454,
-    mint: 0x147454,
     line_hex: 0xdae1de,
     line_alpha: 1.,
     line_strong_hex: 0xb4c3be,
@@ -191,9 +196,6 @@ const LIGHT: Palette = Palette {
     primary_text: 0xffffff,
     secondary_hover_hex: 0xe5ebe5,
     secondary_hover_alpha: 1.,
-    dark_logo: false,
-    wire_start: 0x7fb69e,
-    wire_end: 0x147454,
     wire_alpha: 1.,
 };
 impl Palette {
@@ -259,7 +261,7 @@ pub fn section() -> u32 {
 }
 
 pub fn gpu_accent() -> u32 {
-    palette().gpu_accent
+    accent()
 }
 
 pub fn cpu_accent() -> u32 {
@@ -267,11 +269,11 @@ pub fn cpu_accent() -> u32 {
 }
 
 pub fn cyan() -> u32 {
-    palette().cyan
+    accent()
 }
 
 pub fn mint() -> u32 {
-    palette().mint
+    accent()
 }
 
 // Theme-invariant semantic constants.
@@ -358,7 +360,7 @@ pub fn glass() -> Background {
     c(if active_theme() == AppTheme::Dark {
         0x383838
     } else {
-        0xe0ede6
+        0xe9ebe8
     })
     .into()
 }
@@ -386,7 +388,7 @@ pub fn active_border() -> Hsla {
 /// Wire surface gradient endpoints and alpha scale for the Tuning hero.
 pub fn wire_stops() -> (u32, u32, f32) {
     let p = palette();
-    (p.wire_start, p.wire_end, p.wire_alpha)
+    (muted(), accent(), p.wire_alpha)
 }
 
 pub fn menu_bg() -> Hsla {

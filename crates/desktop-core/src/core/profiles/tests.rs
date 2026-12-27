@@ -852,6 +852,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     {
         let mut g = from.state.write().unwrap();
         g.settings.theme = AppTheme::Light;
+        g.settings.accent = millivolt_shared::AppAccent::Lavender;
         g.settings.overlay_shortcut = OverlayShortcut::default();
         g.settings.profiles_view = CollectionView::List;
         g.settings.ignored_game_exes = vec!["launcher.exe".into()];
@@ -913,6 +914,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     to.confirm_import(preview).unwrap();
     let s = to.snapshot();
     assert_eq!(s.settings.theme, AppTheme::Light);
+    assert_eq!(s.settings.accent, millivolt_shared::AppAccent::Lavender);
     assert_eq!(s.settings.profiles_view, CollectionView::List);
     assert_eq!(
         s.settings.ignored_game_exes,
@@ -952,6 +954,7 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
     mine.margin_x = 40;
     let prefs = Preferences::from_settings(&core.snapshot().settings, std::slice::from_ref(&mine));
     let mut old = serde_json::to_value(&prefs).unwrap();
+    old.as_object_mut().unwrap().remove("accent");
     old["layouts"] = old["layouts_v2"].take();
     old.as_object_mut().unwrap().remove("layouts_v2");
     let layout = &mut old["layouts"][0];
@@ -967,6 +970,7 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
     let read: Preferences = serde_json::from_value(old.clone()).unwrap();
     assert!(read.valid());
     assert_eq!(read.layouts, [mine]);
+    assert_eq!(read.accent, millivolt_shared::AppAccent::Jade);
 
     // One from a newer version is refused, like before.
     old["layouts"][0]["schema_version"] = 99.into();
@@ -986,6 +990,7 @@ fn a_backup_never_replaces_a_customized_overlay_layout() {
     new_one.preset_id = "brand-new".into();
     let prefs = Preferences {
         theme: millivolt_shared::AppTheme::default(),
+        accent: Default::default(),
         hotkeys: HotkeyConfig::default(),
         overlay_shortcut: OverlayShortcut::default(),
         ignored_game_exes: vec!["C:\\bad\\path.exe".into(), "ok.exe".into()],

@@ -9,7 +9,7 @@ pub use safety::SettingsTab;
 
 use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
 use millivolt_shared::{
-    AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
+    AppAccent, AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
     HotkeyAction, HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus,
     SafetyState,
 };
@@ -343,34 +343,27 @@ impl MainView {
         }
         match tab {
             SettingsTab::General => {
-                let left = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(section_label("Appearance"))
-                    .child(self.render_appearance(cx))
-                    .child(section_label("Windows"))
-                    .child(self.render_autostart(cx));
-                let right = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(section_label("Backup and restore"))
-                    .child(self.render_backup(cx))
-                    .child(section_label("Help"))
-                    .child(self.render_help(cx));
+                let appearance = self.render_appearance(cx);
+                let backup = self.render_backup(cx);
+                let windows = self.render_autostart(cx);
+                let help = self.render_help(cx);
                 page.child(crate::alpine::banner(
                     1,
                     "Alpine",
-                    "Choose light or dark for Millivolt.",
+                    "Desktop appearance and preferences",
                 ))
-                .child(if self.narrow {
-                    div().child(left).child(right)
-                } else {
-                    div().flex().gap(px(24.)).child(left).child(right)
-                })
+                .child(crate::alpine::paired(
+                    !self.narrow,
+                    div().child(section_label("Appearance")).child(appearance),
+                    div()
+                        .child(section_label("Backup and restore"))
+                        .child(backup),
+                ))
+                .child(crate::alpine::paired(
+                    !self.narrow,
+                    div().child(section_label("Windows")).child(windows),
+                    div().child(section_label("Help")).child(help),
+                ))
             }
             SettingsTab::Safety => {
                 page = page
@@ -498,11 +491,54 @@ impl MainView {
     }
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
-        crate::widgets::group().child(row(
-            "Appearance",
-            Some("The in-game overlay stays dark.".into()),
-            self.mode_toggle(cx),
-        ))
+        let current = &self.snapshot.settings;
+        let mut choices = div().flex().flex_wrap().gap(px(4.));
+        for accent in AppAccent::ALL {
+            let name = match accent {
+                AppAccent::Jade => "Jade",
+                AppAccent::Glacier => "Glacier",
+                AppAccent::Lavender => "Lavender",
+            };
+            let color = c(crate::theme::accent_color(current.theme, accent));
+            choices = choices.child(
+                div()
+                    .id(name)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .h(px(30.))
+                    .text_size(px(12.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(white(0.))
+                    .when(current.accent == accent, |d| {
+                        d.border_color(color).bg(white(0.06))
+                    })
+                    .tab_index(0)
+                    .focus_visible(crate::widgets::focus_ring)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(white(0.09)))
+                    .child(div().size(px(10.)).rounded_full().bg(color))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_settings(cx, move |core| core.set_accent(accent))
+                    })),
+            );
+        }
+        grouped(vec![
+            row("Mode", None, self.mode_toggle(cx)).into_any_element(),
+            row("Accent", None, choices).into_any_element(),
+            row(
+                "In-game overlay",
+                None,
+                div()
+                    .text_color(c(muted()))
+                    .text_size(px(12.))
+                    .child("Always dark"),
+            )
+            .into_any_element(),
+        ])
     }
 
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {

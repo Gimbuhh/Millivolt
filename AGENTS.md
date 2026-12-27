@@ -76,7 +76,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Reference machine:** RTX 5070 Ti and Ryzen 7 9800X3D.
 - **Visual language:**
   - Logo: a geometric `mV` ligature.
-  - Palette: Alpine uses neutral dark or ivory light surfaces, mint or forest green for selection and efficiency, amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
+  - Palette: Alpine uses neutral dark or ivory light surfaces, Jade (default), Glacier or Lavender for desktop selection and efficiency, amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
   - Icon states: Stock = slate outline, undervolt active = cyan/mint, benchmark running = amber dot, Safe Mode = coral dot.
 
 ## Upstream reference clones

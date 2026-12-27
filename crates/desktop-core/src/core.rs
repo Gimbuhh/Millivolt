@@ -1330,12 +1330,23 @@ impl AppCore {
     }
 
     pub fn set_theme(&self, theme: millivolt_shared::AppTheme) -> Result<(), String> {
+        self.edit_appearance(|s| s.theme = theme)
+    }
+
+    pub fn set_accent(&self, accent: millivolt_shared::AppAccent) -> Result<(), String> {
+        self.edit_appearance(|s| s.accent = accent)
+    }
+
+    fn edit_appearance(
+        &self,
+        edit: impl FnOnce(&mut millivolt_shared::AppSettings),
+    ) -> Result<(), String> {
         let mut g = self
             .state
             .write()
             .map_err(|_| "state lock poisoned".to_string())?;
         let mut settings = g.settings.clone();
-        settings.theme = theme;
+        edit(&mut settings);
         self.persist_settings(&settings)?;
         g.settings = settings;
         drop(g);
@@ -3880,6 +3891,8 @@ mod tests {
             core.snapshot().settings.theme,
             millivolt_shared::AppTheme::Dark
         );
+        core.set_accent(millivolt_shared::AppAccent::Glacier)
+            .unwrap();
         core.set_theme(millivolt_shared::AppTheme::Light).unwrap();
         assert_eq!(
             core.snapshot().settings.effective_overlay_theme(),
@@ -3892,6 +3905,10 @@ mod tests {
         assert_eq!(
             reloaded.snapshot().settings.theme,
             millivolt_shared::AppTheme::Light
+        );
+        assert_eq!(
+            reloaded.snapshot().settings.accent,
+            millivolt_shared::AppAccent::Glacier
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -487,6 +487,8 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
             .text_size(px(12.))
             .when(is_selected, |d| {
                 d.bg(crate::theme::segmented_active_bg())
+                    .border_b_2()
+                    .border_color(c(crate::theme::accent()))
                     .text_color(c(text_strong()))
                     .shadow_sm()
             })

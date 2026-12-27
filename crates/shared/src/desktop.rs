@@ -42,6 +42,19 @@ impl AppTheme {
     pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 }
 
+/// Alpine accent is independent of the desktop brightness and HUD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppAccent {
+    #[default]
+    Jade,
+    Glacier,
+    Lavender,
+}
+impl AppAccent {
+    pub const ALL: [Self; 3] = [Self::Jade, Self::Glacier, Self::Lavender];
+}
+
 /// User preference for CPU sensor backend tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,6 +177,8 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default)]
+    pub accent: AppAccent,
     /// Read old files without relaxing the unknown-field check. Alpine ignores this override.
     #[serde(default, rename = "overlay_theme", skip_serializing)]
     pub legacy_overlay_theme: Option<AppTheme>,
@@ -295,6 +310,7 @@ impl Default for AppSettings {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
             theme: AppTheme::default(),
+            accent: AppAccent::default(),
             legacy_overlay_theme: None,
             hotkeys: default_hotkeys(),
             overlay_shortcut: OverlayShortcut::default(),
@@ -780,12 +796,14 @@ mod tests {
         assert_eq!(legacy.theme, AppTheme::Dark);
         for name in ["glacial", "graphite", "obsidian", "classic"] {
             let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+            old.as_object_mut().unwrap().remove("accent");
             old["theme"] = name.into();
             old["tuning_only"] = true.into();
             old["overlay_theme"] = "graphite".into();
             let migrated: AppSettings = serde_json::from_value(old).unwrap();
             assert_eq!(migrated.theme, AppTheme::Dark);
             assert!(migrated.tuning_only);
+            assert_eq!(migrated.accent, AppAccent::Jade);
             assert!(
                 serde_json::to_value(migrated)
                     .unwrap()

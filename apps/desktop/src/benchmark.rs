@@ -166,7 +166,7 @@ pub(crate) fn clock(s: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn opt(v: Option<f64>, digits: usize, unit: &str) -> String {
+pub(crate) fn opt(v: Option<f64>, digits: usize, unit: &str) -> String {
     v.map_or_else(|| "n/a".into(), |v| format!("{v:.digits$}{unit}"))
 }
 
@@ -517,11 +517,6 @@ impl MainView {
             .flex()
             .flex_col()
             .child(page_header("Benchmark"))
-            .child(crate::alpine::banner(
-                2,
-                "Cold Current II",
-                "Compare power, frame times and speed.",
-            ))
             .child(
                 div()
                     .mt(px(4.))
@@ -575,11 +570,37 @@ impl MainView {
                 .child(section_label("Running"))
                 .child(self.render_bench_progress(&p, cx));
         } else if p.paused.is_none() {
-            let setup = self.render_bench_builder(cx);
-            if self.wide && self.bench.sessions.is_empty() {
-                return page.child(crate::alpine::columns(setup, self.render_bench_results(cx)));
+            let (profiles, settings, start) = self.render_bench_builder(cx);
+            let mode = self
+                .bench
+                .effective_mode(self.snapshot.settings.tuning_only);
+            let art = match mode {
+                BenchMode::Workload => crate::alpine::banner(
+                    2,
+                    self.bench
+                        .scene
+                        .version_label(Some(self.bench.scene.revision())),
+                    "Built-in benchmark",
+                ),
+                BenchMode::GameCapture => {
+                    crate::alpine::banner(2, "In your game", "Play the same scene for each run.")
+                }
+            };
+            if self.split_tuning {
+                let (metrics, chart, history) = self.bench_overview(cx);
+                let heading = if self.bench.viewing.is_some() {
+                    "Selected result"
+                } else {
+                    "Latest result"
+                };
+                page = page
+                    .child(crate::alpine::overview("Workload", art, heading, metrics))
+                    .child(crate::alpine::paired(true, profiles, chart))
+                    .child(crate::alpine::paired(true, settings, history))
+                    .child(start);
+            } else {
+                page = page.child(art).child(profiles).child(settings).child(start);
             }
-            page = page.child(setup);
         }
         page.child(self.render_bench_results(cx))
     }
@@ -845,7 +866,7 @@ impl MainView {
         card
     }
 
-    fn render_bench_builder(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_bench_builder(&mut self, cx: &mut Context<Self>) -> (Div, Div, Div) {
         let entity = cx.entity();
         let tuning_only = self.snapshot.settings.tuning_only;
         let f = &self.bench;
@@ -1060,47 +1081,52 @@ impl MainView {
         }
         let can_start = self.snapshot.service_connected && picked > 0;
 
-        div()
+        let profiles = div()
             .flex()
             .flex_col()
             .child(section_label_with(
                 "Compare with Stock",
                 format!("{picked} of {} picked", MAX_BENCH_PROFILES - 1),
             ))
-            .child(grouped(rows))
+            .child(grouped(rows));
+        let settings = div()
+            .flex()
+            .flex_col()
             .child(section_label("Test settings"))
-            .child(grouped(options))
+            .child(grouped(options));
+        let start = group()
+            .mt(px(16.))
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(14.))
+            .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
             .child(
-                group()
-                    .mt(px(16.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .child(lineup)
-                            .when(picked > 0, |d| {
-                                d.child(div().text_size(px(11.5)).text_color(c(muted())).child(
-                                    format!("{estimate} · your settings come back afterwards"),
-                                ))
-                            }),
-                    )
-                    .child(button(
-                        "bench-start",
-                        "Start benchmark",
-                        Btn::Primary,
-                        can_start,
-                        cx.listener(|this, _, _, cx| this.start_bench_queue(cx)),
-                    )),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(5.))
+                    .child(lineup)
+                    .when(picked > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(c(muted()))
+                                .child(format!("{estimate} · your settings come back afterwards")),
+                        )
+                    }),
             )
+            .child(button(
+                "bench-start",
+                "Start benchmark",
+                Btn::Primary,
+                can_start,
+                cx.listener(|this, _, _, cx| this.start_bench_queue(cx)),
+            ));
+        (profiles, settings, start)
     }
 
     /// "Your profiles" chips and the built-in presets as one row of strength chips per goal,
@@ -1212,7 +1238,7 @@ impl MainView {
             let mut grid = div().flex().flex_col().gap(px(8.)).mt(px(12.)).pl(px(40.));
             for (goal, stops) in goals {
                 let (title, _) = goal_copy(goal);
-                let mut line = div().flex().items_center().gap(px(6.)).child(
+                let mut line = div().flex().flex_wrap().items_center().gap(px(6.)).child(
                     div()
                         .flex_none()
                         .w(px(104.))
@@ -1258,6 +1284,152 @@ impl MainView {
         self.core
             .profile_for_apply(id)
             .map_or_else(|| id.as_str().to_string(), |p| p.name)
+    }
+
+    fn bench_overview(&self, cx: &mut Context<Self>) -> (Div, Div, Div) {
+        use crate::alpine::{empty, result_row, summary};
+        let sessions = &self.bench.sessions;
+        let selected = sessions
+            .iter()
+            .find(|s| Some(&s.id) == self.bench.viewing.as_ref())
+            .or(sessions.first());
+        let mut history = div()
+            .flex()
+            .flex_col()
+            .child(section_label("Previous runs"));
+        let mut list = group().px(px(12.));
+        for (i, s) in sessions.iter().enumerate().take(4) {
+            let id = s.id.clone();
+            list = list.child(
+                menu_item(
+                    ("overview-run", i),
+                    session_title(s),
+                    selected.is_some_and(|v| v.id == id),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.bench.viewing = Some(id.clone());
+                    this.bench.chart_profile = 0;
+                    cx.notify();
+                })),
+            );
+        }
+        history = history.child(if sessions.is_empty() {
+            empty("Completed runs will appear here.")
+        } else {
+            list
+        });
+        let chart = div()
+            .flex()
+            .flex_col()
+            .child(section_label("Frames per watt"));
+        let Some(s) = selected else {
+            return (
+                empty("No benchmarks yet."),
+                chart.child(empty("Run a benchmark to compare profiles.")),
+                history,
+            );
+        };
+        let stable = |r: &&ProfileResult| r.unstable.is_none() && r.summary.is_some();
+        let chosen = s
+            .results
+            .iter()
+            .filter(stable)
+            .find(|r| !r.profile.is_stock())
+            .or_else(|| s.results.iter().find(stable));
+        let Some((r, m)) = chosen
+            .and_then(|r| Some((r, &r.summary.as_ref()?.mean)))
+            .filter(|_| s.status == SessionStatus::Completed)
+        else {
+            return (
+                empty("No completed measurements for this run."),
+                chart.child(empty("See Results below for details.")),
+                history,
+            );
+        };
+        let baseline = s
+            .results
+            .iter()
+            .filter(stable)
+            .find(|p| p.profile.is_stock())
+            .and_then(|p| p.summary.as_ref()?.mean.fps_per_w)
+            .filter(|v| *v > 0.);
+        let efficiency = baseline
+            .zip(m.fps_per_w)
+            .filter(|_| {
+                r.summary
+                    .as_ref()
+                    .is_some_and(|v| v.perf_vs_stock_pct.is_some())
+                    && !r.profile.is_stock()
+            })
+            .map(|(base, current)| (current / base - 1.) * 100.)
+            .filter(|v| v.is_finite());
+        let metrics = summary(
+            r.profile.name.clone(),
+            [
+                ("Frame rate", opt(Some(m.avg_fps), 1, " FPS")),
+                ("GPU power", opt(m.avg_gpu_w, 0, " W")),
+                if efficiency.is_some() {
+                    ("Efficiency vs Stock", signed_pct(efficiency))
+                } else {
+                    ("FPS per watt", opt(m.fps_per_w, 3, ""))
+                },
+            ],
+        );
+        let max = s
+            .results
+            .iter()
+            .filter(stable)
+            .filter_map(|r| r.summary.as_ref()?.mean.fps_per_w)
+            .fold(0., f64::max);
+        let mut bars = group().flex_1().justify_center().px(px(16.)).py(px(10.));
+        for result in s.results.iter().filter(stable) {
+            let value = result.summary.as_ref().and_then(|s| s.mean.fps_per_w);
+            let frac = if max > 0. {
+                value.unwrap_or_default() / max
+            } else {
+                0.
+            };
+            bars = bars.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(34.))
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .w(px(144.))
+                            .truncate()
+                            .child(result.profile.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(c(inset()))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(c(if result.profile.is_stock() {
+                                        muted()
+                                    } else {
+                                        mint()
+                                    }))
+                                    .w(gpui::relative(frac.clamp(0., 1.) as f32)),
+                            ),
+                    )
+                    .child(div().text_right().w(px(50.)).child(opt(value, 3, ""))),
+            );
+        }
+        bars = bars
+            .child(result_row("1% low", opt(m.one_pct_low_fps, 1, " FPS")))
+            .child(result_row(
+                "Average GPU temperature",
+                opt(m.avg_gpu_temp_c, 0, " °C"),
+            ));
+        (metrics, chart.child(bars), history)
     }
 
     fn render_bench_results(&mut self, cx: &mut Context<Self>) -> Div {

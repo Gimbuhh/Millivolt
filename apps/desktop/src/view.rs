@@ -168,7 +168,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = core.snapshot();
-        crate::theme::set_active_theme(snapshot.settings.theme);
+        crate::theme::set_active_theme(snapshot.settings.theme, snapshot.settings.accent);
         {
             // Opening the window checks the driver again (an update may have happened while
             // only the tray was running).
@@ -847,7 +847,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::theme::set_active_theme(self.snapshot.settings.theme);
+        crate::theme::set_active_theme(self.snapshot.settings.theme, self.snapshot.settings.accent);
         // Sidebar, page padding and two 280 px cards need about 860 px.
         self.wide = f32::from(window.viewport_size().width) >= 1280.;
         self.split_tuning = window.viewport_size().width >= px(1050.);
@@ -1055,6 +1055,64 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                 measured,
             });
         }
+        use millivolt_shared::{
+            BenchMode, BenchQueueDefinition, BenchSession, PriorTuning, ProfileResult,
+            ProfileSummary, SessionStatus, StressRecord, StressStatus,
+        };
+        let profile = run.results[0].profile.clone();
+        let mut measured = ProfileResult::new(profile.clone());
+        measured.summary = Some(ProfileSummary {
+            runs: 1,
+            ..Default::default()
+        });
+        v.bench.sessions = vec![BenchSession {
+            context: None,
+            app_version: None,
+            schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+            id: "layout-bench".into(),
+            kind: millivolt_shared::SessionKind::Queue,
+            created_unix_s: 1,
+            finished_unix_s: Some(10),
+            status: SessionStatus::Completed,
+            definition: BenchQueueDefinition {
+                mode: BenchMode::Workload,
+                profiles: vec![profile.clone()],
+                runs_per_profile: 1,
+                capture_s: None,
+                workload: Default::default(),
+                scene: Default::default(),
+            },
+            gpu_name: None,
+            workload_adapter: None,
+            results: vec![measured],
+            analysis: Default::default(),
+        }];
+        v.stress.records = vec![StressRecord {
+            context: None,
+            app_version: None,
+            workload_revision: None,
+            schema_version: millivolt_shared::BENCH_SCHEMA_VERSION,
+            id: "layout-stress".into(),
+            created_unix_s: 1,
+            finished_unix_s: Some(10),
+            profile,
+            minutes: 10,
+            scene: Default::default(),
+            status: StressStatus::Interrupted { detail: None },
+            elapsed_s: 9,
+            checks_passed: 1,
+            gpu_name: None,
+            workload_adapter: None,
+            minutes_log: vec![],
+            prior: PriorTuning::Stock,
+            boot_time_unix_s: 0,
+            started_unix_s: 1,
+            prior_revision: None,
+            last_owned_revision: None,
+            ownership_lost: false,
+            restore_status: Default::default(),
+            baseline_driver_reset_unix_s: None,
+        }];
         v.expanded_tune_run = Some(run.id.clone());
         v.tune_history = vec![run];
         cx.notify();
@@ -1080,6 +1138,8 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                 ] {
                     view.update(cx, |v, cx| {
                         v.snapshot.settings.theme = mode;
+                        v.snapshot.settings.accent =
+                            millivolt_shared::AppAccent::ALL[((scale * 4.) as usize) % 3];
                         v.tune_history_open = page == NavTab::AutoTune;
                         v.snapshot.settings.results_view = if scale == 1.25 {
                             millivolt_shared::CollectionView::List
@@ -1104,6 +1164,13 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                                 && bounds.size.height > px(0.),
                             "{selector} at {width} x {height}: {bounds:?}"
                         );
+                    }
+                    if width >= 1050. && matches!(page, NavTab::Benchmark | NavTab::StressTest) {
+                        let art = cx.debug_bounds("setup-art").expect("setup card");
+                        let metrics = cx.debug_bounds("result-metrics").expect("result summary");
+                        assert_eq!(art.top(), metrics.top());
+                        assert_eq!(art.bottom(), metrics.bottom());
+                        assert!(art.right() < metrics.left() && metrics.right() <= px(width));
                     }
                     if page == NavTab::Tuning {
                         let before = cx.debug_bounds("preset-column").unwrap();

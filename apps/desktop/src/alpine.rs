@@ -44,10 +44,100 @@ pub fn banner(index: usize, title: &'static str, subtitle: &'static str) -> Div 
         )
 }
 
-pub fn columns(left: Div, right: Div) -> Div {
+/// Pair each section separately so the next row starts below the taller side.
+pub fn paired(wide: bool, left: Div, right: Div) -> Div {
+    if wide {
+        div()
+            .flex()
+            .gap(px(24.))
+            .child(left.flex_1().min_w_0())
+            .child(right.flex_1().min_w_0())
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(left)
+            .child(right)
+    }
+}
+
+pub fn heading(title: &'static str) -> Div {
+    div()
+        .font_family("Georgia")
+        .text_size(px(23.))
+        .text_color(crate::theme::c(crate::theme::text_strong()))
+        .child(title)
+}
+
+pub fn summary(caption: String, values: [(&'static str, String); 3]) -> Div {
+    let mut metrics = div().flex().gap(px(10.));
+    for (name, value) in values {
+        metrics = metrics.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(crate::theme::c(crate::theme::muted()))
+                        .child(name),
+                )
+                .child(div().text_size(px(19.)).child(value)),
+        );
+    }
+    crate::widgets::group()
+        .min_h(px(120.))
+        .justify_center()
+        .gap(px(10.))
+        .px(px(18.))
+        .child(div().truncate().text_size(px(13.)).child(caption))
+        .child(metrics)
+}
+
+pub fn empty(message: &'static str) -> Div {
+    crate::widgets::group()
+        .min_h(px(120.))
+        .justify_center()
+        .px(px(18.))
+        .text_size(px(13.))
+        .text_color(crate::theme::c(crate::theme::muted()))
+        .child(message)
+}
+
+/// Match the two headings and the cards below them, even as the setup grows.
+pub fn overview(
+    left_title: &'static str,
+    art: Div,
+    result_title: &'static str,
+    metrics: Div,
+) -> Div {
     div()
         .flex()
-        .gap(px(24.))
-        .child(div().w(gpui::relative(0.54)).child(left))
-        .child(div().flex_1().min_w_0().child(right))
+        .flex_col()
+        .mt(px(18.))
+        .gap(px(12.))
+        .child(paired(true, heading(left_title), heading(result_title)))
+        .child(paired(
+            true,
+            art.mt(px(0.)).debug_selector(|| "setup-art".into()),
+            metrics.debug_selector(|| "result-metrics".into()),
+        ))
+}
+pub fn result_row(name: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .min_h(px(40.))
+        .text_size(px(13.))
+        .child(
+            div()
+                .text_color(crate::theme::c(crate::theme::muted()))
+                .child(name),
+        )
+        .child(value)
 }

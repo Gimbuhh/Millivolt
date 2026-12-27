@@ -892,7 +892,7 @@ const LOGO_VIEW_BOX: &str = "38 80 186 99";
 /// The `mV` mark from the app icon (same artwork as the window and taskbar icon) without the
 /// rounded tile behind it. GPUI rasterises an SVG at its intrinsic size and the GPU scales the
 /// result, so the source is re-declared at the displayed size to stay crisp.
-fn logo_svg(dark: bool) -> String {
+fn logo_svg(color: u32) -> String {
     let source = include_str!("../icons/src/app-icon.svg");
     let mut svg = source.replacen(
         r#"viewBox="0 0 256 256" width="256" height="256""#,
@@ -907,35 +907,26 @@ fn logo_svg(dark: bool) -> String {
     {
         svg.replace_range(start..end, "");
     }
-    if dark {
-        svg.replace("#38BDF8", "#A6FADC")
-            .replace("#2DD4BF", "#7FE6C0")
-            .replace("#34D399", "#59C597")
-    } else {
-        svg.replace("#38BDF8", "#174A3C")
-            .replace("#2DD4BF", "#147454")
-            .replace("#34D399", "#197553")
-    }
+    let ink = format!("#{color:06X}");
+    svg.replace("#38BDF8", &ink)
+        .replace("#2DD4BF", &ink)
+        .replace("#34D399", &ink)
 }
 
 fn logo() -> Arc<Image> {
-    static DARK_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            logo_svg(true).into_bytes(),
-        ))
+    static LOGOS: LazyLock<[Arc<Image>; 6]> = LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let color = crate::theme::accent_color(
+                millivolt_shared::AppTheme::ALL[i % 2],
+                millivolt_shared::AppAccent::ALL[i / 2],
+            );
+            Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                logo_svg(color).into_bytes(),
+            ))
+        })
     });
-    static ORIGINAL_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            logo_svg(false).into_bytes(),
-        ))
-    });
-    if crate::theme::palette().dark_logo {
-        DARK_LOGO.clone()
-    } else {
-        ORIGINAL_LOGO.clone()
-    }
+    LOGOS[crate::theme::appearance_index()].clone()
 }
 
 pub fn brand() -> Div {
@@ -991,8 +982,8 @@ mod tests {
 
     #[test]
     fn logo_is_the_app_icon_mark_without_its_tile() {
-        for dark in [true, false] {
-            let svg = logo_svg(dark);
+        for color in [0x86d9bc, 0x27688d, 0x70519a] {
+            let svg = logo_svg(color);
             assert!(svg.contains(LOGO_VIEW_BOX), "viewBox was not replaced");
             assert!(
                 !svg.contains(r#"rx="54""#),
@@ -1000,8 +991,7 @@ mod tests {
             );
             assert!(svg.contains("mv-top-clip"), "clip path must survive");
             assert_eq!(svg.matches("<path").count(), 2);
-            assert_eq!(svg.contains("#A6FADC"), dark);
-            assert_eq!(svg.contains("#197553"), !dark);
+            assert!(svg.contains(&format!("#{color:06X}")));
         }
     }
 
