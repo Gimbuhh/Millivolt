@@ -1394,12 +1394,7 @@ impl MainView {
             .find(|(_, sel)| *sel == layout.monitor)
             .map_or_else(|| "Main display".to_string(), |(l, _)| l.clone());
         let open = self.display_menu_open;
-        let mut menu = menu_panel()
-            .w(px(280.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.display_menu_open = false;
-                cx.notify();
-            }));
+        let mut menu = menu_panel().w(px(280.));
         for (i, (label, sel)) in options.into_iter().enumerate() {
             menu = menu.child(
                 menu_item(("monitor", i), label, sel == layout.monitor).on_click(cx.listener(
@@ -1419,6 +1414,15 @@ impl MainView {
             )),
             open,
             menu,
+            {
+                let view = cx.entity();
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.display_menu_open = false;
+                        cx.notify();
+                    })
+                }
+            },
         )
     }
 }

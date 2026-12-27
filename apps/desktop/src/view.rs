@@ -236,12 +236,10 @@ impl MainView {
             }));
         });
 
-        // The app is dark-only: keep the frame (and so the Mica tint) dark even when Windows uses
-        // the light theme. GPUI re-applies the system theme whenever it changes, so follow it.
-        millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
-        let appearance = window.observe_window_appearance(|window, _cx| {
-            millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), true);
-        });
+        // The frame (and so the Mica tint) follows the app's mode, not the Windows theme. GPUI
+        // re-applies the system theme whenever it changes, so set it again then.
+        set_window_frame(window);
+        let appearance = window.observe_window_appearance(|window, _cx| set_window_frame(window));
 
         let pid_initial = snapshot
             .settings
@@ -574,6 +572,11 @@ impl MainView {
         if prev_active != next_active && !self.snapshot.bench.running {
             self.sync_preset_selection(next_active.as_ref());
         }
+        // A deleted profile has no row left to clear it with.
+        let core = &self.core;
+        self.bench
+            .selected
+            .retain(|id| core.profile_for_apply(id).is_some());
         self.hud_preview.invalidate();
         cx.notify();
     }
@@ -860,7 +863,11 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode_changed = crate::theme::active_theme() != self.snapshot.settings.theme;
         crate::theme::set_active_theme(self.snapshot.settings.theme, self.snapshot.settings.accent);
+        if mode_changed {
+            set_window_frame(window);
+        }
         // Sidebar, page padding and two 280 px cards need about 860 px.
         self.wide = f32::from(window.viewport_size().width) >= 1280.;
         self.split_tuning = window.viewport_size().width >= px(1050.);
@@ -991,6 +998,11 @@ pub fn short_gpu_name(raw: Option<&str>) -> SharedString {
 }
 
 /// Raw `HWND` value of a GPUI window (0 if unavailable).
+fn set_window_frame(window: &Window) {
+    let dark = crate::theme::active_theme() == millivolt_shared::AppTheme::Dark;
+    millivolt_win32::dwm::set_dark_window_frame(hwnd_of(window), dark);
+}
+
 pub fn hwnd_of(window: &Window) -> isize {
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -1502,7 +1514,7 @@ fn favorites_and_footer_popovers(cx: &mut gpui::TestAppContext) {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[gpui::test]
 fn running_tests_show_both_graphs(cx: &mut gpui::TestAppContext) {
     use millivolt_desktop_core::{
@@ -1545,5 +1557,67 @@ fn running_tests_show_both_graphs(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[gpui::test]
+fn pickers_profiles_and_everyday_buttons_follow_the_state(cx: &mut gpui::TestAppContext) {
+    use millivolt_desktop_core::{
+        core::AppCoreConfig, service_bridge::MockServiceBridge, storage::DesktopPaths,
+    };
+    let root = std::env::temp_dir().join(format!("millivolt-state-{}", std::process::id()));
+    let core = AppCore::with_service(
+        AppCoreConfig::headless_test(DesktopPaths::from_root(root.clone())),
+        Arc::new(MockServiceBridge::new()),
+    );
+    core.refresh_service_state(false);
+    let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
+
+    // A click on the picker opens it, and the next one closes it. So does a click elsewhere.
+    cx.simulate_resize(gpui::size(px(1280.), px(2400.)));
+    view.update(cx, |v, cx| {
+        v.switch_tab(NavTab::Overlay, cx);
+        v.overlay_advanced = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let picker = cx.debug_bounds("select-trigger").unwrap().center();
+    let outside = gpui::point(picker.x, picker.y - px(60.));
+    for (at, open) in [
+        (picker, true),
+        (picker, false),
+        (picker, true),
+        (outside, false),
+    ] {
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.display_menu_open), open);
+    }
+
+    view.update(cx, |v, cx| {
+        // A profile that no longer exists leaves the benchmark selection.
+        let known = ProfileId::new(v.snapshot.vetted_presets[0].id.clone()).unwrap();
+        v.bench.selected = vec![ProfileId::new("deleted").unwrap(), known.clone()];
+        v.refresh(cx);
+        assert_eq!(v.bench.selected, vec![known]);
+
+        assert!(v.can_set_everyday());
+        v.snapshot.bench.running = true;
+        assert!(!v.can_set_everyday());
+        v.snapshot.bench.running = false;
+        v.snapshot.service_state.as_mut().unwrap().safety =
+            millivolt_shared::SafetyState::SafeMode {
+                reason: millivolt_shared::SafeModeReason::Manual,
+                profile: None,
+            };
+        assert!(!v.can_set_everyday());
+        assert!(v.render_safe_mode_panel(cx).is_some());
+        // The last known Safe Mode says nothing once the service is gone.
+        v.snapshot.service_connected = false;
+        assert!(v.render_safe_mode_panel(cx).is_none());
+    });
     let _ = std::fs::remove_dir_all(root);
 }

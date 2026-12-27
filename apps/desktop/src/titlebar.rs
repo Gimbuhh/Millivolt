@@ -19,7 +19,7 @@ impl MainView {
         let s = &self.snapshot;
         let (status_label, status_dot) = match self.busy {
             Some("reset") => ("Resetting…".into(), AMBER),
-            Some("undervolt" | "favorite") => ("Applying…".into(), AMBER),
+            Some("apply") => ("Applying…".into(), AMBER),
             _ => status_pill(s),
         };
         let (uv_on, uv_ready) = crate::sidebar::undervolt_switch(s);

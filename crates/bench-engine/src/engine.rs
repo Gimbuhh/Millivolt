@@ -94,6 +94,25 @@ pub trait BenchService: Send {
     fn verify(&self) -> Result<TuningCheck, ServiceError>;
 }
 
+/// Stock after putting back an earlier profile failed. The failed attempt can itself have moved the
+/// revision on: the service then says the card is unconfirmed, or already took it to Stock. Any
+/// other new revision is someone else's change and is left alone (`StaleTuningRevision`).
+pub(crate) fn reset_after_failed_restore(
+    service: &dyn BenchService,
+    expected_revision: u64,
+) -> Result<u64, ServiceError> {
+    let revision = match service.state() {
+        Ok(s) if s.tuning_revision == expected_revision => expected_revision,
+        Ok(s) => match s.active_tuning {
+            ActiveTuningState::Stock => return Ok(s.tuning_revision),
+            ActiveTuningState::ApplyMismatch { .. } => s.tuning_revision,
+            _ => expected_revision,
+        },
+        Err(_) => expected_revision,
+    };
+    service.reset_to_stock_if_revision(revision)
+}
+
 /// Result of a `VerifyActiveTuning` read-back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TuningCheck {
@@ -1428,7 +1447,7 @@ impl BenchEngine {
             }
             Err(e) => {
                 warn!(error = %e, "restoring the prior tuning failed; attempting guarded reset to stock");
-                match self.service.reset_to_stock_if_revision(expected_rev) {
+                match reset_after_failed_restore(&*self.service, expected_rev) {
                     Ok(_) => (
                         Some(format!(
                             "Couldn't restore your previous settings ({e}); the card was set to stock."

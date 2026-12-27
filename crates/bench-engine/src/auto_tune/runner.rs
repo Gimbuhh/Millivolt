@@ -223,9 +223,12 @@ impl BenchEngine {
                             .apply_if_revision(&profile, mode, current.tuning_revision)
                         && !matches!(e, ServiceError::StaleTuningRevision { .. })
                     {
-                        let _ = self
-                            .service
-                            .reset_to_stock_if_revision(current.tuning_revision);
+                        if let Err(reset) = crate::engine::reset_after_failed_restore(
+                            &*self.service,
+                            current.tuning_revision,
+                        ) {
+                            warn!(error = %reset, "couldn't set the card to stock after the restore failed");
+                        }
                         return Err(e.into());
                     }
                 }

@@ -51,6 +51,8 @@ struct World {
     /// Verify answers to pop (true = matched); empty = matched.
     verify_script: HashMap<String, Vec<bool>>,
     fail_next_state: bool,
+    /// The next apply leaves the card unconfirmed, as a read-back mismatch does.
+    mismatch_next_apply: bool,
     /// Driver reset during the Nth Mode A capture / workload measure of a profile.
     driver_reset_on: Option<(String, u32)>,
     crash_answer: bool,
@@ -131,6 +133,7 @@ impl World {
             workload_script: HashMap::new(),
             verify_script: HashMap::new(),
             fail_next_state: false,
+            mismatch_next_apply: false,
             driver_reset_on: None,
             crash_answer: false,
             hooks: Vec::new(),
@@ -438,6 +441,17 @@ impl BenchService for MockService {
         }
         w.calls.push(format!("apply:{}:{mode:?}", profile.id));
         w.applied = profile.clone();
+        if std::mem::take(&mut w.mismatch_next_apply) {
+            w.state.session_profile = None;
+            w.state.active_tuning = ActiveTuningState::ApplyMismatch {
+                profile_id: profile.id.clone(),
+                detail: "mismatch".into(),
+            };
+            w.state.tuning_revision += 1;
+            return Err(ServiceError::ApplyMismatch {
+                detail: "mismatch".into(),
+            });
+        }
         w.state.session_profile =
             (mode == ApplyMode::Session && !profile.is_stock()).then(|| profile.clone());
         w.state.active_tuning = if profile.is_stock() {
@@ -1121,6 +1135,23 @@ fn finish_keeps_a_new_daily_profile_and_resume_uses_it() {
             ActiveTuningState::DailyActive { .. }
         ));
     }
+}
+
+#[test]
+fn a_restore_that_leaves_the_card_unconfirmed_ends_at_stock() {
+    let h = Harness::new("restore-mismatch");
+    let prior = daily_prior(&h);
+    let tested = h.w().applied.clone();
+    MockService(h.world.clone()).reset_to_stock().unwrap();
+    h.w().mismatch_next_apply = true;
+    let rev = h.w().state.tuning_revision;
+    let (notice, _, status, _) =
+        h.engine()
+            .restore_owned(&prior, BOOT, Some(rev), false, &[], "failed");
+    assert!(notice.is_some_and(|n| n.contains("set to stock")));
+    assert_eq!(status, RestoreStatus::Confirmed);
+    assert_ne!(h.w().applied, tested);
+    assert_eq!(h.w().state.active_tuning, ActiveTuningState::Stock);
 }
 
 #[test]

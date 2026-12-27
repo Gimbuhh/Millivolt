@@ -240,13 +240,13 @@ impl MainView {
     /// Safe Mode: why it is on, what happens at sign-in, and how to leave it.
     pub(crate) fn render_safe_mode_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.snapshot;
-        let svc = s.service_state.as_ref()?;
+        let svc = s.service_state.as_ref().filter(|_| s.service_connected)?;
         let SafetyState::SafeMode { reason, profile } = &svc.safety else {
             return None;
         };
         let title = title_for(s);
         let name = profile.as_ref().map(|p| title(p.as_str()));
-        let can_act = s.service_connected && self.busy.is_none();
+        let can_act = self.busy.is_none();
         let paused = name
             .clone()
             .or_else(|| svc.daily_profile.as_ref().map(|p| title(p.id.as_str())));

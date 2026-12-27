@@ -1045,7 +1045,7 @@ impl MainView {
                 SharedString::from(format!("stress-daily-{id}")),
                 "Use as everyday profile",
                 Btn::Secondary,
-                self.snapshot.service_connected && self.busy.is_none(),
+                self.can_set_everyday(),
                 cx.listener(move |this, _, _, cx| this.set_daily_from_stress(profile.clone(), cx)),
             ));
         }

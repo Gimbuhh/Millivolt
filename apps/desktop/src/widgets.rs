@@ -967,6 +967,7 @@ pub fn select_trigger(
         .text_size(px(12.))
         .text_color(c(text_soft()))
         .cursor_pointer()
+        .debug_selector(|| "select-trigger".into())
         .child(
             div()
                 .truncate()
@@ -980,11 +981,33 @@ pub fn select_trigger(
 /// A [`select_trigger`] with its [`menu_panel`] while `open`. The menu opens below the
 /// trigger, right-aligned, and flips above it when the window has no room below, so a picker
 /// near the bottom of a page never runs past the window.
-pub fn dropdown(trigger: impl IntoElement, open: bool, menu: Div) -> Div {
-    use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, deferred, point, size};
+///
+/// `on_close` runs for a click outside the menu, except on the trigger: that click toggles the
+/// menu itself, and closing it here first would open it again.
+pub fn dropdown(
+    trigger: impl IntoElement,
+    open: bool,
+    menu: Div,
+    on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, canvas, deferred, point, size};
     const GAP: f32 = 4.;
     div().relative().child(trigger).when(open, |d| {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let trigger_bounds = bounds.clone();
+        let menu = menu.on_mouse_down_out(move |event, window, cx| {
+            if !trigger_bounds.get().contains(&event.position) {
+                on_close(window, cx);
+            }
+        });
         d.child(
+            canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .child(
             // A zero-size box at the trigger's top-right corner gives `anchored` its origin.
             div().absolute().top_0().right_0().child(
                 deferred(

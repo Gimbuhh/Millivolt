@@ -299,10 +299,12 @@ impl MainView {
 
     pub fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let tab = self.settings_tab;
-        let in_safe_mode = matches!(
-            self.snapshot.service_state.as_ref().map(|v| &v.safety),
-            Some(SafetyState::SafeMode { .. })
-        );
+        // Without the service, its last state says nothing about now.
+        let in_safe_mode = self.snapshot.service_connected
+            && matches!(
+                self.snapshot.service_state.as_ref().map(|v| &v.safety),
+                Some(SafetyState::SafeMode { .. })
+            );
         let mut page = div()
             .flex()
             .flex_col()

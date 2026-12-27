@@ -1517,12 +1517,7 @@ impl MainView {
 
         // History: earlier benchmarks in a menu beside the heading.
         let open = self.bench.history_menu_open;
-        let mut menu = menu_panel()
-            .w(px(420.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.bench.history_menu_open = false;
-                cx.notify();
-            }));
+        let mut menu = menu_panel().w(px(420.));
         let mut history = div()
             .id("benchmark-history-scroll")
             .max_h(px(320.))
@@ -1550,6 +1545,15 @@ impl MainView {
                 })),
             open,
             menu,
+            {
+                let view = cx.entity();
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.bench.history_menu_open = false;
+                        cx.notify();
+                    })
+                }
+            },
         );
         out = out.child(section_label("Results").items_center().child(picker));
 
@@ -1712,11 +1716,7 @@ impl MainView {
                 .child(header("Temp", 44.))
                 .child(header("", 112.)),
         );
-        let can_set = !running
-            && !self.core.bench_running()
-            && session.kind == SessionKind::Queue
-            && self.snapshot.service_connected
-            && self.busy.is_none();
+        let can_set = !running && session.kind == SessionKind::Queue && self.can_set_everyday();
         for (i, r) in session.results.iter().enumerate() {
             table = table.child(self.render_bench_row(i, r, can_set, cx));
         }

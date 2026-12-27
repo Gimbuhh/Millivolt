@@ -291,6 +291,23 @@ fn stop_mid_screen_kills_child_and_restores_daily() {
 }
 
 #[test]
+fn a_failed_restore_after_stop_leaves_the_card_at_stock() {
+    let (h, device) = ready();
+    daily_prior(&h);
+    h.w().hooks.push(Box::new(|p, w| {
+        if trial(w) && matches!(p.step, BenchStep::Stressing { elapsed_s: 2, .. }) {
+            w.schedule(w.now_ms, Src::External, BenchEvent::Abort);
+        }
+        if matches!(p.step, BenchStep::Restoring) {
+            w.mismatch_next_apply = true;
+        }
+    }));
+    assert!(start(&h, &device).is_err());
+    assert!(h.w().applied.is_stock());
+    assert_eq!(h.w().state.active_tuning, ActiveTuningState::Stock);
+}
+
+#[test]
 fn stop_keeps_the_trial_queued_and_never_exhausts_the_budget() {
     let (h, device) = ready();
     let mut stops = 0;

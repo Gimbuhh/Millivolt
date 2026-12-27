@@ -212,6 +212,19 @@ impl MainView {
         self.apply_confirmed(profile, mode, cx);
     }
 
+    /// A result page can make its profile the everyday one: not during a test, which owns the
+    /// card, and not in Safe Mode, where the service refuses it.
+    pub(crate) fn can_set_everyday(&self) -> bool {
+        let s = &self.snapshot;
+        s.service_connected
+            && self.busy.is_none()
+            && !s.bench.running
+            && !s
+                .service_state
+                .as_ref()
+                .is_some_and(|v| matches!(v.safety, millivolt_shared::SafetyState::SafeMode { .. }))
+    }
+
     pub(crate) fn apply_confirmed(
         &mut self,
         profile: TuningProfile,
@@ -1533,12 +1546,7 @@ impl MainView {
 
         // Card family picker.
         let open = self.family_menu_open;
-        let mut menu = menu_panel()
-            .w(px(300.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.family_menu_open = false;
-                cx.notify();
-            }));
+        let mut menu = menu_panel().w(px(300.));
         for (idx, fam) in families.iter().enumerate() {
             let pick = fam.clone();
             menu = menu.child(
@@ -1560,13 +1568,21 @@ impl MainView {
                 short_family_label(&active_family).to_string(),
                 open,
             )
-            // Mouse-down (not click) so it pairs with the menu's click-outside close.
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.family_menu_open = !open;
                 cx.notify();
             })),
             open,
             menu,
+            {
+                let view = cx.entity();
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.family_menu_open = false;
+                        cx.notify();
+                    })
+                }
+            },
         );
 
         // Stock reference curve.
