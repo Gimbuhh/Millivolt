@@ -290,38 +290,53 @@ fn curve_widget(data: HeroCurve, compact: bool) -> Div {
         )
 }
 
-/// Measured FPS and power change as badges, then "vs Stock" (the Tuning hero and the profile
-/// cards).
-pub fn delta_badges(delta: HeroDelta, compact: bool) -> Div {
-    let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
+/// The FPS and power change with their colors. "vs Stock" follows both, so a change within the
+/// noise reads "Same power", not "Same power as Stock vs Stock".
+fn delta_parts(delta: &HeroDelta) -> [(String, u32); 2] {
     let same_power = millivolt_desktop_core::core::same_power_as_stock(delta.power_pct);
-    let power_color = if delta.power_pct < 0.0 && !same_power {
-        mint()
-    } else {
-        SLATE
-    };
+    [
+        (
+            format!("{:+.1}% FPS", delta.fps_pct),
+            if delta.fps_pct >= -0.5 { cyan() } else { SLATE },
+        ),
+        if same_power {
+            ("Same power".to_string(), SLATE)
+        } else {
+            (
+                format!("{:+.1}% power", delta.power_pct),
+                if delta.power_pct < 0. { mint() } else { SLATE },
+            )
+        },
+    ]
+}
+
+/// The Tuning hero's measured change as badges, then where and when it was measured.
+fn delta_badges(delta: &HeroDelta) -> Div {
     div()
         .flex()
         .items_center()
-        .when(!compact, |d| d.flex_wrap())
+        .flex_wrap()
         .gap(px(6.))
-        .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
-        // "vs Stock" follows, so a change within the noise reads "Same power", not
-        // "Same power as Stock vs Stock".
-        .child(badge(
-            if same_power {
-                "Same power".to_string()
-            } else {
-                format!("{:+.1}% power", delta.power_pct)
-            },
-            power_color,
-        ))
+        .children(delta_parts(delta).map(|(label, color)| badge(label, color)))
         .child(
             crate::widgets::centered_text(format!("vs Stock \u{b7} {}", delta.source), 11., 22.)
-                .when(compact, |d| d.flex_1().min_w_0().truncate())
                 .text_size(px(11.))
                 .text_color(c(faint())),
         )
+}
+
+/// A profile card's measured change as plain text.
+pub fn delta_line(delta: &HeroDelta) -> Div {
+    div()
+        .flex()
+        .gap(px(8.))
+        .children(delta_parts(delta).map(|(label, color)| {
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(color))
+                .child(label)
+        }))
+        .child(div().text_color(c(faint())).child("vs Stock"))
 }
 
 pub fn hero(
@@ -367,9 +382,7 @@ pub fn hero(
                     .child(detail),
             )
         })
-        .when_some(delta, |d, delta| {
-            d.child(delta_badges(delta, false).mt(px(7.)))
-        });
+        .when_some(delta, |d, delta| d.child(delta_badges(&delta).mt(px(7.))));
 
     div()
         .mt(px(if compact { 8. } else { 12. }))

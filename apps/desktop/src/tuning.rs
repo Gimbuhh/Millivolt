@@ -1738,9 +1738,7 @@ impl MainView {
                     .and_then(|state| state.applied_profile())
                     .is_some_and(|active| active.same_tuning(profile));
             let (p_try, p_daily, p_edit) = (profile.clone(), profile.clone(), profile.clone());
-            let p_export = profile.clone();
             let (p_try_now, p_daily_now) = (profile.clone(), profile.clone());
-            let delete_id = profile.id.clone();
             let star_id = profile.id.clone();
             let (starred, favorites_full) = favorite_state(s, profile.id.as_str());
             let editing_this = self
@@ -1865,14 +1863,6 @@ impl MainView {
                         this.edit_settings(cx, move |core| core.toggle_favorite(&star_id));
                     }),
                 ))
-                .child(icon_button_md(
-                    ("c-export", idx),
-                    icons::EXPORT,
-                    self.busy.is_none(),
-                    cx.listener(move |this, _, window, cx| {
-                        this.export_one_profile(crate::view::hwnd_of(window), &p_export, cx)
-                    }),
-                ))
                 .child(
                     // The pencil toggles this profile's edit form (tinted while it is open).
                     icon_button_md(
@@ -1889,25 +1879,13 @@ impl MainView {
                         }),
                     )
                     .when(editing_this, |d| d.bg(ca(cyan(), 0.16))),
-                )
-                .child(icon_button_md(
-                    ("c-delete", idx),
-                    icons::TRASH,
-                    !is_active,
-                    cx.listener(move |this, _, _, cx| {
-                        this.request_delete(
-                            crate::view::DeleteItem::Profile(delete_id.clone()),
-                            cx,
-                        );
-                    }),
-                ));
-            let tag = self.profile_tag(profile);
+                );
             let evidence = self.profile_evidence(profile);
             let delta = self.hero_delta(&profile.id);
             let drop_id = profile.id.clone();
             let grip = (saved > 1).then(|| reorder_grip(profile).into_any_element());
             cards.push(
-                profile_card(profile, grip, None, tag, delta, evidence, tools, control)
+                profile_card(profile, grip, None, delta, evidence, tools, control)
                     .when(is_active, |d| d.border_color(ca(cyan(), 0.45)))
                     .when(editing_this, |d| d.border_color(ca(cyan(), 0.7)))
                     .when(saved > 1, |d| {
@@ -1937,7 +1915,6 @@ impl MainView {
         // An import waiting for **Confirm import**: its profiles, faded, after the saved ones.
         for incoming in self.profile_import.iter().flat_map(|p| &p.incoming) {
             let profile = &incoming.profile;
-            let tag = self.profile_tag(profile);
             let when = if incoming.favorite {
                 "Saved as a favorite when you confirm"
             } else {
@@ -1948,7 +1925,6 @@ impl MainView {
                     profile,
                     None,
                     Some(("New", mint())),
-                    tag,
                     self.hero_delta(&profile.id),
                     None,
                     div(),
@@ -2084,17 +2060,6 @@ impl MainView {
                 && c.driver.is_some()
                 && Some(c) == self.snapshot.measurement_context.as_ref()
         })
-    }
-
-    fn profile_tag(&self, profile: &TuningProfile) -> Option<(&'static str, u32)> {
-        self.tune_history
-            .iter()
-            .any(|run| {
-                run.results.iter().any(|result| {
-                    millivolt_desktop_core::core::same_settings(&result.profile, profile)
-                })
-            })
-            .then(|| ("Auto-tune", cyan()))
     }
 
     /// Open **Improve stability** for `profile` on the Auto-tune page.
@@ -2283,25 +2248,56 @@ impl MainView {
             .when_some(saved, |d, profile| {
                 let history = self.core.profile_history(&profile.id);
                 let last = history.len().saturating_sub(1);
-                let mut d = d;
-                if last > 0 {
-                    d = d.child(div().flex().child(button_sm(
-                        "revision-history",
-                        if form.history_open {
-                            "Hide history"
-                        } else {
-                            "History"
-                        },
-                        Btn::Secondary,
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(form) = this.custom_form.as_mut() {
-                                form.history_open = !form.history_open;
-                            }
-                            cx.notify();
-                        }),
-                    )));
-                }
+                let in_use = applied_profile(&self.snapshot).0.as_ref() == Some(&profile.id);
+                let (exported, delete_id) = (profile.clone(), profile.id.clone());
+                let mut d = d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .when(last > 0, |d| {
+                            d.child(button_sm(
+                                "revision-history",
+                                if form.history_open {
+                                    "Hide history"
+                                } else {
+                                    "History"
+                                },
+                                Btn::Secondary,
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(form) = this.custom_form.as_mut() {
+                                        form.history_open = !form.history_open;
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(button_sm_with_icon(
+                            "profile-export",
+                            icons::EXPORT,
+                            "Export",
+                            Btn::Secondary,
+                            self.busy.is_none(),
+                            cx.listener(move |this, _, window, cx| {
+                                this.export_one_profile(crate::view::hwnd_of(window), &exported, cx)
+                            }),
+                        ))
+                        .child(button_sm_with_icon(
+                            "profile-delete",
+                            icons::TRASH,
+                            "Delete",
+                            Btn::Secondary,
+                            !in_use,
+                            cx.listener(move |this, _, _, cx| {
+                                this.custom_form = None;
+                                this.request_delete(
+                                    crate::view::DeleteItem::Profile(delete_id.clone()),
+                                    cx,
+                                );
+                            }),
+                        )),
+                );
                 if last > 0 && form.history_open {
                     let mut list = div()
                         .flex()
@@ -2388,8 +2384,6 @@ impl MainView {
     }
 }
 
-/// A saved profile as a card. `status` is a second badge after the tag ("In use", or "New" for
-/// a profile an import would add); the caller marks the active card's border.
 /// The handle a saved profile is dragged by to reorder it, in a list row or on a card.
 fn reorder_grip(profile: &TuningProfile) -> gpui::Stateful<Div> {
     let drag_id = profile.id.clone();
@@ -2418,12 +2412,12 @@ fn reorder_grip(profile: &TuningProfile) -> gpui::Stateful<Div> {
 const PROFILE_CARD_HEIGHT: f32 = 120.;
 const PROFILE_CARD_GAP: f32 = 8.;
 
-#[allow(clippy::too_many_arguments)]
+/// A saved profile as a card. `status` is a badge after the actions ("New" for a profile an
+/// import would add); the caller marks the active card's border.
 fn profile_card(
     profile: &TuningProfile,
     grip: Option<AnyElement>,
     status: Option<(&'static str, u32)>,
-    tag: Option<(&'static str, u32)>,
     delta: Option<crate::trace::HeroDelta>,
     evidence: Option<(&'static str, u32)>,
     tools: Div,
@@ -2463,8 +2457,14 @@ fn profile_card(
                         .text_color(c(text_strong()))
                         .child(profile.name.clone()),
                 )
-                .when_some(tag, |d, (label, color)| d.child(badge(label, color)))
                 .child(tools.my(px(-3.)).mr(px(-5.))),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c(muted()))
+                .child(settings),
         )
         .child(
             div()
@@ -2472,21 +2472,19 @@ fn profile_card(
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(4.))
-                .text_size(px(11.))
+                .gap_x(px(12.))
+                .text_size(px(12.))
                 .line_height(px(16.))
-                .text_color(c(muted()))
-                .child(settings)
+                .child(match delta {
+                    Some(delta) => crate::trace::delta_line(&delta),
+                    None => div()
+                        .text_color(c(faint()))
+                        .child("Not compared with Stock yet"),
+                })
                 .when_some(evidence, |d, (label, color)| {
                     d.child(div().text_color(c(color)).child(label))
                 }),
         )
-        .child(match delta {
-            Some(delta) => crate::trace::delta_badges(delta, true),
-            None => centered_text("Not compared with Stock yet", 12., 22.)
-                .text_size(px(12.))
-                .text_color(c(faint())),
-        })
         .child(
             actions
                 .mt_auto()
