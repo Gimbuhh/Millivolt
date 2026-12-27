@@ -1695,7 +1695,7 @@ impl MainView {
                     ))
                     .child(
                         div()
-                            .mt(px(17.))
+                            .mt(px(16.))
                             .text_size(px(12.5))
                             .text_color(c(muted()))
                             .flex()
@@ -1704,8 +1704,7 @@ impl MainView {
                             .child(warning),
                     )
                     .child(
-                        line_up()
-                            .mt(px(18.))
+                        crate::alpine::action_bar()
                             .child(
                                 div()
                                     .flex_1()

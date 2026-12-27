@@ -37,7 +37,8 @@ pub fn banner(index: usize, title: &'static str, subtitle: &'static str) -> Div 
                 .justify_center()
                 .gap(px(5.))
                 .px(px(24.))
-                .h(px(120.))
+                .min_h(px(100.))
+                .py(px(12.))
                 .text_color(rgb(0xffffff))
                 .child(div().font_family("Georgia").text_size(px(29.)).child(title))
                 .child(div().text_size(px(13.)).child(subtitle)),
@@ -53,12 +54,7 @@ pub fn paired(wide: bool, left: Div, right: Div) -> Div {
             .child(left.flex_1().min_w_0())
             .child(right.flex_1().min_w_0())
     } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(left)
-            .child(right)
+        div().flex().flex_col().child(left).child(right)
     }
 }
 
@@ -99,7 +95,7 @@ pub fn summary(caption: String, values: [(&'static str, String); 3]) -> Div {
         );
     }
     crate::widgets::group()
-        .min_h(px(120.))
+        .min_h(px(100.))
         .justify_center()
         .gap(px(10.))
         .px(px(18.))
@@ -109,11 +105,12 @@ pub fn summary(caption: String, values: [(&'static str, String); 3]) -> Div {
 
 pub fn empty(message: &'static str) -> Div {
     crate::widgets::group()
-        .min_h(px(120.))
+        .min_h(px(100.))
         .justify_center()
         .px(px(18.))
         .text_size(px(13.))
         .text_color(crate::theme::c(crate::theme::muted()))
+        .text_center()
         .child(message)
 }
 
@@ -127,8 +124,8 @@ pub fn overview(
     div()
         .flex()
         .flex_col()
-        .mt(px(18.))
-        .gap(px(12.))
+        .mt(px(16.))
+        .gap(px(8.))
         .child(paired(true, heading(left_title), heading(result_title)))
         .child(paired(
             true,
@@ -153,4 +150,15 @@ pub fn result_row(name: &'static str, value: String) -> Div {
                 .child(name),
         )
         .child(value)
+}
+
+/// Keep the final action and its context together on all three test pages.
+pub fn action_bar() -> Div {
+    crate::widgets::group()
+        .mt(px(16.))
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .px(px(16.))
+        .py(px(12.))
 }

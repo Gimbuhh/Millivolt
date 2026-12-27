@@ -16,7 +16,11 @@ const PAGE_CHROME_WIDTH: f32 = crate::sidebar::SIDEBAR_WIDTH + 56.0;
 /// Widest the page content gets (see `MainView::render`).
 const PAGE_MAX_WIDTH: f32 = 1080.0;
 /// Width of the controls column beside the preview screen, and the gap before it.
-pub const PREVIEW_SIDE_WIDTH: f32 = 200.0;
+pub fn preview_side_width(viewport_width: f32) -> f32 {
+    ((viewport_width - PAGE_CHROME_WIDTH) * 0.30)
+        .clamp(200., 300.)
+        .round()
+}
 pub const PREVIEW_GAP: f32 = 16.0;
 /// Smallest preview screen width (the window's minimum width leaves about 440).
 const PREVIEW_MIN_WIDTH: f32 = 320.0;
@@ -26,7 +30,7 @@ const HUD_FIT_MARGIN: f32 = 16.0;
 /// Size of the 16:9 preview screen for a window width (logical pixels).
 pub fn preview_screen_size(viewport_width: f32) -> (f32, f32) {
     let content = (viewport_width - PAGE_CHROME_WIDTH).min(PAGE_MAX_WIDTH);
-    let width = (content - PREVIEW_SIDE_WIDTH - PREVIEW_GAP).max(PREVIEW_MIN_WIDTH);
+    let width = (content - preview_side_width(viewport_width) - PREVIEW_GAP).max(PREVIEW_MIN_WIDTH);
     (width, width * 9.0 / 16.0)
 }
 /// Monitor width (DIP) the preview is laid out for; only matters for very wide Top Bars.
@@ -43,6 +47,7 @@ pub struct HudPreview {
     /// Preview logical pixels per unscaled layout margin DIP (`preview_ratio * layout.scale`).
     margin_scale: f32,
     dirty: bool,
+    last_geometry: Option<(f32, f32)>,
     consecutive_failures: u8,
 }
 
@@ -55,8 +60,18 @@ impl HudPreview {
     }
 
     /// Whether the next [`Self::prepare`] call will actually re-render the preview bitmap.
-    pub fn needs_render(&self) -> bool {
-        self.consecutive_failures < MAX_PREVIEW_FAILURES && (self.dirty || self.image.is_none())
+    pub fn needs_render(&self, window: &Window) -> bool {
+        self.consecutive_failures < MAX_PREVIEW_FAILURES
+            && (self.dirty
+                || self.image.is_none()
+                || self.last_geometry != Some(Self::geometry(window)))
+    }
+
+    fn geometry(window: &Window) -> (f32, f32) {
+        (
+            preview_screen_size(f32::from(window.viewport_size().width)).0,
+            window.scale_factor(),
+        )
     }
 
     /// Re-render if anything changed since the last frame.
@@ -69,9 +84,10 @@ impl HudPreview {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !self.needs_render() {
+        if !self.needs_render(window) {
             return;
         }
+        self.last_geometry = Some(Self::geometry(window));
         self.dirty = false;
         let mut themed_layout = layout.clone();
         themed_layout.theme = theme;
@@ -193,13 +209,13 @@ mod tests {
 
     #[test]
     fn the_preview_screen_is_16_by_9_and_leaves_room_for_the_side_column() {
-        // Widest page: 1080 - 200 side - 16 gap.
+        // Widest page: 1080 - 300 side - 16 gap.
         let (w, h) = preview_screen_size(1600.0);
-        assert_eq!(w, 864.0);
+        assert_eq!(w, 764.0);
         assert!((w / h - 16.0 / 9.0).abs() < 1e-4);
         // Minimum window width (900).
         let (w, _) = preview_screen_size(900.0);
-        assert_eq!(w, 900.0 - 154.0 - 216.0);
+        assert_eq!(w, 900.0 - 154.0 - 224.0 - 16.0);
         assert_eq!(preview_screen_size(300.0).0, PREVIEW_MIN_WIDTH);
     }
 

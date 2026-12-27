@@ -312,8 +312,19 @@ impl MainView {
         page = page.children(self.render_component_banners(&ov, cx));
         page.child(section_label("Verified versions"))
             .child(self.render_manifest(&ov, cx))
-            .child(section_label("Millivolt"))
-            .child(self.render_app_row(&ov, cx))
+            .child(crate::alpine::paired(
+                self.split_tuning,
+                crate::alpine::section(
+                    section_label("Millivolt"),
+                    self.render_app_row(&ov, cx).justify_center(),
+                    "app-update",
+                ),
+                crate::alpine::section(
+                    section_label("Stream Deck"),
+                    grouped(self.stream_deck_rows(false, cx)).justify_center(),
+                    "plugin-update",
+                ),
+            ))
             .child(section_label("Components"))
             .child(grouped(
                 SERVICE_COMPONENTS
@@ -324,8 +335,6 @@ impl MainView {
             ))
             .children(self.render_remove_confirmation(&ov, cx))
             .children(self.render_pawnio_confirmation(&ov, cx))
-            .child(section_label("Stream Deck"))
-            .child(grouped(self.stream_deck_rows(false, cx)))
             .child(
                 div()
                     .mt(px(18.))

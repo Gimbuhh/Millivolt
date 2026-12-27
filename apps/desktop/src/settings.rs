@@ -347,12 +347,7 @@ impl MainView {
                 let backup = self.render_backup(cx);
                 let windows = self.render_autostart(cx);
                 let help = self.render_help(cx);
-                page.child(crate::alpine::banner(
-                    1,
-                    "Alpine",
-                    "Desktop appearance and preferences",
-                ))
-                .child(crate::alpine::paired(
+                page.child(crate::alpine::paired(
                     !self.narrow,
                     crate::alpine::section(
                         section_label("Appearance"),

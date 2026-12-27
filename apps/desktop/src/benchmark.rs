@@ -523,8 +523,7 @@ impl MainView {
                     .text_size(px(12.5))
                     .text_color(c(muted()))
                     .child(
-                        "An efficiency & screening benchmark: how your profiles compare with \
-                         Stock. Not proof of long-term stability.",
+                        "Compare speed and power with Stock. Use Stress test to check stability.",
                     ),
             );
 
@@ -598,6 +597,9 @@ impl MainView {
                     .child(crate::alpine::paired(true, profiles, chart))
                     .child(crate::alpine::paired(true, settings, history))
                     .child(start);
+                if self.bench.sessions.is_empty() {
+                    return page;
+                }
             } else {
                 page = page.child(art).child(profiles).child(settings).child(start);
             }
@@ -1094,13 +1096,7 @@ impl MainView {
             grouped(options),
             "test-options",
         );
-        let start = group()
-            .mt(px(16.))
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(14.))
+        let start = crate::alpine::action_bar()
             .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
             .child(
                 div()

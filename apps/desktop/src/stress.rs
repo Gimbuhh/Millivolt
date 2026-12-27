@@ -468,8 +468,7 @@ impl MainView {
                     .text_size(px(12.5))
                     .text_color(c(muted()))
                     .child(
-                        "Runs one profile under a punishing mix of loads and stops at the first \
-                         sign of trouble. Passing is a good sign, not a guarantee.",
+                        "Test one profile under changing loads. A pass cannot guarantee stability in every game.",
                     ),
             );
         if !self.snapshot.service_connected {
@@ -563,6 +562,9 @@ impl MainView {
                     .child(crate::alpine::paired(true, profiles, chart))
                     .child(crate::alpine::paired(true, settings, history))
                     .child(start);
+                if self.stress.records.is_empty() {
+                    return page;
+                }
             } else {
                 page = page.child(art).child(profiles).child(settings).child(start);
             }
@@ -866,13 +868,7 @@ impl MainView {
                 .flex()
                 .flex_col()
                 .child(
-                    group()
-                        .mt(px(16.))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.))
-                        .px(px(16.))
-                        .py(px(14.))
+                    crate::alpine::action_bar()
                         .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
                         .child(
                             div()

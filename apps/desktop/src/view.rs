@@ -854,7 +854,7 @@ impl Render for MainView {
         self.wide = f32::from(window.viewport_size().width) >= 1280.;
         self.split_tuning = window.viewport_size().width >= px(1050.);
         self.narrow = f32::from(window.viewport_size().width) < 860.;
-        if self.tab == NavTab::Overlay && self.hud_preview.needs_render() {
+        if self.tab == NavTab::Overlay && self.hud_preview.needs_render(window) {
             let frames = self.core.preview_frames();
             self.hud_preview.prepare(
                 &self.snapshot.active_layout,
@@ -1023,6 +1023,7 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
         Arc::new(MockServiceBridge::new()),
     );
     core.refresh_service_state(false);
+    core.refresh_components().unwrap();
     let (view, cx) = cx.add_window_view(move |window, cx| MainView::new(core, false, window, cx));
     cx.run_until_parked();
     view.update(cx, |v, cx| {
@@ -1187,6 +1188,28 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                             && undervolt.bottom() <= quick.top() + px(0.01),
                         "{height} {overlay:?} {undervolt:?} {quick:?}"
                     );
+                    assert_eq!(overlay.size, undervolt.size);
+                    if page == NavTab::Overlay {
+                        let screen = cx.debug_bounds("preview-screen").unwrap();
+                        let side = cx.debug_bounds("preview-controls").unwrap();
+                        let body = cx.debug_bounds("page-body").unwrap();
+                        assert_eq!(screen.top(), side.top());
+                        assert!(
+                            screen.right() < side.left()
+                                && (side.right() - body.right()).abs() <= px(1.),
+                            "{screen:?} {side:?} {body:?}"
+                        );
+                    }
+                    if page == NavTab::Components {
+                        let app = cx.debug_bounds("app-update").unwrap();
+                        let plugin = cx.debug_bounds("plugin-update").unwrap();
+                        if width >= 1050. {
+                            assert_eq!((app.top(), app.bottom()), (plugin.top(), plugin.bottom()));
+                            assert!(app.right() < plugin.left());
+                        } else {
+                            assert!(app.bottom() <= plugin.top());
+                        }
+                    }
                     if page == NavTab::Settings {
                         let settings = cx.debug_bounds("selected-page").unwrap();
                         assert!(

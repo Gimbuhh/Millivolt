@@ -14,7 +14,7 @@ use millivolt_shared::{
 };
 
 use crate::overlay_preview::{
-    PREVIEW_GAP, PREVIEW_SIDE_WIDTH, preview_margins, preview_screen_size,
+    PREVIEW_GAP, preview_margins, preview_screen_size, preview_side_width,
 };
 use crate::slider::{Range, with_value};
 use crate::text_field::{Submit, TextField};
@@ -129,7 +129,7 @@ impl MainView {
         let bench_running = self.snapshot.bench.running;
         let tuning_only_bar = if tuning_only {
             banner(cyan())
-                .mt(px(14.))
+                .mt(px(16.))
                 .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
                 .child(banner_text(
                     "Tuning only is on",
@@ -154,7 +154,7 @@ impl MainView {
                 ))
         } else {
             group()
-                .mt(px(14.))
+                .mt(px(16.))
                 .flex_row()
                 .items_center()
                 .gap(px(12.))
@@ -198,7 +198,7 @@ impl MainView {
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(self.render_screen(screen_w, screen_h, cx))
+                            .w(px(screen_w)).flex_none().debug_selector(|| "preview-screen".into()).child(self.render_screen(screen_w, screen_h, cx))
                             .child(
                                 div()
                                     .px(px(2.))
@@ -209,7 +209,7 @@ impl MainView {
                                     ),
                             ),
                     )
-                    .child(self.render_preview_side(cx)),
+                    .child(self.render_preview_side(preview_side_width(viewport_width),cx)),
             )
             .child(self.render_present_status(cx))
             .child(section_label("Appearance"))
@@ -237,7 +237,7 @@ impl MainView {
     // ------------------------------------------------------------------ preview screen
 
     /// The column beside the preview: when to show the overlay, what it is doing, and layouts.
-    fn render_preview_side(&self, cx: &mut Context<Self>) -> Div {
+    fn render_preview_side(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let mode = self.snapshot.overlay_visibility_mode;
         let entity = cx.entity();
         let modes: Vec<(OverlayVisibilityMode, SharedString)> = vec![
@@ -256,7 +256,8 @@ impl MainView {
         let (dot, text, showing, ignore_exe) = self.present_summary();
         div()
             .flex_none()
-            .w(px(PREVIEW_SIDE_WIDTH))
+            .debug_selector(|| "preview-controls".into())
+            .w(px(width))
             .flex()
             .flex_col()
             .gap(px(8.))

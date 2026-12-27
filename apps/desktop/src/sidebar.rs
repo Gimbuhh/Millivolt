@@ -560,30 +560,24 @@ impl MainView {
                 .flex_none()
                 .flex_col()
                 .items_center()
-                .gap(px(if spacious { 4. } else { 2. }))
-                .py(px(if spacious { 7. } else { 3. }))
+                .gap(px(if spacious { 5. } else { 2. }))
+                .py(px(if spacious { 6. } else { 3. }))
         };
-        let row_text = |title: &'static str, sub: SharedString, warning: Option<u32>| {
+        let title = |label: &'static str| {
+            crate::widgets::centered_text(label, 12., 16.)
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(text_strong()))
+        };
+        let status = |label: SharedString, warning: Option<u32>| {
             div()
-                .flex()
-                .flex_col()
-                .items_center()
                 .text_center()
-                .child(
-                    crate::widgets::centered_text(title, 12., 16.)
-                        .text_size(px(12.))
-                        .text_color(c(text())),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .text_color(c(warning.unwrap_or_else(muted)))
-                        .child(sub),
-                )
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(c(warning.unwrap_or_else(muted)))
+                .child(label)
         };
-
-        let overlay_label = row_text("Overlay", overlay_sub.into(), None);
+        let overlay_label = title("Overlay");
         let overlay_label = if s.settings.tuning_only {
             overlay_label
                 .id("quick-overlay-tuning-only")
@@ -599,8 +593,10 @@ impl MainView {
             .flex()
             .flex_col()
             .flex_none()
-            .mx(px(5.))
-            .border_y_1()
+            .mx(px(6.))
+            .rounded(px(12.))
+            .bg(crate::widgets::card_bg())
+            .border_1()
             .border_color(line())
             .child(
                 row()
@@ -613,12 +609,14 @@ impl MainView {
                         cx.listener(|this, _, _, cx| {
                             this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
                         }),
-                    )),
+                    ))
+                    .child(status(overlay_sub.into(), None)),
             )
+            .child(div().mx(px(12.)).h(px(1.)).bg(line()))
             .child(
                 row()
                     .debug_selector(|| "rail-undervolt".into())
-                    .child(row_text("Undervolt", uv_sub, uv_warn))
+                    .child(title("Undervolt"))
                     .child(switch(
                         "quick-undervolt-switch",
                         uv_on,
@@ -630,7 +628,8 @@ impl MainView {
                                 this.apply_everyday_profile(cx);
                             }
                         }),
-                    )),
+                    ))
+                    .child(status(uv_sub, uv_warn)),
             )
     }
 
