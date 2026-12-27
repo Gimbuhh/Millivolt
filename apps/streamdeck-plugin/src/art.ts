@@ -346,7 +346,9 @@ export function key(kind: string, settings: Settings, state?: State, groups: Gro
     } else {
         const rec = state.capture?.recording;
         const label = rec ? `REC ${state.capture!.elapsed_s}s` : state.capture ? "Ready"
-            : state.stress_active ? "Stress" : state.capture_active ? "Busy" : "Capture";
+            : state.stress_active ? "Stress" : state.capture_active ? "Busy"
+            : state.capture_result === "saved" ? "Saved" : state.capture_result === "failed" ? "Not saved"
+            : state.capture_result === "cancelled" ? "Cancelled" : "Capture";
         content = button(rec ? "recording" : "capture", label, rec ? coral : amber, "bottom", title);
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 144 144"><rect width="144" height="144" fill="#080C12"/>${content}</svg>`;

@@ -1,5 +1,65 @@
 # Changelog
 
+## v1.5.0 - 2026-12-27
+
+Millivolt v1.5.0 has a new look with **Dark** and **Light** modes, keeps your profiles and switches closer at hand, and is stricter about what counts as a passed stress test or a fair comparison.
+
+### Highlights
+
+- **New Alpine design**: Every page has a calmer layout, in **Dark** or **Light**, with a **Glorp** (green), **Blorp** (blue) or **Plorp** (purple) accent.
+- **Quick access**: The **Undervolt** switch and your favorites are in the title bar, and the overlay switch is in the sidebar's **Overlay** button.
+- **More reliable results**: Incomplete stress tests no longer pass, and benchmarks only compare runs that belong together.
+
+### Removed or changed
+
+- **Themes**: Glacial, Graphite, Obsidian, Classic and the separate overlay theme are gone. Millivolt opens in **Dark** with **Glorp**, and the overlay stays dark in both modes.
+- **Focus curve editor**: The editor is removed. Saved adaptive profiles still work, including **Capture** and **Rebuild**. Use **Auto-tune** or **New profile** for new settings.
+- **Older stress-test passes**: A pass that stopped short or lacks enough checks no longer counts, so some profiles may need a new stress test.
+
+### Design and navigation
+
+- **Appearance**: Choose the mode and accent under **Settings** → **General** → **Appearance**. The window also fits smaller screens.
+- **Voltage color in the overlay**: The voltage matches your accent. To keep one color, pick it under **Overlay** → **Appearance** → **Voltage color**.
+- **Favorites**: Click the active profile in the title bar to switch between favorites or change the list. Editing the list applies nothing.
+- **Last minute of readings**: **GPU** and **Power** in the footer open a graph with the minimum and maximum.
+- **Keyboard use**: Sliders and more controls work from the keyboard.
+
+### Tuning and profiles
+
+- **Presets and profiles together**: Custom profiles are cards beside the presets on wide windows, each with its settings, results and stability on a few plain lines. **Export** and **Delete** for one profile are in its editor. The list view is gone.
+- **The active profile stays accurate**: The name and voltage follow what is applied to the card, even after you edit the saved profile. Favorites and Stream Deck keys apply the latest saved settings.
+- **Warning after a failure**: Millivolt warns you before everyday use of settings that failed a stress test on this card.
+- **Fairer import checks**: An imported pass stays valid after a driver update, a later failure overrides it, and importing a profile no longer restricts the same settings if you already had them.
+- **Fuller backups**: **Back up** includes your accent and ignored games.
+
+### Benchmark, stress test and Auto-tune
+
+- **Setup and results side by side**: All three pages share one layout during a run. **Stop** replaces **Abort**.
+- **Temperature and power graphs**: A running test graphs both from its start, up to the last 10 minutes, so you can see whether your card's temperature levels off.
+- **Stricter stress tests**: A pass needs the full duration, frames in every phase and enough calculation checks. A calculation error during warm-up also fails the run.
+- **The right graphics card**: The built-in tests check that they run on the card you tune, and a paused queue stays paused if the card changed. Two identical cards can't be told apart.
+- **Comparisons within one game**: A queue only compares runs from the same game. Older mixed queues keep their runs without a comparison.
+- **Cleaner captures**: Captures with gaps over 2 seconds are rejected, and a quick capture is discarded if the tuning changes while it records.
+
+### Stream Deck and command line
+
+- **Clearer keys**: Keys for one profile show progress, **Stock** shows when it is active and can interrupt a switch, and the capture key shows **Saved**, **Not saved** or **Cancelled**.
+- **Safer `auto-apply set`**: Settings you leave out keep their values, and `--enabled false` and `--on-resume false` work.
+
+### Fixes
+
+- **Shortcuts with Shift and a number**: They record correctly on every keyboard layout.
+- **Function-key shortcuts**: **Settings** says when a shortcut such as F9 keeps that key from your games. F12 asks for **Ctrl** or **Alt**, because Windows reserves it.
+- **Visible errors**: Millivolt shows when a setting could not be saved, and when a favorite or reset from the tray or a shortcut fails.
+- **Gaming time**: **Track record** starts counting at 20 FPS and 30% GPU usage, so slow desktop windows no longer count as play.
+- **Startup apps**: A new row in **Settings** opens the Windows page where sign-in start can be blocked.
+- **Crash counting**: One driver reset while the everyday profile is being applied counts once, so it no longer turns on Safe Mode by itself.
+- **Everyday profile at sign-in**: A new everyday profile that failed to apply is not applied at the next sign-in, and **Reset to Stock** also cancels an apply that is still waiting.
+- **After Auto-tune or a benchmark**: If your earlier tuning can't be confirmed afterwards, the card goes to Stock.
+- **Deleted profiles**: They no longer stay selected for the next benchmark.
+- **Cleaner overlay**: The overlay updates at a steadier pace with lighter text shading, the mV logo lines up with its number at every size, and Top Bar matches Classic Compact's text size and stat order (usage before temperature).
+- **Crash details**: If Millivolt crashes, its local log records where. It holds no personal data and stays on your PC.
+
 ## v1.4.1 - 2026-12-26
 
 Millivolt v1.4.1 hardens GPU state tracking, test restoration, telemetry, overlay recovery, component rollbacks and the installer so every surface stays accurate when something fails.

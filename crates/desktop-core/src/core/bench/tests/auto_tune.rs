@@ -3,6 +3,7 @@ use millivolt_bench_engine::auto_tune::{
     Evidence, Goal, Score,
     recovery::{Baseline, Job},
 };
+use millivolt_bench_engine::stock_profile;
 
 fn checkpoint(core: &Arc<AppCore>) -> Job {
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();

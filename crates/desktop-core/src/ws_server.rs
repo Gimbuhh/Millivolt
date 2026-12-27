@@ -127,6 +127,7 @@ pub async fn start_ws_server(core: Arc<AppCore>) -> Result<WsServerHandle> {
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let token_arc = Arc::new(token.clone());
+    let connections = Arc::new(tokio::sync::Semaphore::new(16));
     let core_accept = Arc::clone(&core);
 
     tokio::spawn(async move {
@@ -138,9 +139,11 @@ pub async fn start_ws_server(core: Arc<AppCore>) -> Result<WsServerHandle> {
                 accept_res = listener.accept() => {
                     match accept_res {
                         Ok((stream, peer)) => {
+                            let Ok(permit) = connections.clone().try_acquire_owned() else {continue};
                             let core_conn = Arc::clone(&core_accept);
                             let expected = Arc::clone(&token_arc);
                             tokio::spawn(async move {
+                                let _permit = permit;
                                 handle_connection(stream, peer, core_conn, expected).await;
                             });
                         }
@@ -173,7 +176,7 @@ async fn handle_connection(
     cfg.max_message_size = Some(WS_MAX_MESSAGE_BYTES);
     cfg.max_frame_size = Some(WS_MAX_MESSAGE_BYTES);
 
-    let ws_res = accept_hdr_async_with_config(
+    let handshake = accept_hdr_async_with_config(
         stream,
         |req: &Request, response: Response| -> std::result::Result<Response, ErrorResponse> {
             // Reject ANY handshake carrying an Origin header (blocks cross-site browser access).
@@ -201,8 +204,10 @@ async fn handle_connection(
             Ok(response)
         },
         Some(cfg),
-    )
-    .await;
+    );
+    let Ok(ws_res) = tokio::time::timeout(Duration::from_secs(5), handshake).await else {
+        return;
+    };
 
     let mut ws = match ws_res {
         Ok(ws) => ws,
@@ -255,6 +260,13 @@ async fn handle_connection(
                         if send_json(&mut ws, &reply).await.is_err() {
                             break;
                         }
+                        // Discard events queued during the operation and publish one fresh snapshot.
+                        events_rx = core.subscribe();
+                        let sync = summary_to_ws_msg(core.state_sync_summary());
+                        if sync != last_sync {
+                            last_sync = sync;
+                            if send_json(&mut ws, &last_sync).await.is_err() {break;}
+                        }
                     }
                     Some(Ok(Message::Binary(_))) => {
                         let _ = send_json(&mut ws, &WsServerMessage::Error {
@@ -278,8 +290,8 @@ async fn handle_connection(
             }
             ev = events_rx.recv() => {
                 match ev {
-                    Ok(CoreEvent::StateChanged(summary)) => {
-                        let sync = summary_to_ws_msg(summary);
+                    Ok(CoreEvent::StateChanged(_)) => {
+                        let sync = summary_to_ws_msg(core.state_sync_summary());
                         if sync != last_sync {
                             last_sync = sync;
                             if send_json(&mut ws, &last_sync).await.is_err() {
@@ -312,7 +324,7 @@ async fn handle_connection(
                             }
                         }
                     }
-                    Ok(CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
+                    Ok(CoreEvent::ActionFailed(_) | CoreEvent::PresentModeChanged(_) | CoreEvent::ComponentsChanged) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -389,7 +401,9 @@ fn dispatch_ws_blocking(core: &Arc<AppCore>, msg: WsClientMessage) -> WsServerMe
                 },
                 Err(err) => WsServerMessage::Error {
                     code: match err {
-                        millivolt_shared::ServiceError::Validation { .. } => {
+                        millivolt_shared::ServiceError::Validation { .. }
+                            if core.profile_for_apply(&profile_id).is_none() =>
+                        {
                             WsErrorCode::UnknownProfile
                         }
                         _ => WsErrorCode::ActionFailed,
@@ -470,6 +484,7 @@ fn summary_to_ws_msg(summary: StateSyncSummary) -> WsServerMessage {
             })
             .collect(),
         capture: summary.capture,
+        capture_result: summary.capture_result,
         stress_active: summary.stress_active,
         profiles_rev: summary.profiles_rev,
     }

@@ -780,3 +780,61 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.4.1) matched the tested draft at 16,072,779 bytes and SHA-256 `30cb214afb3937b4726d8d4382d9a2e67c0ad6932af95855c66dd18c6861dbaf`.
 * The initial signed component list v16 still offered v1.4.0. The maintainer published v17 pointing to the tested v1.4.1 installer. The local manifest and signature match both asset digests on the latest release.
 * These checks did not exercise a live GPU, a driver reset, Auto-tune or a game.
+
+## v1.5.0 Sandbox check before the release candidate (2026-12-27)
+
+* **Test installer:** 16,165,769 bytes, SHA-256 `883cdd8245cb74dc1cc86ae9ddc12d4afb3f39056c4228c8f2539d9a8f633041`, built from `211bbcc` with only the version changed to 1.5.0. It was not committed or published. The release candidate needs its own run.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal. The upgrade kept the trusted state and the settings file.
+* **Settings from v1.4.1:** the v1.4.1 app opened with a prepared `settings.json` (Graphite theme, **List** view, the overlay always on, F7 and Ctrl+Alt+2 shortcuts, a custom profile as favorite). After the upgrade the new app opened twice in **Dark** with the profile, its star and the overlay in place (screenshots reviewed). No setting was lost and no damaged-file message appeared. The app did not rewrite the file, so the old theme name stayed in it.
+* **Not tested:** changing and saving a setting after the upgrade, pressing the shortcuts, PresentMon, tuning, and Windows 10.
+
+## v1.5.0 release candidate (2026-12-27)
+
+* **Installer:** 16,167,909 bytes, SHA-256 `79e86e3131d4e6120536bfcfac4c241f2d329900e7d39b3c3eadc6ef7ee1b8e5`, built locally from `a366097`, which includes the service fixes from #84. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 763 workspace tests (14 hardware tests ignored), the desktop tests in a release build, the notices check and the game interaction checks passed. The Stream Deck checks and packaging (22 tests) passed on `4824b34`; the plugin didn't change after that.
+* **Windows Sandbox:** a fresh install and an upgrade from the published v1.4.1 installer passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, both Stream Deck packages (1.0.1.0) and default removal.
+* **Reference machine** (RTX 5070 Ti, driver 610.88, the candidate installed over v1.4.1 by the maintainer): the service restored the everyday profile after the upgrade, and the profiles, favorites, shortcuts and 19 hours of track record were kept. **Try**, **Every day**, **Reset to Stock** and **Undervolt** back on worked with Auto-tune verified profiles, each confirmed by the service state. A **Quick** benchmark with one run each of Stock and the everyday profile finished with 495.8 FPS, 219 W and +35.8% efficiency for the profile, and the restore was confirmed. No driver reset was recorded. Every page was reviewed in **Dark** and **Light**.
+* **Not tested:** removal with **Select all**, the everyday profile at a new sign-in, a driver reset, a stress test, Auto-tune, a game, and Windows 10.
+
+### Second candidate, with the accent and card changes (2026-12-27)
+
+* **Installer:** 16,180,055 bytes, SHA-256 `b6cc3c71c66b50be35ba3f356dae03e30932f2fbda5415c2c22b384ded854751`, built from the code in `9c5cf1c`. Not code-signed and not published.
+* **Windows Sandbox:** the full suite passed again: a fresh install, an upgrade from the published v1.4.1 installer and default removal.
+* **Select all removal:** a temporary copy of the guest script clicked through the uninstaller. The program, service, shortcut, uninstall entry, settings, benchmark data and logs were gone. The guest has no NVIDIA card, so the uninstaller showed its warning that Stock could not be confirmed, as intended.
+* **Linked data folder:** with `C:\ProgramData\Millivolt` replaced by a junction, `setup remove-data` with and without `--keep-logs`, and a silent uninstall, removed only the link. The files it pointed to stayed.
+
+### Third candidate, with function-key shortcuts (2026-12-27)
+
+* **Installer:** 16,183,282 bytes, SHA-256 `b2869d659cf581c70b43fb27c6cd2b705e4bf67f41ea261e411558eef41eacc0`, built from `16cb663`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 763 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Fourth candidate, with Voltage color and the new switches (2026-12-27)
+
+* **Installer:** 16,189,937 bytes, SHA-256 `d7a2777582fb056ea9ee70ef92666fc9ac10a7bf6335449cd1c50e23e011bfdb`, built from `4004d11`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 767 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **In a game:** the maintainer saw the overlay's voltage in the chosen color (Blorp) on the reference machine, with the build from `b5fe7e6`. The overlay code is the same in this candidate.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Fifth candidate, without the accent line on selected buttons (2026-12-27)
+
+* **Installer:** 16,190,560 bytes, SHA-256 `27f7c9d7e80980d0262673a1426dff2a38cd7b509447010e9d0539ec7f92362e`, built from `19afcff`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, 767 workspace tests (14 hardware tests ignored) and the game interaction checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer, default removal, **Select all** removal and removal with a linked data folder passed.
+* **Not tested:** pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Sixth candidate, with mV logo baseline alignment and updated notices (2026-12-27)
+
+* **Installer:** 16,192,719 bytes, SHA-256 `70f86a6327b77c116a3384f020b292eaa3c3af2fbee887b493dd93b3b3655ba8`, built from `70556a8`. Not code-signed and not published.
+* **Quality gates:** GitHub CI passed on `70556a8` (768 workspace tests passed locally on `9e0206f`; `70556a8` only updated docs, notices and the README overlay image).
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
+* **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Seventh candidate, with cleaner overlay shading, larger Top Bar text and matching stat order (2026-12-27)
+
+* **Installer:** 16,192,533 bytes, SHA-256 `93d41ef43580d4f73fee7b77e0b5f6c875bce0dfa85e59050d2b4352eb2fccb6`, built from `d020253`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, all 769 workspace tests (14 hardware tests ignored), Stream Deck plugin checks and packaging (22 tests, `1.0.1.0`), release-notes check, third-party notices check, and game interaction policy and import checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
+* **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.

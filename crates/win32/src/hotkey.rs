@@ -289,3 +289,16 @@ fn to_win32_modifiers(spec: &HotkeySpec) -> HOT_KEY_MODIFIERS {
     }
     mods
 }
+
+/// Resolve a shifted symbol using the calling UI thread's keyboard layout.
+pub fn shifted_digit(key: &str) -> Option<char> {
+    let mut units = key.encode_utf16();
+    let unit = units.next()?;
+    if units.next().is_some() {
+        return None;
+    }
+    // SAFETY: VkKeyScanW takes one UTF-16 code unit and no pointers.
+    let vk = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW(unit) };
+    let digit = vk as u8;
+    (vk != -1 && digit.is_ascii_digit()).then_some(char::from(digit))
+}

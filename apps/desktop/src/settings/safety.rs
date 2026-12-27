@@ -240,13 +240,13 @@ impl MainView {
     /// Safe Mode: why it is on, what happens at sign-in, and how to leave it.
     pub(crate) fn render_safe_mode_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.snapshot;
-        let svc = s.service_state.as_ref()?;
+        let svc = s.service_state.as_ref().filter(|_| s.service_connected)?;
         let SafetyState::SafeMode { reason, profile } = &svc.safety else {
             return None;
         };
         let title = title_for(s);
         let name = profile.as_ref().map(|p| title(p.as_str()));
-        let can_act = s.service_connected && self.busy.is_none();
+        let can_act = self.busy.is_none();
         let paused = name
             .clone()
             .or_else(|| svc.daily_profile.as_ref().map(|p| title(p.id.as_str())));
@@ -332,8 +332,7 @@ impl MainView {
                             Btn::Secondary,
                             true,
                             cx.listener(|this, _, _, cx| {
-                                let r = this.core.acknowledge_driver();
-                                this.local_result(r, cx);
+                                this.edit_settings(cx,move |core| core.acknowledge_driver());
                             }),
                         )),
                 )
@@ -347,9 +346,7 @@ impl MainView {
             row(
                 "Back up settings",
                 Some(
-                    "Saves profiles, favorites, revisions, Auto-tune history, themes, overlay \
-                     layouts and shortcuts to a file you choose. Automatic tuning and Safe Mode \
-                     aren't included."
+                    "Profiles, history, appearance, layouts and shortcuts. No safety settings."
                         .into(),
                 ),
                 button_sm(
@@ -366,8 +363,7 @@ impl MainView {
             row(
                 "Restore a backup",
                 Some(
-                    "Shows what changes first. Saved profiles are never replaced, and no GPU \
-                     settings are applied."
+                    "Shows changes first. Keeps saved profiles and GPU settings as they are."
                         .into(),
                 ),
                 button_sm(
@@ -416,14 +412,14 @@ impl MainView {
             "Restore",
             cx,
             |this, path, cx| {
-                match this.core.preview_import(&path) {
-                    Ok(preview) => {
-                        this.toast_error = None;
+                this.background_action(
+                    "preview-import",
+                    cx,
+                    move |core| core.preview_import(&path),
+                    |this, preview, _| {
                         this.profile_import = Some(preview);
-                    }
-                    Err(e) => this.toast_error = Some(e),
-                }
-                cx.notify();
+                    },
+                );
             },
         );
     }

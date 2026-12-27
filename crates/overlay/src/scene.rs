@@ -29,6 +29,8 @@ pub enum Font {
     Value,
     /// A reading that stands out: 1 % low, frame time, voltage.
     Strong,
+    /// One step smaller than `Strong`, when a long state like `SAFE MODE` shares the memory row.
+    StrongSmall,
     /// A quieter reading: clock and fan speed.
     Quiet,
     /// A name such as `GPU` or `VRAM`.
@@ -43,11 +45,12 @@ pub enum Font {
 }
 
 impl Font {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Hero,
         Self::BarFps,
         Self::Value,
         Self::Strong,
+        Self::StrongSmall,
         Self::Quiet,
         Self::Label,
         Self::Name,
@@ -60,10 +63,10 @@ impl Font {
     pub fn size(self) -> f32 {
         match self {
             Self::Hero => 23.0,
-            Self::BarFps => 14.0,
-            Self::Value | Self::Strong => 12.5,
-            Self::Quiet | Self::Label | Self::Name | Self::BarValue | Self::BarStrong => 11.5,
-            Self::BarQuiet | Self::BarLabel => 10.5,
+            Self::BarFps => 15.0,
+            Self::Value | Self::Strong | Self::BarValue | Self::BarStrong => 12.5,
+            Self::StrongSmall | Self::Quiet | Self::Label | Self::Name => 11.5,
+            Self::BarQuiet | Self::BarLabel => 11.0,
         }
     }
 
@@ -125,10 +128,10 @@ pub enum Item {
         width: f32,
         baseline: f32,
     },
-    /// The mV logo, as tall as [`MARK_H`], centred on `cy`.
+    /// The mV logo. It stands on the baseline of the text before it, like a letter.
     Mark {
         x: f32,
-        cy: f32,
+        baseline: f32,
         ink: Ink,
     },
     /// A usage bar; `ratio` is `None` while the reading is missing.
@@ -169,11 +172,11 @@ impl Item {
                 right: x + width,
                 bottom: *baseline,
             },
-            Self::Mark { x, cy, .. } => Rect {
+            Self::Mark { x, baseline, .. } => Rect {
                 left: *x,
-                top: cy - MARK_H * 0.5,
+                top: baseline + MARK_BELOW - MARK_H,
                 right: x + MARK_W,
-                bottom: cy + MARK_H * 0.5,
+                bottom: baseline + MARK_BELOW,
             },
             Self::UsageBar { rect, .. }
             | Self::Tick { rect, .. }
@@ -185,7 +188,9 @@ impl Item {
 
 /// Size of the drawn mV logo.
 pub const MARK_W: f32 = 18.0;
-pub const MARK_H: f32 = 10.0;
+pub const MARK_H: f32 = 9.6;
+/// How far the round tip of its V reaches below the baseline.
+const MARK_BELOW: f32 = 0.3;
 /// Gap between a voltage and the logo that is its unit.
 pub const MARK_UNIT_GAP: f32 = 4.0;
 /// Gap between a state's name and the logo after it: wider, as the logo is no unit there.
@@ -203,13 +208,9 @@ impl Scene {
     pub fn offset(&mut self, dx: f32, dy: f32) {
         for item in &mut self.items {
             match item {
-                Item::Text { x, baseline, .. } => {
+                Item::Text { x, baseline, .. } | Item::Mark { x, baseline, .. } => {
                     *x += dx;
                     *baseline += dy;
-                }
-                Item::Mark { x, cy, .. } => {
-                    *x += dx;
-                    *cy += dy;
                 }
                 Item::UsageBar { rect, .. }
                 | Item::Tick { rect, .. }
@@ -271,6 +272,7 @@ impl Fonts {
                     Font::Hero
                     | Font::BarFps
                     | Font::Strong
+                    | Font::StrongSmall
                     | Font::Label
                     | Font::BarStrong
                     | Font::BarLabel => DWRITE_FONT_WEIGHT_SEMI_BOLD,

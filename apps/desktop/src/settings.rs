@@ -7,23 +7,27 @@ mod safety;
 
 pub use safety::SettingsTab;
 
-use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
+use std::sync::{Arc, LazyLock};
+
+use gpui::{
+    AnyElement, Context, Div, Image, ImageFormat, Keystroke, SharedString, div, img, prelude::*, px,
+};
 use millivolt_shared::{
-    AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
-    HotkeyAction, HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus,
-    SafetyState,
+    AppAccent, AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
+    HotkeyAction, HotkeyConfig, HotkeySpec, OverlayShortcut, OverlayVisibilityMode,
+    PresentMonStatus, SafetyState,
 };
 
 use crate::slider::{Range, with_value};
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line_strong, mint, muted,
-    text, text_soft, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, line, line_strong, mint,
+    muted, text, text_soft, white,
 };
 use crate::tuning::resolve_profile_title;
 use crate::view::{MainView, NavTab, SliderKey};
 use crate::widgets::{
-    Btn, ICO_HOST, badge, button_sm, chip, grouped, ico_hover, icon_button, icons, keycaps,
-    page_header, row, section_label, segmented, switch,
+    Btn, ICO_HOST, badge, button_sm, centered_label, chip, grouped, ico_hover, icon_button, icons,
+    keycaps, page_header, row, section_label, segmented, switch,
 };
 
 /// The bug report form. It opens in the browser; nothing is filled in or sent.
@@ -52,6 +56,28 @@ pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 7] = [
     ),
 ];
 
+/// The accent's name and its 7TV emote (48 px, sharp at 22 px up to 200% scaling).
+pub(crate) fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
+    static EMOTES: LazyLock<[Arc<Image>; 3]> = LazyLock::new(|| {
+        [
+            include_bytes!("../icons/accents/glorp.webp").as_slice(),
+            include_bytes!("../icons/accents/blorp.webp"),
+            include_bytes!("../icons/accents/plorp.webp"),
+        ]
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())))
+    });
+    let index = match accent {
+        AppAccent::Jade => 0,
+        AppAccent::Glacier => 1,
+        AppAccent::Lavender => 2,
+    };
+    (accent.label(), EMOTES[index].clone())
+}
+
+fn taken_key_note(key: &str) -> String {
+    format!("Games don’t receive {key} while Millivolt is running.")
+}
+
 fn action_label(action: HotkeyAction) -> &'static str {
     HOTKEY_ROWS
         .iter()
@@ -75,11 +101,13 @@ pub enum RecorderKey {
     Clear,
     /// Not a usable global shortcut (no modifier, or an unsupported key).
     Invalid,
+    /// F12 or Shift+F12, which Windows keeps for debuggers.
+    Reserved,
     Combo(String),
 }
 
 /// Map a GPUI keystroke to the hotkey syntax `HotkeySpec::parse` accepts: a modifier plus a
-/// key, or a lone F1–F24.
+/// key, or a lone function key.
 pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
     let key = ks.key.as_str();
     if key == "escape" {
@@ -108,7 +136,7 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
         "pagedown" => ("PageDown".into(), false),
         "space" => ("Space".into(), false),
         "tab" => ("Tab".into(), false),
-        "`" => ("`".into(), false),
+
         _ => return RecorderKey::Invalid,
     };
     let mut parts: Vec<String> = Vec::new();
@@ -128,7 +156,11 @@ pub fn recorder_key(ks: &Keystroke) -> RecorderKey {
         return RecorderKey::Invalid;
     }
     parts.push(primary);
-    RecorderKey::Combo(parts.join("+"))
+    let combo = parts.join("+");
+    if HotkeySpec::parse(&combo).is_ok_and(|spec| spec.reserved_by_windows()) {
+        return RecorderKey::Reserved;
+    }
+    RecorderKey::Combo(combo)
 }
 
 pub fn hotkey_for(cfg: &HotkeyConfig, action: HotkeyAction) -> Option<&String> {
@@ -207,6 +239,9 @@ impl MainView {
                     "Add Ctrl, Alt or Shift so it doesn’t clash with game controls (or use F1–F24).",
                 );
             }
+            RecorderKey::Reserved => {
+                self.recorder_hint = Some("Windows reserves F12 and Shift+F12. Add Ctrl or Alt.");
+            }
             RecorderKey::Combo(combo) => {
                 self.cancel_recording();
                 let hotkeys = self.snapshot.settings.hotkeys.clone();
@@ -218,18 +253,7 @@ impl MainView {
                         owner,
                     });
                 } else {
-                    let r = self.core.update_hotkeys(with_hotkey(
-                        &hotkeys,
-                        action,
-                        Some(combo.clone()),
-                    ));
-                    if r.is_ok() {
-                        self.show_notice(
-                            format!("Shortcut saved: {}", combo.replace('+', " + ")),
-                            cx,
-                        );
-                    }
-                    self.local_result(r, cx);
+                    self.set_hotkey(action, Some(combo), cx);
                     return;
                 }
             }
@@ -239,9 +263,13 @@ impl MainView {
 
     fn set_hotkey(&mut self, action: HotkeyAction, combo: Option<String>, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let next = with_hotkey(&self.snapshot.settings.hotkeys, action, combo);
-        let r = self.core.update_hotkeys(next);
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| {
+            core.update_hotkeys(with_hotkey(
+                &core.snapshot().settings.hotkeys,
+                action,
+                combo,
+            ))
+        });
     }
 
     fn reset_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
@@ -262,19 +290,17 @@ impl MainView {
 
     fn move_hotkey(&mut self, conflict: PendingConflict, cx: &mut Context<Self>) {
         self.pending_conflict = None;
-        let cfg = with_hotkey(&self.snapshot.settings.hotkeys, conflict.owner, None);
-        let r = self
-            .core
-            .update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)));
-        self.local_result(r, cx);
+        self.edit_settings(cx, move |core| {
+            let cfg = with_hotkey(&core.snapshot().settings.hotkeys, conflict.owner, None);
+            core.update_hotkeys(with_hotkey(&cfg, conflict.action, Some(conflict.combo)))
+        });
     }
 
     pub fn submit_pid(&mut self, cx: &mut Context<Self>) {
         match parse_manual_pid(self.pid_field.read(cx).text()) {
             Ok(pid) => {
                 self.pid_error = None;
-                let r = self.core.set_manual_pid(pid);
-                self.local_result(r, cx);
+                self.edit_settings(cx, move |core| core.set_manual_pid(pid));
             }
             Err(err) => {
                 self.pid_error = Some(err);
@@ -305,10 +331,12 @@ impl MainView {
 
     pub fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let tab = self.settings_tab;
-        let in_safe_mode = matches!(
-            self.snapshot.service_state.as_ref().map(|v| &v.safety),
-            Some(SafetyState::SafeMode { .. })
-        );
+        // Without the service, its last state says nothing about now.
+        let in_safe_mode = self.snapshot.service_connected
+            && matches!(
+                self.snapshot.service_state.as_ref().map(|v| &v.safety),
+                Some(SafetyState::SafeMode { .. })
+            );
         let mut page = div()
             .flex()
             .flex_col()
@@ -348,15 +376,30 @@ impl MainView {
             );
         }
         match tab {
-            SettingsTab::General => page
-                .child(section_label("Windows"))
-                .child(self.render_autostart(cx))
-                .child(section_label("Appearance"))
-                .child(self.render_appearance(cx))
-                .child(section_label("Backup and restore"))
-                .child(self.render_backup(cx))
-                .child(section_label("Help"))
-                .child(self.render_help(cx)),
+            SettingsTab::General => {
+                let appearance = self.render_appearance(cx);
+                let backup = self.render_backup(cx);
+                let windows = self.render_autostart(cx);
+                let help = self.render_help(cx);
+                page.child(crate::alpine::paired(
+                    !self.narrow,
+                    crate::alpine::section(
+                        section_label("Appearance"),
+                        appearance,
+                        "settings-appearance",
+                    ),
+                    crate::alpine::section(
+                        section_label("Backup and restore"),
+                        backup,
+                        "settings-backup",
+                    ),
+                ))
+                .child(crate::alpine::paired(
+                    !self.narrow,
+                    crate::alpine::section(section_label("Windows"), windows, "settings-windows"),
+                    crate::alpine::section(section_label("Help"), help, "settings-help"),
+                ))
+            }
             SettingsTab::Safety => {
                 page = page
                     .children(
@@ -370,7 +413,7 @@ impl MainView {
                 }
                 page.child(section_label("Everyday profile"))
                     .child(self.render_startup(cx))
-                    .child(section_label("Crash protection"))
+                    .child(section_label("Protection"))
                     .child(self.render_safety(cx))
             }
             SettingsTab::GamesSensors => page
@@ -381,7 +424,7 @@ impl MainView {
                 .child(
                     div()
                         .mt(px(18.))
-                        .mx(px(4.))
+                        .mx(px(1.))
                         .text_size(px(11.5))
                         .text_color(c(faint()))
                         .child(
@@ -435,78 +478,96 @@ impl MainView {
         let autostart = self.snapshot.autostart_enabled;
         grouped(vec![
             row(
-                "Open Millivolt when Windows starts",
-                Some("Starts the tray app. Applying the everyday profile is under Safety.".into()),
+                "Register Millivolt at sign-in",
+                Some(
+                    "Windows can still block the tray app. Everyday tuning is under Safety.".into(),
+                ),
                 switch(
                     "autostart",
                     autostart,
                     true,
                     cx.listener(move |this, _, _, cx| {
-                        let r = this.core.set_windows_autostart(!autostart);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_windows_autostart(!autostart));
                     }),
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Startup apps",
+                Some("Check whether Windows allows Millivolt to start.".into()),
+                button_sm(
+                    "windows-startup",
+                    "Open settings",
+                    Btn::Secondary,
+                    true,
+                    |_, _, cx| cx.open_url("ms-settings:startupapps"),
                 ),
             )
             .into_any_element(),
         ])
     }
 
+    fn mode_toggle(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.weak_entity();
+        segmented(
+            "settings-mode",
+            &[
+                (AppTheme::Dark, "Dark".into()),
+                (AppTheme::Light, "Light".into()),
+            ],
+            self.snapshot.settings.theme,
+            true,
+            move |theme, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.edit_settings(cx, move |core| core.set_theme(theme))
+                });
+            },
+        )
+    }
+
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.snapshot.settings.theme;
-        let overlay_current = self.snapshot.settings.overlay_theme;
-        let app_view = cx.entity().downgrade();
-        let overlay_view = cx.entity().downgrade();
-        let app_options: Vec<(AppTheme, SharedString)> = AppTheme::ALL
-            .into_iter()
-            .map(|t| (t, crate::theme::theme_label(t).into()))
-            .collect();
-        // Classic shares the neutral smoked-glass Obsidian overlay palette, so Overlay theme
-        // omits the duplicate Classic choice (selecting Classic + Match app uses Obsidian).
-        let overlay_selected = match overlay_current {
-            Some(AppTheme::Classic) => Some(AppTheme::Obsidian),
-            other => other,
-        };
-        let mut overlay_options: Vec<(Option<AppTheme>, SharedString)> =
-            vec![(None, "Match app".into())];
-        overlay_options.extend(
-            [AppTheme::Glacial, AppTheme::Graphite, AppTheme::Obsidian]
-                .into_iter()
-                .map(|t| (Some(t), crate::theme::theme_label(t).into())),
-        );
+        let current = &self.snapshot.settings;
+        let mut choices = div().flex().flex_wrap().gap(px(4.));
+        for accent in AppAccent::ALL {
+            let (name, emote) = accent_label(accent);
+            let color = c(crate::theme::accent_color(current.theme, accent));
+            choices = choices.child(
+                div()
+                    .id(name)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .h(px(30.))
+                    .text_size(px(12.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(white(0.))
+                    .when(current.accent == accent, |d| {
+                        d.border_color(color).bg(white(0.06))
+                    })
+                    .tab_index(0)
+                    .focus_visible(crate::widgets::focus_ring)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(white(0.09)))
+                    .child(img(emote).flex_none().size(px(22.)))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_settings(cx, move |core| core.set_accent(accent))
+                    })),
+            );
+        }
         grouped(vec![
             row(
-                "App theme",
-                Some(crate::theme::theme_description(current).into()),
-                segmented(
-                    "settings-theme",
-                    &app_options,
-                    current,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = app_view.update(cx, |this, cx| {
-                            crate::theme::set_active_theme(theme);
-                            let r = this.core.set_theme(theme);
-                            this.local_result(r, cx);
-                        });
-                    },
-                ),
+                "Mode",
+                Some("The in-game overlay is always dark.".into()),
+                self.mode_toggle(cx),
             )
             .into_any_element(),
             row(
-                "Overlay theme",
-                Some(crate::theme::overlay_theme_description(overlay_selected).into()),
-                segmented(
-                    "settings-overlay-theme",
-                    &overlay_options,
-                    overlay_selected,
-                    true,
-                    move |theme, _, cx| {
-                        let _ = overlay_view.update(cx, |this, cx| {
-                            let r = this.core.set_overlay_theme(theme);
-                            this.local_result(r, cx);
-                        });
-                    },
-                ),
+                "Accent",
+                Some("Colors the app and the overlay’s voltage.".into()),
+                choices,
             )
             .into_any_element(),
         ])
@@ -656,6 +717,22 @@ impl MainView {
             } else {
                 Some(desc.into())
             };
+            // `RegisterHotKey` keeps the key from every other app, so say so while it is set.
+            let taken = current.as_deref().filter(|combo| {
+                !is_recording
+                    && status_conflict.is_none()
+                    && HotkeySpec::parse(combo).is_ok_and(|spec| spec.takes_key_from_games())
+            });
+            let subtitle = match (subtitle, taken) {
+                (Some(text), Some(key)) => {
+                    let gap = if text.ends_with('.') { " " } else { " \u{b7} " };
+                    Some(format!("{text}{gap}{}", taken_key_note(key)).into())
+                }
+                (None, Some(key)) => Some(taken_key_note(key).into()),
+                (subtitle, None) => subtitle,
+            };
+
+            let has_subtitle = subtitle.is_some();
 
             let keys: AnyElement = if is_recording {
                 div()
@@ -668,10 +745,14 @@ impl MainView {
                 match &current {
                     Some(combo) => keycaps(combo).into_any_element(),
                     None => div()
-                        .px(px(4.))
+                        .px(px(9.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(line())
                         .text_size(px(12.))
-                        .text_color(c(faint()))
-                        .child("Not set")
+                        .text_color(c(muted()))
+                        .child(centered_label("Not set", 12., 22.))
                         .into_any_element(),
                 }
             };
@@ -686,6 +767,8 @@ impl MainView {
                 })
                 .when(!is_recording, |d| d.hover(|st| st.bg(white(0.05))))
                 .child(keys)
+                .tab_index(0)
+                .focus_visible(crate::widgets::focus_ring)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.recording == Some(action) {
                         this.cancel_recording();
@@ -696,24 +779,29 @@ impl MainView {
                     }
                 }));
 
-            let control = div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(recorder)
-                .when(!is_default && !is_recording, |d| {
-                    d.child(icon_button(
-                        ("reset-hk", idx),
-                        icons::RESET,
-                        true,
-                        cx.listener(move |this, _, _, cx| this.reset_hotkey(action, cx)),
-                    ))
-                });
+            let control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(recorder)
+                    // The slot stays when there is nothing to reset, so the shortcuts line up.
+                    .child(div().flex_none().size(px(26.)).when(
+                        !is_default && !is_recording,
+                        |d| {
+                            d.child(icon_button(
+                                ("reset-hk", idx),
+                                icons::RESET,
+                                true,
+                                cx.listener(move |this, _, _, cx| this.reset_hotkey(action, cx)),
+                            ))
+                        },
+                    ));
 
             let mut item = div().flex().flex_col().child(
                 row(label, subtitle, control)
                     .when(action == HotkeyAction::ToggleOverlay, |r| {
-                        r.min_h(px(42.)).pb(px(0.))
+                        r.min_h(px(42.)).pb(px(if has_subtitle { 7. } else { 0. }))
                     })
                     .when(status_conflict.is_some() && !is_recording, |r| {
                         r.text_color(c(CORAL_SOFT))
@@ -746,8 +834,9 @@ impl MainView {
                                     } else {
                                         OverlayShortcut::RestoreLast
                                     };
-                                    let result = this.core.set_overlay_shortcut(next);
-                                    this.local_result(result, cx);
+                                    this.edit_settings(cx, move |core| {
+                                        core.set_overlay_shortcut(next)
+                                    });
                                 }
                             });
                         },
@@ -768,12 +857,11 @@ impl MainView {
                                 checked,
                                 cx.listener(move |this, _, _, cx| {
                                     if !locked {
-                                        let result = this.core.set_overlay_shortcut(
-                                            OverlayShortcut::Cycle {
+                                        this.edit_settings(cx, move |core| {
+                                            core.set_overlay_shortcut(OverlayShortcut::Cycle {
                                                 skip: checked.then_some(mode),
-                                            },
-                                        );
-                                        this.local_result(result, cx);
+                                            })
+                                        });
                                     }
                                 }),
                             )
@@ -873,8 +961,7 @@ impl MainView {
                 ),
                 segmented("cpu-backend", &options, selected, true, move |backend, _, cx| {
                     entity.update(cx, |this, cx| {
-                        let r = this.core.set_cpu_sensor_backend(backend);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx,move |core| core.set_cpu_sensor_backend(backend));
                     });
                 }),
             )
@@ -921,21 +1008,10 @@ impl MainView {
             enabled,
             !s.bench.running,
             cx.listener(move |this, _, _, cx| {
-                let result = this.core.set_tuning_only(!enabled);
-                this.local_result(result, cx);
+                this.edit_settings(cx, move |core| core.set_tuning_only(!enabled));
             }),
         );
-        let tuning = div()
-            .flex()
-            .items_center()
-            .pl(px(14.))
-            .child(crate::widgets::ico(icons::TUNING_ONLY, 22.).text_color(c(cyan())))
-            .child(
-                row("Tuning only", Some(explanation.into()), toggle)
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .into_any_element();
+        let tuning = row("Tuning only", Some(explanation.into()), toggle).into_any_element();
         // Tuning only can't unload a kernel driver other apps may share, so say it stays.
         let pawnio = self.pawnio_driver_installed().then(|| {
             row(
@@ -1002,9 +1078,11 @@ impl MainView {
                             .group(ICO_HOST)
                             .hover(|st| st.bg(white(0.08)).text_color(c(text())))
                             .child(ico_hover(icons::X, 11., muted(), c(text())))
+                            .tab_index(0)
+                            .focus_visible(crate::widgets::focus_ring)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let r = this.core.unignore_game_exe(&target);
-                                this.local_result(r, cx);
+                                let target = target.clone();
+                                this.edit_settings(cx, move |core| core.unignore_game_exe(&target));
                             })),
                     ),
             );
@@ -1030,8 +1108,7 @@ impl MainView {
                     cx.listener(|this, _, _, cx| {
                         this.pid_field.update(cx, |f, cx| f.set_text("", cx));
                         this.pid_error = None;
-                        let r = this.core.set_manual_pid(None);
-                        this.local_result(r, cx);
+                        this.edit_settings(cx, move |core| core.set_manual_pid(None));
                     }),
                 ))
             });
@@ -1083,8 +1160,7 @@ impl MainView {
                     true,
                     move |mode, _, cx| {
                         entity.update(cx, |this, cx| {
-                            let r = this.core.set_ws_apply_mode(mode);
-                            this.local_result(r, cx);
+                            this.edit_settings(cx, move |core| core.set_ws_apply_mode(mode));
                         });
                     },
                 ),
@@ -1099,9 +1175,6 @@ impl MainView {
         let s = &self.snapshot;
         let svc = s.service_state.as_ref().filter(|_| s.service_connected);
         let can_act = s.service_connected && self.busy.is_none();
-        let at_stock = svc.is_none_or(|v| {
-            matches!(v.active_tuning, millivolt_shared::ActiveTuningState::Stock) && v.daily_paused
-        });
         let crashes = svc.map(|v| v.unclean_stops_24h + v.driver_resets_24h);
         grouped(vec![
             row(
@@ -1119,33 +1192,6 @@ impl MainView {
                         if n >= 2 { CORAL } else { AMBER },
                     ),
                 },
-            )
-            .into_any_element(),
-            row(
-                "Reset GPU to Stock",
-                Some(
-                    "Factory settings now. The everyday profile stays saved and paused at sign-in \
-                     until you turn Undervolt on."
-                        .into(),
-                ),
-                button_sm(
-                    "safety-reset",
-                    "Reset to Stock",
-                    Btn::Secondary,
-                    can_act && !at_stock,
-                    cx.listener(|this, _, _, cx| {
-                        this.run_action(
-                            "reset",
-                            Some("Your GPU is at Stock. The everyday profile is paused"),
-                            cx,
-                            |core| {
-                                core.reset_to_stock(millivolt_shared::GpuSelector::Index(0))
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            },
-                        );
-                    }),
-                ),
             )
             .into_any_element(),
             row(
@@ -1203,6 +1249,22 @@ mod tests {
             recorder_key(&ks("f10", Modifiers::default())),
             RecorderKey::Combo("F10".into())
         );
+        // Windows refuses F12 alone and with Shift, but not with Ctrl.
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        for modifiers in [Modifiers::default(), shift] {
+            assert_eq!(recorder_key(&ks("f12", modifiers)), RecorderKey::Reserved);
+        }
+        assert_eq!(
+            recorder_key(&ks("f12", ctrl_shift)),
+            RecorderKey::Combo("Ctrl+Shift+F12".into())
+        );
+        assert_eq!(
+            recorder_key(&ks("f13", Modifiers::default())),
+            RecorderKey::Combo("F13".into())
+        );
         assert_eq!(
             recorder_key(&ks(
                 "pageup",
@@ -1245,7 +1307,7 @@ mod tests {
             platform: true,
             ..Default::default()
         };
-        for key in ["a", "7", "f24", "insert", "space", "tab", "`", "end"] {
+        for key in ["a", "7", "f24", "insert", "space", "tab", "end"] {
             let RecorderKey::Combo(combo) = recorder_key(&ks(key, mods)) else {
                 panic!("{key} should record");
             };

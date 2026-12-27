@@ -538,7 +538,7 @@ impl Card<'_> {
         if mark || badge.mark_is_unit {
             self.items.push(Item::Mark {
                 x: end + badge.mark_gap(),
-                cy: self.y + ROW * 0.5,
+                baseline: base,
                 ink: mark_ink,
             });
         }
@@ -587,7 +587,7 @@ impl Card<'_> {
         let font = if self.badge_width(badge, &badge.label, Font::Strong, mark) <= room {
             Font::Strong
         } else {
-            Font::BarStrong
+            Font::StrongSmall
         };
         let label = if self.badge_width(badge, &badge.label, font, mark) <= room {
             badge.label.clone()

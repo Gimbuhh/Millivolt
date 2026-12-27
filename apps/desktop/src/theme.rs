@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{App, Background, Hsla, Pixels, Rgba, SharedString, px, rgb};
-use millivolt_shared::AppTheme;
+use millivolt_shared::{AppAccent, AppTheme};
 
 static UI_FONT: OnceLock<SharedString> = OnceLock::new();
 
@@ -69,32 +69,35 @@ pub fn ui_font() -> SharedString {
 /// Active desktop theme (always read and written on the GPUI UI thread).
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 
-fn theme_to_u8(theme: AppTheme) -> u8 {
-    match theme {
-        AppTheme::Glacial => 0,
-        AppTheme::Graphite => 1,
-        AppTheme::Obsidian => 2,
-        AppTheme::Classic => 3,
-    }
+pub fn set_active_theme(theme: AppTheme, accent: AppAccent) {
+    ACTIVE_THEME.store(
+        (accent as u8) * 2 + u8::from(theme == AppTheme::Light),
+        Ordering::Relaxed,
+    );
 }
 
-fn theme_from_u8(v: u8) -> AppTheme {
-    match v {
-        1 => AppTheme::Graphite,
-        2 => AppTheme::Obsidian,
-        3 => AppTheme::Classic,
-        _ => AppTheme::Glacial,
-    }
+pub fn appearance_index() -> usize {
+    usize::from(ACTIVE_THEME.load(Ordering::Relaxed))
 }
 
-/// Set the theme used for subsequent UI rendering.
-pub fn set_active_theme(theme: AppTheme) {
-    ACTIVE_THEME.store(theme_to_u8(theme), Ordering::Relaxed);
-}
-
-/// Currently active desktop theme.
 pub fn active_theme() -> AppTheme {
-    theme_from_u8(ACTIVE_THEME.load(Ordering::Relaxed))
+    if appearance_index() % 2 == 1 {
+        AppTheme::Light
+    } else {
+        AppTheme::Dark
+    }
+}
+
+pub const fn accent_color(mode: AppTheme, accent: AppAccent) -> u32 {
+    match (mode, accent) {
+        (AppTheme::Dark, accent) => accent.on_dark(),
+        (AppTheme::Light, AppAccent::Jade) => 0x177059,
+        (AppTheme::Light, AppAccent::Glacier) => 0x27688d,
+        (AppTheme::Light, AppAccent::Lavender) => 0x70519a,
+    }
+}
+pub fn accent() -> u32 {
+    accent_color(active_theme(), AppAccent::ALL[appearance_index() / 2])
 }
 
 /// Colour, surface and control-shape tokens for one desktop theme.
@@ -116,10 +119,7 @@ pub struct Palette {
     pub muted: u32,
     pub faint: u32,
     pub section: u32,
-    pub gpu_accent: u32,
     pub cpu_accent: u32,
-    pub cyan: u32,
-    pub mint: u32,
     pub line_hex: u32,
     pub line_alpha: f32,
     pub line_strong_hex: u32,
@@ -131,180 +131,79 @@ pub struct Palette {
     pub primary_text: u32,
     pub secondary_hover_hex: u32,
     pub secondary_hover_alpha: f32,
-    pub glacial_logo: bool,
-    pub show_wire: bool,
-    pub wire_start: u32,
-    pub wire_end: u32,
     pub wire_alpha: f32,
 }
 
-const GLACIAL_PALETTE: Palette = Palette {
-    app_bg: 0x080A0E,
-    mica_tint: 0.91,
-    card: 0x121A26,
-    card_alpha: 0.68,
-    inset: 0x090E16,
-    sidebar_bg: 0x111720,
-    sidebar_alpha: 0.55,
-    menu_bg: 0x171C24,
-    notice_bg: 0x1F2630,
-    tooltip_bg: 0x1E242E,
-    text: 0xE2EAF6,
-    text_strong: 0xEEF3FB,
-    text_soft: 0xC2CFE1,
-    muted: 0xACB8CA,
-    faint: 0x899BB4,
-    section: 0xD9E6F8,
-    gpu_accent: 0x9CDAFF,
-    cpu_accent: 0xCAB9FF,
-    cyan: 0xACD8FF,
-    mint: 0x68DCC1,
-    line_hex: 0xC8DFFF,
-    line_alpha: 0.105,
-    line_strong_hex: 0xC8DFFF,
-    line_strong_alpha: 0.24,
-    card_radius: 16.,
-    control_radius: 999.,
-    goal_radius: 20.,
-    primary_hover: 0xC9E8FF,
-    primary_text: 0x04202D,
-    secondary_hover_hex: 0x324760,
-    secondary_hover_alpha: 1.0,
-    glacial_logo: true,
-    show_wire: true,
-    wire_start: 0x689BFF,
-    wire_end: 0xC4E8FF,
-    wire_alpha: 1.0,
-};
-
-const GRAPHITE_PALETTE: Palette = Palette {
-    app_bg: 0x15181D,
-    mica_tint: 0.96,
-    card: 0x1E2229,
-    card_alpha: 0.88,
-    inset: 0x0E1217,
-    sidebar_bg: 0x111419,
-    sidebar_alpha: 0.72,
-    menu_bg: 0x1E2229,
-    notice_bg: 0x232831,
-    tooltip_bg: 0x232831,
-    text: 0xE4E8EE,
-    text_strong: 0xF1F4F7,
-    text_soft: 0xC9D1DB,
-    muted: 0xB9C1CD,
-    faint: 0xA1ABB9,
-    section: 0xC2CAD6,
-    gpu_accent: 0x7CA6C9,
-    cpu_accent: 0x9A96B8,
-    cyan: 0x76CFF8,
-    mint: 0x34D399,
-    line_hex: 0xFFFFFF,
-    line_alpha: 0.095,
-    line_strong_hex: 0xFFFFFF,
-    line_strong_alpha: 0.14,
+const DARK: Palette = Palette {
+    app_bg: 0x171717,
+    mica_tint: 1.,
+    card: 0x202020,
+    card_alpha: 1.,
+    inset: 0x101010,
+    sidebar_bg: 0x101010,
+    sidebar_alpha: 1.,
+    menu_bg: 0x242424,
+    notice_bg: 0x292929,
+    tooltip_bg: 0x303030,
+    text: 0xeeeeee,
+    text_strong: 0xf5f5f5,
+    text_soft: 0xcccccc,
+    muted: 0xbbbbbb,
+    faint: 0xa0a0a0,
+    section: 0xeeeeee,
+    cpu_accent: 0xc4b5fd,
+    line_hex: 0x333333,
+    line_alpha: 1.,
+    line_strong_hex: 0x535353,
+    line_strong_alpha: 1.,
     card_radius: 12.,
-    control_radius: 8.,
+    control_radius: 6.,
     goal_radius: 12.,
-    primary_hover: 0x95DCFA,
-    primary_text: 0x04202D,
-    secondary_hover_hex: 0xFFFFFF,
-    secondary_hover_alpha: 0.12,
-    glacial_logo: false,
-    show_wire: true,
-    wire_start: 0x4E85B3,
-    wire_end: 0x76CFF8,
-    wire_alpha: 0.62,
+    primary_hover: 0xdddddd,
+    primary_text: 0x101010,
+    secondary_hover_hex: 0x383838,
+    secondary_hover_alpha: 1.,
+    wire_alpha: 1.,
 };
-
-const OBSIDIAN_PALETTE: Palette = Palette {
-    app_bg: 0x0D1015,
-    mica_tint: 0.62,
-    card: 0x161B23,
-    card_alpha: 0.78,
-    inset: 0x0E1217,
-    sidebar_bg: 0x0A0D12,
-    sidebar_alpha: 0.48,
-    menu_bg: 0x171C24,
-    notice_bg: 0x1F2630,
-    tooltip_bg: 0x1E242E,
-    text: 0xE4E8EE,
-    text_strong: 0xF1F4F7,
-    text_soft: 0xC9D1DB,
-    muted: 0x8B95A4,
-    faint: 0x7C8796,
-    section: 0xAEB7C3,
-    gpu_accent: 0x7CA6C9,
-    cpu_accent: 0x9A96B8,
-    cyan: 0x38BDF8,
-    mint: 0x34D399,
-    line_hex: 0xFFFFFF,
-    line_alpha: 0.065,
-    line_strong_hex: 0xFFFFFF,
-    line_strong_alpha: 0.11,
+const LIGHT: Palette = Palette {
+    app_bg: 0xfdfcf8,
+    mica_tint: 1.,
+    card: 0xffffff,
+    card_alpha: 1.,
+    inset: 0xf2f3ee,
+    sidebar_bg: 0xf2f3ee,
+    sidebar_alpha: 1.,
+    menu_bg: 0xffffff,
+    notice_bg: 0xffffff,
+    tooltip_bg: 0xffffff,
+    text: 0x233f40,
+    text_strong: 0x193637,
+    text_soft: 0x344e50,
+    muted: 0x54666a,
+    faint: 0x617374,
+    section: 0x193637,
+    cpu_accent: 0x695498,
+    line_hex: 0xdae1de,
+    line_alpha: 1.,
+    line_strong_hex: 0xb4c3be,
+    line_strong_alpha: 1.,
     card_radius: 12.,
-    control_radius: 8.,
+    control_radius: 6.,
     goal_radius: 12.,
-    primary_hover: 0x5CCBF9,
-    primary_text: 0x04202D,
-    secondary_hover_hex: 0xFFFFFF,
-    secondary_hover_alpha: 0.12,
-    glacial_logo: false,
-    show_wire: true,
-    wire_start: 0x38BDF8,
-    wire_end: 0x34D399,
-    wire_alpha: 0.68,
+    primary_hover: 0x305752,
+    primary_text: 0xffffff,
+    secondary_hover_hex: 0xe5ebe5,
+    secondary_hover_alpha: 1.,
+    wire_alpha: 1.,
 };
-
-const CLASSIC_PALETTE: Palette = Palette {
-    app_bg: 0x0D1015,
-    mica_tint: 0.62,
-    card: 0x161B23,
-    card_alpha: 0.78,
-    inset: 0x0E1217,
-    sidebar_bg: 0x0A0D12,
-    sidebar_alpha: 0.48,
-    menu_bg: 0x171C24,
-    notice_bg: 0x1F2630,
-    tooltip_bg: 0x1E242E,
-    text: 0xE4E8EE,
-    text_strong: 0xF1F4F7,
-    text_soft: 0xC9D1DB,
-    muted: 0x8B95A4,
-    faint: 0x7C8796,
-    section: 0xAEB7C3,
-    gpu_accent: 0x7CA6C9,
-    cpu_accent: 0x9A96B8,
-    cyan: 0x38BDF8,
-    mint: 0x34D399,
-    line_hex: 0xFFFFFF,
-    line_alpha: 0.065,
-    line_strong_hex: 0xFFFFFF,
-    line_strong_alpha: 0.11,
-    card_radius: 12.,
-    control_radius: 8.,
-    goal_radius: 12.,
-    primary_hover: 0x5CCBF9,
-    primary_text: 0x04202D,
-    secondary_hover_hex: 0xFFFFFF,
-    secondary_hover_alpha: 0.12,
-    glacial_logo: false,
-    show_wire: false,
-    wire_start: 0x38BDF8,
-    wire_end: 0x34D399,
-    wire_alpha: 0.0,
-};
-
 impl Palette {
-    pub const fn for_theme(theme: AppTheme) -> &'static Self {
+    pub fn for_theme(theme: AppTheme) -> &'static Self {
         match theme {
-            AppTheme::Glacial => &GLACIAL_PALETTE,
-            AppTheme::Graphite => &GRAPHITE_PALETTE,
-            AppTheme::Obsidian => &OBSIDIAN_PALETTE,
-            AppTheme::Classic => &CLASSIC_PALETTE,
+            AppTheme::Light => &LIGHT,
+            AppTheme::Dark => &DARK,
         }
     }
 }
-
 /// Active theme's palette.
 pub fn palette() -> &'static Palette {
     Palette::for_theme(active_theme())
@@ -360,7 +259,7 @@ pub fn section() -> u32 {
 }
 
 pub fn gpu_accent() -> u32 {
-    palette().gpu_accent
+    accent()
 }
 
 pub fn cpu_accent() -> u32 {
@@ -368,11 +267,11 @@ pub fn cpu_accent() -> u32 {
 }
 
 pub fn cyan() -> u32 {
-    palette().cyan
+    accent()
 }
 
 pub fn mint() -> u32 {
-    palette().mint
+    accent()
 }
 
 // Theme-invariant semantic constants.
@@ -382,15 +281,35 @@ pub const AMBER_TEXT: u32 = 0xFDE68A;
 pub const CORAL: u32 = 0xF87171;
 pub const CORAL_SOFT: u32 = 0xFCA5A5;
 pub const SLATE: u32 = 0x94A3B8;
-/// A switch that is on, in every theme. Glacial's and Graphite's pale selection blue looked
-/// washed out on a filled track.
-pub const SWITCH_ON: u32 = 0x38BDF8;
+/// Tracks of a switch, off and on. The thumb is white in both modes, so the tracks are dark enough
+/// for it: **Dark** uses a deeper shade of the accent than its other controls.
+pub const fn switch_tracks(mode: AppTheme, accent: AppAccent) -> (u32, u32) {
+    match (mode, accent) {
+        (AppTheme::Dark, AppAccent::Jade) => (0x3c3c3c, 0x2f8f73),
+        (AppTheme::Dark, AppAccent::Glacier) => (0x3c3c3c, 0x3f86ad),
+        (AppTheme::Dark, AppAccent::Lavender) => (0x3c3c3c, 0x8468b8),
+        (AppTheme::Light, accent) => (0x838a87, accent_color(AppTheme::Light, accent)),
+    }
+}
+pub fn active_switch_tracks() -> (u32, u32) {
+    switch_tracks(active_theme(), AppAccent::ALL[appearance_index() / 2])
+}
 /// Windows 11 caption close-button hover red.
 pub const CLOSE_RED: u32 = 0xC42B1C;
 
 /// Opaque colour from a `0xRRGGBB` value.
 pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
+    let ink = if active_theme() == AppTheme::Light {
+        match hex {
+            AMBER | AMBER_TEXT => 0x905000,
+            CORAL | CORAL_SOFT => 0xb12f38,
+            SLATE | MEM_ACCENT => 0x506075,
+            _ => hex,
+        }
+    } else {
+        hex
+    };
+    rgb(ink).into()
 }
 
 /// `0xRRGGBB` with an alpha in `0.0..=1.0`.
@@ -402,7 +321,7 @@ pub fn ca(hex: u32, alpha: f32) -> Hsla {
 
 /// White at the given alpha (hairlines, hover fills).
 pub fn white(alpha: f32) -> Hsla {
-    ca(0xFFFFFF, alpha)
+    ca(text_strong(), alpha)
 }
 
 /// Hairline used between rows and around cards.
@@ -444,91 +363,34 @@ pub fn goal_radius() -> Pixels {
     px(palette().goal_radius)
 }
 
-/// Selected surface for Trace glass (Glacial) or crisp elevated fill (Graphite / Obsidian / Classic).
-pub fn glass() -> Background {
-    match active_theme() {
-        AppTheme::Glacial => gpui::linear_gradient(
-            155.,
-            gpui::linear_color_stop(c(0x31445E), 0.),
-            gpui::linear_color_stop(c(0x152031), 0.78),
-        ),
-        AppTheme::Graphite => c(0x28303B).into(),
-        AppTheme::Obsidian | AppTheme::Classic => ca(0x38BDF8, 0.14).into(),
-    }
-}
-
-/// Primary button fill: ice gradient in Glacial, solid accent in other themes.
 pub fn ice() -> Background {
-    match active_theme() {
-        AppTheme::Glacial => gpui::linear_gradient(
-            155.,
-            gpui::linear_color_stop(c(0xDBF0FF), 0.),
-            gpui::linear_color_stop(c(0x97CAFF), 1.),
-        ),
-        AppTheme::Graphite => c(GRAPHITE_PALETTE.cyan).into(),
-        AppTheme::Obsidian => c(OBSIDIAN_PALETTE.cyan).into(),
-        AppTheme::Classic => c(CLASSIC_PALETTE.cyan).into(),
-    }
+    c(text_strong()).into()
 }
-
-/// Secondary button fill.
 pub fn secondary_btn_bg() -> Background {
-    match active_theme() {
-        AppTheme::Glacial => glass(),
-        AppTheme::Graphite => white(0.08).into(),
-        AppTheme::Obsidian | AppTheme::Classic => white(0.07).into(),
-    }
+    c(palette().notice_bg).into()
 }
-
-/// Secondary button border.
 pub fn secondary_btn_border() -> Hsla {
-    match active_theme() {
-        AppTheme::Glacial => ca(cyan(), 0.32),
-        AppTheme::Graphite => white(0.11),
-        AppTheme::Obsidian | AppTheme::Classic => white(0.08),
-    }
+    line_strong()
 }
-
 /// Secondary button hover fill.
 pub fn secondary_btn_hover() -> Hsla {
     let p = palette();
     ca(p.secondary_hover_hex, p.secondary_hover_alpha)
 }
 
-/// Active segment fill inside a segmented control.
+/// Selected segment. It has no accent line, so **Light** sets it apart with white.
 pub fn segmented_active_bg() -> Background {
-    match active_theme() {
-        AppTheme::Glacial => glass(),
-        AppTheme::Graphite => c(0x28303B).into(),
-        AppTheme::Obsidian | AppTheme::Classic => c(0x252D38).into(),
-    }
+    c(if active_theme() == AppTheme::Dark {
+        0x383838
+    } else {
+        0xffffff
+    })
+    .into()
 }
-
-/// Active border for sidebar nav pills and Tuning goal rows.
-pub fn active_border() -> Hsla {
-    match active_theme() {
-        AppTheme::Glacial => ca(cyan(), 0.44),
-        AppTheme::Graphite => white(0.12),
-        AppTheme::Obsidian | AppTheme::Classic => ca(OBSIDIAN_PALETTE.cyan, 0.30),
-    }
-}
-
-/// Subtle top-right ambient window glow (Glacial only).
-pub fn ambient_glow() -> Option<Background> {
-    match active_theme() {
-        AppTheme::Glacial => Some(gpui::linear_gradient(
-            215.,
-            gpui::linear_color_stop(ca(0x254375, 0.42), 0.),
-            gpui::linear_color_stop(ca(0x142035, 0.), 0.48),
-        )),
-        AppTheme::Graphite | AppTheme::Obsidian | AppTheme::Classic => None,
-    }
-}
-
 /// Wire surface gradient endpoints and alpha scale for the Tuning hero.
 pub fn wire_stops() -> (u32, u32, f32) {
     let p = palette();
-    (p.wire_start, p.wire_end, p.wire_alpha)
+    (muted(), accent(), p.wire_alpha)
 }
 
 pub fn menu_bg() -> Hsla {
@@ -543,71 +405,30 @@ pub fn tooltip_bg() -> Hsla {
     c(palette().tooltip_bg)
 }
 
-/// Short human-readable label for Settings.
-pub fn theme_label(theme: AppTheme) -> &'static str {
-    match theme {
-        AppTheme::Glacial => "Glacial",
-        AppTheme::Graphite => "Graphite",
-        AppTheme::Obsidian => "Obsidian",
-        AppTheme::Classic => "Classic",
-    }
-}
-
-/// One-line description shown under the App theme setting.
-pub fn theme_description(theme: AppTheme) -> &'static str {
-    match theme {
-        AppTheme::Glacial => "Near-black surfaces, ice-blue glass and ambient glow.",
-        AppTheme::Graphite => "Neutral charcoal surfaces with high-contrast text.",
-        AppTheme::Obsidian => "Dark surfaces with cyan and mint accents.",
-        AppTheme::Classic => "The original look with Mica, crisp cards and a plain status panel.",
-    }
-}
-
-/// One-line description shown under the Overlay theme setting.
-pub fn overlay_theme_description(choice: Option<AppTheme>) -> &'static str {
-    match choice {
-        None => "Follows the app theme.",
-        Some(AppTheme::Glacial) => "Near-black slate card with subtle cool accents.",
-        Some(AppTheme::Graphite) => "Neutral charcoal card with soft cyan accents.",
-        Some(AppTheme::Obsidian | AppTheme::Classic) => {
-            "Smoked obsidian glass with neutral white graph."
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn palettes_match_each_themes_visual_identity() {
-        let g = Palette::for_theme(AppTheme::Glacial);
-        let gr = Palette::for_theme(AppTheme::Graphite);
-        let ob = Palette::for_theme(AppTheme::Obsidian);
-        let cl = Palette::for_theme(AppTheme::Classic);
-
-        assert_eq!(g.app_bg, 0x080A0E);
-        assert!(g.glacial_logo);
-        assert!(g.show_wire);
-        assert!(g.control_radius > 500.);
-
-        assert_eq!(gr.app_bg, 0x15181D);
-        assert_eq!(gr.cyan, 0x76CFF8);
-        assert!(!gr.glacial_logo);
-        assert!(gr.show_wire);
-        assert_eq!(gr.control_radius, 8.);
-
-        assert_eq!(ob.app_bg, 0x0D1015);
-        assert_eq!(ob.cyan, 0x38BDF8);
-        assert_eq!(ob.mint, 0x34D399);
-        assert!(!ob.glacial_logo);
-        assert!(ob.show_wire);
-
-        assert_eq!(cl.app_bg, 0x0D1015);
-        assert_eq!(cl.mica_tint, 0.62);
-        assert_eq!(cl.cyan, 0x38BDF8);
-        assert_eq!(cl.mint, 0x34D399);
-        assert!(!cl.glacial_logo);
-        assert!(!cl.show_wire);
+#[test]
+fn the_white_switch_thumb_stands_out_on_every_track() {
+    let luminance = |hex: u32| {
+        let channel = |shift: u32| {
+            let v = ((hex >> shift) & 0xff) as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    };
+    for mode in AppTheme::ALL {
+        for accent in AppAccent::ALL {
+            let (off, on) = switch_tracks(mode, accent);
+            for track in [off, on] {
+                let contrast = 1.05 / (luminance(track) + 0.05);
+                assert!(
+                    contrast >= 3.,
+                    "{mode:?} {accent:?} {track:06x}: {contrast}"
+                );
+            }
+        }
     }
 }

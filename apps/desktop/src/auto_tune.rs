@@ -8,7 +8,7 @@ use crate::{
     view::{MainView, NavTab, short_gpu_name},
     widgets::{
         Btn, badge, banner, banner_text, button, button_sm, centered_label, group, grouped, ico,
-        icon_button, icons, page_header, row, section_label_with, segmented, star_button, switch,
+        icon_button, icons, page_header, section_label_with, segmented, star_button, switch,
     },
 };
 use gpui::{
@@ -310,7 +310,7 @@ fn intro() -> Div {
     let steps = [
         (
             "Measure Stock",
-            "Cold Current measures performance and power in the background.",
+            "Cold Current measures speed and power.",
             vec![(
                 cyan(),
                 vec![
@@ -330,7 +330,7 @@ fn intro() -> Div {
         ),
         (
             "Tune voltage and clock speed",
-            "Millivolt tests different settings under changing loads.",
+            "Millivolt varies the load to test each setting.",
             vec![
                 (
                     SLATE,
@@ -344,7 +344,7 @@ fn intro() -> Div {
         ),
         (
             "Verify and compare",
-            "See how the tested profile compares with Stock in FPS and watts.",
+            "Compare FPS and watts with Stock.",
             vec![
                 (SLATE, vec![(0., 0.1), (0.65, 0.1)]),
                 (cyan(), vec![(0., 0.27), (0.8, 0.27)]),
@@ -360,7 +360,8 @@ fn intro() -> Div {
             .map(|(i, (label, desc, lines))| {
                 line_up()
                     .px(px(18.))
-                    .py(px(17.))
+                    .min_h(px(82.))
+                    .py(px(6.))
                     .gap(px(16.))
                     .child(
                         div()
@@ -395,7 +396,7 @@ fn intro() -> Div {
             })
             .collect(),
     )
-    .mt(px(18.))
+    .debug_selector(|| "tune-steps".into())
 }
 /// `power` reads a change within the measurement noise as [`SAME_POWER_AS_STOCK`].
 fn comparison(
@@ -602,11 +603,13 @@ impl MainView {
             Btn::Secondary,
             self.busy.is_none() && !is_saved,
             cx.listener(move |this, _, _, cx| {
-                match this.core.save_auto_tune_profile(&to_save) {
-                    Ok(message) => this.show_notice(message, cx),
-                    Err(e) => this.toast_error = Some(e),
-                }
-                this.refresh(cx);
+                let profile = to_save.clone();
+                this.background_action(
+                    "save-auto-profile",
+                    cx,
+                    move |core| core.save_auto_tune_profile(&profile),
+                    |this, message, cx| this.show_notice(message, cx),
+                );
             }),
         )
     }
@@ -631,14 +634,11 @@ impl MainView {
             .flex_col()
             .gap(px(10.))
             .child(
-                line_up()
-                    .child(
-                        title(heading)
-                            .h(px(22.))
-                            .line_height(crate::theme::cap_centered_line_height(19., 22.))
-                            .text_size(px(19.)),
-                    )
-                    .child(badge("Verification passed", mint())),
+                div().relative().overflow_hidden().rounded(px(12.)).bg(c(0x173434))
+                .child(crate::alpine::landscape(result.goals.first().copied().map_or(1,goal_display_rank)))
+                .child(div().relative().px(px(15.)).py(px(16.)).flex().flex_col().gap(px(4.)).text_color(c(0xffffff))
+                .child(div().font_family("Georgia").text_size(px(23.)).child(heading))
+                .child(div().text_size(px(12.)).child("Verification passed"))),
             )
             .child(note(detail))
             .child(settings(&result.profile))
@@ -782,12 +782,14 @@ impl MainView {
                 Err(e) => self.toast_error = Some(e),
             }
         } else {
-            match self.core.review_stability(old, symptom) {
-                Ok(review) => {
-                    self.tune_confirm = Some(Confirm::Reviewed(old.clone(), Box::new(review)));
+            let old = old.clone();
+            self.background_action("stability-review",cx,move |core| {
+                core.review_stability(&old,symptom).map(|review|(old,review))
+            },|this,(old,review),_| {
+                if matches!(&this.tune_confirm,Some(Confirm::Improve(profile)) if profile == &old) {
+                    this.tune_confirm=Some(Confirm::Reviewed(old,Box::new(review)));
                 }
-                Err(e) => self.toast_error = Some(e),
-            }
+            });
         }
         cx.notify();
     }
@@ -805,8 +807,7 @@ impl MainView {
             true,
             move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let r = this.core.set_results_view(v);
-                    this.local_result(r, cx);
+                    this.edit_settings(cx, move |core| core.set_results_view(v));
                 });
             },
         )
@@ -868,7 +869,7 @@ impl MainView {
             return Some("Wait for the component update to finish.");
         }
         if self.snapshot.bench.paused.is_some() {
-            return Some("Finish or discard the paused benchmark first.");
+            return Some("Resume or finish the paused benchmark first.");
         }
         if !s.reference_curve_stored && s.active_tuning != ActiveTuningState::Stock {
             return Some("Return to Stock to capture your first reference curve.");
@@ -903,20 +904,19 @@ impl MainView {
         panel()
             .child(
                 line_up()
-                    .child(title(heading))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(title(heading))
+                            .child(note(detail)),
+                    )
                     .child(self.profile_backup_buttons(cx)),
             )
-            .child(note(detail))
             .when_some(self.import_preview_note(), |d, preview| d.child(preview))
-    }
-
-    pub fn load_tune_history(&mut self) {
-        self.tune_history = self.core.auto_tune_history();
-        if let Some(id) = &self.expanded_tune_run
-            && !self.tune_history.iter().any(|r| &r.id == id)
-        {
-            self.expanded_tune_run = None;
-        }
     }
 
     fn export_tune_record(&mut self, owner: isize, record: AutoTuneRecord, cx: &mut Context<Self>) {
@@ -931,16 +931,6 @@ impl MainView {
                 this.export_result(this.core.export_auto_tune_record(&record_id, &path), cx)
             },
         );
-    }
-
-    fn delete_tune_record(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Err(e) = self.core.delete_auto_tune_record(&id) {
-            self.toast_error = Some(e);
-        } else {
-            self.show_notice("Removed past Auto-tune run", cx);
-        }
-        self.load_tune_history();
-        cx.notify();
     }
 
     /// Completed Auto-tune runs archived on disk. Each run expands to show the full verified
@@ -1009,6 +999,8 @@ impl MainView {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(crate::widgets::focus_ring)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.expanded_tune_run.as_deref() == Some(toggle_id.as_str()) {
                                 this.expanded_tune_run = None;
@@ -1067,7 +1059,10 @@ impl MainView {
                             icons::TRASH,
                             self.busy.is_none(),
                             cx.listener(move |this, _, _, cx| {
-                                this.delete_tune_record(delete_id.clone(), cx)
+                                this.request_delete(
+                                    crate::view::DeleteItem::Search(delete_id.clone()),
+                                    cx,
+                                )
                             }),
                         )),
                 );
@@ -1124,19 +1119,23 @@ impl MainView {
                         starred,
                         self.busy.is_none() && (starred || !favorites_full),
                         cx.listener(move |this, _, _, cx| {
-                            let res = match (&saved, starred) {
-                                (Some(sid), true) => this.core.toggle_favorite(sid).map(|_| None),
-                                _ => this
-                                    .core
-                                    .save_archived_auto_tune_favorite(&star_rec_id, index)
-                                    .map(Some),
-                            };
-                            match res {
-                                Ok(Some(message)) => this.show_notice(message, cx),
-                                Ok(None) => {}
-                                Err(e) => this.toast_error = Some(e),
-                            }
-                            this.refresh(cx);
+                            let star_rec_id = star_rec_id.clone();
+                            let saved = saved.clone();
+                            this.background_action(
+                                "favorite-result",
+                                cx,
+                                move |core| match (&saved, starred) {
+                                    (Some(sid), true) => core.toggle_favorite(sid).map(|_| None),
+                                    _ => core
+                                        .save_archived_auto_tune_favorite(&star_rec_id, index)
+                                        .map(Some),
+                                },
+                                |this, message, cx| {
+                                    if let Some(message) = message {
+                                        this.show_notice(message, cx)
+                                    }
+                                },
+                            );
                         }),
                     );
                     let actions = div().flex().gap(px(8.)).child(save_btn).child(fav_btn);
@@ -1231,25 +1230,57 @@ impl MainView {
         let chosen = self.tune_goal_list();
         let mut goal_indices: Vec<usize> = (0..Goal::ALL.len()).collect();
         goal_indices.sort_by_key(|&i| goal_display_rank(Goal::ALL[i]));
-        let mut rows: Vec<gpui::AnyElement> = goal_indices
+        let rows: Vec<gpui::AnyElement> = goal_indices
             .into_iter()
             .map(|i| {
                 let g = Goal::ALL[i];
                 let on = self.tune_goals[i];
-                row(
-                    g.name(),
-                    Some(goal_note(g).into()),
-                    switch(
-                        SharedString::from(format!("tune-goal-{i}")),
-                        on,
-                        self.busy.is_none(),
-                        cx.listener(move |this, _, _, cx| {
-                            this.tune_goals[i] = !on;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .into_any_element()
+                div()
+                    .relative()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(gpui::rgb(0x162e33))
+                    .child(crate::alpine::landscape(goal_display_rank(g)))
+                    .child(
+                        line_up()
+                            .relative()
+                            .min_h(px(76.))
+                            .px(px(18.))
+                            .py(px(8.))
+                            .rounded(px(12.))
+                            .bg(gpui::rgba(0x00000030))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_color(gpui::rgb(0xffffff))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(15.))
+                                            .child(g.name()),
+                                    )
+                                    .child(div().mt(px(3.)).text_size(px(12.)).child(goal_note(g))),
+                            )
+                            // The outline keeps the track apart from artwork in its own color.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(gpui::white().opacity(0.7))
+                                    .child(switch(
+                                        SharedString::from(format!("tune-goal-{i}")),
+                                        on,
+                                        self.busy.is_none(),
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.tune_goals[i] = !on;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
             })
             .collect();
         let summary = match chosen.len() {
@@ -1264,23 +1295,28 @@ impl MainView {
                 }
             ),
         };
-        rows.push(
-            div()
-                .px(px(14.))
-                .py(px(10.))
-                .text_size(px(12.))
-                .text_color(c(if chosen.is_empty() {
-                    AMBER_TEXT
-                } else {
-                    muted()
-                }))
-                .child(summary)
-                .into_any_element(),
-        );
         div()
             .mt(px(18.))
-            .child(title("Which results do you want?").mb(px(8.)))
-            .child(grouped(rows))
+            .child(crate::alpine::heading("Choose results").mb(px(10.)))
+            .child(
+                div()
+                    .debug_selector(|| "tune-goals".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .text_size(px(12.))
+                    .text_color(c(if chosen.is_empty() {
+                        AMBER_TEXT
+                    } else {
+                        muted()
+                    }))
+                    .child(summary),
+            )
     }
 
     fn tune_button(
@@ -1334,12 +1370,6 @@ impl MainView {
             })
         }));
         let gpu = self.snapshot.telemetry.as_ref().map(|s| &s.gpu);
-        let temp = gpu
-            .and_then(|g| g.temp_c)
-            .map_or("n/a".into(), |v| format!("{v:.0}\u{b0}C"));
-        let power = gpu
-            .and_then(|g| g.power_w)
-            .map_or("n/a".into(), |v| format!("{v:.0} W"));
         let mhz = gpu
             .and_then(|g| g.clock_mhz)
             .map_or("n/a".into(), |v| format!("{v} MHz"));
@@ -1353,12 +1383,30 @@ impl MainView {
                         line_up()
                             .child(badge("Cold Current \u{b7} Background", AMBER))
                             .child(
-                                note(format!(
-                                    "Elapsed {}",
-                                    clock(self.core.bench_elapsed().as_secs() as u32)
-                                ))
-                                .h(px(22.))
-                                .line_height(crate::theme::cap_centered_line_height(12., 22.)),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(
+                                        note(format!(
+                                            "Elapsed {}",
+                                            clock(self.core.bench_elapsed().as_secs() as u32)
+                                        ))
+                                        .h(px(26.))
+                                        .line_height(
+                                            crate::theme::cap_centered_line_height(12., 26.),
+                                        ),
+                                    )
+                                    .child(button_sm(
+                                        "tune-stop",
+                                        "Stop",
+                                        Btn::Secondary,
+                                        true,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.core.abort_benchmark();
+                                            cx.notify();
+                                        }),
+                                    )),
                             ),
                     )
                     .child(title(heading).text_size(px(19.)))
@@ -1379,23 +1427,7 @@ impl MainView {
                     .when_some(profile, |d, p| d.child(settings(p))),
             )
             .child(self.curve(profile))
-            .child(
-                line_up()
-                    .mt(px(16.))
-                    .child(metric("GPU temperature", temp))
-                    .child(metric("GPU power", power))
-                    .child(metric("GPU clock", mhz))
-                    .child(button(
-                        "tune-stop",
-                        "Stop",
-                        Btn::Danger,
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.core.abort_benchmark();
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child(panel().child(self.live_readings("GPU clock", mhz).pt(px(0.)).border_t_0()))
     }
 
     pub fn render_auto_tune(&self, cx: &mut Context<Self>) -> Div {
@@ -1425,7 +1457,7 @@ impl MainView {
                     this.tune_history_open = !this.tune_history_open;
                     this.scroll_tab_to_top(NavTab::AutoTune);
                     if this.tune_history_open {
-                        this.load_tune_history();
+                        this.reload_history(cx);
                         if this.expanded_tune_run.is_none() {
                             this.expanded_tune_run =
                                 this.tune_history.first().map(|r| r.id.clone());
@@ -1623,6 +1655,7 @@ impl MainView {
                     .when_some(length, |d, text| d.child(note(text)))
                     .child(
                         line_up()
+                            .justify_end()
                             .child(button(
                                 "tune-cancel",
                                 "Cancel",
@@ -1666,11 +1699,17 @@ impl MainView {
                     AMBER_TEXT,
                 );
                 page = page
-                    .child(intro())
-                    .child(self.tune_goal_picker(cx))
+                    .child(crate::alpine::paired(
+                        self.split_tuning,
+                        div()
+                            .mt(px(18.))
+                            .child(crate::alpine::heading("How it works").mb(px(10.)))
+                            .child(intro()),
+                        self.tune_goal_picker(cx),
+                    ))
                     .child(
                         div()
-                            .mt(px(17.))
+                            .mt(px(16.))
                             .text_size(px(12.5))
                             .text_color(c(muted()))
                             .flex()
@@ -1679,8 +1718,7 @@ impl MainView {
                             .child(warning),
                     )
                     .child(
-                        line_up()
-                            .mt(px(18.))
+                        crate::alpine::action_bar()
                             .child(
                                 div()
                                     .flex_1()
@@ -1787,16 +1825,21 @@ impl MainView {
                         starred,
                         self.busy.is_none() && (starred || !favorites_full),
                         cx.listener(move |this, _, _, cx| {
-                            let result = match (&saved, starred) {
-                                (Some(id), true) => this.core.toggle_favorite(id).map(|_| None),
-                                _ => this.core.save_auto_tune_favorite(&to_favorite).map(Some),
-                            };
-                            match result {
-                                Ok(Some(message)) => this.show_notice(message, cx),
-                                Ok(None) => {}
-                                Err(e) => this.toast_error = Some(e),
-                            }
-                            this.refresh(cx);
+                            let to_favorite = to_favorite.clone();
+                            let saved = saved.clone();
+                            this.background_action(
+                                "favorite-result",
+                                cx,
+                                move |core| match (&saved, starred) {
+                                    (Some(id), true) => core.toggle_favorite(id).map(|_| None),
+                                    _ => core.save_auto_tune_favorite(&to_favorite).map(Some),
+                                },
+                                |this, message, cx| {
+                                    if let Some(message) = message {
+                                        this.show_notice(message, cx)
+                                    }
+                                },
+                            );
                         }),
                     );
                     let actions = div()
@@ -1847,13 +1890,15 @@ impl MainView {
                                 Btn::Secondary,
                                 self.busy.is_none(),
                                 cx.listener(|this, _, _, cx| {
-                                    match this.core.archive_current_auto_tune() {
-                                        Ok(message) => {
-                                            this.load_tune_history();
+                                    this.background_action(
+                                        "archive-tune",
+                                        cx,
+                                        |core| core.archive_current_auto_tune(),
+                                        |this, message, cx| {
+                                            this.reload_history(cx);
                                             this.show_notice(message, cx);
-                                        }
-                                        Err(e) => this.toast_error = Some(e),
-                                    }
+                                        },
+                                    );
                                     cx.notify();
                                 }),
                             ))

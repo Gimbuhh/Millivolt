@@ -15,7 +15,6 @@
   <a href="https://github.com/Gimbuhh/Millivolt/issues/new?template=bug-report.yml">Report a bug</a>
 </p>
 
-![Millivolt’s Tuning page in Glacial with an Auto-tuned Balanced profile active and its Stock vs. active voltage/clock curve](docs/images/tuning.webp)
 
 Millivolt helps your NVIDIA graphics card run cooler and draw less power while keeping (or improving) your frame rate.
 
@@ -24,17 +23,28 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 - **Stay out of your game’s way:** A separate click-through overlay with no DLL injection, graphics hooks or game memory reads.
 - **Control from Stream Deck:** Switch profiles, toggle the overlay and watch live GPU, CPU and FPS stats on your keys or dials.
 
-> This guide covers **v1.4.1**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. Overlay and Stream Deck previews use simulated readings.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/tuning-light.webp">
+  <img src="docs/images/tuning.webp" alt="The Tuning page with an everyday profile in use, the Efficiency, Balanced and Performance presets on the left and three custom profiles on the right">
+</picture>
+
+*The **Tuning** page. Millivolt has **Dark** and **Light** modes and three accent colors.*
+
+> This guide covers **v1.5.0**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
 
 ---
 
 ## Getting started
+
+Install Millivolt, start with a gentle preset and use **Try until reboot**. Run a stress test before choosing **Use every day**. You can always return to **Stock**. See [Troubleshooting](#troubleshooting) if the app cannot reach the service or show frame data.
 
 ### Requirements
 
 - **OS:** Windows 11, or Windows 10 22H2 (64-bit)
 - **GPU:** A desktop NVIDIA graphics card supported by [simple-nvidia-undervolt](https://github.com/vuplea/simple-nvidia-undervolt)
 - **Laptops:** Switchable graphics are best effort
+
+The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Hardware testing uses an RTX 5070 Ti. Check the memory type when choosing a family.
 
 ### Install
 
@@ -55,22 +65,27 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 2. Click **Try until reboot** and play a game you know well. Use **Benchmark** to compare FPS, 1% lows, power and temperature against **Stock**.
 3. When you’re happy with a profile, click **Use every day**. Millivolt normally reapplies it at sign-in and after a driver reload. If the graphics driver resets during everyday use, Millivolt goes back to Stock and keeps the profile saved until you turn **Undervolt** on again. **Track record** shows gaming time and crashes.
 
-> **Quick reset to Stock:** Click **Reset to Stock** (or switch **Undervolt** off in the sidebar) to pause your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck, `millivolt-cli reset` or an **Emergency reset to Stock** shortcut you assign under **Settings** → **Controls** (it works in games, in Safe Mode and with **Tuning only** on). **Settings** → **Safety** shows what is **Active now** and what happens at the **Next boot**. If your everyday profile crashes repeatedly, **Safe Mode** pauses automatic tuning and explains why until you review it.
+> **Quick reset to Stock:** Click **Reset to Stock** (or switch **Undervolt** off in the title bar) to pause your everyday profile across restarts. Turn **Undervolt** back on to restore it. You can also reset from the tray, the taskbar jump list, Stream Deck, PowerShell (`& "$env:ProgramFiles\Millivolt\millivolt-cli.exe" reset`) or an **Emergency reset to Stock** shortcut you assign under **Settings** → **Controls** (it works in games, in Safe Mode and with **Tuning only** on). **Settings** → **Safety** shows what is **Active now** and what happens at the **Next boot**. If your everyday profile crashes repeatedly, **Safe Mode** pauses automatic tuning and explains why until you review it.
 >
 > **Driver updates:** When the NVIDIA driver version changes, Millivolt says so on **Tuning** and suggests a stress test, because profiles and results were checked on the earlier driver.
 
 ---
 
+## Around the window
+
+- **Favorites:** Click the active profile in the title bar. Selecting a favorite makes it your everyday profile. To change the list, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing the list applies nothing.
+- **Undervolt:** The switch in the title bar turns your everyday profile off and on.
+- **Overlay:** The switch in the sidebar’s **Overlay** button hides and restores the overlay.
+- **Last minute:** Select **GPU** or **Power** in the footer for a graph with the minimum and maximum. Select it again or press **Esc** to close it.
+- **Appearance:** Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**, and **Glorp** (green), **Blorp** (blue) or **Plorp** (purple) under **Accent**. Themes from earlier versions open in **Dark** with **Glorp**. The overlay stays dark in both modes.
+
+---
+
 ## Adaptive curves
 
-On **Tuning**, select Efficiency, Balanced or Performance and a **Strength**. The **Classic preset** controls keep their original settings. The separate adaptive preview starts with Stock memory and uses your saved factory curve. These are estimates. If you need a reference, return to Stock and choose **Advanced** > **Stock reference** > **Capture** while the card is idle and cool.
+You can still use saved adaptive profiles. Each fits only the Stock curve it was made from. If you need a new reference, return to Stock and choose **Tuning** > **Advanced** > **Stock reference** > **Capture** while the card is idle and cool. After a new capture, choose **Rebuild** on the profile and run a stress test again.
 
-Open **Focus curve editor** to inspect the proposed curve. Move over the chart to compare points, drag to choose a target or enter a voltage and clock. The step buttons move between captured values. Memory stays at zero if Millivolt cannot verify the card's offset limit.
-
-- **Undo**, **Redo** and **Reset** affect the draft. **Back to presets** discards it. None of these actions reverses an earlier apply.
-- **Save as copy** creates a custom profile without applying it. **Focus** beside an adaptive custom profile opens another draft.
-- An adaptive profile fits only the Stock curve it was made from. After a new **Capture**, choose **Rebuild** on the profile and run a stress test again.
-- **Try until reboot** applies the draft temporarily. **Use every day** applies it and saves it as your everyday profile. Save your work before testing. A valid curve can still cause instability.
+For a new profile, use **Auto-tune** or choose **New profile** on **Tuning** to enter a voltage cap, clock and memory settings.
 
 The optional `--adaptive` flag on `millivolt-cli apply` uses the stored Stock curve. It requires both `--mv` and `--mhz` at supported values. Memory adjustments use `--mem-offset` in MHz. This command applies settings immediately. The default lasts until reboot. Use only settings you intend to test. A matching read-back does not guarantee stability.
 
@@ -78,9 +93,12 @@ Adaptive profiles keep low clocks at Stock and gradually increase the offset tow
 
 ## Auto-tune
 
-![Millivolt Auto-tune Past runs showing Efficiency, Balanced and Performance results compared with Stock alongside the Stock vs. Target clock curve](docs/images/auto-tune.webp)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/auto-tune-light.webp">
+  <img src="docs/images/auto-tune.webp" alt="Past runs on the Auto-tune page with an Efficiency result: 820 mV, 1.1% more FPS and 25.4% less GPU power than Stock">
+</picture>
 
-*All three verified Auto-tune results from one run (shown side by side here; stacked vertically in the app), comparing FPS, GPU power and the target voltage/clock curve against Stock.*
+*A finished run under **Past runs**. The results are from an RTX 5070 Ti; the live readings in the footer are simulated. **Balanced** and **Performance** follow below: this run measured 3.6% more FPS at 13.8% less power, and 7.1% more FPS at the same power.*
 
 Auto-tune searches your card for a stable undervolt automatically and verifies each result against **Stock**, so you don't have to guess voltage and clock values by hand.
 
@@ -98,11 +116,22 @@ Auto-tune searches your card for a stable undervolt automatically and verifies e
 2. Click **Start Auto-tune** → **Begin testing**. The time estimate adjusts to your selection. On my RTX 5070 Ti, all three goals took **43 minutes** (the start screen estimates about 45 minutes, and actual time varies by card).
 3. Review the results before anything is applied:
    - **Save profile** saves a result under **Tuning** → **Custom profiles**.
-   - **Favorite** also adds it to your sidebar and Stream Deck shortcuts.
+   - **Favorite** also adds it to **Favorites** and to Stream Deck shortcuts.
    - **Make it my everyday profile** applies it now and at sign-in.
    - **Improve stability** lets you choose a symptom and review a temporary copy before testing. If the problem also happens at Stock, check the driver and run a separate Stock stress test first.
 
-Completed searches are archived automatically under **Past runs**, which shows the Millivolt version that ran each search, and where you can view the full comparison charts and voltage curve again, save or favorite any result, or **Export** one run’s profiles. Use **Export** and **Import** on **Tuning** or **Auto-tune** to back up profiles and favorites (the export button on a profile saves just that one), or **Back up** under **Settings** → **General** to include themes, overlay layouts and keyboard shortcuts too. **Restore** shows what changes first; it never applies GPU settings, replaces a saved profile or changes automatic tuning, Safe Mode or verification. **Custom profiles** and Auto-tune results show as **Cards** or a **List**/**Table**, and Millivolt remembers the choice. **Improve stability** opens from a custom profile, a failed stress test or Auto-tune. Review the import, then choose **Confirm import**: on **Tuning**, the profiles it adds show faded with a **New** badge until you confirm or cancel. Existing profiles stay unchanged. Backups include earlier revisions and Auto-tune results. Restoring a v1.4.0 backup in v1.3.1 skips the saved overlay layouts. **Restore** preserves the local **Emergency reset to Stock** shortcut. The profile editor shows **History** and **Restore as copy**. Copies stay inactive until you apply them. **Past runs** lists imported measurements separately. Imported settings need a full stress-test pass on this graphics card before everyday use, with any driver. An export includes each profile's latest full pass, so importing it on the same card (after reinstalling Windows, for example) needs no new stress test. Adaptive profiles usually need **Capture** and **Rebuild** first, then a stress test. Leaving Safe Mode keeps automatic application paused until you explicitly apply a profile again.
+Completed searches are saved under **Past runs**, with the Millivolt version that ran them. Open one to see its comparisons and voltage curve again, save or favorite a result, or **Export** its profiles. Finished results can be shown as cards or a table, and Auto-tune remembers your choice.
+
+### Custom profiles, export and backup
+
+- **Custom profiles** on **Tuning** shows up to three cards at once. Scroll within the section for more. **Improve stability** opens from a profile, a failed stress test or Auto-tune.
+- **History** in the profile editor lists earlier revisions. **Restore as copy** adds one as a new profile, which stays inactive until you apply it.
+- **Export** and **Import** on **Tuning** or **Auto-tune** move profiles and favorites between installs. To save just one, choose **Edit** (the pencil) on the profile, then **Export**. **Delete** is there too. Imported profiles show faded with a **New** badge until you choose **Confirm import**. Existing profiles stay unchanged.
+- **Back up** under **Settings** → **General** also includes profile revisions, Auto-tune results, light or dark mode, accent, overlay layouts, keyboard shortcuts and ignored games. It leaves out sign-in settings, Safe Mode, **Tuning only**, local verification and the Stream Deck apply mode.
+- **Restore** shows what changes first. It never applies GPU settings, replaces a saved profile or changes automatic tuning, Safe Mode, verification or your **Emergency reset to Stock** shortcut. A v1.4.0 backup restored in v1.3.1 skips the saved overlay layouts. A backup with a fixed **Voltage color** needs v1.5.0 or later.
+- **Imported settings need a full stress-test pass** on this graphics card before everyday use, with any driver. An export includes each profile's latest full pass, so importing it on the same card (after reinstalling Windows, for example) needs no new test. Adaptive profiles usually need **Capture** and **Rebuild** first, then a stress test. **Past runs** lists imported measurements separately.
+
+After you leave Safe Mode, automatic tuning stays paused until you apply a profile again.
 
 <details>
 <summary>How Auto-tune tests your card</summary>
@@ -120,9 +149,11 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
   - Closing the window keeps the test running. Use **Show window** to bring it back or **Stop** to cancel.
   - **Cold Current II** reports FPS for general rendering, shader, memory, geometry and mixed loads. Older results keep their original workload name. The window shows workload FPS even when the display presents fewer frames.
   - Press **H** to cycle Cinematic, Compact and Detailed. **Hide HUD** clears the readings. Move the pointer to bring the controls back after three seconds of inactivity. **F11** toggles fullscreen and **Esc** returns to the window. Millivolt remembers the layout, HUD visibility and window placement.
-  - Choose at least two rounds for a built-in FPS comparison against Stock. **Within 1%** means the estimated range fits inside that margin. **Inconclusive** means the test could not establish a difference or a close match. History compares Stock only with compatible tests. Millivolt stores a hash of the GPU identifier and the driver version locally for this check.
+  - Set **Runs per profile** to 2 or more for a built-in FPS comparison against Stock. **Within 1%** means the estimated range fits inside that margin. **Inconclusive** means the test could not establish a difference or a close match. History compares Stock only with compatible tests. Millivolt stores a hash of the GPU identifier and the driver version locally for this check.
   - Select **Run in background** before starting to skip window rendering. Only compare runs that used the same display setting. Older queues and results keep the **Classic** workload.
 - **Stress test:** Test **Stock** or any profile for **10**, **30** or **60 minutes** under changing loads. It stops immediately on a driver reset, crash or calculation error. A pass catches obvious instability quickly, though games can still uncover edge cases.
+
+While a benchmark, stress test or Auto-tune search runs, its page graphs GPU temperature and power from the start, up to the last 10 minutes.
 
 *Fun fact: the **Cold Current** 3D scene used for the built-in benchmark and stress test was built in Blender by GPT-6.3 Astra.*
 
@@ -130,16 +161,17 @@ Cold Current measures **Stock** in the background first. Auto-tune then tests vo
 
 ## In-game overlay
 
+Use borderless or windowed mode. The overlay cannot appear over an exclusive fullscreen game.
+
 ![Classic Compact and the slim bar shown together over Glacier Station in Cold Current](docs/images/overlay.webp)
 
 *Two layouts shown together for comparison. Choose one at a time on the **Overlay** page. Here Classic Compact has **Usage bars** on and **Opacity** at 70%.*
 
 - **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
-- **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, and **Usage bars** adds a bar under the GPU and CPU rows.
+- **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, **Voltage color** follows your accent or stays on the one you pick, and **Usage bars** adds a bar under the GPU and CPU rows.
 - **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with a screen beside the game chosen under **Display**, it stays in the corner of that screen.
 - **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.
-- **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets.
-- **Themes:** Under **Settings** → **General** → **Appearance**, choose **Glacial**, **Graphite**, **Obsidian** or **Classic** for the app. The overlay can follow the app or use its own palette (**Classic** pairs with **Obsidian**).
+- **Shortcuts:** Press **Ctrl+Shift+O** to hide or restore the overlay, and **Ctrl+Shift+P** to cycle presets. Change them under **Settings** → **Controls**. Function keys also work on their own, but games don’t receive that key while Millivolt is running. **F12** needs **Ctrl** or **Alt**, because Windows reserves it.
 - **Playing remotely:** The overlay also shows FPS for a game that fills a virtual display, such as Parsec’s. It is the FPS your PC renders, not what the stream shows. In-game benchmarks need a real monitor.
 
 ---
@@ -198,7 +230,7 @@ Because game and tournament rules vary (even in some single-player modes), you c
 - **Tuning only (safest option):** Stops the overlay process, game detection, frame monitoring and in-game capture while keeping GPU tuning, hardware sensors and built-in tests working. Finish any active test first. Affected Stream Deck keys (FPS/frame readings, overlay controls and capture) show **Tuning only** while paused; shortcuts and Stream Deck keys can’t re-enable the overlay until you turn **Tuning only** off, which restores your previous overlay mode.
 - **Overlay → Off:** Stops the overlay process completely while leaving game detection and frame readings running. Visible overlays can appear in recordings, even with older layouts that previously tried to hide them.
 - **Tray → Quit:** Closes the desktop app and monitoring completely (your applied undervolt stays active). Neither **Tuning only** nor **Quit** stops shared services or unloads drivers. If you don’t want PresentMon or PawnIO installed at all, you can skip them during setup or remove them anytime on **Updates**.
-- **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power. **Update** on **Updates** also replaces an older PawnIO that another app installed, after asking, and a restart finishes it. **Settings** → **Games** notes that PawnIO stays installed when **Tuning only** is on.
+- **PawnIO is optional:** [FACEIT's driver guidance](https://support.faceit.com/hc-us/articles/360014237259--Forbidden-driver-error-message-and-blocked-drivers) recommends updating PawnIO if a conflict is reported. Skip it during setup or remove it on **Updates** if you don't need CPU temperature and power. **Update** on **Updates** also replaces an older PawnIO that another app installed, after asking, and a restart finishes it. **Settings** → **Games & sensors** notes that PawnIO stays installed when **Tuning only** is on.
 
 Read [docs/anti-cheat.md](docs/anti-cheat.md) for publisher guidance, technical findings and remaining checks. No review can guarantee every game will accept every configuration.
 
@@ -236,6 +268,18 @@ Uninstalling resets your GPU to **Stock**. On **Uninstall options**, everything 
 - To remove the Stream Deck plugin, open **Stream Deck → Preferences → Plugins**, right-click **Millivolt** and choose **Uninstall**. Your Stream Deck profiles stay untouched.
 
 ---
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| The app cannot reach the service | Check the Millivolt service in Windows Services. Use **Open logs folder** in **Settings** for details. |
+| No FPS or overlay | Turn off **Tuning only**, check PresentMon and use a borderless or windowed game. In-game benchmark capture requires a physical display. |
+| The display goes black after applying a profile | Once the desktop responds, choose **Reset to Stock**. Leave automatic tuning paused while you review the failure. |
+| A settings file was recovered | Review the restored profile before turning **Undervolt** back on. |
+| The app does not open at sign-in | Enable registration in Millivolt, then check **Startup apps** in Windows Settings. |
+
+In PowerShell, run `& "$env:ProgramFiles\Millivolt\millivolt-cli.exe" --help` for commands. With `auto-apply set`, omitted settings keep their current values. For example, `auto-apply set --on-resume false` disables resume without changing the sign-in delay.
 
 ## Under the hood
 

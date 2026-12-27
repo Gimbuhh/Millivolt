@@ -1,5 +1,5 @@
 //! Tuning page hero: displays the active profile's real Stock vs. tuned voltage/clock curve when
-//! a Stock reference curve is stored, or falls back to Trace Glacial's decorative wire ribbon
+//! a Stock reference curve is stored, or falls back to a decorative wire ribbon
 //! (which encodes no sensor values).
 
 use gpui::{
@@ -290,37 +290,53 @@ fn curve_widget(data: HeroCurve, compact: bool) -> Div {
         )
 }
 
-/// Measured FPS and power change as badges, then "vs Stock" (the Tuning hero and the profile
-/// cards).
-pub fn delta_badges(delta: HeroDelta) -> Div {
-    let fps_color = if delta.fps_pct >= -0.5 { cyan() } else { SLATE };
+/// The FPS and power change with their colors. "vs Stock" follows both, so a change within the
+/// noise reads "Same power", not "Same power as Stock vs Stock".
+fn delta_parts(delta: &HeroDelta) -> [(String, u32); 2] {
     let same_power = millivolt_desktop_core::core::same_power_as_stock(delta.power_pct);
-    let power_color = if delta.power_pct < 0.0 && !same_power {
-        mint()
-    } else {
-        SLATE
-    };
+    [
+        (
+            format!("{:+.1}% FPS", delta.fps_pct),
+            if delta.fps_pct >= -0.5 { cyan() } else { SLATE },
+        ),
+        if same_power {
+            ("Same power".to_string(), SLATE)
+        } else {
+            (
+                format!("{:+.1}% power", delta.power_pct),
+                if delta.power_pct < 0. { mint() } else { SLATE },
+            )
+        },
+    ]
+}
+
+/// The Tuning hero's measured change as badges, then where and when it was measured.
+fn delta_badges(delta: &HeroDelta) -> Div {
     div()
         .flex()
         .items_center()
         .flex_wrap()
         .gap(px(6.))
-        .child(badge(format!("{:+.1}% FPS", delta.fps_pct), fps_color))
-        // "vs Stock" follows, so a change within the noise reads "Same power", not
-        // "Same power as Stock vs Stock".
-        .child(badge(
-            if same_power {
-                "Same power".to_string()
-            } else {
-                format!("{:+.1}% power", delta.power_pct)
-            },
-            power_color,
-        ))
+        .children(delta_parts(delta).map(|(label, color)| badge(label, color)))
         .child(
             crate::widgets::centered_text(format!("vs Stock \u{b7} {}", delta.source), 11., 22.)
                 .text_size(px(11.))
                 .text_color(c(faint())),
         )
+}
+
+/// A profile card's measured change as plain text.
+pub fn delta_line(delta: &HeroDelta) -> Div {
+    div()
+        .flex()
+        .gap(px(8.))
+        .children(delta_parts(delta).map(|(label, color)| {
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(color))
+                .child(label)
+        }))
+        .child(div().text_color(c(faint())).child("vs Stock"))
 }
 
 pub fn hero(
@@ -334,7 +350,7 @@ pub fn hero(
     let height = px(if compact { 68. } else { 88. });
     let size = match name.chars().count() {
         0..=18 if compact => 23.,
-        0..=18 => 29.,
+        0..=18 => 34.,
         19..=28 if compact => 20.,
         19..=28 => 24.,
         _ => 19.,
@@ -349,6 +365,7 @@ pub fn hero(
         .justify_center()
         .child(
             div()
+                .font_family("Georgia")
                 .text_size(px(size))
                 .line_height(px(size * 1.12))
                 .font_weight(FontWeight::MEDIUM)
@@ -365,7 +382,7 @@ pub fn hero(
                     .child(detail),
             )
         })
-        .when_some(delta, |d, delta| d.child(delta_badges(delta).mt(px(7.))));
+        .when_some(delta, |d, delta| d.child(delta_badges(&delta).mt(px(7.))));
 
     div()
         .mt(px(if compact { 8. } else { 12. }))
@@ -379,7 +396,6 @@ pub fn hero(
         .min_h(height)
         .pt(px(if compact { 6. } else { 10. }))
         .pb(px(if compact { 10. } else { 14. }))
-        .border_t_1()
         .border_b_1()
         .border_color(line())
         .when(!has_curve, |d| d.child(wire(tuned).absolute().inset_0()))

@@ -35,8 +35,8 @@ const ICON_UNDERVOLT_PNG: &[u8] = include_bytes!("../icons/tray-undervolt.png");
 const ICON_BENCHMARK_PNG: &[u8] = include_bytes!("../icons/tray-benchmark.png");
 const ICON_SAFEMODE_PNG: &[u8] = include_bytes!("../icons/tray-safemode.png");
 
-const DEFAULT_WINDOW_WIDTH: f32 = 1160.0;
-const DEFAULT_WINDOW_HEIGHT: f32 = 780.0;
+const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 820.0;
 const MIN_WINDOW_WIDTH: f32 = 900.0;
 const MIN_WINDOW_HEIGHT: f32 = 620.0;
 
@@ -211,6 +211,9 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
         },
         UiEvent::Tray(_) => {}
         UiEvent::Core(event) => {
+            if matches!(event, CoreEvent::ActionFailed(_)) {
+                cx.update(|cx| open_main_window(shell, cx));
+            }
             if let CoreEvent::StateChanged(summary) = &event {
                 let mut sh = shell.borrow_mut();
                 if sh.tray_state != summary.tray_state {
@@ -224,6 +227,10 @@ fn handle_ui_event(shell: &Rc<RefCell<Shell>>, event: UiEvent, cx: &mut gpui::As
             let window = shell.borrow().window;
             if let Some(handle) = window {
                 let _ = handle.update(cx, |view, _window, cx| match event {
+                    CoreEvent::ActionFailed(message) => {
+                        view.toast_error = Some(message);
+                        cx.notify();
+                    }
                     CoreEvent::Telemetry(snap) => view.set_telemetry(*snap, cx),
                     CoreEvent::StateChanged(_)
                     | CoreEvent::PresentModeChanged(_)
@@ -264,6 +271,17 @@ fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut
     let started = Instant::now();
     let mica = millivolt_win32::dwm::supports_mica();
     let (display_id, window_bounds) = restored_window_options(core.window_bounds().as_ref(), cx);
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| Some(display.id()) == display_id)
+        .or_else(|| cx.primary_display());
+    let mut minimum = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    if let Some(display) = display {
+        let visible = display.visible_bounds().size;
+        minimum.width = minimum.width.min(visible.width);
+        minimum.height = minimum.height.min(visible.height);
+    }
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         display_id,
@@ -277,7 +295,7 @@ fn open_main_window_on(shell: &Rc<RefCell<Shell>>, tab: Option<NavTab>, cx: &mut
         } else {
             WindowBackgroundAppearance::Opaque
         },
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        window_min_size: Some(minimum),
         focus: true,
         // Created hidden: GPUI would otherwise show the HWND before the backdrop is set and the
         // first frame is drawn, and for a few frames it is see-through. `activate_window`
@@ -381,15 +399,20 @@ fn restored_window_options(
     saved: Option<&SavedWindowBounds>,
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
+    let initial = || {
+        let mut size = size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT));
+        let bounds = if let Some(display) = cx.primary_display() {
+            let area = display.visible_bounds();
+            size.width = size.width.min(area.size.width);
+            size.height = size.height.min(area.size.height);
+            Bounds::centered_at(area.center(), size)
+        } else {
+            Bounds::centered(None, size, cx)
+        };
+        (None, WindowBounds::Windowed(bounds))
+    };
     let Some(saved) = saved else {
-        return (
-            None,
-            WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            )),
-        );
+        return initial();
     };
     let primary_id = cx.primary_display().map(|d| d.id());
     let displays: Vec<DisplayGeometry> = cx
@@ -403,16 +426,7 @@ fn restored_window_options(
         })
         .collect();
     let primary_idx = primary_id.and_then(|pid| displays.iter().position(|d| d.id == pid));
-    resolve_restored_window(saved, &displays, primary_idx).unwrap_or_else(|| {
-        (
-            None,
-            WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            )),
-        )
-    })
+    resolve_restored_window(saved, &displays, primary_idx).unwrap_or_else(initial)
 }
 
 /// Resolve saved bounds against the currently connected displays so the restored window is

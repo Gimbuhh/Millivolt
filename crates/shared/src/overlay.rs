@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::desktop::AppTheme;
+use crate::desktop::{AppAccent, AppTheme};
 use crate::telemetry::{FrameBatch, PresentMode, TelemetrySnapshot};
 
 /// Anonymous-pipe protocol version between hub (desktop app or CLI) and `millivolt-overlay.exe`.
@@ -406,7 +406,12 @@ pub struct OverlayLayout {
     /// Show the active undervolt indicator (the `mV` mark with e.g. `950` / `Stock` / `Safe Mode`).
     #[serde(default = "default_true")]
     pub show_undervolt_indicator: bool,
-    /// Visual colour palette applied to the overlay surface and metrics.
+    /// Color of the voltage and its `mV` mark. `None` is **Auto**: the app's accent. **Auto** is left
+    /// out of the file, so older versions can still read a layout that never chose a color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage_color: Option<AppAccent>,
+    /// Not used since v1.5.0: the overlay has one palette. Kept because layouts reject unknown
+    /// fields, so older layout files and backups still load, also in older versions.
     #[serde(default)]
     pub theme: AppTheme,
     /// Display order of top-level HUD blocks (populated with canonical defaults if omitted).
@@ -471,6 +476,7 @@ impl OverlayLayout {
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            voltage_color: None,
             theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
@@ -527,6 +533,7 @@ impl OverlayLayout {
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
+            voltage_color: None,
             theme: AppTheme::default(),
             section_order: default_section_order(),
             sections: OverlaySections {
@@ -683,6 +690,15 @@ impl OverlayLayout {
             }
         }
         Ok(())
+    }
+
+    /// The layout to draw while the app uses `accent`, with **Auto** replaced by that color. Never
+    /// save it: the saved layout keeps **Auto**.
+    pub fn with_accent(&self, accent: AppAccent) -> Self {
+        Self {
+            voltage_color: self.voltage_color.or(Some(accent)),
+            ..self.clone()
+        }
     }
 
     /// Turn the layout into a corner card or a top bar. The graph takes the size that suits the
@@ -1187,6 +1203,16 @@ pub enum HotkeyParseError {
 }
 
 impl HotkeySpec {
+    /// F12 and Shift+F12, which Windows keeps for debuggers: `RegisterHotKey` refuses both.
+    pub fn reserved_by_windows(&self) -> bool {
+        self.vk == 0x7B && !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.win
+    }
+
+    /// F1 through F11 without a modifier. Games use these keys, and `RegisterHotKey` keeps them.
+    pub fn takes_key_from_games(&self) -> bool {
+        (0x70..0x7B).contains(&self.vk) && !self.modifiers.any()
+    }
+
     /// Parse an optional hotkey string (`"none"` / `"off"` / `""` => `Ok(None)`).
     pub fn parse_optional(raw: &str) -> Result<Option<Self>, HotkeyParseError> {
         let trimmed = raw.trim();
@@ -1536,6 +1562,26 @@ mod tests {
     }
 
     #[test]
+    fn the_voltage_color_follows_the_accent_until_one_is_chosen() {
+        let auto = OverlayLayout::classic_compact();
+        assert_eq!(auto.voltage_color, None);
+        // Older versions reject unknown fields.
+        let json = auto.to_json_pretty().unwrap();
+        assert!(!json.contains("voltage_color"));
+        assert_eq!(OverlayLayout::from_json_str(&json).unwrap(), auto);
+
+        let mut chosen = auto.clone();
+        chosen.voltage_color = Some(AppAccent::Glacier);
+        let json = chosen.to_json_pretty().unwrap();
+        assert_eq!(OverlayLayout::from_json_str(&json).unwrap(), chosen);
+
+        for accent in AppAccent::ALL {
+            assert_eq!(auto.with_accent(accent).voltage_color, Some(accent));
+            assert_eq!(chosen.with_accent(accent), chosen);
+        }
+    }
+
+    #[test]
     fn layout_rejects_out_of_bounds_fields() {
         let mut bad = OverlayLayout::classic_compact();
         bad.opacity = 1.5;
@@ -1701,6 +1747,20 @@ mod tests {
         let f12 = HotkeySpec::parse("F12").unwrap();
         assert!(!f12.modifiers.any());
         assert_eq!(f12.vk, 0x7B);
+        for (combo, reserved, game_key) in [
+            ("F12", true, false),
+            ("Shift+F12", true, false),
+            ("Ctrl+F12", false, false),
+            ("Ctrl+Shift+F12", false, false),
+            ("F1", false, true),
+            ("F11", false, true),
+            ("Alt+F9", false, false),
+            ("F13", false, false),
+        ] {
+            let spec = HotkeySpec::parse(combo).unwrap();
+            assert_eq!(spec.reserved_by_windows(), reserved, "{combo}");
+            assert_eq!(spec.takes_key_from_games(), game_key, "{combo}");
+        }
 
         assert_eq!(HotkeySpec::parse_optional("none").unwrap(), None);
         assert!(HotkeySpec::parse("O").is_err()); // non-Fn key without modifier

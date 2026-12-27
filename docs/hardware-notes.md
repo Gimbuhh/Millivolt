@@ -334,3 +334,8 @@ A temporary desktop-core harness used isolated settings, simulated telemetry and
 ### M13 installer checks (2026-12-20)
 
 The [M13 candidate](hardware-records.md#m13-software-validation) passed the automated offline Windows Sandbox fresh install, upgrade and default removal checks. This covers the packaged service, five executables and both Stream Deck packages. It does not exercise a live GPU or an online PresentMon install.
+
+## Desktop shortcuts and sign-in
+
+* **Function keys with `RegisterHotKey`** (2026-12-27, Windows 11 build 26300). Bare F1 through F11 register. Bare F12 and Shift+F12 fail with error 1409, while Ctrl, Alt, Ctrl+Shift and Ctrl+Alt with F12 register. [Microsoft documents](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey) that F12 is reserved for debuggers at all times. A registered key doesn't reach the focused app.
+GPUI for Windows 0.3.0 clears Shift when translating a shifted key in `get_keystroke_key` (`gpui_platform_windows/src/keyboard.rs`). For a physically held Shift, [VkKeyScanW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-vkkeyscanw) returns the layout-specific virtual key in the low byte, or -1 on failure. Only digit virtual keys are mapped. [Windows Settings URIs](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings) lists `ms-settings:startupapps` for Startup apps. Millivolt reports its Run registration separately and leaves any Windows override alone.

@@ -226,8 +226,11 @@ impl BenchStore {
 
     pub fn load_session(&self, id: &str) -> Result<BenchSession, StoreError> {
         let path = self.session_dir(id)?.join("session.json");
-        let session: BenchSession = read_json(&path)?;
+        let mut session: BenchSession = read_json(&path)?;
         check_schema(&path, session.schema_version)?;
+        if crate::analysis::incompatible_game(&session, None) {
+            crate::analysis::analyze_session(&mut session);
+        }
         Ok(session)
     }
 
@@ -287,8 +290,16 @@ impl BenchStore {
 
     pub fn load_stress(&self, id: &str) -> Result<StressRecord, StoreError> {
         let path = self.stress_path(id)?;
-        let record: StressRecord = read_json(&path)?;
+        let mut record: StressRecord = read_json(&path)?;
         check_schema(&path, record.schema_version)?;
+        if record.status == millivolt_shared::StressStatus::Passed && !record.full_pass() {
+            record.status = millivolt_shared::StressStatus::Interrupted {
+                detail: Some(
+                    "This older result has too little evidence for a pass. Run the test again."
+                        .into(),
+                ),
+            };
+        }
         Ok(record)
     }
 

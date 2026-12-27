@@ -20,7 +20,7 @@ pub const ID_QUIT: u32 = 7;
 pub const ID_FAVORITES_HEADING: u32 = 8;
 /// "Updates ready to install" (only while vetted updates wait for a click).
 pub const ID_UPDATES: u32 = 9;
-/// "Abort benchmark" / "Stop stress test" (only while one runs; restores the previous settings).
+/// "Stop benchmark" / "Stop stress test" (only while one runs; restores the previous settings).
 pub const ID_ABORT_BENCH: u32 = 10;
 /// Toggle **Tuning only** mode (stops game detection, frame monitoring, capture and the overlay).
 pub const ID_TUNING_ONLY: u32 = 11;
@@ -113,7 +113,7 @@ pub fn tray_menu_entries(summary: &StateSyncSummary) -> Vec<TrayMenuEntry> {
         let label = if summary.stress_active {
             "Stop stress test"
         } else {
-            "Abort benchmark"
+            "Stop benchmark"
         };
         entries.push(item(ID_ABORT_BENCH, label.into(), true));
         entries.push(TrayMenuEntry::Separator);
@@ -238,6 +238,7 @@ mod tests {
             active_profile_label: profile.map(|(_, label)| label.to_string()),
             capture_active: false,
             capture: None,
+            capture_result: None,
             stress_active: false,
             safety,
             tray_state: TrayVisualState::Stock,

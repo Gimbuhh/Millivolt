@@ -13,6 +13,7 @@ export type State = {
     tuning_only?: boolean;
     overlay_visibility_mode: "always_on" | "in_games_only" | "off";
     active_overlay_preset_name: string;
+    capture_result?: "saved" | "cancelled" | "failed" | null;
     capture_active: boolean;
     stress_active: boolean;
     capture: { recording: boolean; elapsed_s: number } | null;

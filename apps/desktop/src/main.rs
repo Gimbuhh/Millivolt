@@ -18,10 +18,12 @@
 //! - `--mock` (or `MILLIVOLT_MOCK=1`): mock service and animated mock telemetry, with its own
 //!   settings and layouts in `%LOCALAPPDATA%\Millivolt\mock\`.
 
+mod alpine;
 mod auto_tune;
 mod benchmark;
 mod components;
 mod file_recovery;
+mod live;
 mod overlay_page;
 mod overlay_preview;
 mod settings;
@@ -69,6 +71,7 @@ fn main() {
 
     let paths = DesktopPaths::default_user_dir();
     let _log_guard = init_logging(&paths);
+    millivolt_shared::log_privacy::install_panic_log("desktop");
 
     let primary = match single_instance::acquire(SINGLE_INSTANCE_ID) {
         Ok(SingleInstance::Primary(p)) => p,

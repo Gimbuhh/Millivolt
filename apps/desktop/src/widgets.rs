@@ -3,14 +3,15 @@
 //! SVG icons. GPUI 0.3.0 ships no widget library, so these are hand-built.
 
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight,
-    Hsla, IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, FontWeight, Hsla, Image,
+    IntoElement, Pixels, Point, Render, SharedString, Stateful, Svg, Window, div, img, prelude::*,
     px, svg,
 };
+use std::sync::Arc;
 
 use crate::theme::{
     AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, c, ca, cap_centered_line_height, card, cyan, faint,
-    inset, line, line_strong, mint, muted, section, text, text_soft, text_strong, white,
+    inset, line, line_strong, muted, section, text, text_soft, text_strong, white,
 };
 
 /// A one-line label that looks centred in its control (buttons, pills, chips, keycaps, badges).
@@ -79,6 +80,7 @@ impl Render for DragGhost {
 
 /// Monochrome stroke icons (24×24 unless noted), tinted with `text_color`.
 pub mod icons {
+    pub const TREND: &[u8] = include_bytes!("../icons/ui/trend.svg");
     pub const TUNING_ONLY: &[u8] = include_bytes!("../icons/ui/tuning-only.svg");
     pub const BOLT: &[u8] = include_bytes!("../icons/ui/bolt.svg");
     pub const OVERLAY: &[u8] = include_bytes!("../icons/ui/overlay.svg");
@@ -132,8 +134,9 @@ pub fn ico_hover(data: &'static [u8], size: f32, color: u32, hover: Hsla) -> Svg
 /// Large page title.
 pub fn page_header(title: &'static str) -> Div {
     div()
-        .text_size(px(19.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_family("Georgia")
+        .text_size(px(30.))
+        .font_weight(FontWeight::NORMAL)
         .text_color(c(text_strong()))
         .child(title)
 }
@@ -248,7 +251,7 @@ pub fn grouped(rows: Vec<AnyElement>) -> Div {
     let mut g = group();
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
-            g = g.child(div().ml(px(14.)).h(px(1.)).bg(line()));
+            g = g.child(div().mx(px(14.)).h(px(1.)).bg(line()));
         }
         g = g.child(r);
     }
@@ -261,31 +264,10 @@ pub fn row(
     subtitle: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
-    row_with_badge(title, None, subtitle, control)
-}
-
-pub fn row_with_badge(
-    title: impl Into<SharedString>,
-    tag: Option<(&'static str, u32)>,
-    subtitle: Option<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    let heading = match tag {
-        Some((label, color)) => div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                centered_text(title.into(), 13., 22.)
-                    .text_size(px(13.))
-                    .text_color(c(text())),
-            )
-            .child(badge(label, color)),
-        None => div()
-            .text_size(px(13.))
-            .text_color(c(text()))
-            .child(title.into()),
-    };
+    let heading = div()
+        .text_size(px(13.))
+        .text_color(c(text()))
+        .child(title.into());
     div()
         .flex()
         .items_center()
@@ -313,98 +295,97 @@ pub fn row_with_badge(
         .child(control)
 }
 
-/// How long a switch's knob takes to slide across.
-const SWITCH_SLIDE: std::time::Duration = std::time::Duration::from_millis(160);
-
-/// When each switch last changed state, so only a real change slides: a page that opens shows
-/// its switches where they are.
-struct SwitchChange {
-    on: bool,
-    at: Option<std::time::Instant>,
-    count: u32,
+#[derive(Clone, Copy)]
+struct SwitchMotion {
+    from: f32,
+    target: f32,
+    started: std::time::Instant,
 }
 
-thread_local! {
-    static SWITCHES: std::cell::RefCell<std::collections::HashMap<ElementId, SwitchChange>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// The switch track's colour, from off (`t = 0`) to on (`t = 1`).
-fn switch_track(t: f32) -> Hsla {
-    let off: gpui::Rgba = white(0.13).into();
-    let on: gpui::Rgba = gpui::rgb(crate::theme::SWITCH_ON);
-    gpui::Rgba {
-        r: off.r + (on.r - off.r) * t,
-        g: off.g + (on.g - off.g) * t,
-        b: off.b + (on.b - off.b) * t,
-        a: off.a + (on.a - off.a) * t,
+impl SwitchMotion {
+    fn sample(previous: Option<Self>, on: bool, now: std::time::Instant) -> (f32, Self) {
+        let target = f32::from(on);
+        let Some(motion) = previous else {
+            return (
+                target,
+                Self {
+                    from: target,
+                    target,
+                    started: now,
+                },
+            );
+        };
+        let t = (now.duration_since(motion.started).as_secs_f32() / 0.160).min(1.);
+        let eased = t * t * (3. - 2. * t);
+        let position = motion.from * (1. - eased) + motion.target * eased;
+        if motion.target == target {
+            (position, motion)
+        } else {
+            (
+                position,
+                Self {
+                    from: position,
+                    target,
+                    started: now,
+                },
+            )
+        }
     }
-    .into()
 }
 
-/// The track and knob at `t` (0 off, 1 on).
-fn switch_body(track: Div, t: f32) -> Div {
-    track.bg(switch_track(t)).child(
-        div()
-            .size(px(16.))
-            .rounded_full()
-            .bg(c(text_strong()))
-            .shadow_sm()
-            .ml(px(2. + 16. * t)),
-    )
+#[test]
+fn switch_reverses_from_current_position_and_settles() {
+    let start = std::time::Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    let sample = SwitchMotion::sample;
+    let (pos, off) = sample(None, false, start);
+    assert_eq!(pos, 0.);
+    assert_eq!(sample(None, true, start).0, 1.);
+    let (_, forward) = sample(Some(off), true, start);
+    let (mid, reverse) = sample(Some(forward), false, at(80));
+    assert_eq!(mid, 0.5);
+    assert_eq!(sample(Some(reverse), false, at(160)).0, 0.25);
+    assert_eq!(sample(Some(reverse), false, at(240)).0, 0.);
 }
 
-/// On/off switch (blue when on). The knob slides and the track fades when it changes.
+/// Paint movement inside a fixed hit area. GPUI drops the motion when the switch leaves the page.
 pub fn switch(
     id: impl Into<ElementId>,
     on: bool,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let id: ElementId = id.into();
-    let (sliding, count) = SWITCHES.with(|m| {
-        let mut m = m.borrow_mut();
-        let now = std::time::Instant::now();
-        let entry = m.entry(id.clone()).or_insert(SwitchChange {
-            on,
-            at: None,
-            count: 0,
-        });
-        if entry.on != on {
-            entry.on = on;
-            entry.at = Some(now);
-            entry.count = entry.count.wrapping_add(1);
-        }
-        let sliding = entry
-            .at
-            .is_some_and(|at| now.duration_since(at) < SWITCH_SLIDE);
-        (sliding, entry.count)
-    });
-    let track = div()
-        .flex_none()
-        .size_full()
-        .rounded_full()
-        .flex()
-        .items_center();
-    let body = if sliding {
-        let (from, to) = if on { (0., 1.) } else { (1., 0.) };
-        track
-            .with_animation(
-                SharedString::from(format!("switch-slide-{count}")),
-                gpui::Animation::new(SWITCH_SLIDE).with_easing(|t| 1. - (1. - t).powi(3)),
-                move |track, t| switch_body(track, from + (to - from) * t),
-            )
-            .into_any_element()
-    } else {
-        switch_body(track, if on { 1. } else { 0. }).into_any_element()
-    };
+    let (track_off, track_on) = crate::theme::active_switch_tracks();
     let base = div()
         .id(id)
         .flex_none()
         .w(px(36.))
         .h(px(20.))
         .rounded_full()
-        .child(body);
+        .bg(c(track_off))
+        .child(
+            gpui::canvas(
+                move |_, window, _| {
+                    window.with_global_id("switch-motion".into(), |id, window| {
+                        window.with_element_state(id, |previous, _| {
+                            SwitchMotion::sample(previous, on, std::time::Instant::now())
+                        })
+                    })
+                },
+                move |bounds, t, window, _| {
+                    if t != f32::from(on) {
+                        window.request_animation_frame();
+                    }
+                    window.paint_quad(gpui::fill(bounds, ca(track_on, t)).corner_radii(px(10.)));
+                    let knob = gpui::Bounds::new(
+                        gpui::point(bounds.left() + px(2. + 16. * t), bounds.top() + px(2.)),
+                        gpui::size(px(16.), px(16.)),
+                    );
+                    window.paint_quad(gpui::fill(knob, c(0xffffff)).corner_radii(px(8.)));
+                },
+            )
+            .size_full(),
+        );
     if enabled {
         tab_stop(base).cursor_pointer().on_click(on_click)
     } else {
@@ -420,18 +401,21 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, 24., on_select)
+    segmented_inner(id_prefix, options, &[], selected, enabled, false, on_select)
 }
 
-/// Compact [`segmented`] as tall as the 26 px small buttons, for toolbars that mix the two.
-pub fn segmented_sm<T: Copy + PartialEq + 'static>(
+/// [`segmented`] with a picture before the labels that have one, in the order of `options`.
+pub fn segmented_with_pictures<T: Copy + PartialEq + 'static>(
     id_prefix: &'static str,
     options: &[(T, SharedString)],
+    pictures: &[Option<Arc<Image>>],
     selected: T,
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, false, 20., on_select)
+    segmented_inner(
+        id_prefix, options, pictures, selected, enabled, false, on_select,
+    )
 }
 
 /// [`segmented`] that fills the width it is given (a side panel's column), with the segments
@@ -443,18 +427,19 @@ pub fn segmented_full_width<T: Copy + PartialEq + 'static>(
     enabled: bool,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    segmented_inner(id_prefix, options, selected, enabled, true, 24., on_select)
+    segmented_inner(id_prefix, options, &[], selected, enabled, true, on_select)
 }
 
 fn segmented_inner<T: Copy + PartialEq + 'static>(
     id_prefix: &'static str,
     options: &[(T, SharedString)],
+    pictures: &[Option<Arc<Image>>],
     selected: T,
     enabled: bool,
     full_width: bool,
-    seg_h: f32,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    let seg_h = 24.;
     let mut group = div()
         .flex()
         .flex_none()
@@ -480,13 +465,23 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
             .when(full_width, |d| d.flex_grow(1.))
             .rounded(crate::theme::control_inner_radius())
             .text_size(px(12.))
+            .border_1()
+            .border_color(ca(0, 0.))
             .when(is_selected, |d| {
                 d.bg(crate::theme::segmented_active_bg())
+                    .border_color(line_strong())
                     .text_color(c(text_strong()))
                     .shadow_sm()
             })
             .when(!is_selected, |d| d.text_color(c(muted())))
-            .child(centered_label(label.clone(), 12., seg_h));
+            .children(
+                pictures
+                    .get(idx)
+                    .cloned()
+                    .flatten()
+                    .map(|picture| img(picture).flex_none().size(px(16.)).mr(px(5.))),
+            )
+            .child(centered_label(label.clone(), 12., seg_h - 2.));
         if enabled {
             seg = tab_stop(seg)
                 .cursor_pointer()
@@ -819,7 +814,6 @@ pub fn disclosure(
         .h(px(18.))
         .mt(px(22.))
         .mb(px(8.))
-        .mx(px(4.))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(section()))
@@ -850,17 +844,6 @@ pub fn chip(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    chip_tagged(id, label, None, on, on_click)
-}
-
-/// [`chip`] with a small trailing tag such as "Everyday".
-pub fn chip_tagged(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    tag: Option<&'static str>,
-    on: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -888,21 +871,6 @@ pub fn chip_tagged(
                 .hover(|s| s.border_color(white(0.2)))
         })
         .child(centered_label(label.into(), 12., 24.))
-        .when_some(tag, |d, tag| {
-            d.child(
-                div()
-                    .flex_none()
-                    .h(px(16.))
-                    .px(px(6.))
-                    .ml(px(1.))
-                    .rounded_full()
-                    .bg(ca(mint(), 0.14))
-                    .text_color(c(mint()))
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(centered_label(tag, 10.5, 16.)),
-            )
-        })
         .on_click(on_click)
 }
 
@@ -1000,6 +968,8 @@ pub fn select_trigger(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1013,6 +983,7 @@ pub fn select_trigger(
         .text_size(px(12.))
         .text_color(c(text_soft()))
         .cursor_pointer()
+        .debug_selector(|| "select-trigger".into())
         .child(
             div()
                 .truncate()
@@ -1026,11 +997,33 @@ pub fn select_trigger(
 /// A [`select_trigger`] with its [`menu_panel`] while `open`. The menu opens below the
 /// trigger, right-aligned, and flips above it when the window has no room below, so a picker
 /// near the bottom of a page never runs past the window.
-pub fn dropdown(trigger: impl IntoElement, open: bool, menu: Div) -> Div {
-    use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, deferred, point, size};
+///
+/// `on_close` runs for a click outside the menu, except on the trigger: that click toggles the
+/// menu itself, and closing it here first would open it again.
+pub fn dropdown(
+    trigger: impl IntoElement,
+    open: bool,
+    menu: Div,
+    on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, canvas, deferred, point, size};
     const GAP: f32 = 4.;
     div().relative().child(trigger).when(open, |d| {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let trigger_bounds = bounds.clone();
+        let menu = menu.on_mouse_down_out(move |event, window, cx| {
+            if !trigger_bounds.get().contains(&event.position) {
+                on_close(window, cx);
+            }
+        });
         d.child(
+            canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .child(
             // A zero-size box at the trigger's top-right corner gives `anchored` its origin.
             div().absolute().top_0().right_0().child(
                 deferred(
@@ -1072,6 +1065,8 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(focus_ring)
         .flex()
         .items_center()
         .gap(px(8.))

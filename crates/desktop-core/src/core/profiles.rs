@@ -31,10 +31,10 @@ const NEEDS_REFERENCE: &str = "Imported settings are checked against this card's
 /// Imported settings without a full stress-test pass on this card.
 const NEEDS_STRESS_PASS: &str = "Imported settings need a full stress test on this card before you use them every day. Run one on the Stress test page.";
 
-/// Adaptive (Focus) profiles need the Stock curve before anything can be applied.
+/// Adaptive profiles need the Stock curve before anything can be applied.
 const ADAPTIVE_NEEDS_REFERENCE: &str = "This adaptive profile needs this card's Stock curve, which isn't saved yet. Choose Capture under Advanced > Stock reference while the card is idle and cool.";
 
-/// An adaptive (Focus) profile only fits the exact Stock curve it was made from.
+/// An adaptive profile only fits the exact Stock curve it was made from.
 const NEEDS_REBUILD: &str = "This profile was made from another Stock curve than the one saved now. Choose Rebuild on it under Custom profiles, run a stress test, then choose Every day again.";
 
 fn is_adaptive(p: &TuningProfile) -> bool {
@@ -133,14 +133,11 @@ pub fn stress_evidence(
                 && r.context
                     .as_ref()
                     .is_some_and(|c| c.gpu_hash.as_deref().unwrap_or_default() == gpu_hash)
-                && matches!(r.status, StressStatus::Passed | StressStatus::Failed { .. })
+                && (r.full_pass() || matches!(r.status, StressStatus::Failed { .. }))
         })
         .max_by_key(|r| r.created_unix_s)
         .map(|r| StressEvidence {
-            passed: r.status == StressStatus::Passed
-                && matches!(r.minutes, 10 | 30 | 60)
-                && r.elapsed_s == r.minutes * 60
-                && r.checks_passed > 0,
+            passed: r.full_pass(),
             at_unix_s: r.created_unix_s,
             imported: false,
         });
@@ -172,7 +169,7 @@ const MAX_BACKUP_LAYOUTS: usize = 64;
 struct Preferences {
     theme: AppTheme,
     #[serde(default)]
-    overlay_theme: Option<AppTheme>,
+    accent: millivolt_shared::AppAccent,
     hotkeys: HotkeyConfig,
     #[serde(default)]
     overlay_shortcut: OverlayShortcut,
@@ -188,8 +185,6 @@ struct Preferences {
     )]
     layouts: Vec<OverlayLayout>,
     #[serde(default)]
-    profiles_view: CollectionView,
-    #[serde(default)]
     results_view: CollectionView,
 }
 
@@ -198,7 +193,7 @@ impl Preferences {
         let built_in = built_in_overlay_presets();
         Self {
             theme: settings.theme,
-            overlay_theme: settings.overlay_theme,
+            accent: settings.accent,
             hotkeys: settings.hotkeys.clone(),
             overlay_shortcut: settings.overlay_shortcut,
             ignored_game_exes: settings.ignored_game_exes.clone(),
@@ -208,7 +203,6 @@ impl Preferences {
                 .take(MAX_BACKUP_LAYOUTS)
                 .cloned()
                 .collect(),
-            profiles_view: settings.profiles_view,
             results_view: settings.results_view,
         }
     }
@@ -237,9 +231,8 @@ fn restore_preferences(
 ) -> PreferencesReport {
     let mut report = PreferencesReport::default();
     settings.theme = prefs.theme;
-    settings.overlay_theme = prefs.overlay_theme;
+    settings.accent = prefs.accent;
     settings.overlay_shortcut = prefs.overlay_shortcut;
-    settings.profiles_view = prefs.profiles_view;
     settings.results_view = prefs.results_view;
     for action in HotkeyAction::ALL {
         if action == HotkeyAction::ResetToStock {
@@ -247,7 +240,8 @@ fn restore_preferences(
         }
         match super::canonicalize_hotkey(&prefs.hotkeys.binding(action).cloned()) {
             Ok(Some(binding))
-                if settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
+                if super::reserved_by_windows(&binding)
+                    || settings.hotkeys.binding(HotkeyAction::ResetToStock) == Some(&binding) =>
             {
                 report.shortcuts_skipped += 1
             }
@@ -285,7 +279,7 @@ fn restore_preferences(
 impl PreferencesReport {
     fn summary(&self) -> String {
         let mut text = format!(
-            "Restores the app and overlay themes, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
+            "Restores the light or dark mode preference, accent, keyboard shortcuts except Emergency reset to Stock, and view choices, and adds {} and {}.",
             count(self.layouts.len(), "overlay layout", "overlay layouts"),
             count(self.games_added, "ignored game", "ignored games"),
         );
@@ -545,7 +539,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// The same tuning: same card, curve and memory. Names and IDs don't matter.
 pub fn same_settings(a: &TuningProfile, b: &TuningProfile) -> bool {
-    a.gpu == b.gpu && a.curve == b.curve && a.memory == b.memory
+    a.same_tuning(b)
 }
 
 /// The saved custom profile with the same tuning as `profile`, if there is one.
@@ -915,7 +909,14 @@ pub(super) fn bound_history(settings: &mut AppSettings) {
         .profile_revisions
         .retain(|_| keep.next().unwrap_or(false));
     let excess = settings.portable_runs.len().saturating_sub(MAX_PROFILES);
-    settings.portable_runs.drain(..excess);
+    if excess > 0 {
+        settings.portable_runs.sort_by_key(|run| {
+            run.get("created_unix_s")
+                .and_then(|t| t.as_u64())
+                .unwrap_or_default()
+        });
+        settings.portable_runs.drain(..excess);
+    }
 }
 
 fn portable(mut run: AutoTuneRecord) -> AutoTuneRecord {
@@ -1011,9 +1012,7 @@ impl AppCore {
         validate_profile(&copy, None).map_err(|e| e.to_string())?;
         let mut settings = g.settings.clone();
         settings.custom_profiles.push(copy);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         drop(g);
         self.emit_state_changed();
@@ -1172,7 +1171,7 @@ impl AppCore {
             return Ok(());
         }
         let rebuilt = millivolt_shared::adaptive::rebuild(&reference, saved).map_err(|_| {
-            "This profile can't be rebuilt from the saved Stock curve. Make a new one with the Focus curve editor."
+            "This profile can't be rebuilt from the saved Stock curve. Choose another profile or create a new one on Tuning."
         })?;
         let before = std::mem::replace(saved, rebuilt.clone());
         // Imported settings that weren't tested on this card stay held back.
@@ -1186,9 +1185,7 @@ impl AppCore {
         }
         settings.profile_revisions.push(before);
         bound_history(&mut settings);
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         drop(g);
         self.emit_state_changed();
@@ -1201,14 +1198,25 @@ impl AppCore {
         }
         self.check_adaptive(p)?;
         let key = millivolt_shared::tuning_fingerprint(p);
-        if !self
-            .state
-            .read()
-            .map_err(|_| "Settings unavailable")?
-            .settings
-            .imported_settings
-            .contains(&key)
-        {
+        let (untested, imported_pass) = {
+            let g = self.state.read().map_err(|_| "Settings unavailable")?;
+            (
+                g.settings.imported_settings.contains(&key),
+                g.settings
+                    .imported_passes
+                    .iter()
+                    .any(|pass| pass.settings == key),
+            )
+        };
+        if !untested {
+            if daily && imported_pass {
+                let hash = self.card_hash().ok_or("Check the GPU first.")?;
+                if !stress_evidence(&self.stress_results(), &self.imported_passes(), p, &hash)
+                    .is_some_and(|e| e.passed)
+                {
+                    return Err(NEEDS_STRESS_PASS.into());
+                }
+            }
             return Ok(());
         }
         // A fresh install has no Stock curve to check imported settings against yet.
@@ -1335,10 +1343,10 @@ impl AppCore {
             g.settings.custom_profiles.push(profile.clone());
         }
         let starred = star_it && star(&mut g.settings, &profile.id, None);
-        let settings = g.settings.clone();
+        let saved = self.persist_live_settings(&g.settings);
         drop(g);
         self.emit_state_changed();
-        self.persist_settings(&settings)?;
+        saved?;
         Ok(if !star_it {
             if new {
                 format!("Saved {} to Custom profiles", profile.name)
@@ -1471,11 +1479,6 @@ impl AppCore {
     /// Write every custom profile and the favorite slots to `path`.
     pub fn export_profiles(&self, path: &Path) -> Result<String, String> {
         self.write_backup(path, false)
-    }
-
-    /// Cards or List for **Custom profiles** (remembered).
-    pub fn set_profiles_view(&self, view: CollectionView) -> Result<(), String> {
-        self.update_view(|s| s.profiles_view = view)
     }
 
     /// Cards or Table for Auto-tune results (remembered).
@@ -1632,6 +1635,22 @@ impl AppCore {
             &verified,
             device.as_ref().map(|d| &d.reference),
         );
+        // An imported copy must not turn existing local tuning into untested settings.
+        let local: HashSet<_> = g
+            .settings
+            .custom_profiles
+            .iter()
+            .chain(&g.settings.profile_revisions)
+            .chain(
+                g.service_state
+                    .iter()
+                    .flat_map(|state| state.daily_profile.iter().chain(&state.session_profile)),
+            )
+            .map(millivolt_shared::tuning_fingerprint)
+            .collect();
+        settings
+            .imported_settings
+            .retain(|key| !local.contains(key) || g.settings.imported_settings.contains(key));
         report.out_of_bounds += skipped;
         let mut summary = report.preview(device.is_none());
         let mut notes = report.notes(device.is_none());
@@ -1668,17 +1687,17 @@ impl AppCore {
         if summary != reviewed {
             return Err("Profiles changed. Review the import again.".into());
         }
-        self.paths
-            .save_settings(&settings)
-            .map_err(|e| e.to_string())?;
+        self.persist_settings(&settings)?;
         g.settings = settings;
         let Some(restored) = restored else {
             drop(g);
             self.emit_state_changed();
             return Ok(Merged::message(report.message(other_gpu.as_deref())));
         };
+        let mut failed_layouts = 0;
         for layout in &restored.layouts {
             if let Err(e) = self.paths.save_layout(layout) {
+                failed_layouts += 1;
                 tracing::warn!(error = %e, "couldn't save a restored overlay layout");
                 continue;
             }
@@ -1691,18 +1710,26 @@ impl AppCore {
                 None => g.layouts.push(layout.clone()),
             }
         }
-        let mut live = g
+        let live = g
             .layouts
             .iter()
             .find(|l| l.preset_id == g.active_layout.preset_id)
             .cloned()
             .unwrap_or_else(|| g.active_layout.clone());
         g.active_layout = live.clone();
-        live.theme = g.settings.effective_overlay_theme();
+        let ignored = g.settings.ignored_game_exes.clone();
         drop(g);
+        if restored.games_added > 0 {
+            self.send_hub_control(super::HubControl::SetIgnoredGames(ignored));
+        }
         self.reapply_hotkeys();
         self.send_hub_control(super::HubControl::UpdateLayout(Box::new(live)));
         self.emit_state_changed();
+        if failed_layouts > 0 {
+            return Err(format!(
+                "Preferences restored, but {failed_layouts} overlay layouts could not be saved."
+            ));
+        }
         Ok(Merged::message(format!(
             "{} Your preferences are restored.",
             report.message(other_gpu.as_deref())

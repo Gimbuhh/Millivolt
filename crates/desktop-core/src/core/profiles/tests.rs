@@ -458,12 +458,13 @@ fn archived_auto_tune_run_can_be_saved_favorited_and_exported_for_import() {
 }
 
 #[test]
-fn focus_copy_preserves_favorites_and_daily_until_explicit_adoption() {
+fn adaptive_copy_preserves_favorites_and_daily_until_explicit_adoption() {
     use millivolt_shared::{ApplyMode, PresetId, adaptive};
     let (core, dir) = temp_core("focus");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
-    let (reference, limit) = core.focus_device().unwrap();
-    assert_eq!(limit, 1500);
+    let device = core.tune_device().unwrap();
+    assert_eq!(device.memory_limit, Some(1500));
+    let reference = device.reference;
     let preset = PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let original = core
         .resolve_profile(&ProfileId::new(preset.as_str()).unwrap())
@@ -627,7 +628,7 @@ fn passed_stress(core: &AppCore, p: &TuningProfile, id: &str, driver: &str) {
             scene: millivolt_shared::WorkloadScene::ColdCurrent,
             status: millivolt_shared::StressStatus::Passed,
             elapsed_s: 600,
-            checks_passed: 1,
+            checks_passed: 120,
             gpu_name: None,
             workload_adapter: None,
             minutes_log: vec![],
@@ -680,6 +681,13 @@ fn an_export_carries_stress_passes_that_unlock_the_same_card_on_any_driver() {
         to.check_imported(untested_here, false).unwrap_err(),
         NEEDS_REFERENCE
     );
+
+    failed_stress(&to, tested_here, "stress-later", 5000);
+    assert_eq!(
+        to.check_imported(tested_here, true).unwrap_err(),
+        NEEDS_STRESS_PASS
+    );
+    assert!(to.check_imported(tested_here, false).is_ok());
 
     // Another card: the pass doesn't match, so both stay imported.
     let mut other = parse(&raw).unwrap();
@@ -815,6 +823,9 @@ fn only_a_complete_pass_on_this_card_unlocks_imported_settings() {
         baseline_driver_reset_unix_s: None,
     };
     core.bench.store.save_stress(&record).unwrap();
+    assert!(core.check_imported(&p, true).is_err());
+    record.checks_passed = 110;
+    core.bench.store.save_stress(&record).unwrap();
     core.check_imported(&p, true).unwrap();
     let mut later = record.clone();
     later.id = "stress-124".into();
@@ -841,10 +852,10 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
         .unwrap();
     {
         let mut g = from.state.write().unwrap();
-        g.settings.theme = AppTheme::Graphite;
-        g.settings.overlay_theme = Some(AppTheme::Obsidian);
+        g.settings.theme = AppTheme::Light;
+        g.settings.accent = millivolt_shared::AppAccent::Lavender;
         g.settings.overlay_shortcut = OverlayShortcut::default();
-        g.settings.profiles_view = CollectionView::List;
+        g.settings.results_view = CollectionView::List;
         g.settings.ignored_game_exes = vec!["launcher.exe".into()];
         g.settings.ws_apply_mode = ApplyMode::Daily;
         g.settings.tuning_only = true;
@@ -886,7 +897,7 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     assert!(
         preview
             .summary
-            .contains("Restores the app and overlay themes"),
+            .contains("Restores the light or dark mode preference"),
         "{}",
         preview.summary
     );
@@ -903,9 +914,9 @@ fn a_settings_backup_restores_preferences_but_never_protection_or_tuning_state()
     let before = to.snapshot().service_state;
     to.confirm_import(preview).unwrap();
     let s = to.snapshot();
-    assert_eq!(s.settings.theme, AppTheme::Graphite);
-    assert_eq!(s.settings.overlay_theme, Some(AppTheme::Obsidian));
-    assert_eq!(s.settings.profiles_view, CollectionView::List);
+    assert_eq!(s.settings.theme, AppTheme::Light);
+    assert_eq!(s.settings.accent, millivolt_shared::AppAccent::Lavender);
+    assert_eq!(s.settings.results_view, CollectionView::List);
     assert_eq!(
         s.settings.ignored_game_exes,
         vec!["launcher.exe".to_string()]
@@ -944,6 +955,7 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
     mine.margin_x = 40;
     let prefs = Preferences::from_settings(&core.snapshot().settings, std::slice::from_ref(&mine));
     let mut old = serde_json::to_value(&prefs).unwrap();
+    old.as_object_mut().unwrap().remove("accent");
     old["layouts"] = old["layouts_v2"].take();
     old.as_object_mut().unwrap().remove("layouts_v2");
     let layout = &mut old["layouts"][0];
@@ -959,6 +971,7 @@ fn a_backup_from_before_v1_4_brings_its_layouts_up_to_date() {
     let read: Preferences = serde_json::from_value(old.clone()).unwrap();
     assert!(read.valid());
     assert_eq!(read.layouts, [mine]);
+    assert_eq!(read.accent, millivolt_shared::AppAccent::Jade);
 
     // One from a newer version is refused, like before.
     old["layouts"][0]["schema_version"] = 99.into();
@@ -978,12 +991,11 @@ fn a_backup_never_replaces_a_customized_overlay_layout() {
     new_one.preset_id = "brand-new".into();
     let prefs = Preferences {
         theme: millivolt_shared::AppTheme::default(),
-        overlay_theme: None,
+        accent: Default::default(),
         hotkeys: HotkeyConfig::default(),
         overlay_shortcut: OverlayShortcut::default(),
         ignored_game_exes: vec!["C:\\bad\\path.exe".into(), "ok.exe".into()],
         layouts: vec![incoming, new_one],
-        profiles_view: CollectionView::Cards,
         results_view: CollectionView::Cards,
     };
     let mut settings = AppSettings::default();
@@ -1013,7 +1025,10 @@ fn profile_history_and_imported_runs_stay_bounded() {
         profile_revisions: (0..MAX_PROFILES + 40)
             .map(|i| profile(&format!("p{}", i % 60), "P", 800 + i as u32 % 200, 2700))
             .collect(),
-        portable_runs: (0..MAX_PROFILES + 7).map(serde_json::Value::from).collect(),
+        portable_runs: (0..MAX_PROFILES + 7)
+            .rev()
+            .map(|t| serde_json::json!({"created_unix_s": t}))
+            .collect(),
         ..Default::default()
     };
     bound_history(&mut settings);
@@ -1024,7 +1039,10 @@ fn profile_history_and_imported_runs_stay_bounded() {
     }
     assert!(counts.values().all(|&n| n <= MAX_REVISIONS_PER_PROFILE));
     assert_eq!(settings.portable_runs.len(), MAX_PROFILES);
-    assert_eq!(settings.portable_runs[0], serde_json::Value::from(7));
+    assert_eq!(
+        settings.portable_runs[0]["created_unix_s"],
+        serde_json::Value::from(7)
+    );
 }
 
 #[test]
@@ -1163,7 +1181,7 @@ fn adaptive_profiles_are_rebuilt_after_another_capture() {
     let gpu = GpuSelector::Index(0);
     let (from, dir) = temp_core("adaptive-from");
     from.capture_reference_curve(gpu).unwrap();
-    let (reference, _) = from.focus_device().unwrap();
+    let reference = from.tune_device().unwrap().reference;
     let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
     // The curve the profile was made from: one unrelated bin read 1 MHz lower.
@@ -1223,7 +1241,7 @@ fn rebuilding_an_untested_import_keeps_it_held_back() {
     use millivolt_shared::adaptive;
     let (core, _dir) = temp_core("adaptive-gated");
     core.capture_reference_curve(GpuSelector::Index(0)).unwrap();
-    let (reference, _) = core.focus_device().unwrap();
+    let reference = core.tune_device().unwrap().reference;
     let preset = millivolt_shared::PresetId::new("rtx50-gddr7-power-2-moderate").unwrap();
     let (mv, mhz) = adaptive::preset_target(&reference, &preset).unwrap();
     let mut earlier = reference.clone();

@@ -21,8 +21,8 @@ use crate::benchmark::{
     caps_text, clock, goal_header, millivolt_bench_time, step_text, window_button,
 };
 use crate::theme::{
-    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, inset, line_strong, mint,
-    muted, text, text_strong, white,
+    AMBER, AMBER_TEXT, CORAL, CORAL_SOFT, SLATE, c, ca, cyan, faint, inset, mint, muted, text,
+    text_strong, white,
 };
 use crate::tuning::preset_for_id;
 use crate::view::{MainView, NavTab};
@@ -53,7 +53,7 @@ pub struct StressForm {
     /// Whether the collapsible "What it runs" explanation is expanded.
     details_open: bool,
     /// **Presets** opened or closed by the user (`None` = automatic).
-    presets_open: Option<bool>,
+    pub(super) presets_open: Option<bool>,
 }
 
 impl StressForm {
@@ -301,20 +301,11 @@ pub fn failed_test_of<'a>(
 }
 
 impl MainView {
-    pub fn load_stress_records(&mut self) {
-        self.stress.records = self.core.stress_results();
-        if let Some(v) = &self.stress.viewing
-            && !self.stress.records.iter().any(|r| &r.id == v)
-        {
-            self.stress.viewing = None;
-        }
-    }
-
     /// The profile the form would test: the user's pick, else the everyday profile.
     fn stress_profile(&self) -> Option<TuningProfile> {
         match &self.stress.target {
             StressTarget::Stock => Some(millivolt_desktop_core::core::stock_profile()),
-            StressTarget::Profile(id) => self.core.resolve_profile(id),
+            StressTarget::Profile(id) => self.core.profile_for_apply(id),
             StressTarget::Everyday => self
                 .snapshot
                 .service_state
@@ -339,6 +330,10 @@ impl MainView {
             scene: self.stress.scene,
         };
         let result = self.core.start_stress_test(def);
+        if result.is_ok() {
+            // The running card with Stop is at the top.
+            self.scroll_tab_to_top(NavTab::StressTest);
+        }
         self.stress.viewing = None;
         self.local_result(result, cx);
         self.refresh_bench(cx);
@@ -366,7 +361,7 @@ impl MainView {
             .stress
             .records
             .iter()
-            .any(|r| r.profile.id == daily.id && r.status == StressStatus::Passed);
+            .any(|r| r.profile.same_tuning(&daily) && r.full_pass());
         let dismissed = self.stress.offer_dismissed_for.as_ref() == Some(&daily.id);
         let running = self.snapshot.bench.running;
         let failed = failed_test_of(&daily, &self.stress.records).is_some();
@@ -458,22 +453,7 @@ impl MainView {
     }
 
     fn set_daily_from_stress(&mut self, profile: TuningProfile, cx: &mut Context<Self>) {
-        self.run_action(
-            "stress-daily",
-            Some("Saved as your everyday profile"),
-            cx,
-            move |core| {
-                core.apply_profile(profile, ApplyMode::Daily)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
-    }
-
-    fn delete_stress(&mut self, id: String, cx: &mut Context<Self>) {
-        let result = self.core.delete_stress_result(&id);
-        self.load_stress_records();
-        self.local_result(result, cx);
+        self.apply(profile, ApplyMode::Daily, cx);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -492,8 +472,7 @@ impl MainView {
                     .text_size(px(12.5))
                     .text_color(c(muted()))
                     .child(
-                        "Runs one profile under a punishing mix of loads and stops at the first \
-                         sign of trouble. Passing is a good sign, not a guarantee.",
+                        "Test one profile under changing loads. A pass cannot guarantee stability in every game.",
                     ),
             );
         if !self.snapshot.service_connected {
@@ -567,7 +546,32 @@ impl MainView {
                     )),
             );
         } else {
-            page = page.child(self.render_stress_builder(cx));
+            let (profiles, settings, start) = self.render_stress_builder(cx);
+            let art = crate::alpine::banner(
+                0,
+                "Stability check",
+                self.stress
+                    .scene
+                    .version_label(Some(self.stress.scene.revision())),
+            );
+            if self.split_tuning {
+                let (metrics, chart, history) = self.stress_overview(cx);
+                let heading = if self.stress.viewing.is_some() {
+                    "Selected result"
+                } else {
+                    "Latest result"
+                };
+                page = page
+                    .child(crate::alpine::overview("Test setup", art, heading, metrics))
+                    .child(crate::alpine::paired(true, profiles, chart))
+                    .child(crate::alpine::paired(true, settings, history))
+                    .child(start);
+                if self.stress.records.is_empty() {
+                    return page;
+                }
+            } else {
+                page = page.child(art).child(profiles).child(settings).child(start);
+            }
         }
         page.child(self.render_stress_results(cx))
     }
@@ -575,14 +579,6 @@ impl MainView {
     fn render_stress_progress(&mut self, cx: &mut Context<Self>) -> Div {
         let p = &self.snapshot.bench;
         let name = p.profile_name.clone().unwrap_or_default();
-        let readings = format!(
-            "GPU {} · {}{}",
-            p.gpu_temp_c
-                .map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C")),
-            p.gpu_w
-                .map_or_else(|| "n/a".into(), |w| format!("{w:.0} W")),
-            p.fps.map(|f| format!(" · {f:.0} FPS")).unwrap_or_default(),
-        );
         let mut card = group().p(px(18.)).gap(px(14.)).child(
             div()
                 .flex()
@@ -679,23 +675,19 @@ impl MainView {
                 );
             }
         }
-        card.child(
+        card.child(self.live_readings(
+            "Frame rate",
+            crate::benchmark::opt(p.fps.map(f64::from), 0, " FPS"),
+        ))
+        .child(
             div()
-                .flex()
-                .justify_between()
-                .gap(px(12.))
                 .text_size(px(11.5))
-                .text_color(c(muted()))
-                .child(readings)
-                .child(
-                    div()
-                        .text_color(c(faint()))
-                        .child("Keeps running if you close this window"),
-                ),
+                .text_color(c(faint()))
+                .child("Keeps running if you close this window"),
         )
     }
 
-    fn render_stress_builder(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_stress_builder(&mut self, cx: &mut Context<Self>) -> (Div, Div, Div) {
         let entity = cx.entity();
         let chosen = self.stress_profile();
         let stock = chosen.as_ref().is_some_and(TuningProfile::is_stock);
@@ -713,36 +705,28 @@ impl MainView {
         );
         rows.insert(
             0,
-            div()
-                .id("stress-stock")
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(14.))
-                .py(px(12.))
-                .cursor_pointer()
-                .hover(|s| s.bg(white(0.03)))
-                .child(goal_header(
-                    icons::STOCK,
-                    "Stock",
-                    "Test the factory GPU and memory settings",
-                ))
+            // The same row as a saved profile, so every choice lines up.
+            crate::benchmark::pick_surface("stress-stock".into(), stock)
+                .mx(px(14.))
+                .my(px(12.))
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .child(crate::benchmark::pick_indicator(stock, true))
                 .child(
                     div()
-                        .size(px(24.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(stock, |d| {
-                            d.bg(c(cyan())).child(
-                                ico(icons::CHECK, 12.)
-                                    .text_color(c(crate::theme::palette().primary_text)),
-                            )
-                        })
-                        .when(!stock, |d| {
-                            d.border_2().border_color(line_strong()).bg(c(inset()))
-                        }),
+                        .flex_1()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(text_strong()))
+                        .child("Stock")
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(c(muted()))
+                                .child("Factory GPU and memory settings"),
+                        ),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stress.target = StressTarget::Stock;
@@ -848,65 +832,125 @@ impl MainView {
             None => "Pick a profile above".to_string(),
         };
         let details_open = self.stress.details_open;
-        div()
-            .flex()
-            .flex_col()
-            .child(section_label_with(
+        let profiles = crate::alpine::section(
+            section_label_with(
                 "Profile to test",
                 chosen
                     .as_ref()
                     .map_or_else(|| "None picked".to_string(), |p| p.name.clone()),
-            ))
-            .child(grouped(rows))
-            .child(section_label("Test settings"))
-            .child(grouped(vec![workload, length]))
-            .child(
-                group()
-                    .mt(px(16.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(text_strong()))
-                                    .child(summary),
-                            )
-                            .child(
-                                div().text_size(px(11.5)).text_color(c(muted())).child(
+            ),
+            grouped(rows),
+            "profile-picker",
+        );
+        let settings = crate::alpine::section(
+            section_label("Test settings"),
+            grouped(vec![workload, length]),
+            "test-options",
+        );
+        let start =
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    crate::alpine::action_bar()
+                        .when(can_start, |d| d.border_color(ca(cyan(), 0.24)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(text_strong()))
+                                        .child(summary),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(c(muted())).child(
                                     "Close games first · your settings come back afterwards",
-                                ),
-                            ),
-                    )
-                    .child(button(
-                        "stress-start",
-                        "Start stress test",
-                        Btn::Primary,
-                        can_start,
-                        cx.listener(|this, _, _, cx| this.start_stress(cx)),
-                    )),
+                                )),
+                        )
+                        .child(button(
+                            "stress-start",
+                            "Start stress test",
+                            Btn::Primary,
+                            can_start,
+                            cx.listener(|this, _, _, cx| this.start_stress(cx)),
+                        )),
+                )
+                .child(disclosure(
+                    "stress-what-it-runs",
+                    "What it runs",
+                    details_open,
+                    cx.listener(|this, _, _, cx| {
+                        this.stress.details_open = !this.stress.details_open;
+                        cx.notify();
+                    }),
+                ))
+                .when(details_open, |d| d.child(grouped(mix)));
+        (profiles, settings, start)
+    }
+
+    fn stress_overview(&self, cx: &mut Context<Self>) -> (Div, Div, Div) {
+        use crate::alpine::{empty, summary};
+        use crate::benchmark::opt;
+        let records = &self.stress.records;
+        let history =
+            |card| crate::alpine::section(section_label("Previous runs"), card, "run-history");
+        let chart = |card| {
+            crate::alpine::section(
+                section_label("Sustained frame rate"),
+                card,
+                "comparison-chart",
             )
-            .child(disclosure(
-                "stress-what-it-runs",
-                "What it runs",
-                details_open,
-                cx.listener(|this, _, _, cx| {
-                    this.stress.details_open = !this.stress.details_open;
+        };
+        let Some(r) = records
+            .iter()
+            .find(|r| Some(&r.id) == self.stress.viewing.as_ref())
+            .or(records.first())
+        else {
+            return (
+                empty("No stress tests yet."),
+                chart(empty("Minute readings will appear here.")),
+                history(empty("Completed tests will appear here.")),
+            );
+        };
+        let metrics = summary(
+            format!("{} · {}", r.profile.name, clock(r.elapsed_s)),
+            [
+                ("Result", verdict_badge(&r.status).0.into()),
+                ("Average power", opt(r.avg_gpu_w(), 0, " W")),
+                ("Peak temperature", opt(r.max_temp_c(), 0, " °C")),
+            ],
+        );
+        let mut plot = group().p(px(14.)).gap(px(8.));
+        if r.minutes_log.iter().any(|m| m.sustained_fps.is_some()) {
+            plot = plot.child(self.render_stress_minutes(r));
+        }
+        plot = plot.child(div().text_size(px(13.)).child(verdict_text(r).0));
+        let mut list = group().py(px(8.));
+        for (i, record) in records.iter().take(4).enumerate() {
+            let id = record.id.clone();
+            list = list.child(
+                crate::widgets::menu_item(
+                    ("stress-overview", i),
+                    format!(
+                        "{} · {} · {}",
+                        record.profile.name,
+                        millivolt_bench_time(record.created_unix_s),
+                        verdict_badge(&record.status).0
+                    ),
+                    r.id == id,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stress.viewing = Some(id.clone());
                     cx.notify();
-                }),
-            ))
-            .when(details_open, |d| d.child(grouped(mix)))
+                })),
+            );
+        }
+        (metrics, chart(plot), history(list))
     }
 
     fn render_stress_results(&mut self, cx: &mut Context<Self>) -> Div {
@@ -929,11 +973,11 @@ impl MainView {
                 ),
             );
         }
-        let daily_id = self
+        let daily = self
             .snapshot
             .service_state
             .as_ref()
-            .and_then(|s| s.daily_profile.as_ref().map(|p| p.id.clone()));
+            .and_then(|s| s.daily_profile.clone());
         let shown = self
             .stress
             .viewing
@@ -942,7 +986,7 @@ impl MainView {
         let mut list = div().flex().flex_col().gap(px(8.));
         for r in records {
             let expanded = shown.as_deref() == Some(r.id.as_str());
-            list = list.child(self.render_stress_record(&r, expanded, daily_id.as_ref(), cx));
+            list = list.child(self.render_stress_record(&r, expanded, daily.as_ref(), cx));
         }
         out = out.child(list);
         out
@@ -952,7 +996,7 @@ impl MainView {
         &mut self,
         r: &StressRecord,
         expanded: bool,
-        daily_id: Option<&ProfileId>,
+        daily: Option<&TuningProfile>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (badge_text, badge_color) = verdict_badge(&r.status);
@@ -993,15 +1037,15 @@ impl MainView {
                     ),
             );
         let can_use = !r.profile.is_stock()
-            && r.status == StressStatus::Passed
-            && daily_id != Some(&r.profile.id);
+            && r.full_pass()
+            && !daily.is_some_and(|p| p.same_tuning(&r.profile));
         if can_use {
             let profile = r.profile.clone();
             header = header.child(button_sm(
                 SharedString::from(format!("stress-daily-{id}")),
                 "Use as everyday profile",
                 Btn::Secondary,
-                self.snapshot.service_connected && self.busy.is_none(),
+                self.can_set_everyday(),
                 cx.listener(move |this, _, _, cx| this.set_daily_from_stress(profile.clone(), cx)),
             ));
         }
@@ -1022,7 +1066,9 @@ impl MainView {
                 SharedString::from(format!("stress-delete-{id}")),
                 icons::TRASH,
                 true,
-                cx.listener(move |this, _, _, cx| this.delete_stress(delete_id.clone(), cx)),
+                cx.listener(move |this, _, _, cx| {
+                    this.request_delete(crate::view::DeleteItem::Stress(delete_id.clone()), cx)
+                }),
             ));
         }
 
@@ -1039,6 +1085,8 @@ impl MainView {
             .when(!expanded, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(white(0.035)))
+                    .tab_index(0)
+                    .focus_visible(crate::widgets::focus_ring)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.stress.viewing = Some(select_id.clone());
                         cx.notify();
@@ -1112,8 +1160,7 @@ impl MainView {
                     .justify_between()
                     .text_size(px(11.))
                     .text_color(c(faint()))
-                    .child("Sustained-load frame rate, minute by minute")
-                    .child("Even bars: the card held its clock as it warmed up"),
+                    .child("Sustained-load frame rate, minute by minute"),
             )
     }
 }

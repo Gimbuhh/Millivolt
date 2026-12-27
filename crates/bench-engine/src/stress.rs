@@ -356,9 +356,19 @@ impl BenchEngine {
         let total_ms = u64::from(def.duration_ms());
         let total_s = (total_ms / 1_000) as u32;
         self.set_stress_step(0, total_s, StressLoad::default(), 0);
-        match self.launch_workload(def.scene, None)? {
+        let gpu = self.expected_adapter()?;
+        record.gpu_name = Some(gpu.clone());
+        match self.launch_workload(def.scene, Some(&gpu))? {
             Ok(adapter) => record.workload_adapter = Some(adapter),
-            Err(_) => return Ok(StressEnd::Failed(StressFailure::DeviceLost, None)),
+            Err(UnstableReason::DeviceLost) => {
+                return Ok(StressEnd::Failed(StressFailure::DeviceLost, None));
+            }
+            Err(_) => {
+                return self.stress_crash(
+                    record,
+                    "The graphics card stopped responding during startup.".into(),
+                );
+            }
         }
         if let Err(e) = self.workload.send(&WorkloadCommand::Stress {
             duration_ms: def.duration_ms(),
@@ -372,13 +382,26 @@ impl BenchEngine {
         let deadline = t0 + total_ms + STRESS_GRACE_MS;
         let mut load = STRESS_CYCLE[0].0;
         let mut acc = MinuteAcc::default();
+        let mut phases = STRESS_CYCLE
+            .iter()
+            .cycle()
+            .take(def.minutes as usize * STRESS_CYCLE.len());
+        let mut frames_seen = None;
+        let mut complete = true;
         loop {
             let now = self.env.now_ms();
             if now >= deadline {
                 return self.stress_crash(record, "It stopped responding.".into());
             }
-            match self.next((now + 1_000).min(deadline))? {
+            let previous_s = record.elapsed_s;
+            let event = self.next((now + 1_000).min(deadline))?;
+            let elapsed = self.env.now_ms().saturating_sub(t0).min(total_ms);
+            record.elapsed_s = (elapsed / 1_000) as u32;
+            match event {
                 Some(BenchEvent::Workload(WorkloadEvent::Phase { phase })) => {
+                    complete &= frames_seen != Some(false)
+                        && phases.next().is_some_and(|(l, _)| l.phase() == phase);
+                    frames_seen = Some(false);
                     if let Some(l) = StressLoad::from_phase(phase) {
                         load = l;
                         self.set_stress_step(record.elapsed_s, total_s, load, record.checks_passed);
@@ -386,6 +409,12 @@ impl BenchEngine {
                 }
                 Some(BenchEvent::Workload(WorkloadEvent::Frames { phase, samples })) => {
                     if !samples.is_empty() {
+                        complete &= frames_seen.is_some()
+                            && phase == load.phase()
+                            && samples
+                                .iter()
+                                .all(|f| f.frametime_ms.is_finite() && f.frametime_ms > 0.0);
+                        frames_seen = Some(true);
                         let ms: f32 = samples.iter().map(|s| s.frametime_ms).sum();
                         if ms > 0.0 {
                             self.progress.fps = Some(samples.len() as f32 * 1_000.0 / ms);
@@ -415,28 +444,28 @@ impl BenchEngine {
                     return self.stress_crash(record, "It closed unexpectedly.".into());
                 }
                 Some(BenchEvent::Telemetry(snap)) => {
-                    let elapsed = self.env.now_ms().saturating_sub(t0).min(total_ms);
                     acc.telemetry
                         .push(sample_from(&snap, elapsed, Some(load.phase())));
-                    record.elapsed_s = (elapsed / 1_000) as u32;
-                    let done = record.minutes_log.len() as u64;
-                    if elapsed >= (done + 1) * MINUTE_MS {
-                        close_minute(record, &mut acc);
-                        let _ = self.store.save_stress(record);
-                        if self.driver_reset_since(
-                            record.started_unix_s,
-                            record.baseline_driver_reset_unix_s,
-                        )? {
-                            return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
-                        }
-                    }
-                    self.set_stress_step(record.elapsed_s, total_s, load, record.checks_passed);
                 }
                 _ => {}
             }
+            while elapsed >= (record.minutes_log.len() as u64 + 1) * MINUTE_MS {
+                close_minute(record, &mut acc);
+                self.store
+                    .save_stress(record)
+                    .map_err(|e| Stop::Pause(format!("Could not save stress progress. {e}")))?;
+                if self.driver_reset_since(
+                    record.started_unix_s,
+                    record.baseline_driver_reset_unix_s,
+                )? {
+                    return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
+                }
+            }
+            if previous_s != record.elapsed_s {
+                self.set_stress_step(record.elapsed_s, total_s, load, record.checks_passed);
+            }
         }
-        record.elapsed_s = total_s;
-        if !acc.telemetry.is_empty() && (record.minutes_log.len() as u32) < def.minutes {
+        if record.minutes_log.len() < def.minutes as usize && !acc.telemetry.is_empty() {
             close_minute(record, &mut acc);
         }
         let _ = self.store.save_stress(record);
@@ -448,10 +477,23 @@ impl BenchEngine {
         if self.driver_reset_since(record.started_unix_s, record.baseline_driver_reset_unix_s)? {
             return Ok(StressEnd::Failed(StressFailure::DriverReset, None));
         }
-        if record.checks_passed == 0 {
-            return self.stress_crash(record, "It finished without its calculation checks.".into());
-        }
         match self.check_tuning(&record.profile, record.last_owned_revision) {
+            Ok(Readback::Same)
+                if !complete
+                    || frames_seen != Some(true)
+                    || phases.next().is_some()
+                    || record.elapsed_s < total_s
+                    || record.checks_passed
+                        < millivolt_shared::minimum_stress_checks(
+                            def.duration_ms(),
+                            def.minutes,
+                        ) =>
+            {
+                Err(Stop::Pause(format!(
+                    "The stress test ended with incomplete data ({} of {total_s} seconds, {} checks). Run the test again.",
+                    record.elapsed_s, record.checks_passed
+                )))
+            }
             Ok(Readback::Same) => Ok(StressEnd::Passed),
             Ok(Readback::Reverted(detail)) => {
                 warn!(?detail, "read-back mismatch after the stress test");

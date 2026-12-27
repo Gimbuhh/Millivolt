@@ -13,7 +13,7 @@
 use std::rc::Rc;
 
 use millivolt_shared::{
-    AppTheme, BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout,
+    AppAccent, BarStyle, FrameRingBuffer, GraphColumn, OverlayAnchor, OverlayLayout,
     OverlayOrientation, TelemetrySnapshot,
 };
 use windows::Foundation::Numerics::Matrix3x2;
@@ -351,7 +351,7 @@ impl HudPainter {
             View::Card(vm) => card::build(layout, vm, &self.fonts),
             View::Bar(vm) => bar::build(layout, vm, canvas.bar_graph_width, &self.fonts),
         };
-        let colors = Palette::of(layout.theme);
+        let colors = Palette::new(layout.voltage_color);
         let opacity = layout.opacity.clamp(0.2, 1.0);
 
         // SAFETY: Valid COM objects; the target is always unbound again before returning.
@@ -469,8 +469,8 @@ impl HudPainter {
                         draw_text(layout, x + dx, y + dy);
                     }
                     for item in &scene.items {
-                        if let Item::Mark { x, cy, .. } = item {
-                            self.draw_mark(snap(*x) + dx, snap(*cy) + dy);
+                        if let Item::Mark { x, baseline, .. } = item {
+                            self.draw_mark(snap(*x) + dx, snap(*baseline) + dy);
                         }
                     }
                 }
@@ -530,9 +530,9 @@ impl HudPainter {
                             &self.brush,
                         );
                     }
-                    Item::Mark { x, cy, ink } => {
+                    Item::Mark { x, baseline, ink } => {
                         self.color(colors.ink(*ink), 1.0);
-                        self.draw_mark(snap(*x), snap(*cy));
+                        self.draw_mark(snap(*x), snap(*baseline));
                     }
                     Item::Text { .. } | Item::Graph { .. } => {}
                 }
@@ -545,8 +545,8 @@ impl HudPainter {
         Ok(())
     }
 
-    /// The mV logo with its left edge at `x`, centred on `cy`, in the current colour.
-    fn draw_mark(&self, x: f32, cy: f32) {
+    /// The mV logo with its left edge at `x`, the feet of its m on `baseline`, in the current colour.
+    fn draw_mark(&self, x: f32, baseline: f32) {
         // SAFETY: Both cached paths belong to this factory; the transform is restored.
         unsafe {
             let mut previous = Matrix3x2::default();
@@ -556,7 +556,8 @@ impl HudPainter {
                 M11: scale,
                 M22: scale,
                 M31: x - 3.8,
-                M32: cy - 13.8,
+                // The m ends at 176 in `logo_paths`.
+                M32: baseline - 17.6,
                 ..Default::default()
             };
             self.d2d_ctx.SetTransform(&(local * previous));
@@ -758,7 +759,7 @@ impl HudPainter {
             true,
         )?;
         let curve = self.path_through(line(), false)?;
-        let colors = Palette::of(frame.layout.theme);
+        let colors = Palette::new(None);
         // SAFETY: Called inside active `BeginDraw` / `EndDraw`; the clip is balanced.
         unsafe {
             self.d2d_ctx.PushAxisAlignedClip(
@@ -1118,10 +1119,10 @@ const CARD_RADIUS: f32 = 10.0;
 
 /// The dark edge around text and logo: distance (in steps of about one DIP) and strength of each
 /// ring. A firm inner ring and a faint outer one keep text readable on a bright game.
-const EDGE: [(f32, f32); 2] = [(2.0, 0.07), (1.0, 0.36)];
+const EDGE: [(f32, f32); 2] = [(1.6, 0.08), (1.0, 0.26)];
 /// A soft shade further out, distance in DIP: it darkens the game right behind the readings, so
 /// what shines through the background competes less with them.
-const SHADE: [(f32, f32); 4] = [(5.0, 0.032), (4.0, 0.058), (3.0, 0.079), (2.0, 0.093)];
+const SHADE: [(f32, f32); 1] = [(2.5, 0.04)];
 const EDGE_COLOR: Rgb = (0.012, 0.018, 0.032);
 const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const DIRECTIONS: [(f32, f32); 8] = [
@@ -1145,7 +1146,7 @@ const fn hex(rgb: u32) -> Rgb {
     )
 }
 
-/// Overlay colours of a theme. Text is HDR/OLED-safe off-white, never `#FFFFFF`, and nothing but
+/// Overlay colours. Text is HDR/OLED-safe off-white, never `#FFFFFF`, and nothing but
 /// the background and its border fades with **Opacity**.
 struct Palette {
     background: Rgb,
@@ -1162,44 +1163,20 @@ struct Palette {
 }
 
 impl Palette {
-    fn of(theme: AppTheme) -> Self {
-        match theme {
-            AppTheme::Glacial => Self {
-                background: hex(0x0C1017),
-                text: hex(0xE7EDF5),
-                secondary: hex(0xD0D7E2),
-                label: hex(0xC6CFDC),
-                gpu: hex(0x8EC5EE),
-                cpu: hex(0xB5A8E8),
-                voltage: hex(0xACD8FF),
-                slate: hex(0xA3AFC0),
-                graph: hex(0xADD9FA),
-                line: hex(0xDBEBFA),
-            },
-            AppTheme::Graphite => Self {
-                background: hex(0x181C22),
-                text: hex(0xE8ECF2),
-                secondary: hex(0xD1D6DE),
-                label: hex(0xC8CED8),
-                gpu: hex(0x92BBDC),
-                cpu: hex(0xB3AED2),
-                voltage: hex(0x76CFF8),
-                slate: hex(0xA5AEBB),
-                graph: hex(0xC2E0F5),
-                line: hex(0xEBF0F7),
-            },
-            AppTheme::Obsidian | AppTheme::Classic => Self {
-                background: hex(0x0E1014),
-                text: hex(0xE6EAF1),
-                secondary: hex(0xCDD3DD),
-                label: hex(0xC3CAD6),
-                gpu: hex(0x92BBDC),
-                cpu: hex(0xB3AED2),
-                voltage: hex(0xE0E6EF),
-                slate: hex(0xA0A9B7),
-                graph: hex(0xE2E8F2),
-                line: hex(0xEBF0FA),
-            },
+    /// `voltage`: the hub sends the color **Auto** stands for, so `None` only means that no app is
+    /// behind the overlay (`overlay-test`).
+    fn new(voltage: Option<AppAccent>) -> Self {
+        Self {
+            background: hex(0x141414),
+            text: hex(0xE7EDF5),
+            secondary: hex(0xD0D7E2),
+            label: hex(0xC6CFDC),
+            gpu: hex(0x8EC5EE),
+            cpu: hex(0xB5A8E8),
+            voltage: hex(voltage.unwrap_or_default().on_dark()),
+            slate: hex(0xA3AFC0),
+            graph: hex(0xADD9FA),
+            line: hex(0xDBEBFA),
         }
     }
 
@@ -1370,6 +1347,27 @@ mod tests {
             layout.anchor = anchor;
             let shell = bar_shell(&layout, 400.0, surface, 1.0);
             assert_eq!((shell.left, shell.right), (left, right), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn the_voltage_color_changes_nothing_else() {
+        let default = Palette::new(None);
+        for accent in AppAccent::ALL {
+            let colors = Palette::new(Some(accent));
+            assert_eq!(colors.ink(Ink::Voltage), hex(accent.on_dark()));
+            for ink in [
+                Ink::Text,
+                Ink::Secondary,
+                Ink::Label,
+                Ink::Gpu,
+                Ink::Cpu,
+                Ink::Slate,
+                Ink::Amber,
+                Ink::Coral,
+            ] {
+                assert_eq!(colors.ink(ink), default.ink(ink));
+            }
         }
     }
 

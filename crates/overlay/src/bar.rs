@@ -5,7 +5,7 @@ use millivolt_shared::{OverlayBlockId, OverlayLayout};
 use crate::format::{HeaderBadge, HorizontalHwChip, HorizontalViewModel, MemoryStat};
 use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 
-pub const HEIGHT: f32 = 32.0;
+pub const HEIGHT: f32 = 34.0;
 /// Space before the first and after the last reading.
 pub const PAD_X: f32 = 14.0;
 const SEPARATOR: f32 = 18.0;
@@ -222,8 +222,8 @@ impl Bar<'_> {
         self.x += 5.0;
         let mut first = true;
         for (text, widest) in [
-            (&chip.temp, "99°"),
             (&chip.usage, "100%"),
+            (&chip.temp, "99°"),
             (&chip.power, "999W"),
             (&chip.clock, clock),
             (&chip.fan, "9999 RPM"),
@@ -257,7 +257,7 @@ impl Bar<'_> {
         self.items.push(item);
         self.items.push(Item::Mark {
             x: self.x,
-            cy: HEIGHT * 0.5,
+            baseline: Self::baseline(),
             ink: mark_ink,
         });
         self.x += MARK_W;

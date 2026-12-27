@@ -27,19 +27,51 @@ pub const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
-    /// Trace · Glacial: near-black surfaces, ice-blue glass and ambient glow.
     #[default]
-    Glacial,
-    /// Charcoal surfaces with high-contrast text (the intermediate 1.5 Library palette).
-    Graphite,
-    /// Deep obsidian surfaces with electric cyan and mint, keeping the Glacial header.
-    Obsidian,
-    /// Pre-Glacial 1.0 visual style: obsidian Mica translucency, crisp cards and plain Tuning header.
-    Classic,
+    #[serde(
+        alias = "glacial",
+        alias = "graphite",
+        alias = "classic",
+        alias = "obsidian"
+    )]
+    Dark,
+    Light,
 }
 
 impl AppTheme {
-    pub const ALL: [Self; 4] = [Self::Glacial, Self::Graphite, Self::Obsidian, Self::Classic];
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
+}
+
+/// Alpine accent, independent of the desktop brightness. In the overlay it colors only the voltage
+/// (see [`crate::OverlayLayout::voltage_color`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppAccent {
+    #[default]
+    Jade,
+    Glacier,
+    Lavender,
+}
+impl AppAccent {
+    pub const ALL: [Self; 3] = [Self::Jade, Self::Glacier, Self::Lavender];
+
+    /// The name the app shows.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Jade => "Glorp",
+            Self::Glacier => "Blorp",
+            Self::Lavender => "Plorp",
+        }
+    }
+
+    /// The shade (`0xRRGGBB`) for dark surfaces: **Dark** mode and the overlay.
+    pub const fn on_dark(self) -> u32 {
+        match self {
+            Self::Jade => 0x86D9BC,
+            Self::Glacier => 0xA5D4E8,
+            Self::Lavender => 0xBDB2EF,
+        }
+    }
 }
 
 /// User preference for CPU sensor backend tier.
@@ -164,9 +196,11 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub theme: AppTheme,
-    /// Optional theme override for the in-game overlay (`None` matches [`Self::theme`]).
     #[serde(default)]
-    pub overlay_theme: Option<AppTheme>,
+    pub accent: AppAccent,
+    /// Read old files without relaxing the unknown-field check. Alpine ignores this override.
+    #[serde(default, rename = "overlay_theme", skip_serializing)]
+    pub legacy_overlay_theme: Option<AppTheme>,
     #[serde(default = "default_hotkeys")]
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
@@ -214,9 +248,9 @@ pub struct AppSettings {
     /// Remembered desktop window size, position, and maximized state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedWindowBounds>,
-    /// How **Custom profiles** on the Tuning page is shown.
-    #[serde(default)]
-    pub profiles_view: CollectionView,
+    /// Accept the retired profile selector without allowing arbitrary unknown settings.
+    #[serde(default, rename = "profiles_view", skip_serializing)]
+    pub legacy_profiles_view: Option<CollectionView>,
     /// How finished Auto-tune results are shown (List is the table).
     #[serde(default)]
     pub results_view: CollectionView,
@@ -226,7 +260,7 @@ pub struct AppSettings {
     pub known_driver: Option<String>,
 }
 
-/// Cards (the default) or a compact list or table.
+/// Cards or a compact list or table. Older files without a preference retain Cards.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionView {
@@ -295,7 +329,8 @@ impl Default for AppSettings {
         Self {
             schema_version: APP_SETTINGS_SCHEMA_VERSION,
             theme: AppTheme::default(),
-            overlay_theme: None,
+            accent: AppAccent::default(),
+            legacy_overlay_theme: None,
             hotkeys: default_hotkeys(),
             overlay_shortcut: OverlayShortcut::default(),
             cpu_sensor_backend: CpuSensorBackendPreference::AutoPawnIo,
@@ -314,7 +349,7 @@ impl Default for AppSettings {
             ignored_game_exes: Vec::new(),
             favorite_profiles: Default::default(),
             window_bounds: None,
-            profiles_view: CollectionView::Cards,
+            legacy_profiles_view: None,
             results_view: CollectionView::Cards,
             known_driver: None,
         }
@@ -342,11 +377,6 @@ impl AppSettings {
         } else {
             self.overlay_visibility_mode
         }
-    }
-
-    /// Theme applied to the in-game overlay (defaults to the app theme when unset).
-    pub fn effective_overlay_theme(&self) -> AppTheme {
-        self.overlay_theme.unwrap_or(self.theme)
     }
 
     /// Validate every field in [`AppSettings`].
@@ -700,6 +730,15 @@ pub enum WsErrorCode {
     ActionFailed,
 }
 
+/// Final result of a quick capture. An action acknowledgement only indicates acceptance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickCaptureResult {
+    Saved,
+    Cancelled,
+    Failed,
+}
+
 /// Outbound WebSocket messages pushed from the desktop backend to authenticated clients.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -739,6 +778,8 @@ pub enum WsServerMessage {
         /// v2: an in-game capture waiting to start or recording; `None` otherwise.
         #[serde(default)]
         capture: Option<CaptureIndicator>,
+        #[serde(default)]
+        capture_result: Option<QuickCaptureResult>,
         /// v2: the running job is a stress test.
         #[serde(default)]
         stress_active: bool,
@@ -763,10 +804,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_profile_view_does_not_change_results() {
+        let settings = AppSettings::from_json_str(
+            r#"{"schema_version":1,"profiles_view":"list","results_view":"cards"}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.results_view, CollectionView::Cards);
+        assert!(
+            serde_json::to_value(settings)
+                .unwrap()
+                .get("profiles_view")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn overlay_shortcut_cycles_from_every_mode_and_loads_old_settings() {
         use OverlayVisibilityMode::*;
         let legacy = AppSettings::from_json_str(r#"{"schema_version":1}"#).unwrap();
-        assert_eq!(legacy.theme, AppTheme::Glacial);
+        assert_eq!(legacy.theme, AppTheme::Dark);
+        for name in ["glacial", "graphite", "obsidian", "classic"] {
+            let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+            old.as_object_mut().unwrap().remove("accent");
+            old["theme"] = name.into();
+            old["tuning_only"] = true.into();
+            old["overlay_theme"] = "graphite".into();
+            let migrated: AppSettings = serde_json::from_value(old).unwrap();
+            assert_eq!(migrated.theme, AppTheme::Dark);
+            assert!(migrated.tuning_only);
+            assert_eq!(migrated.accent, AppAccent::Jade);
+            assert!(
+                serde_json::to_value(migrated)
+                    .unwrap()
+                    .get("overlay_theme")
+                    .is_none()
+            );
+        }
         for theme in AppTheme::ALL {
             let settings = AppSettings {
                 theme,

@@ -223,9 +223,12 @@ impl BenchEngine {
                             .apply_if_revision(&profile, mode, current.tuning_revision)
                         && !matches!(e, ServiceError::StaleTuningRevision { .. })
                     {
-                        let _ = self
-                            .service
-                            .reset_to_stock_if_revision(current.tuning_revision);
+                        if let Err(reset) = crate::engine::reset_after_failed_restore(
+                            &*self.service,
+                            current.tuning_revision,
+                        ) {
+                            warn!(error = %reset, "couldn't set the card to stock after the restore failed");
+                        }
                         return Err(e.into());
                     }
                 }
@@ -685,8 +688,7 @@ impl BenchEngine {
                     let elapsed = self.env.now_ms().saturating_sub(start);
                     if expected.next().is_some()
                         || !frames_seen
-                        || checks
-                            < duration_ms / millivolt_shared::STRESS_CHECK_INTERVAL_MS - minutes
+                        || checks < millivolt_shared::minimum_stress_checks(duration_ms, minutes)
                         || elapsed < u64::from(duration_ms)
                         || bandwidth && bandwidth_gbs.is_none()
                     {

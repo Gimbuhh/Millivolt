@@ -357,6 +357,31 @@ fn the_logo_stands_last_in_every_state() {
     }
 }
 
+/// The renderer moves both to the same whole pixel, so the logo is level with its text at every
+/// size.
+#[test]
+fn the_logo_shares_the_baseline_of_its_text() {
+    let (card, bar) = (OverlayLayout::classic_compact(), OverlayLayout::top_bar());
+    for fonts in both_fonts() {
+        for (name, snap) in states() {
+            let snap = snap.as_ref();
+            for scene in [
+                card::build(&card, &build_vertical_view(&card, snap, None), &fonts),
+                bar::build(&bar, &build_horizontal_view(&bar, snap, None), 88.0, &fonts),
+            ] {
+                for pair in scene.items.windows(2) {
+                    if let Item::Mark { baseline: mark, .. } = &pair[1] {
+                        let Item::Text { baseline: text, .. } = &pair[0] else {
+                            panic!("{name}: no text before the logo");
+                        };
+                        assert_eq!(mark, text, "{name}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The state that matters most is never shortened, whether it stands before or after the memory.
 #[test]
 fn safe_mode_is_written_in_full() {
@@ -607,4 +632,36 @@ fn a_lone_undervolt_row_is_centred() {
         &both_fonts()[0],
     );
     assert!(nothing.items.is_empty());
+}
+
+#[test]
+fn top_bar_puts_usage_before_temperature() {
+    let layout = OverlayLayout::top_bar();
+    let (_, snap) = states().into_iter().next().unwrap();
+    let vm = build_horizontal_view(&layout, snap.as_ref(), None);
+    let gpu = vm.gpu.as_ref().unwrap();
+    let cpu = vm.cpu.as_ref().unwrap();
+    let (gpu_usage, gpu_temp) = (gpu.usage.as_deref().unwrap(), gpu.temp.as_deref().unwrap());
+    let (cpu_usage, cpu_temp) = (cpu.usage.as_deref().unwrap(), cpu.temp.as_deref().unwrap());
+    let x_of = |scene: &Scene, needle: &str| {
+        scene
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { text, x, .. } if text == needle => Some(*x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {needle:?} in bar"))
+    };
+    for fonts in both_fonts() {
+        let scene = bar::build(&layout, &vm, 120.0, &fonts);
+        assert!(
+            x_of(&scene, gpu_usage) < x_of(&scene, gpu_temp),
+            "GPU usage ({gpu_usage}) should precede temp ({gpu_temp})"
+        );
+        assert!(
+            x_of(&scene, cpu_usage) < x_of(&scene, cpu_temp),
+            "CPU usage ({cpu_usage}) should precede temp ({cpu_temp})"
+        );
+    }
 }

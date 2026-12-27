@@ -6,17 +6,26 @@ use gpui::{
 use millivolt_desktop_core::core::{DesktopStateSnapshot, TrayVisualState};
 use millivolt_shared::{ActiveTuningState, GpuStats, SafetyState, SessionKind};
 
+use crate::sidebar::{Panel, TrendMetric};
 use crate::theme::{
     AMBER, CLOSE_RED, CORAL, SLATE, c, ca, line, mint, muted, text_soft, text_strong, white,
 };
 use crate::tuning::preset_for_id;
 use crate::view::MainView;
-use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons};
+use crate::widgets::{ICO_HOST, centered_label, centered_text, ico_hover, icons, switch};
 
 impl MainView {
-    pub fn render_titlebar(&self, window: &Window) -> Div {
+    pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
-        let (status_label, status_dot) = status_pill(s);
+        let (status_label, status_dot) = match self.busy {
+            Some("reset") => ("Resetting…".into(), AMBER),
+            Some("apply") => ("Applying…".into(), AMBER),
+            _ => status_pill(s),
+        };
+        let (uv_on, uv_ready) = crate::sidebar::undervolt_switch(s);
+        // Switching off stays enabled during a test as the way back to Stock. Switching on waits
+        // for the test to finish.
+        let uv_enabled = uv_ready && self.busy.is_none() && (uv_on || !s.bench.running);
         let maximized = window.is_maximized();
 
         let caption =
@@ -44,6 +53,7 @@ impl MainView {
             .flex_none()
             .flex()
             .flex_col()
+            .bg(crate::theme::sidebar_bg())
             .border_b_1()
             .border_color(line())
             .child(
@@ -59,32 +69,10 @@ impl MainView {
                             .items_center()
                             .gap(px(8.))
                             .pl(px(13.))
-                            .pr(px(18.))
+                            .pr(px(4.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(crate::sidebar::brand())
                             .child(div().flex_1())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.))
-                                    .max_w(px(380.))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(px(6.))
-                                            .rounded_full()
-                                            .bg(c(status_dot)),
-                                    )
-                                    .child(
-                                        centered_text(status_label, 12., 22.)
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(c(text_soft())),
-                                    ),
-                            )
                             .when(s.mock_mode, |d| {
                                 d.child(
                                     div()
@@ -100,6 +88,40 @@ impl MainView {
                                         .child(centered_label("Demo data", 10.5, 20.)),
                                 )
                             }),
+                    )
+                    // The profile and the switch are outside the drag area, or Windows would move
+                    // the window instead.
+                    .child(self.profile_button(status_label, status_dot, cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "titlebar-undervolt".into())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .ml(px(6.))
+                            .pl(px(14.))
+                            .mr(px(18.))
+                            .border_l_1()
+                            .border_color(line())
+                            .child(
+                                centered_text("Undervolt", 12., 22.)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(text_strong())),
+                            )
+                            .child(switch(
+                                "undervolt-switch",
+                                uv_on,
+                                uv_enabled,
+                                cx.listener(move |this, _, _, cx| {
+                                    if uv_on {
+                                        this.reset_to_stock(cx);
+                                    } else {
+                                        this.apply_everyday_profile(cx);
+                                    }
+                                }),
+                            )),
                     )
                     .child(caption(
                         "cap-min",
@@ -126,6 +148,60 @@ impl MainView {
             )
     }
 
+    /// The active profile. Opens the favorites.
+    fn profile_button(
+        &self,
+        label: SharedString,
+        dot: u32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let open = self.panel == Some(Panel::Favorites);
+        let bounds = self.profile_bounds.clone();
+        div()
+            .id("profile-button")
+            .debug_selector(|| "profile-button".into())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .h(px(28.))
+            .px(px(8.))
+            .min_w_0()
+            .max_w(px(380.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(crate::widgets::focus_ring)
+            .when(open, |d| d.bg(white(0.09)))
+            .hover(|s| s.bg(white(0.06)))
+            .child(
+                gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(c(dot)))
+            .child(
+                centered_text(label, 12., 22.)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(c(text_soft())),
+            )
+            .child(crate::widgets::ico(icons::CHEVRON_DOWN, 12.).text_color(c(muted())))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.panel = (!open).then_some(Panel::Favorites);
+                this.editing_favorites = false;
+                if open {
+                    this.focus.focus(window, cx);
+                } else {
+                    this.panel_focus.focus(window, cx);
+                }
+                cx.notify();
+            }))
+    }
+
     pub fn render_footer(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.snapshot;
         let gpu = crate::view::short_gpu_name(
@@ -141,6 +217,7 @@ impl MainView {
             .h(px(44.))
             .px(px(16.))
             .gap(px(9.))
+            .bg(crate::theme::sidebar_bg())
             .border_t_1()
             .border_color(line())
             .child(
@@ -157,7 +234,13 @@ impl MainView {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (label, value))| {
+                        let metric = match label {
+                            "GPU" => Some(TrendMetric::Temperature),
+                            "Power" => Some(TrendMetric::Power),
+                            _ => None,
+                        };
                         div()
+                            .id(("footer-reading", i))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -167,6 +250,51 @@ impl MainView {
                             .px(px(10.))
                             .when(i > 0, |d| d.border_l_1().border_color(line()))
                             .text_size(px(12.))
+                            .when_some(metric, |d, metric| {
+                                let active =
+                                    self.panel == Some(Panel::Trend) && self.trend_metric == metric;
+                                d.debug_selector(move || {
+                                    if metric == TrendMetric::Temperature {
+                                        "footer-temp".into()
+                                    } else {
+                                        "footer-power".into()
+                                    }
+                                })
+                                .when(metric == TrendMetric::Power, |d| {
+                                    let edge = self.trend_edge.clone();
+                                    d.relative().child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| edge.set(bounds.right()),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
+                                })
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .focus_visible(crate::widgets::focus_ring)
+                                .hover(|s| s.bg(white(0.06)))
+                                .child(
+                                    crate::widgets::ico(icons::TREND, 14.)
+                                        .text_color(c(if active { mint() } else { muted() })),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.panel = (!active).then_some(Panel::Trend);
+                                        this.trend_metric = metric;
+                                        this.trend_hover = None;
+                                        if active {
+                                            this.focus.focus(window, cx);
+                                        } else {
+                                            this.panel_focus.focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            })
                             .child(centered_text(label, 12., 26.).text_color(c(muted())))
                             .child(
                                 centered_text(value, 12., 26.)
@@ -241,6 +369,9 @@ fn status_pill_for_service(
             mint(),
         ),
         Some(ActiveTuningState::ApplyMismatch { .. }) => ("Settings unconfirmed".into(), AMBER),
+        Some(ActiveTuningState::Stock) if svc.is_some_and(|v| v.daily_profile.is_none()) => {
+            ("Stock · No everyday profile".into(), SLATE)
+        }
         _ => ("Stock".into(), SLATE),
     }
 }
@@ -369,6 +500,20 @@ mod tests {
             .0
             .as_ref(),
             "Applying everyday profile in 12 s"
+        );
+
+        // The reason the Undervolt switch beside it is disabled.
+        svc.safety = SafetyState::Normal;
+        assert_eq!(
+            status_pill_for_service(
+                Some(&svc),
+                TrayVisualState::Stock,
+                SessionKind::Queue,
+                |id| id.to_string(),
+            )
+            .0
+            .as_ref(),
+            "Stock · No everyday profile"
         );
 
         svc.safety = SafetyState::SafeMode {

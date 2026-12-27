@@ -123,7 +123,7 @@ export function options(state: Pick<State, "favorites"> | undefined, groups: Gro
 
 export function profileTarget(state: State, groups: Group[], choice = "fav:0-or-stock") {
     if (choice === "fav:0-or-stock") choice = state.favorites.some(f => f.slot === 0) ? "fav:0" : "stock";
-    if (choice === "stock") return { label: "Stock", command: { action: "reset_to_stock" } as const };
+    if (choice === "stock") return { label: "Stock", active: state.profile_known === true && state.active_profile === null, command: { action: "reset_to_stock" } as const };
     const profile = choice.startsWith("fav:")
         ? state.favorites.find(f => "fav:" + f.slot === choice)
         : groups.flatMap(g => g.profiles).find(p => "id:" + p.profile_id === choice);

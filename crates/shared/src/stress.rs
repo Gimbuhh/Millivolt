@@ -393,7 +393,20 @@ pub struct StressRecord {
     pub baseline_driver_reset_unix_s: Option<u64>,
 }
 
+/// A read-back can delay the next check. Allow one missed interval per cycle.
+pub fn minimum_stress_checks(duration_ms: u32, cycles: u32) -> u32 {
+    (duration_ms / STRESS_CHECK_INTERVAL_MS).saturating_sub(cycles)
+}
+
 impl StressRecord {
+    /// Older versions could report a full pass after a single calculation check.
+    pub fn full_pass(&self) -> bool {
+        self.status == StressStatus::Passed
+            && matches!(self.minutes, 10 | 30 | 60)
+            && self.elapsed_s == self.minutes * 60
+            && self.checks_passed >= minimum_stress_checks(self.minutes * 60_000, self.minutes)
+    }
+
     /// Worst full minute's sustained-load frame rate as a percentage of the best one
     /// (100 % = perfectly even). `None` with fewer than two minutes.
     pub fn fps_consistency_pct(&self) -> Option<f64> {

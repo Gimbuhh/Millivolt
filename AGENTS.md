@@ -2,7 +2,7 @@
 
 Every AI coding agent working in this repository (Claude Code, Codex, Antigravity, Cursor and others) reads this file in full before planning or changing code. Claude Code loads it through `CLAUDE.md`.
 
-This file holds only what agents need in every session: how to work, the scope, the roadmap and the few most important decisions. Everything else has one home, listed below. Don't copy it here, and keep this file short.
+This file holds only what agents need in every session: how to work, the scope and the few most important decisions. Everything else has one home, listed below. Don't copy it here, and keep this file short.
 
 ## Where things are written down
 
@@ -28,7 +28,7 @@ When a design rule, a design point or a verified fact changes, update the matchi
    - or on hardware.
 
    Record the result with its evidence in `docs/hardware-notes.md` (long run logs and tables go in `docs/hardware-records.md`). Anything not listed there as verified is a hypothesis. If reality differs from the design, stop and present options instead of inventing a workaround.
-3. **Stay in scope.** Work on the release the maintainer names (see Roadmap). Don't start later items unasked.
+3. **Stay in scope.** Work only on what the maintainer asks for. Don't start extra features or later work unasked.
 4. **Quality gates** before reporting work as done:
    - `cargo fmt --all --check`;
    - `cargo clippy --workspace --all-targets -- -D warnings`;
@@ -65,7 +65,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Auto-tune runs unattended, but its result waits for one click.** After a reboot mid-search it waits for **Resume**.
 - **Adaptive search is development-only.** Released versions use the default search.
 - **No contact with GitHub until the user asks** when **Install vetted updates automatically** is off.
-- **Global shortcuts never use bare function keys**, because `RegisterHotKey` takes the key from every app and games use them.
+- **Function keys work as global shortcuts without a modifier**, with a note that games don't receive the key. F12 and Shift+F12 are refused, because Windows reserves them. Default shortcuts keep **Ctrl+Shift**.
 - **The Stream Deck plugin's ID is permanent**, and the plugin has its own version sequence.
 
 ## Scope
@@ -76,7 +76,7 @@ The reasons, and all other decisions, are in [docs/decisions.md](docs/decisions.
 - **Reference machine:** RTX 5070 Ti and Ryzen 7 9800X3D.
 - **Visual language:**
   - Logo: a geometric `mV` ligature.
-  - Palette: Trace Glacial uses near-black surfaces, ice blue for selection, mint (efficiency), amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
+  - Palette: Alpine uses neutral dark or ivory light surfaces, Glorp (green, default), Blorp (blue) or Plorp (purple) for desktop selection, efficiency and the overlay's voltage, amber `#F59E0B` (benchmark), coral `#F87171` (Safe Mode, errors). The overlay never uses pure `#FFFFFF` text (HDR/OLED).
   - Icon states: Stock = slate outline, undervolt active = cyan/mint, benchmark running = amber dot, Safe Mode = coral dot.
 
 ## Upstream reference clones
@@ -100,33 +100,4 @@ The procedure is in [DEVELOPMENT.md](DEVELOPMENT.md). Points agents get wrong:
 - **Never "latest" for a pre-release.** A pre-release or older release must never become "latest". Installed services fetch `releases/latest/download/components-manifest.json`, so the wrong "latest" breaks every installed copy's update check. Run `tools/publish-manifest.ps1` with an explicit `-Tag vX.Y.Z`.
 - **Re-sign the component list.** Changing `components-manifest.json` without a new signature fails the test `repository_manifest_verifies_with_compiled_in_key` until the maintainer re-signs it.
 - **Versions carry a `v`.** From 1.1.0 on, every release is titled `Millivolt vX.Y.Z`, its CHANGELOG heading is `## vX.Y.Z - YYYY-MM-DD` and its installer is `Millivolt-Setup-vX.Y.Z.exe`. The tools and the release workflow do this; check the draft release's title and installer name before publishing.
-- **After publishing.** Move the release to **Published** below in one or two lines. What was tested, and what wasn't, goes to docs/hardware-records.md.
-
-## Roadmap
-
-### Published
-
-What changed is in [CHANGELOG.md](CHANGELOG.md), what was tested in [docs/hardware-records.md](docs/hardware-records.md). No release is code-signed.
-
-- **0.1.0 to 0.5.0:** source-only pre-releases for the first five milestones (core plumbing, telemetry, overlay, desktop app, updater and installer).
-- **1.0.0** (2026-12-11): the first public release, with the benchmark, the stress test and the track record.
-- **1.0.1** (2026-12-12): the everyday profile returns after a graphics driver restart; optional components can be removed.
-- **1.1.0** (2026-12-16): Auto-tune, Cold Current, the Stream Deck plugin, Trace Glacial, **Tuning only**, profile **Export** and **Import**.
-- **1.1.1** (2026-12-16): Stream Deck plugin v1.0.1.0.
-- **1.1.2** (2026-12-18): **Update** replaces an older PawnIO, including one another app installed.
-- **1.2.0** (2026-12-20): adaptive curves with the **Focus curve editor**, a faster Auto-tune, Cold Current II, profile **History**, **Back up** and **Restore**. Its plans are a frozen record: [M0 to M12](docs/planning/v1.2.0/README.md) and [M13](docs/planning/v1.2.0-m13.md).
-- **1.2.1** (2026-12-21): stress-test passes travel with exports, tied to the card.
-- **1.2.2** (2026-12-21): Auto-tune runs unattended.
-- **1.2.3** (2026-12-21): a layout fix on the Auto-tune results.
-- **1.2.4** (2026-12-21): the first driver reset under the everyday profile puts the card back to Stock; **Rebuild** for adaptive profiles.
-- **1.3.0** (2026-12-23): detection and FPS for games on a virtual display such as Parsec's; one mV in the overlay; simple-nvidia-undervolt 1.0.11.
-- **1.3.1** (2026-12-23): saved profiles, settings and service state survive a damaged file; the first release with a build attestation.
-- **1.4.0** (2026-12-26): a smaller, steadier overlay that follows the game and its window; stricter service security, Safe Mode and Auto-tune; **Open logs folder**.
-- **1.4.1** (2026-12-26): safer recovery after interrupted tuning and tests, stale readings cleared, and fixes for overlay recovery, component rollback and installation.
-
-### Later
-
-- **Layout tests for the app**, after v1.3.1: check pages at several window sizes and 100 to 200 % scaling, because layout bugs have reached releases (v1.2.3 fixed one).
-- **Not scheduled:** a separate guide for the README's details; Millivolt on winget; passive validation of profiles in real games and longer-term stability analytics (deferred from v1.2.0); upstream fixes for `minisign-verify` (its SLH-DSA code was new when adopted).
-- **Later, not planned:** community profile sharing, cloud sync and benchmark scenes beyond Cold Current II (other GPU vendors and fan control stay out of scope).
-- **Not decided:** a Microsoft Store edition. See docs/decisions.md for what to check before any work.
+- **After publishing.** Record what was tested, and what wasn't, in docs/hardware-records.md.
