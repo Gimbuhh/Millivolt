@@ -357,6 +357,31 @@ fn the_logo_stands_last_in_every_state() {
     }
 }
 
+/// The renderer moves both to the same whole pixel, so the logo is level with its text at every
+/// size.
+#[test]
+fn the_logo_shares_the_baseline_of_its_text() {
+    let (card, bar) = (OverlayLayout::classic_compact(), OverlayLayout::top_bar());
+    for fonts in both_fonts() {
+        for (name, snap) in states() {
+            let snap = snap.as_ref();
+            for scene in [
+                card::build(&card, &build_vertical_view(&card, snap, None), &fonts),
+                bar::build(&bar, &build_horizontal_view(&bar, snap, None), 88.0, &fonts),
+            ] {
+                for pair in scene.items.windows(2) {
+                    if let Item::Mark { baseline: mark, .. } = &pair[1] {
+                        let Item::Text { baseline: text, .. } = &pair[0] else {
+                            panic!("{name}: no text before the logo");
+                        };
+                        assert_eq!(mark, text, "{name}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The state that matters most is never shortened, whether it stands before or after the memory.
 #[test]
 fn safe_mode_is_written_in_full() {

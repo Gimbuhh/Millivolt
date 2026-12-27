@@ -538,7 +538,7 @@ impl Card<'_> {
         if mark || badge.mark_is_unit {
             self.items.push(Item::Mark {
                 x: end + badge.mark_gap(),
-                cy: self.y + ROW * 0.5,
+                baseline: base,
                 ink: mark_ink,
             });
         }

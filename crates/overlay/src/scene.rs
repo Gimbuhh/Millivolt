@@ -125,10 +125,10 @@ pub enum Item {
         width: f32,
         baseline: f32,
     },
-    /// The mV logo, as tall as [`MARK_H`], centred on `cy`.
+    /// The mV logo. It stands on the baseline of the text before it, like a letter.
     Mark {
         x: f32,
-        cy: f32,
+        baseline: f32,
         ink: Ink,
     },
     /// A usage bar; `ratio` is `None` while the reading is missing.
@@ -169,11 +169,11 @@ impl Item {
                 right: x + width,
                 bottom: *baseline,
             },
-            Self::Mark { x, cy, .. } => Rect {
+            Self::Mark { x, baseline, .. } => Rect {
                 left: *x,
-                top: cy - MARK_H * 0.5,
+                top: baseline + MARK_BELOW - MARK_H,
                 right: x + MARK_W,
-                bottom: cy + MARK_H * 0.5,
+                bottom: baseline + MARK_BELOW,
             },
             Self::UsageBar { rect, .. }
             | Self::Tick { rect, .. }
@@ -185,7 +185,9 @@ impl Item {
 
 /// Size of the drawn mV logo.
 pub const MARK_W: f32 = 18.0;
-pub const MARK_H: f32 = 10.0;
+pub const MARK_H: f32 = 9.6;
+/// How far the round tip of its V reaches below the baseline.
+const MARK_BELOW: f32 = 0.3;
 /// Gap between a voltage and the logo that is its unit.
 pub const MARK_UNIT_GAP: f32 = 4.0;
 /// Gap between a state's name and the logo after it: wider, as the logo is no unit there.
@@ -203,13 +205,9 @@ impl Scene {
     pub fn offset(&mut self, dx: f32, dy: f32) {
         for item in &mut self.items {
             match item {
-                Item::Text { x, baseline, .. } => {
+                Item::Text { x, baseline, .. } | Item::Mark { x, baseline, .. } => {
                     *x += dx;
                     *baseline += dy;
-                }
-                Item::Mark { x, cy, .. } => {
-                    *x += dx;
-                    *cy += dy;
                 }
                 Item::UsageBar { rect, .. }
                 | Item::Tick { rect, .. }

@@ -257,7 +257,7 @@ impl Bar<'_> {
         self.items.push(item);
         self.items.push(Item::Mark {
             x: self.x,
-            cy: HEIGHT * 0.5,
+            baseline: Self::baseline(),
             ink: mark_ink,
         });
         self.x += MARK_W;

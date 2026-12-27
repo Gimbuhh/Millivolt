@@ -469,8 +469,8 @@ impl HudPainter {
                         draw_text(layout, x + dx, y + dy);
                     }
                     for item in &scene.items {
-                        if let Item::Mark { x, cy, .. } = item {
-                            self.draw_mark(snap(*x) + dx, snap(*cy) + dy);
+                        if let Item::Mark { x, baseline, .. } = item {
+                            self.draw_mark(snap(*x) + dx, snap(*baseline) + dy);
                         }
                     }
                 }
@@ -530,9 +530,9 @@ impl HudPainter {
                             &self.brush,
                         );
                     }
-                    Item::Mark { x, cy, ink } => {
+                    Item::Mark { x, baseline, ink } => {
                         self.color(colors.ink(*ink), 1.0);
-                        self.draw_mark(snap(*x), snap(*cy));
+                        self.draw_mark(snap(*x), snap(*baseline));
                     }
                     Item::Text { .. } | Item::Graph { .. } => {}
                 }
@@ -545,8 +545,8 @@ impl HudPainter {
         Ok(())
     }
 
-    /// The mV logo with its left edge at `x`, centred on `cy`, in the current colour.
-    fn draw_mark(&self, x: f32, cy: f32) {
+    /// The mV logo with its left edge at `x`, the feet of its m on `baseline`, in the current colour.
+    fn draw_mark(&self, x: f32, baseline: f32) {
         // SAFETY: Both cached paths belong to this factory; the transform is restored.
         unsafe {
             let mut previous = Matrix3x2::default();
@@ -556,7 +556,8 @@ impl HudPainter {
                 M11: scale,
                 M22: scale,
                 M31: x - 3.8,
-                M32: cy - 13.8,
+                // The m ends at 176 in `logo_paths`.
+                M32: baseline - 17.6,
                 ..Default::default()
             };
             self.d2d_ctx.SetTransform(&(local * previous));
