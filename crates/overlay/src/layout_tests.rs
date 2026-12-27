@@ -665,3 +665,64 @@ fn top_bar_puts_usage_before_temperature() {
         );
     }
 }
+
+#[test]
+fn top_bar_spacing_is_even_across_hardware_and_memory_readings() {
+    let layout = OverlayLayout::top_bar();
+    let mut snap = usual();
+    snap.gpu.usage_pct = Some(33.0);
+    snap.gpu.temp_c = Some(59.0);
+    snap.gpu.power_w = Some(85.0);
+    snap.gpu.vram_used_mb = Some(3_584); // 3.5G
+    snap.cpu.usage_pct = Some(17.0);
+    snap.cpu.temp_c = Some(53.0);
+    snap.cpu.package_w = Some(48.0);
+    snap.mem.ram_used_mb = 13_312; // 13.0G
+    let vm = build_horizontal_view(&layout, Some(&snap), None);
+    let bounds_of = |scene: &Scene, needle: &str| {
+        scene
+            .items
+            .iter()
+            .find(|item| matches!(item, Item::Text { text, .. } if text == needle))
+            .map(Item::bounds)
+            .unwrap_or_else(|| panic!("missing {needle:?} in bar"))
+    };
+    for fonts in both_fonts() {
+        let scene = bar::build(&layout, &vm, 88.0, &fonts);
+        let gpu_u = bounds_of(&scene, "33%");
+        let gpu_t = bounds_of(&scene, "59°");
+        let gpu_w = bounds_of(&scene, "85W");
+        let gap_ut = gpu_t.left - gpu_u.right;
+        let gap_tw = gpu_w.left - gpu_t.right;
+        assert!(
+            (gap_ut - gap_tw).abs() < 0.5,
+            "GPU gaps should match: {gap_ut} vs {gap_tw}"
+        );
+
+        let cpu_u = bounds_of(&scene, "17%");
+        let cpu_t = bounds_of(&scene, "53°");
+        let cpu_w = bounds_of(&scene, "48W");
+        let cpu_ut = cpu_t.left - cpu_u.right;
+        let cpu_tw = cpu_w.left - cpu_t.right;
+        assert!(
+            (cpu_ut - cpu_tw).abs() < 0.5,
+            "CPU gaps should match: {cpu_ut} vs {cpu_tw}"
+        );
+
+        let vram_l = bounds_of(&scene, "VRAM");
+        let vram_v = bounds_of(&scene, "3.5G");
+        let ram_l = bounds_of(&scene, "RAM");
+        let ram_v = bounds_of(&scene, "13.0G");
+        let vram_gap = vram_v.left - vram_l.right;
+        let ram_gap = ram_v.left - ram_l.right;
+        let pair_gap = ram_l.left - vram_v.right;
+        assert!(
+            (vram_gap - ram_gap).abs() < 0.5,
+            "VRAM and RAM label-value gaps should match: {vram_gap} vs {ram_gap}"
+        );
+        assert!(
+            pair_gap > vram_gap + 4.0,
+            "VRAM-to-RAM gap ({pair_gap}) should clearly exceed label-value gap ({vram_gap})"
+        );
+    }
+}

@@ -216,6 +216,10 @@ pub struct AppSettings {
     pub ws_apply_mode: ApplyMode,
     #[serde(default = "default_active_overlay_preset")]
     pub active_overlay_preset_id: String,
+    /// Built-in overlay presets (`classic-compact`, `top-bar`) removed from the user's preset
+    /// list; kept hidden across restarts until added back.
+    #[serde(default)]
+    pub hidden_overlay_presets: Vec<String>,
     #[serde(default)]
     pub overlay_visibility_mode: OverlayVisibilityMode,
     /// Suspend game tracking without overwriting the preferred overlay mode.
@@ -337,6 +341,7 @@ impl Default for AppSettings {
             manual_pid: None,
             ws_apply_mode: ApplyMode::Session,
             active_overlay_preset_id: default_active_overlay_preset(),
+            hidden_overlay_presets: Vec::new(),
             overlay_visibility_mode: OverlayVisibilityMode::InGamesOnly,
             tuning_only: false,
             overlay_visible_on_start: true,

@@ -30,7 +30,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 
 *The **Tuning** page. Millivolt has **Dark** and **Light** modes and three accent colors.*
 
-> This guide covers **v1.5.1**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
+> This guide covers **v1.5.2**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
 
 ---
 
@@ -167,7 +167,8 @@ Use borderless or windowed mode. The overlay cannot appear over an exclusive ful
 
 *Two layouts shown together for comparison. Choose one at a time on the **Overlay** page. Here Classic Compact has **Usage bars** on and **Opacity** at 70%.*
 
-- **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim top bar to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Layouts:** Pick **Classic Compact**, a small see-through card with GPU, CPU and frame readings, a slim **Top Bar** to keep the screen clear, or **+ Minimal** for just FPS, frame time and a graph.
+- **Preset cycle:** Use **×** to remove a layout from the cycle. Keep at least one. Removing the active layout selects the first one left. Use **+ Classic Compact**, **+ Top Bar** or **+ Minimal** to bring a built-in layout back with its default settings.
 - **Make it yours:** On the **Overlay** page, choose the readings, their order, the size and the position. **Opacity** fades only the background, so the text stays readable, **Voltage color** follows your accent or stays on the one you pick, and **Usage bars** adds a bar under the GPU and CPU rows.
 - **Games in a window:** With **In games**, the overlay sits inside the game’s window and moves with it. With **Always on**, or with a screen beside the game chosen under **Display**, it stays in the corner of that screen.
 - **Steady numbers:** The 1% low covers the last 10 seconds and CPU usage the last 2, so they don’t jump with every frame. The graph shows each stutter as it happens.

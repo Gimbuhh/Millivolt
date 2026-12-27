@@ -629,16 +629,43 @@ impl MainView {
             |&g| goal_note(g),
         );
         let diff = everyday.and_then(|d| everyday_diff(d, &result.profile));
+        let goal_color = crate::theme::accent_color(
+            crate::theme::active_theme(),
+            match result.goals.first().copied().map_or(1, goal_display_rank) {
+                0 => millivolt_shared::AppAccent::Jade,
+                2 => millivolt_shared::AppAccent::Lavender,
+                _ => millivolt_shared::AppAccent::Glacier,
+            },
+        );
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(
-                div().relative().overflow_hidden().rounded(px(12.)).bg(c(0x173434))
-                .child(crate::alpine::landscape(result.goals.first().copied().map_or(1,goal_display_rank)))
-                .child(div().relative().px(px(15.)).py(px(16.)).flex().flex_col().gap(px(4.)).text_color(c(0xffffff))
-                .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(heading))
-                .child(div().text_size(px(12.)).child("Verification passed"))),
+                div()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(ca(goal_color, 0.45))
+                    .bg(ca(goal_color, 0.08))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(text_strong()))
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(mint()))
+                            .child("Verification passed"),
+                    ),
             )
             .child(note(detail))
             .child(settings(&result.profile))
@@ -1231,59 +1258,66 @@ impl MainView {
         let chosen = self.tune_goal_list();
         let mut goal_indices: Vec<usize> = (0..Goal::ALL.len()).collect();
         goal_indices.sort_by_key(|&i| goal_display_rank(Goal::ALL[i]));
+        let mode = crate::theme::active_theme();
         let rows: Vec<gpui::AnyElement> = goal_indices
             .into_iter()
             .map(|i| {
                 let g = Goal::ALL[i];
                 let on = self.tune_goals[i];
-                div()
-                    .relative()
-                    .flex()
+                let (goal_accent, icon) = match g {
+                    Goal::Efficiency => (millivolt_shared::AppAccent::Jade, icons::LEAF),
+                    Goal::Balanced => (millivolt_shared::AppAccent::Glacier, icons::STOCK),
+                    Goal::Performance => (millivolt_shared::AppAccent::Lavender, icons::TREND),
+                };
+                let goal_color = crate::theme::accent_color(mode, goal_accent);
+                line_up()
                     .flex_1()
+                    .min_h(px(76.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .gap(px(12.))
                     .rounded(px(12.))
-                    .overflow_hidden()
-                    .bg(gpui::rgb(0x162e33))
-                    .child(crate::alpine::landscape(goal_display_rank(g)))
+                    .border_1()
+                    .when(on, |d| {
+                        d.bg(ca(goal_color, 0.08))
+                            .border_color(ca(goal_color, 0.45))
+                    })
+                    .when(!on, |d| {
+                        d.bg(crate::widgets::card_bg()).border_color(line())
+                    })
+                    .child(ico(icon, 17.).text_color(if on {
+                        c(goal_color)
+                    } else {
+                        ca(goal_color, 0.75)
+                    }))
                     .child(
-                        line_up()
-                            .relative()
+                        div()
+                            .min_w_0()
                             .flex_1()
-                            .min_h(px(76.))
-                            .px(px(18.))
-                            .py(px(8.))
-                            .rounded(px(12.))
-                            .bg(gpui::rgba(0x00000030))
                             .child(
                                 div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_color(gpui::rgb(0xffffff))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_size(px(15.))
-                                            .child(g.name()),
-                                    )
-                                    .child(div().mt(px(3.)).text_size(px(12.)).child(goal_note(g))),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(14.))
+                                    .text_color(c(text_strong()))
+                                    .child(g.name()),
                             )
-                            // The outline keeps the track apart from artwork in its own color.
                             .child(
                                 div()
-                                    .flex_none()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(gpui::white().opacity(0.7))
-                                    .child(switch(
-                                        SharedString::from(format!("tune-goal-{i}")),
-                                        on,
-                                        self.busy.is_none(),
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.tune_goals[i] = !on;
-                                            cx.notify();
-                                        }),
-                                    )),
+                                    .mt(px(3.))
+                                    .text_size(px(12.))
+                                    .text_color(c(muted()))
+                                    .child(goal_note(g)),
                             ),
                     )
+                    .child(switch(
+                        SharedString::from(format!("tune-goal-{i}")),
+                        on,
+                        self.busy.is_none(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.tune_goals[i] = !on;
+                            cx.notify();
+                        }),
+                    ))
                     .into_any_element()
             })
             .collect();
