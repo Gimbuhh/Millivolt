@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.5.0 - Unreleased
+## v1.5.0 - 2026-12-27
 
 Millivolt v1.5.0 has a new look with **Dark** and **Light** modes, keeps your profiles and switches closer at hand, and is stricter about what counts as a passed stress test or a fair comparison.
 
