@@ -42,7 +42,8 @@ impl AppTheme {
     pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 }
 
-/// Alpine accent is independent of the desktop brightness and HUD.
+/// Alpine accent is independent of the desktop brightness and HUD. The app shows these as Glorp,
+/// Blorp and Plorp.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppAccent {

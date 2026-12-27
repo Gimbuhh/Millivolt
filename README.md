@@ -77,7 +77,7 @@ The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Har
 - **Undervolt:** The switch in the title bar turns your everyday profile off and on.
 - **Overlay:** The switch in the sidebar’s **Overlay** button hides and restores the overlay.
 - **Last minute:** Select **GPU** or **Power** in the footer for a graph with the minimum and maximum. Select it again or press **Esc** to close it.
-- **Appearance:** Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**, and **Jade**, **Glacier** or **Lavender** under **Accent**. Themes from earlier versions open in **Dark** with **Jade**. The overlay stays dark in both modes.
+- **Appearance:** Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**, and **Glorp** (green), **Blorp** (blue) or **Plorp** (purple) under **Accent**. Themes from earlier versions open in **Dark** with **Glorp**. The overlay stays dark in both modes.
 
 ---
 

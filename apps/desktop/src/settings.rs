@@ -7,7 +7,11 @@ mod safety;
 
 pub use safety::SettingsTab;
 
-use gpui::{AnyElement, Context, Div, Keystroke, SharedString, div, prelude::*, px};
+use std::sync::{Arc, LazyLock};
+
+use gpui::{
+    AnyElement, Context, Div, Image, ImageFormat, Keystroke, SharedString, div, img, prelude::*, px,
+};
 use millivolt_shared::{
     AppAccent, AppTheme, ApplyMode, AutoApplySettings, CpuSensorBackendPreference, CpuSensorTier,
     HotkeyAction, HotkeyConfig, OverlayShortcut, OverlayVisibilityMode, PresentMonStatus,
@@ -51,6 +55,24 @@ pub const HOTKEY_ROWS: [(HotkeyAction, &str, &str); 7] = [
         "Puts the GPU at Stock and pauses the everyday profile, even in a game. Works in Safe Mode and with Tuning only on.",
     ),
 ];
+
+/// The accent's name and its 7TV emote (48 px, sharp at 22 px up to 200% scaling).
+fn accent_label(accent: AppAccent) -> (&'static str, Arc<Image>) {
+    static EMOTES: LazyLock<[Arc<Image>; 3]> = LazyLock::new(|| {
+        [
+            include_bytes!("../icons/accents/glorp.webp").as_slice(),
+            include_bytes!("../icons/accents/blorp.webp"),
+            include_bytes!("../icons/accents/plorp.webp"),
+        ]
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())))
+    });
+    let (name, index) = match accent {
+        AppAccent::Jade => ("Glorp", 0),
+        AppAccent::Glacier => ("Blorp", 1),
+        AppAccent::Lavender => ("Plorp", 2),
+    };
+    (name, EMOTES[index].clone())
+}
 
 fn action_label(action: HotkeyAction) -> &'static str {
     HOTKEY_ROWS
@@ -497,18 +519,14 @@ impl MainView {
         let current = &self.snapshot.settings;
         let mut choices = div().flex().flex_wrap().gap(px(4.));
         for accent in AppAccent::ALL {
-            let name = match accent {
-                AppAccent::Jade => "Jade",
-                AppAccent::Glacier => "Glacier",
-                AppAccent::Lavender => "Lavender",
-            };
+            let (name, emote) = accent_label(accent);
             let color = c(crate::theme::accent_color(current.theme, accent));
             choices = choices.child(
                 div()
                     .id(name)
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(6.))
                     .px(px(8.))
                     .h(px(30.))
                     .text_size(px(12.))
@@ -522,7 +540,7 @@ impl MainView {
                     .focus_visible(crate::widgets::focus_ring)
                     .cursor_pointer()
                     .hover(|d| d.bg(white(0.09)))
-                    .child(div().size(px(10.)).rounded_full().bg(color))
+                    .child(img(emote).flex_none().size(px(22.)))
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.edit_settings(cx, move |core| core.set_accent(accent))

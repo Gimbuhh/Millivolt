@@ -156,6 +156,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Glorp, Blorp and Plorp emotes
+
+- **Source:** 7TV: [Glorp](https://7tv.app/emotes/01H16FA16G0005EZED5J0EY7KN) uploaded by nicowoes, [Blorp](https://7tv.app/emotes/01HRG09SR0000BKJ8Q2KW47BZG) and [Plorp](https://7tv.app/emotes/01HRG0AP28000BKJ8Q2KW47BZN) uploaded by pikoha.
+- **License:** 7TV states no license for these pictures. They belong to their respective owners, and Millivolt's own license doesn't cover them.
+- **Usage in Millivolt:** Resized to 48 px and shown beside the accent names in **Settings** (`apps/desktop/icons/accents/`).
+
 ## NSIS (v3.13) build tool only
 
 - **Website:** https://nsis.sourceforge.io/
