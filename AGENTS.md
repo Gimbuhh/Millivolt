@@ -12,7 +12,6 @@ This file holds only what agents need in every session: how to work, the scope a
 | [docs/decisions.md](docs/decisions.md) | Why things are the way they are, by topic | Check it before changing behaviour (rule 11). |
 | [docs/hardware-notes.md](docs/hardware-notes.md) | What was verified about upstream tools, Windows and NVIDIA hardware, with evidence | Code depends only on behaviour listed there as verified. |
 | [docs/hardware-records.md](docs/hardware-records.md) | Run logs and measurement tables behind hardware-notes (live runs, milestone checks, installer checks), and what each release was tested on | Add long logs here and state the resulting fact in hardware-notes. Don't edit past entries. |
-| [docs/planning/](docs/planning/) | Plans for coming releases, and archived plans | Read the plan of the release you work on. Archived plans are history. |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Building, quality gates, local service testing, manifest and signing keys, releasing | Follow its procedures. |
 | [README.md](README.md) | What users are told, including code signing and the privacy statement | Keep it true when behaviour changes. |
 | [CHANGELOG.md](CHANGELOG.md), [release-notes/](release-notes/) | Published release text | Written per release (see Releases below). |

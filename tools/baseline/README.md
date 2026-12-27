@@ -1,6 +1,6 @@
 # M1 development reference
 
-The [roadmap](../../docs/planning/v1.2.0/roadmap.md) uses published v1.1.0 for comparisons. Its bench-engine tree matches main at 82eb049, including the v1.1.1 fixes elsewhere. Keep the release tag history available locally. No script here starts a GPU workload, changes profiles or installs software.
+The v1.2.0 baseline uses published v1.1.0 for comparisons. Its bench-engine tree matches main at 82eb049, including the v1.1.1 fixes elsewhere. Keep the release tag history available locally. No script here starts a GPU workload, changes profiles or installs software.
 
 ## Reproduce the search
 
@@ -25,7 +25,7 @@ Stage times include trial setup and cleanup. Stock benchmark and screening are s
 ./tools/baseline/repeatability.ps1 -Session <path-to-session.json>
 ```
 
-The sampler separates processes, normalizes CPU to logical processors and reports process I/O writes, which can include pipes. It reports the largest interval mean across matching GPU engines and a separate endpoint reading. Memory readings are endpoint samples. Engines without both observations are omitted. Record the state and build separately. Follow the [resource matrix](../../docs/planning/v1.2.0/resources.md) for controlled comparisons.
+The sampler separates processes, normalizes CPU to logical processors and reports process I/O writes, which can include pipes. It reports the largest interval mean across matching GPU engines and a separate endpoint reading. Memory readings are endpoint samples. Engines without both observations are omitted. Record the state and build separately for controlled comparisons.
 
 The session tool calculates sample standard deviation divided by mean as a percentage per profile within one completed built-in session. It excludes unstable profiles, unsettled runs and empty measurements. A missing metric or fewer than two included runs leaves that coefficient null. Verify driver, build and test conditions separately. Two saved Standard visible Cold Current sessions had only 2 eligible runs out of 33, both for one tuned profile. Neither supplied a settled Stock pair. Do not calibrate against these sessions.
 
