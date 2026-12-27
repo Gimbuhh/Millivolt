@@ -90,14 +90,11 @@ pub trait TdrEventSource: Send + Sync {
     fn drain_events(&self) -> Vec<TdrEvent>;
 
     /// `Some(reason)` when the Event Log subscription is unavailable or errored.
-    fn monitoring_error(&self) -> Option<String> {
-        None
-    }
+    /// Required, so a wrapper can't hide a failure by leaving it out.
+    fn monitoring_error(&self) -> Option<String>;
 
     /// Attempt to re-establish Event Log monitoring after a failure.
-    fn try_recover(&self) -> Result<(), String> {
-        Ok(())
-    }
+    fn try_recover(&self) -> Result<(), String>;
 }
 
 /// Display-driver reloads of the NVIDIA card (a device restart or a driver update), which reset

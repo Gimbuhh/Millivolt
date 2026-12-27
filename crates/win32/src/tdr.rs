@@ -241,7 +241,7 @@ impl WindowsTdrWatcher {
     }
 }
 
-impl TdrEventSource for WindowsTdrWatcher {
+impl WindowsTdrWatcher {
     fn drain_events(&self) -> Vec<TdrEvent> {
         match self.queue.lock() {
             Ok(mut q) => q.drain(..).collect(),
