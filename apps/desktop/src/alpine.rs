@@ -55,7 +55,7 @@ pub fn paired(wide: bool, left: Div, right: Div) -> Div {
     if wide {
         div()
             .flex()
-            .gap(px(16.))
+            .gap(px(24.))
             .child(left.flex_1().min_w_0())
             .child(right.flex_1().min_w_0())
     } else {

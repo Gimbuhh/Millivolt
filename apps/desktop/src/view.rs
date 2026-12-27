@@ -1062,7 +1062,8 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
     let (after, toggled) = view.read_with(cx, |v, _| state(v));
     assert_eq!(after, tab);
     assert_ne!(toggled, mode);
-    cx.simulate_click(at - gpui::point(px(60.), px(0.)), gpui::Modifiers::none());
+    let nav_overlay = cx.debug_bounds("nav-overlay").unwrap().center();
+    cx.simulate_click(nav_overlay, gpui::Modifiers::none());
     assert_eq!(view.read_with(cx, |v, _| v.tab), NavTab::Overlay);
     view.update(cx, |v, cx| {
         use millivolt_desktop_core::core::{
@@ -1225,10 +1226,11 @@ fn desktop_pages_fit_scaled_windows(cx: &mut gpui::TestAppContext) {
                     let undervolt = cx.debug_bounds("titlebar-undervolt").unwrap();
                     let profile = cx.debug_bounds("profile-button").unwrap();
                     assert!(
-                        overlay.top() > px(47.)
+                        overlay.bottom() <= px(47.)
                             && undervolt.bottom() <= px(47.)
                             && profile.bottom() <= px(47.)
-                            && profile.right() <= undervolt.left(),
+                            && profile.right() <= overlay.left()
+                            && overlay.right() <= undervolt.left(),
                         "{width} {overlay:?} {undervolt:?} {profile:?}"
                     );
                     if page == NavTab::Overlay {

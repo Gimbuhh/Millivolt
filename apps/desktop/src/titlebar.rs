@@ -1,10 +1,12 @@
-//! The active profile and native caption controls share the draggable title bar.
+//! The active profile, quick switches and native caption controls share the draggable title bar.
 //! The footer keeps the GPU name, live readings and reset available on every page.
 use gpui::{
     Context, Div, FontWeight, SharedString, Window, WindowControlArea, div, prelude::*, px,
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, TrayVisualState};
-use millivolt_shared::{ActiveTuningState, GpuStats, SafetyState, SessionKind};
+use millivolt_shared::{
+    ActiveTuningState, GpuStats, OverlayVisibilityMode, SafetyState, SessionKind,
+};
 
 use crate::sidebar::{Panel, TrendMetric};
 use crate::theme::{
@@ -89,9 +91,38 @@ impl MainView {
                                 )
                             }),
                     )
-                    // The profile and the switch are outside the drag area, or Windows would move
+                    // The profile and switches are outside the drag area, or Windows would move
                     // the window instead.
                     .child(self.profile_button(status_label, status_dot, cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "titlebar-overlay".into())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .ml(px(6.))
+                            .pl(px(14.))
+                            .border_l_1()
+                            .border_color(line())
+                            .child(
+                                centered_text("Overlay", 12., 22.)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(text_strong())),
+                            )
+                            .child(
+                                switch(
+                                    "overlay-switch",
+                                    s.overlay_visibility_mode != OverlayVisibilityMode::Off,
+                                    !s.settings.tuning_only,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
+                                    }),
+                                )
+                                .debug_selector(|| "overlay-switch".into()),
+                            ),
+                    )
                     .child(
                         div()
                             .debug_selector(|| "titlebar-undervolt".into())
@@ -99,9 +130,9 @@ impl MainView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .ml(px(6.))
-                            .pl(px(14.))
-                            .mr(px(18.))
+                            .ml(px(12.))
+                            .pl(px(12.))
+                            .mr(px(16.))
                             .border_l_1()
                             .border_color(line())
                             .child(

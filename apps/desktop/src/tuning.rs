@@ -560,11 +560,7 @@ impl MainView {
                     div()
                         .flex()
                         .gap(px(if self.wide { 24. } else { 16. }))
-                        .child(
-                            presets
-                                .w(gpui::relative(if self.wide { 0.54 } else { 0.50 }))
-                                .flex_none(),
-                        )
+                        .child(presets.w(gpui::relative(0.54)).flex_none())
                         .child(custom.flex_1())
                 } else {
                     div().child(presets).child(custom)

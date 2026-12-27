@@ -75,7 +75,7 @@ The preset catalog covers GTX 10, GTX 16 and RTX 20 through RTX 50 families. Har
 
 - **Favorites:** Click the active profile in the title bar. Selecting a favorite makes it your everyday profile. To change the list, choose **+ Add favorite** (or **Edit favorites** when full), star or unstar profiles, then choose **Done**. Editing the list applies nothing.
 - **Undervolt:** The switch in the title bar turns your everyday profile off and on.
-- **Overlay:** The switch in the sidebar’s **Overlay** button hides and restores the overlay.
+- **Overlay:** The switch in the title bar beside **Undervolt** hides and restores the overlay.
 - **Last minute:** Select **GPU** or **Power** in the footer for a graph with the minimum and maximum. Select it again or press **Esc** to close it.
 - **Appearance:** Choose **Dark** or **Light** under **Settings** → **General** → **Appearance**, and **Glorp** (green), **Blorp** (blue) or **Plorp** (purple) under **Accent**. Themes from earlier versions open in **Dark** with **Glorp**. The overlay stays dark in both modes.
 

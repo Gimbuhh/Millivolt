@@ -1,4 +1,4 @@
-//! Navigation, the overlay switch, favorite profiles and the footer GPU trend.
+//! Navigation, favorite profiles and the footer GPU trend.
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
@@ -8,17 +8,17 @@ use gpui::{
 };
 use millivolt_desktop_core::core::{DesktopStateSnapshot, favorite_entries};
 use millivolt_desktop_core::trend::{GpuTrend, TREND_WINDOW_MS};
-use millivolt_shared::{ActiveTuningState, OverlayVisibilityMode, SafetyState, SessionKind};
+use millivolt_shared::{ActiveTuningState, SafetyState, SessionKind};
 
 use crate::theme::{
     AMBER, CORAL, c, ca, cyan, faint, gpu_accent, line, mint, muted, text, text_strong, white,
 };
 use crate::tuning::applied_profile;
 use crate::view::{MainView, NavTab};
-use crate::widgets::{Btn, button_sm, centered_label, ico, icons, switch};
+use crate::widgets::{Btn, button_sm, centered_label, ico, icons};
 
 /// Sidebar width in logical pixels (shared with the Overlay page's preview sizing).
-pub const SIDEBAR_WIDTH: f32 = 184.;
+pub const SIDEBAR_WIDTH: f32 = 98.;
 
 const BADGE_TEXT_SIZE: f32 = 11.;
 
@@ -123,8 +123,10 @@ impl MainView {
         sidebar_height: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let spacious = f32::from(sidebar_height) >= 480.;
-        let item_h = if spacious { 40. } else { 36. };
+        let h = f32::from(sidebar_height);
+        // Reserve room for padding and the three section labels before sizing the seven buttons.
+        let item_h = ((h - 132.) / 7.).floor().clamp(36., 64.);
+        let spacious = item_h >= 52.;
         // One job runs at a time; its page gets an amber "running" dot.
         let job = &self.snapshot.bench;
         let stress_running = job.running && job.kind == SessionKind::StressTest;
@@ -138,14 +140,12 @@ impl MainView {
             .overflow_y_scroll()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .px(px(8.))
-            .pt(px(if spacious { 12. } else { 6. }))
-            .pb(px(if spacious { 12. } else { 6. }))
-            .gap(px(3.))
+            .pt(px(if spacious { 12. } else { 4. }))
+            .pb(px(if spacious { 10. } else { 4. }))
             .border_r_1()
             .border_color(line())
             .bg(crate::theme::sidebar_bg())
-            .child(self.nav_section("UNDERVOLT", true))
+            .child(self.nav_section("UNDERVOLT", true, spacious))
             .child(self.nav_item(NavTab::Tuning, "Tuning", icons::BOLT, 0, false, item_h, cx))
             .child(self.nav_item(
                 NavTab::AutoTune,
@@ -156,7 +156,7 @@ impl MainView {
                 item_h,
                 cx,
             ))
-            .child(self.nav_section("TEST", false))
+            .child(self.nav_section("TEST", false, spacious))
             .child(self.nav_item(
                 NavTab::Benchmark,
                 "Benchmark",
@@ -175,8 +175,22 @@ impl MainView {
                 item_h,
                 cx,
             ))
-            .child(self.nav_section("APP", false))
-            .child(self.overlay_nav_item(item_h, cx))
+            .child(div().flex_1().min_h(px(6.)))
+            .child(self.nav_section("APP", false, spacious))
+            .child(
+                self.nav_item(
+                    NavTab::Overlay,
+                    "Overlay",
+                    icons::OVERLAY,
+                    0,
+                    false,
+                    item_h,
+                    cx,
+                )
+                .when(self.tab != NavTab::Overlay, |d| {
+                    d.debug_selector(|| "nav-overlay".into())
+                }),
+            )
             .child(
                 self.nav_item(
                     NavTab::Components,
@@ -202,43 +216,22 @@ impl MainView {
             ))
     }
 
-    fn nav_section(&self, label: &'static str, first: bool) -> Div {
+    fn nav_section(&self, label: &'static str, first: bool, spacious: bool) -> Div {
         div()
-            .px(px(12.))
-            .mt(px(if first { 4. } else { 18. }))
-            .mb(px(4.))
-            .text_size(px(10.5))
+            .w_full()
+            .text_center()
+            .mt(px(if first {
+                0.
+            } else if spacious {
+                22.
+            } else {
+                8.
+            }))
+            .mb(px(if spacious { 6. } else { 2. }))
+            .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(faint()))
+            .text_color(c(muted()))
             .child(label)
-    }
-
-    /// The Overlay page button with the overlay's on/off switch (same toggle as the hotkey) inline
-    /// on the right. While **Tuning only** is on, the switch is disabled and a click opens the page.
-    fn overlay_nav_item(&self, item_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = &self.snapshot;
-        self.nav_item(
-            NavTab::Overlay,
-            "Overlay",
-            icons::OVERLAY,
-            0,
-            false,
-            item_h,
-            cx,
-        )
-        .child(
-            switch(
-                "overlay-switch",
-                s.overlay_visibility_mode != OverlayVisibilityMode::Off,
-                !s.settings.tuning_only,
-                cx.listener(|this, _, _, cx| {
-                    // The row behind the switch opens the page.
-                    cx.stop_propagation();
-                    this.edit_settings(cx, |core| Ok(core.toggle_overlay()));
-                }),
-            )
-            .debug_selector(|| "overlay-switch".into()),
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -253,54 +246,50 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let active = self.tab == tab;
+        let spacious = item_h >= 52.;
+        let icon_sz = if spacious { 20. } else { 17. };
         div()
             .id(label)
             .relative()
             .flex()
-            .flex_row()
+            .flex_col()
             .flex_none()
             .items_center()
-            .gap(px(10.))
+            .justify_center()
+            .gap(px(if spacious { 5. } else { 1. }))
             .h(px(item_h))
-            .pl(px(14.))
-            .pr(px(10.))
-            .rounded(px(8.))
-            .text_size(px(13.5))
+            .text_size(px(12.))
             .tab_index(0)
             .focus_visible(crate::widgets::focus_ring)
             .cursor_pointer()
             .when(active, |d| {
                 d.debug_selector(|| "selected-page".into())
-                    .bg(ca(cyan(), 0.08))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(text_strong()))
                     .child(
                         div()
                             .absolute()
                             .left_0()
-                            .top(px((item_h - 20.) / 2.))
+                            .top(px((item_h - 32.) / 2.))
                             .w(px(3.))
-                            .h(px(20.))
+                            .h(px(32.))
                             .rounded_full()
                             .bg(c(mint())),
                     )
+                    .text_color(c(text_strong()))
             })
             .when(!active, |d| {
                 d.text_color(c(crate::theme::text_soft()))
-                    .hover(|s| s.bg(white(0.05)))
+                    .hover(|s| s.bg(white(0.045)))
             })
-            .child(ico(icon, 17.).text_color(if active { c(cyan()) } else { c(muted()) }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(crate::widgets::centered_text(label, 13.5, 19.)),
-            )
+            .child(ico(icon, icon_sz).text_color(if active { c(cyan()) } else { c(muted()) }))
+            .child(crate::widgets::centered_text(label, 12., 16.))
             .when(running, |d| {
                 // Amber = a benchmark or stress test is running (icon-state palette).
                 d.child(
                     div()
                         .flex_none()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(8.))
                         .size(px(14.))
                         .rounded_full()
                         .flex()
@@ -314,6 +303,9 @@ impl MainView {
                 d.child(
                     div()
                         .flex_none()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(8.))
                         .min_w(px(18.))
                         .h(px(18.))
                         .px(px(5.))
