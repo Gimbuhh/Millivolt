@@ -831,3 +831,10 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Quality gates:** GitHub CI passed on `70556a8` (768 workspace tests passed locally on `9e0206f`; `70556a8` only updated docs, notices and the README overlay image).
 * **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
 * **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.
+
+### Seventh candidate, with cleaner overlay shading, larger Top Bar text and matching stat order (2026-12-27)
+
+* **Installer:** 16,192,533 bytes, SHA-256 `93d41ef43580d4f73fee7b77e0b5f6c875bce0dfa85e59050d2b4352eb2fccb6`, built from `d020253`. Not code-signed and not published.
+* **Quality gates:** formatting, Clippy, all 769 workspace tests (14 hardware tests ignored), Stream Deck plugin checks and packaging (22 tests, `1.0.1.0`), release-notes check, third-party notices check, and game interaction policy and import checks passed.
+* **Windows Sandbox:** a fresh install, an upgrade from the published v1.4.1 installer and default removal passed: automatic service, five program versions (1.5.0), storage and concurrent client checks, and both Stream Deck packages (1.0.1.0).
+* **Not tested:** **Select all** removal and linked-folder removal were not re-run on this build (last passed on the fifth candidate; installer removal logic did not change); pressing a function-key shortcut in a game, and this build on the reference machine.
