@@ -1,8 +1,8 @@
 //! The top bar: where every reading goes on its single line.
 
-use millivolt_shared::{OverlayBlockId, OverlayLayout};
+use millivolt_shared::{OverlayBlockId, OverlayLayout, PRESET_MINIMAL_ID};
 
-use crate::format::{HeaderBadge, HorizontalHwChip, HorizontalViewModel, MemoryStat};
+use crate::format::{BadgeTone, HeaderBadge, HorizontalHwChip, HorizontalViewModel, MemoryStat};
 use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 
 pub const HEIGHT: f32 = 34.0;
@@ -12,9 +12,9 @@ const SEPARATOR: f32 = 18.0;
 /// The graph gives up width down to this before the whole bar is drawn smaller.
 pub const MIN_GRAPH: f32 = 56.0;
 const GRAPH_INSET: f32 = 6.5;
-const READING_GAP: f32 = 8.5;
-const LABEL_VALUE_GAP: f32 = 5.0;
-const MEMORY_PAIR_GAP: f32 = 12.0;
+const READING_GAP: f32 = 5.0;
+const LABEL_VALUE_GAP: f32 = 4.0;
+const MEMORY_PAIR_GAP: f32 = 16.0;
 
 /// The states the bar's window leaves room for, so a changing state never cuts it off.
 const WIDEST_STATES: [(&str, bool); 6] = [
@@ -58,7 +58,11 @@ pub fn build(
                 }
                 frames_done = true;
                 bar.separate();
-                bar.frames(vm, graph.then_some(graph_width));
+                bar.frames(
+                    vm,
+                    graph.then_some(graph_width),
+                    layout.preset_id == PRESET_MINIMAL_ID,
+                );
             }
             OverlayBlockId::Gpu => {
                 let Some(chip) = &vm.gpu else { continue };
@@ -99,26 +103,6 @@ pub fn build(
 /// The width the window needs so that no reading and no state is ever cut off.
 pub fn widest(layout: &OverlayLayout, graph_width: f32, fonts: &Fonts) -> f32 {
     let mut vm = crate::format::build_horizontal_view(layout, None, None);
-    let set = |value: &mut Option<String>, text: &str| {
-        if value.is_some() {
-            *value = Some(text.into());
-        }
-    };
-    set(&mut vm.fps_value, "9999");
-    set(&mut vm.frametime_text, "9999ms");
-    for (chip, clock) in [(&mut vm.gpu, "9999 MHz"), (&mut vm.cpu, "9.99 GHz")] {
-        let Some(chip) = chip else { continue };
-        set(&mut chip.temp, "100°");
-        set(&mut chip.usage, "100%");
-        set(&mut chip.power, "999W");
-        set(&mut chip.clock, clock);
-        set(&mut chip.fan, "9999 RPM");
-    }
-    for (stat, text) in [(&mut vm.vram, "99.9G"), (&mut vm.ram, "999.9G")] {
-        if let Some(stat) = stat {
-            stat.used = text.into();
-        }
-    }
     let Some(badge) = vm.badge.clone() else {
         return build(layout, &vm, graph_width, fonts).width;
     };
@@ -136,8 +120,7 @@ pub fn widest(layout: &OverlayLayout, graph_width: f32, fonts: &Fonts) -> f32 {
 }
 
 impl Bar<'_> {
-    /// What every text stands on, whatever its size: centring each size by itself puts
-    /// neighbours a pixel apart.
+    /// Shared baseline, except for the taller leading number in Minimal.
     fn baseline() -> f32 {
         (HEIGHT + Font::BarValue.cap_height()) * 0.5
     }
@@ -166,24 +149,6 @@ impl Bar<'_> {
         self.items.push(item);
     }
 
-    fn text(&mut self, text: &str, font: Font, ink: Ink) {
-        let item = self.fonts.left(text, font, ink, self.x, Self::baseline());
-        self.x = item.bounds().right;
-        self.items.push(item);
-    }
-
-    /// `text` at the left of a slot as wide as `widest`, so the gap before it stays even while
-    /// what follows (such as the graph) never moves when digits change.
-    fn value_left(&mut self, text: &str, widest: &str, font: Font, ink: Ink) {
-        let slot = self
-            .fonts
-            .width(widest, font)
-            .max(self.fonts.width(text, font));
-        let item = self.fonts.left(text, font, ink, self.x, Self::baseline());
-        self.x += slot;
-        self.items.push(item);
-    }
-
     /// `text` at the right of a slot as wide as `widest`, or wider if the text is, so rapidly
     /// changing numbers (FPS, frame time) can gain and lose digits without moving what follows.
     fn value(&mut self, text: &str, widest: &str, font: Font, ink: Ink) {
@@ -196,10 +161,20 @@ impl Bar<'_> {
         self.items.push(item);
     }
 
-    fn frames(&mut self, vm: &HorizontalViewModel, graph: Option<f32>) {
+    fn frames(&mut self, vm: &HorizontalViewModel, graph: Option<f32>, minimal: bool) {
         let mut text = false;
         if let Some(fps) = &vm.fps_value {
-            self.value(fps, "999", Font::BarFps, Ink::Text);
+            if minimal && self.items.is_empty() {
+                // Three digits balance the end padding. A fourth extends into the
+                // left inset, keeping the label, graph and pill stationary.
+                let font = Font::BarFps;
+                self.x += self.fonts.width("999", font);
+                let baseline = (HEIGHT + font.cap_height()) * 0.5;
+                self.items
+                    .push(self.fonts.right(fps, font, Ink::Text, self.x, baseline));
+            } else {
+                self.value(fps, "9999", Font::BarFps, Ink::Text);
+            }
             self.x += 3.5;
             self.label("FPS", Ink::Label);
             text = true;
@@ -208,7 +183,7 @@ impl Bar<'_> {
             if text {
                 self.x += 8.0;
             }
-            self.value_left(time, "99.9ms", Font::BarQuiet, Ink::Secondary);
+            self.value(time, "9999ms", Font::BarQuiet, Ink::Secondary);
             text = true;
         }
         if let Some(width) = graph {
@@ -241,14 +216,19 @@ impl Bar<'_> {
         self.label(tag, ink);
         self.x += 7.0;
         let mut first = true;
-        for text in [&chip.usage, &chip.temp, &chip.power, &chip.clock, &chip.fan]
-            .into_iter()
-            .flatten()
-        {
+        let clock = if tag == "GPU" { "9999 MHz" } else { "9.99 GHz" };
+        for (reading, widest) in [
+            (&chip.usage, "100%"),
+            (&chip.temp, "100°"),
+            (&chip.power, "999W"),
+            (&chip.clock, clock),
+            (&chip.fan, "9999 RPM"),
+        ] {
+            let Some(text) = reading else { continue };
             if !first {
                 self.x += READING_GAP;
             }
-            self.text(text, Font::BarValue, Ink::Text);
+            self.value(text, widest, Font::BarValue, Ink::Text);
             first = false;
         }
     }
@@ -260,17 +240,26 @@ impl Bar<'_> {
             }
             self.label(stat.label, Ink::Label);
             self.x += LABEL_VALUE_GAP;
-            self.text(&stat.used, Font::BarValue, Ink::Text);
+            let widest = if stat.label == "VRAM" {
+                "99.9G"
+            } else {
+                "999.9G"
+            };
+            self.value(&stat.used, widest, Font::BarValue, Ink::Text);
         }
     }
 
     fn badge(&mut self, badge: &HeaderBadge) {
         let (ink, mark_ink) = badge_inks(badge.tone);
-        let item = self
-            .fonts
-            .left(&badge.label, Font::BarStrong, ink, self.x, Self::baseline());
-        self.x = item.bounds().right + badge.mark_gap() + 1.5;
-        self.items.push(item);
+        let widest = match badge.tone {
+            BadgeTone::Pending => "120s",
+            BadgeTone::Recording if badge.label.contains('/') => "REC 99:59/99:59",
+            BadgeTone::Recording => "REC 99:59",
+            _ if badge.mark_is_unit => "9999",
+            _ => &badge.label,
+        };
+        self.value(&badge.label, widest, Font::BarStrong, ink);
+        self.x += badge.mark_gap() + 1.5;
         self.items.push(Item::Mark {
             x: self.x,
             baseline: Self::baseline(),

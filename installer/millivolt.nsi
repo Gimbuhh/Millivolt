@@ -7,7 +7,7 @@
 ; Install:   quit app -> stop service -> copy files -> `setup storage` (protected DACL, stage the
 ;            bundled tuner) -> register service (automatic start, restart on failure) -> start it ->
 ;            optional components through the service (PresentMon on for fresh installs and for upgrades
-;            where it is still installed, PawnIO off by default) ->
+;            where it is still installed, PawnIO off by default, matching versions skipped) ->
 ;            Start-menu shortcut. "Reset GPU to Stock" is a jump list task that millivolt.exe
 ;            registers itself at every start, not a second Start-menu entry.
 ; Uninstall: close the app, remove selected shared components through the running service,
@@ -375,6 +375,8 @@ Section "Millivolt (required)" SecCore
     MessageBox MB_ICONEXCLAMATION "${SERVICE_DISPLAY} did not start (code $0). See $COMMONPROGRAMDATA\Millivolt\logs." /SD IDOK
   ${EndIf}
 
+  ; A component may have been installed while the wizard was open.
+  Call SkipInstalledComponents
   DetailPrint "Creating the Start-menu shortcut..."
   CreateShortCut "$SMPROGRAMS\Millivolt.lnk" "$INSTDIR\millivolt.exe"
   ; Builds before 2026-12-10 also created a separate reset shortcut; it is now a jump list task.
@@ -401,10 +403,45 @@ Section /o "PawnIO CPU sensors (${PAWNIO_MB} MB download)" SecPawnIo
   ${EndIf}
 SectionEnd
 
+!macro MarkInstalled SECTION NAME VERSION
+  ; Clear selection even for silent installs. A read-only row cannot be selected again.
+  SectionSetFlags ${SECTION} ${SF_RO}
+  SectionSetText ${SECTION} "${NAME} (${VERSION} already installed)"
+  SectionSetSize ${SECTION} 0
+!macroend
+
+Function SkipInstalledComponents
+  ReadRegStr $0 HKLM "${PAWNIO_UNINSTALL_KEY}" "DisplayVersion"
+  ${If} $0 == "${PAWN_IO_DRIVER_VERSION}"
+  ${OrIf} $0 == "${PAWN_IO_DRIVER_VERSION}.0"
+    !insertmacro MarkInstalled ${SecPawnIo} "PawnIO driver" "${PAWN_IO_DRIVER_VERSION}"
+  ${EndIf}
+
+  ; PresentMon's MSI uninstall key varies by release.
+  StrCpy $0 0
+  ${DoWhile} $0 < 4096
+    EnumRegKey $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall" $0
+    ${If} $1 == ""
+      ${ExitDo}
+    ${EndIf}
+    ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
+    ${If} $2 == "Intel(R) PresentMon"
+      ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayVersion"
+      ${If} $2 == "${PRESENT_MON_SERVICE_VERSION}"
+      ${OrIf} $2 == "${PRESENT_MON_SERVICE_VERSION}.0"
+        !insertmacro MarkInstalled ${SecPresentMon} "PresentMon Service" "${PRESENT_MON_SERVICE_VERSION}"
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    IntOp $0 $0 + 1
+  ${Loop}
+FunctionEnd
+
 ; An upgrade keeps the user's choice: PresentMon is preselected on a fresh install, but on an
 ; upgrade only when it is still installed, so a PresentMon removed on the Updates page doesn't come
 ; back with the next Millivolt update. (Defined after the sections so their IDs exist.)
 Function SetComponentDefaults
+  Call SkipInstalledComponents
   ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "DisplayVersion"
   ${If} $0 != ""
     ReadRegStr $1 HKLM "SYSTEM\CurrentControlSet\Services\PresentMonSharedService" "ImagePath"

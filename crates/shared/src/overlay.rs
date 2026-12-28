@@ -424,13 +424,8 @@ fn default_text_hz() -> u32 {
     2
 }
 
-/// Default background of the corner card.
-const CARD_OPACITY: f32 = 0.50;
-/// Default background of the top bar and **Minimal**.
-const BAR_OPACITY: f32 = 0.80;
-
 fn default_opacity() -> f32 {
-    CARD_OPACITY
+    0.50
 }
 
 fn default_scale() -> f32 {
@@ -472,7 +467,7 @@ impl OverlayLayout {
             monitor: MonitorSelection::Primary,
             graph_hz: GraphCadenceHz::Hz60,
             text_hz: 2,
-            opacity: CARD_OPACITY,
+            opacity: default_opacity(),
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
@@ -529,7 +524,7 @@ impl OverlayLayout {
             monitor: MonitorSelection::Primary,
             graph_hz: GraphCadenceHz::Hz60,
             text_hz: 2,
-            opacity: BAR_OPACITY,
+            opacity: default_opacity(),
             scale: 1.0,
             oled_pixel_shift: true,
             show_undervolt_indicator: true,
@@ -702,17 +697,10 @@ impl OverlayLayout {
     }
 
     /// Turn the layout into a corner card or a top bar. The graph takes the size that suits the
-    /// new shape, and so does an **Opacity** the user never changed.
+    /// new shape. Keep the saved opacity.
     pub fn set_shape(&mut self, orientation: OverlayOrientation) {
         if self.orientation == orientation {
             return;
-        }
-        let default_opacity = |o| match o {
-            OverlayOrientation::Vertical => CARD_OPACITY,
-            OverlayOrientation::Horizontal => BAR_OPACITY,
-        };
-        if (self.opacity - default_opacity(self.orientation)).abs() < 1e-4 {
-            self.opacity = default_opacity(orientation);
         }
         let graph = &mut self.sections.frametime_graph;
         match orientation {
@@ -840,7 +828,7 @@ fn migrate_look_to_v2(obj: &mut serde_json::Map<String, Value>) {
     let is = |a: f64, b: f64| (a - b).abs() < 1e-4;
 
     let card = obj.get("orientation").and_then(Value::as_str) == Some("vertical");
-    let new_default = if card { CARD_OPACITY } else { BAR_OPACITY };
+    let new_default = default_opacity();
     let old = obj.get("opacity").and_then(Value::as_f64);
     let opacity = match old {
         None => Some(f64::from(new_default)),
@@ -1547,10 +1535,22 @@ mod tests {
     }
 
     #[test]
+    fn new_bars_use_half_opacity_and_saved_bars_keep_their_value() {
+        for mut layout in [OverlayLayout::top_bar(), OverlayLayout::minimal()] {
+            assert_eq!(layout.opacity, 0.50);
+            for opacity in [0.80, 0.65] {
+                layout.opacity = opacity;
+                let saved = layout.to_json_pretty().unwrap();
+                assert_eq!(OverlayLayout::from_json_str(&saved).unwrap(), layout);
+            }
+        }
+    }
+
+    #[test]
     fn switching_the_shape_keeps_a_chosen_opacity() {
         let mut layout = OverlayLayout::classic_compact();
         layout.set_shape(OverlayOrientation::Horizontal);
-        assert_eq!(layout.opacity, BAR_OPACITY);
+        assert_eq!(layout.opacity, 0.50);
         assert_eq!(layout.sections.frametime_graph.height_dip, 18);
         layout.set_shape(OverlayOrientation::Vertical);
         assert_eq!(layout, OverlayLayout::classic_compact());
