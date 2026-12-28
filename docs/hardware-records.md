@@ -862,3 +862,12 @@ The maintainer tried the build of `3edd3e0` over several games on the reference 
 * **Windows Sandbox.** Fresh installation, upgrade from v1.5.1 and default removal passed with the draft installer. Both runs verified automatic service startup, five program versions (`1.5.2`), storage, concurrent clients and both Stream Deck packages (`1.0.1.0`).
 * **After publication.** The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.5.2) matched the tested draft at 16,199,951 bytes and SHA-256 `1310627a999aa1bc2d40ecdb3e08519d8f641575a2fc514ca2705376bc08691b`. The latest download URLs served manifest v20 and its signature. Both matched the local files and passed `repository_manifest_verifies_with_compiled_in_key`.
 * **Not tested.** Live NVIDIA hardware, driver resets, stress testing, Auto-tune, removal with **Select all** and Windows 10.
+
+## v1.5.3 release validation (2026-12-28)
+
+* The [release workflow](https://github.com/Gimbuhh/Millivolt/actions/runs/52350122284) built the installer from `bc1d0ab` (tag `v1.5.3`). Quality gates, game interaction checks, fresh installation and upgrade from v1.5.2 passed on GitHub.
+* **Attestation.** The downloaded draft installer passed `gh attestation verify` for `release.yml` and `refs/tags/v1.5.3`.
+* **Windows Sandbox.** Fresh installation, upgrade from v1.5.2 and default removal passed with the draft installer. Both scenarios verified automatic service startup, five program versions (`1.5.3`), storage, concurrent clients and both Stream Deck packages (`1.0.1.0`). A local candidate also showed disabled downloads for matching PresentMon and PawnIO driver versions and available downloads for older versions using test registry entries.
+* **Overlay.** The rebuilt overlay stayed visible and topmost during a Win+Shift+S cancellation check with a temporary window. See [the window trace](hardware-notes.md#windows-screen-snips).
+* **After publication.** The [published installer](https://github.com/Gimbuhh/Millivolt/releases/tag/v1.5.3) matched the tested draft at 16,210,514 bytes and SHA-256 `d053db7d70f5cdde214e87e5c62f89ca92e75e3992b760b57711ac954a1f8e96`. The latest download URLs served the same installer and the local manifest v21 and signature. The downloaded pair passed verification with the compiled-in public key.
+* **Not tested.** In-game screenshot capture with the released desktop app, live tuning, driver resets, stress testing, Auto-tune, removal with **Select all** and Windows 10.
