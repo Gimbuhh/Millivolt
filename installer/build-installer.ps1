@@ -85,6 +85,14 @@ try {
         if ($bytes -eq 0) { throw "No downloads for $Id" }
         return $bytes
     }
+    # Keep setup's version checks tied to the same signed manifest as the downloads.
+    $versionArgs = foreach ($id in 'present_mon_service', 'pawn_io_driver') {
+        $entry = @($manifest.components | Where-Object { $_.id -eq $id })
+        if ($entry.Count -ne 1 -or $entry[0].version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Expected one three-part version for $id"
+        }
+        "/D$($id.ToUpperInvariant())_VERSION=$($entry[0].version)"
+    }
     $sizes = @{
         PRESENTMON = Get-DownloadBytes "present_mon_service"
         PAWNIO = (Get-DownloadBytes "pawn_io_driver") + (Get-DownloadBytes "pawn_io_modules")
@@ -127,7 +135,7 @@ try {
 
     Write-Host "[5/5] makensis"
     $outFile = Join-Path $Out "Millivolt-Setup-v$Version.exe"
-    & $Makensis /V2 /INPUTCHARSET UTF8 @sizeArgs "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
+    & $Makensis /V2 /INPUTCHARSET UTF8 @sizeArgs @versionArgs "/DVERSION=$Version" "/DSTAGE_DIR=$Stage" "/DOUT_FILE=$outFile" (Join-Path $PSScriptRoot "millivolt.nsi")
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
     $size = (Get-Item $outFile).Length

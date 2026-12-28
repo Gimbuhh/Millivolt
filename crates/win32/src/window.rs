@@ -96,6 +96,57 @@ pub struct ForegroundPlacement {
     pub fills_monitor: bool,
 }
 
+fn has_class(hwnd: HWND, expected: &str) -> bool {
+    let mut name = [0u16; 64];
+    // SAFETY: The buffer is writable and a stale window returns zero.
+    let len = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
+    name[..len].iter().copied().eq(expected.encode_utf16())
+}
+
+/// Win+Shift+S gives focus to a tool window while its capture surface covers the game.
+/// Check the companion window in the same process, since XamlWindow alone is generic.
+/// Neither window needs to be visible yet when focus changes.
+pub fn is_snipping_surface(window: isize) -> bool {
+    let hwnd = HWND(window as *mut _);
+    // SAFETY: Both queries accept stale handles and only read window metadata.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if style & WS_EX_TOOLWINDOW.0 == 0 {
+        return false;
+    }
+    if has_class(hwnd, "SnipOverlayRootWindow") {
+        return true;
+    }
+    if !has_class(hwnd, "XamlWindow") {
+        return false;
+    }
+
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn find_root(hwnd: HWND, param: LPARAM) -> BOOL {
+        // SAFETY: The synchronous enumeration below keeps the search alive.
+        let search = unsafe { &mut *(param.0 as *mut Search) };
+        let mut pid = 0;
+        // SAFETY: The enumerated handle is read only and pid is a valid out-pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        search.found = pid == search.pid && has_class(hwnd, "SnipOverlayRootWindow");
+        BOOL::from(!search.found)
+    }
+    let mut search = Search {
+        pid: 0,
+        found: false,
+    };
+    // SAFETY: The search outlives both calls. Finding the root stops enumeration early.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut search.pid));
+        if search.pid != 0 {
+            let _ = EnumWindows(Some(find_root), LPARAM(&raw mut search as isize));
+        }
+    }
+    search.found
+}
+
 /// Where the foreground window is: its handle, its owning PID, the monitor it is mostly on and
 /// whether it fills that monitor.
 pub fn foreground_placement() -> Option<ForegroundPlacement> {

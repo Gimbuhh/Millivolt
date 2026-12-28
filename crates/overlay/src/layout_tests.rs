@@ -726,3 +726,80 @@ fn top_bar_spacing_is_even_across_hardware_and_memory_readings() {
         );
     }
 }
+
+#[test]
+fn card_width_follows_enabled_columns_in_both_rows() {
+    for fonts in both_fonts() {
+        let width = |layout: &OverlayLayout| {
+            card::build(layout, &build_vertical_view(layout, None, None), &fonts).width
+        };
+        let mut layout = OverlayLayout::classic_compact();
+        layout.show_undervolt_indicator = false;
+        layout.sections.cpu.show_clock = false;
+        let four = width(&layout);
+        layout.sections.gpu.show_clock = false;
+        let three = width(&layout);
+        layout.sections.cpu.show_power = false;
+        assert_eq!(width(&layout), three);
+        layout.sections.gpu.show_power = false;
+        let two = width(&layout);
+        layout.sections.one_pct_low = false;
+        let reduced = width(&layout);
+        assert!((190.0..=205.0).contains(&three));
+        assert!(four > three && three >= two && two > reduced);
+        layout.sections.frametime_graph.width_dip = 300;
+        assert_eq!(width(&layout), 300.0 + 2.0 * card::PAD);
+    }
+}
+
+#[test]
+fn top_bar_keeps_reading_edges_and_graph_fixed() {
+    let mut layout = OverlayLayout::top_bar();
+    layout.show_undervolt_indicator = false;
+    layout.sections.gpu.show_fan_rpm = true;
+    layout.sections.gpu.show_clock = true;
+    layout.sections.cpu.show_clock = true;
+    for fonts in both_fonts() {
+        let build = |snap: Option<&TelemetrySnapshot>| {
+            bar::build(
+                &layout,
+                &build_horizontal_view(&layout, snap, None),
+                88.0,
+                &fonts,
+            )
+        };
+        let reference = build(None);
+        for (name, snap) in readings() {
+            let scene = build(snap.as_ref());
+            assert_eq!(reference.items.len(), scene.items.len());
+            assert_eq!(reference.width, scene.width, "{name}");
+            for (a, b) in reference.items.iter().zip(&scene.items) {
+                assert!(
+                    (a.bounds().right - b.bounds().right).abs() < 0.01,
+                    "{name}: {a:?} moved to {b:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn minimal_centres_the_number_and_keeps_the_pill_still() {
+    let layout = OverlayLayout::minimal();
+    for fonts in both_fonts() {
+        let mut vm = build_horizontal_view(&layout, Some(&usual()), None);
+        let reference = bar::build(&layout, &vm, 88.0, &fonts);
+        for fps in ["--", "9", "60", "180", "1000", "9999"] {
+            vm.fps_value = Some(fps.into());
+            let scene = bar::build(&layout, &vm, 88.0, &fonts);
+            let number = scene.items[0].bounds();
+            assert!((number.top + number.bottom - scene.height).abs() < 0.01);
+            assert!(number.left >= 4.0);
+            if fps == "180" {
+                assert!((number.left - bar::PAD_X).abs() < 0.1);
+            }
+            assert_eq!(scene.width, reference.width);
+            assert_eq!(scene.items[1..], reference.items[1..]);
+        }
+    }
+}

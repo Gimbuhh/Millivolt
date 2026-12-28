@@ -11,8 +11,8 @@ use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
 
 /// Space around the content.
 pub const PAD: f32 = 10.0;
-/// Card width, unless a wider graph asks for more.
-pub const WIDTH: f32 = 242.0;
+/// Keep the original footprint for a full card.
+const FULL_WIDTH: f32 = millivolt_shared::CARD_GRAPH_DIP.0 as f32 + 2.0 * PAD;
 /// A line of readings.
 const ROW: f32 = 9.0;
 /// The line with the FPS number.
@@ -86,24 +86,91 @@ struct Card<'a> {
     items: Vec<Item>,
 }
 
+/// Sizing uses representative widths only. Painting can borrow spare space for
+/// a reading outside its normal range without resizing the window.
+fn column_widths(
+    rows: &[&HardwareRowModel],
+    fonts: &Fonts,
+    include_readings: bool,
+) -> (f32, [f32; 5]) {
+    let mut slots = [0.0_f32; 5];
+    let mut tag = 0.0_f32;
+    for row in rows {
+        tag = tag.max(fonts.width(row.tag, Font::Label));
+        for (slot, (value, widest, font, _)) in slots.iter_mut().zip(columns(row)) {
+            if let Some(value) = value {
+                *slot = slot.max(fonts.width(widest, font));
+                if include_readings {
+                    *slot = slot.max(fonts.width(value, font));
+                }
+            }
+        }
+    }
+    (tag, slots)
+}
+
+/// Measure enabled fields, including missing sensors. Both rows use the union of
+/// their columns, so a lone clock never spreads the other row across the card.
+fn card_width(
+    layout: &OverlayLayout,
+    vm: &VerticalViewModel,
+    rows: &[&HardwareRowModel],
+    order: &[OverlayBlockId],
+    fonts: &Fonts,
+) -> f32 {
+    let graph = &layout.sections.frametime_graph;
+    if graph.enabled && graph.width_dip > millivolt_shared::CARD_GRAPH_DIP.0 {
+        return graph.width_dip as f32 + 2.0 * PAD;
+    }
+    let (tag, slots) = column_widths(rows, fonts, false);
+    let count = slots.iter().filter(|w| **w > 0.0).count();
+    let mut inner = (tag + slots.iter().sum::<f32>() + count as f32 * 15.0).max(130.0);
+    if count >= 4 || rows.iter().any(|r| r.name_text.is_some()) {
+        return FULL_WIDTH;
+    }
+    let mut header = 0.0;
+    if vm.fps_value.is_some() {
+        header += fonts.width("999", Font::Hero) + 4.0 + fonts.width("FPS", Font::Label);
+    }
+    if vm.one_pct_low.is_some() {
+        header +=
+            MIN_GAP + fonts.width("1% low", Font::Quiet) + 4.0 + fonts.width("999", Font::Strong);
+    }
+    if vm.frametime_text.is_some() {
+        header += MIN_GAP + fonts.width("99.9 ms", Font::Strong);
+    }
+    inner = inner.max(header);
+    let joined = order.windows(2).any(|pair| {
+        matches!(
+            pair,
+            [OverlayBlockId::Memory, OverlayBlockId::UndervoltBadge]
+                | [OverlayBlockId::UndervoltBadge, OverlayBlockId::Memory]
+        )
+    });
+    let mut memory = 0.0;
+    for (stat, sample) in [(&vm.vram, WIDEST_STAT), (&vm.ram, "999.9G")] {
+        if let Some(stat) = stat {
+            if memory > 0.0 {
+                memory += STATS_GAP;
+            }
+            memory +=
+                fonts.width(stat.label, Font::Label) + STAT_GAP + fonts.width(sample, Font::Value);
+        }
+    }
+    if vm.badge.is_some() {
+        // Leave room for a capture or long profile on a line of its own.
+        inner = inner.max(180.0);
+        if joined {
+            memory += STATS_GAP + fonts.width("SAFE MODE", Font::Strong);
+        }
+    }
+    (inner.max(memory) + PAD * 2.0).ceil().min(FULL_WIDTH)
+}
+
 /// The card for `vm`, as laid out by `layout`. Empty when the layout shows nothing.
 pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> Scene {
     let graph = &layout.sections.frametime_graph;
-    let width = if graph.enabled {
-        (graph.width_dip as f32 + PAD * 2.0).max(WIDTH)
-    } else {
-        WIDTH
-    };
-    let mut card = Card {
-        fonts,
-        left: PAD,
-        right: width - PAD,
-        y: PAD,
-        items: Vec::new(),
-    };
     let rows: Vec<&HardwareRowModel> = [&vm.gpu, &vm.cpu].into_iter().flatten().collect();
-    let grid = card.hardware_grid(&rows, vm.vram.as_ref().or(vm.ram.as_ref()));
-
     let has_memory = vm.vram.is_some() || vm.ram.is_some();
     let order: Vec<OverlayBlockId> = layout
         .effective_section_order()
@@ -120,6 +187,15 @@ pub fn build(layout: &OverlayLayout, vm: &VerticalViewModel, fonts: &Fonts) -> S
         })
         .collect();
 
+    let width = card_width(layout, vm, &rows, &order, fonts);
+    let mut card = Card {
+        fonts,
+        left: PAD,
+        right: width - PAD,
+        y: PAD,
+        items: Vec::new(),
+    };
+    let grid = card.hardware_grid(&rows, vm.vram.as_ref().or(vm.ram.as_ref()));
     let is_hw = |b: OverlayBlockId| matches!(b, OverlayBlockId::Gpu | OverlayBlockId::Cpu);
     let mut previous: Option<OverlayBlockId> = None;
     let mut i = 0;
@@ -258,26 +334,39 @@ impl Card<'_> {
             self.y += ROW;
             return;
         };
-        let base = self.y + (HEADER + Font::Hero.cap_height()) * 0.5;
-        let x = self.text(fps, Font::Hero, Ink::Text, self.left, base);
-        self.text("FPS", Font::Label, Ink::Gpu, x + 4.0, base);
-
+        let gap = if self.right - self.left < FULL_WIDTH - 2.0 * PAD {
+            MIN_GAP
+        } else {
+            10.0
+        };
         let mut right = self.right;
         if let Some(time) = &vm.frametime_text {
-            self.text_right(time, Font::Strong, Ink::Text, right, base);
-            // A fixed slot, so the 1% low stays put while the frame time changes.
-            let slot = self
+            right -= self
                 .width("99.9 ms", Font::Strong)
-                .max(self.width(time, Font::Strong));
-            right -= slot + 10.0;
+                .max(self.width(time, Font::Strong))
+                + gap;
         }
-        if let Some(low) = &vm.one_pct_low {
-            let slot = self
-                .width("999", Font::Strong)
-                .max(self.width(low, Font::Strong));
-            let x = right - slot;
+        let low_x = vm.one_pct_low.as_ref().map(|low| {
+            right
+                - self
+                    .width("999", Font::Strong)
+                    .max(self.width(low, Font::Strong))
+        });
+        let base = self.y + (HEADER + Font::Hero.cap_height()) * 0.5;
+        let x = self.text(fps, Font::Hero, Ink::Text, self.left, base);
+        let end = self.text("FPS", Font::Label, Ink::Gpu, x + 4.0, base);
+        if let Some(time) = &vm.frametime_text {
+            self.text_right(time, Font::Strong, Ink::Text, self.right, base);
+        }
+        if let (Some(low), Some(x)) = (&vm.one_pct_low, low_x) {
             self.text(low, Font::Strong, Ink::Text, x, base);
-            self.text_right("1% low", Font::Quiet, Ink::Label, x - 4.0, base);
+            // Four-digit FPS and lows can share a narrow header without resizing it.
+            let label = if x - 4.0 - self.width("1% low", Font::Quiet) < end + 3.0 {
+                "1%"
+            } else {
+                "1% low"
+            };
+            self.text_right(label, Font::Quiet, Ink::Label, x - 4.0, base);
         }
         self.y += HEADER;
     }
@@ -287,19 +376,7 @@ impl Card<'_> {
         rows: &[&HardwareRowModel],
         memory: Option<&MemoryStat>,
     ) -> HardwareGrid {
-        // Every column is as wide as its widest normal text, or wider if a reading is.
-        let mut slots = [0.0f32; 5];
-        let mut tag = 0.0f32;
-        for row in rows {
-            tag = tag.max(self.width(row.tag, Font::Label));
-            for (slot, (text, widest, font, _)) in slots.iter_mut().zip(columns(row)) {
-                if let Some(text) = text {
-                    *slot = slot
-                        .max(self.width(widest, font))
-                        .max(self.width(text, font));
-                }
-            }
-        }
+        let (tag, mut slots) = column_widths(rows, self.fonts, true);
         let shown = |slots: &[f32; 5]| slots.iter().filter(|w| **w > 0.0).count() as f32;
         let room = |slots: &[f32; 5]| {
             (self.right - self.left - tag - slots.iter().sum::<f32>()) / shown(slots).max(1.0)

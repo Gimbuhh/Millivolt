@@ -54,7 +54,9 @@ use millivolt_win32::autostart::{
 };
 use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
 use millivolt_win32::monitor::enumerate_monitors;
-use millivolt_win32::window::{ForegroundPlacement, foreground_placement, windows_of_process};
+use millivolt_win32::window::{
+    ForegroundPlacement, foreground_placement, is_snipping_surface, windows_of_process,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -2545,6 +2547,22 @@ fn game_in_front(
     }
 }
 
+/// Keep the previous visibility through a screen snip, including a snip of a
+/// different fullscreen app. Closing or minimizing the game still wins.
+fn overlay_game_visible(
+    game_pid: u32,
+    foreground: Option<ForegroundPlacement>,
+    monitors: &[isize],
+    snipping: bool,
+    was_visible: bool,
+) -> bool {
+    if snipping {
+        was_visible && !monitors.is_empty()
+    } else {
+        game_in_front(game_pid, foreground, monitors)
+    }
+}
+
 fn compute_effective_overlay_visible(mode: OverlayVisibilityMode, game_active: bool) -> bool {
     match mode {
         OverlayVisibilityMode::Off => false,
@@ -2667,6 +2685,7 @@ fn run_hub_loop(
     let mut graph_history = GraphHistory::default();
     let mut pm_monitor = PresentModeMonitor::default();
     let mut game_active = false;
+    let mut snipping = None;
     let mut effective_visible = compute_effective_overlay_visible(overlay_mode, game_active);
 
     if effective_visible {
@@ -2924,8 +2943,23 @@ fn run_hub_loop(
                         .map(|main| main.window)
                         .or(fg.filter(|f| f.pid == game.pid).map(|f| f.window))
                         .filter(|_| overlay_mode == OverlayVisibilityMode::InGamesOnly);
+                    let focus = fg
+                        .filter(|f| {
+                            f.pid != game.pid && overlay_mode == OverlayVisibilityMode::InGamesOnly
+                        })
+                        .map(|f| (f.window, f.pid));
+                    // The companion surface can close before the focused window.
+                    snipping = focus.filter(|&(window, pid)| {
+                        snipping == Some((window, pid)) || is_snipping_surface(window)
+                    });
                     (
-                        game_in_front(game.pid, fg, windows.monitors()),
+                        overlay_game_visible(
+                            game.pid,
+                            fg,
+                            windows.monitors(),
+                            snipping.is_some(),
+                            game_active,
+                        ),
                         GameWindowState::classify(
                             game.pid,
                             fg.map(|f| (f.pid, f.monitor)),
@@ -3800,6 +3834,20 @@ mod tests {
         assert_eq!(unchanged[0].id, a.id);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn screen_snips_preserve_visibility_only_while_the_game_remains_in_view() {
+        let surface = Some(ForegroundPlacement {
+            window: 12,
+            pid: 7,
+            monitor: 1,
+            fills_monitor: true,
+        });
+        assert!(overlay_game_visible(100, surface, &[1], true, true));
+        assert!(!overlay_game_visible(100, surface, &[1], true, false));
+        assert!(!overlay_game_visible(100, surface, &[], true, true));
+        assert!(!overlay_game_visible(100, surface, &[1], false, true));
     }
 
     #[test]
