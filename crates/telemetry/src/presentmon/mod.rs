@@ -364,6 +364,11 @@ impl<B: PresentMonBackend, C: Clock> PresentMonClient<B, C> {
         }
     }
 
+    /// Whether `pid` is currently being probed by [`Self::probe_candidate`].
+    pub fn is_probing(&self, pid: u32) -> bool {
+        self.connected && self.probed_pid == Some(pid)
+    }
+
     /// New frames of the app that [`Self::probe_candidate`] is probing.
     pub fn consume_probe_frames(&mut self, swapchain: u64) -> Vec<FrameSample> {
         let Some(pid) = self.probed_pid.filter(|_| self.connected) else {

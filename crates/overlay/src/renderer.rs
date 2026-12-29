@@ -379,16 +379,23 @@ impl HudPainter {
                             },
                             &self.brush,
                         );
+                        scene.offset(
+                            (surface.0 - scene.width) * 0.5,
+                            (surface.1 - scene.height) * 0.5,
+                        );
                         Ok(())
                     }
                     OverlayOrientation::Horizontal => {
                         let shell = bar_shell(layout, scene.width, surface, to_dip);
-                        let dy = if layout.bar_style == BarStyle::CompactFlush {
-                            // Centred between the screen edge and the one visible border.
-                            flush_content_dy(layout.anchor)
-                        } else {
-                            0.0
-                        };
+                        // The swapchain height rounds up to a whole pixel, so centre the scene
+                        // inside the painted surface instead of leaving extra space at the bottom.
+                        let dy = (surface.1 - scene.height) * 0.5
+                            + if layout.bar_style == BarStyle::CompactFlush {
+                                // Centred between the screen edge and the one visible border.
+                                flush_content_dy(layout.anchor)
+                            } else {
+                                0.0
+                            };
                         scene.offset(shell.left - 0.5 + frame.content_dx, dy);
                         self.draw_bar_shell(layout, shell, surface, &colors, opacity)
                     }
