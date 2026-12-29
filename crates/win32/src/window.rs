@@ -147,6 +147,15 @@ pub fn is_snipping_surface(window: isize) -> bool {
     search.found
 }
 
+/// Windows Alt+Tab task switcher overlay. Transient shell UI that covers the screen while
+/// Alt+Tab is held down; the game stays behind it until another window is chosen.
+pub fn is_task_switcher(window: isize) -> bool {
+    let hwnd = HWND(window as *mut _);
+    has_class(hwnd, "MultitaskingViewFrame")
+        || has_class(hwnd, "TaskSwitcherWnd")
+        || has_class(hwnd, "XamlExplorerHostIslandWindow")
+}
+
 /// Where the foreground window is: its handle, its owning PID, the monitor it is mostly on and
 /// whether it fills that monitor.
 pub fn foreground_placement() -> Option<ForegroundPlacement> {

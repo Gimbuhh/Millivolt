@@ -30,7 +30,7 @@ Millivolt helps your NVIDIA graphics card run cooler and draw less power while k
 
 *The **Tuning** page. Millivolt has **Dark** and **Light** modes and three accent colors.*
 
-> This guide covers **v1.5.3**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
+> This guide covers **v1.5.4**. [Check the changelog](CHANGELOG.md) for what’s in your installed version. App pictures use demo mode (**Demo data**), and the overlay and Stream Deck pictures use sample readings.
 
 ---
 

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCr
 use windows::core::w;
 
 use crate::format::{build_horizontal_view, build_vertical_view};
-use crate::scene::{Fonts, Item, Scene};
+use crate::scene::{Font, Fonts, Item, Scene};
 use crate::{bar, card};
 
 /// Both fonts the overlay can end up with: Windows 11's and Windows 10's.
@@ -140,10 +140,25 @@ fn states() -> Vec<(&'static str, Option<TelemetrySnapshot>)> {
 
 /// `apart` is the least space before a memory reading: smaller in the bar, which has separators.
 fn check(scene: &Scene, pad: (f32, f32), apart: f32, what: &dyn Fn() -> String) {
+    let is_leading_bar_fps = |idx: usize, item: &Item| {
+        idx == 0
+            && matches!(
+                item,
+                Item::Text {
+                    font: Font::BarFps,
+                    ..
+                }
+            )
+    };
     let boxes: Vec<_> = scene.items.iter().map(|i| (i, i.bounds())).collect();
-    for (item, b) in &boxes {
+    for (idx, (item, b)) in boxes.iter().enumerate() {
+        let min_left = if is_leading_bar_fps(idx, item) {
+            4.0
+        } else {
+            pad.0
+        };
         assert!(
-            b.left >= pad.0 - 0.01 && b.right <= scene.width - pad.0 + 0.01,
+            b.left >= min_left - 0.01 && b.right <= scene.width - pad.0 + 0.01,
             "{}: past the side: {item:?} in {}",
             what(),
             scene.width
@@ -784,22 +799,24 @@ fn top_bar_keeps_reading_edges_and_graph_fixed() {
 }
 
 #[test]
-fn minimal_centres_the_number_and_keeps_the_pill_still() {
-    let layout = OverlayLayout::minimal();
-    for fonts in both_fonts() {
-        let mut vm = build_horizontal_view(&layout, Some(&usual()), None);
-        let reference = bar::build(&layout, &vm, 88.0, &fonts);
-        for fps in ["--", "9", "60", "180", "1000", "9999"] {
-            vm.fps_value = Some(fps.into());
-            let scene = bar::build(&layout, &vm, 88.0, &fonts);
-            let number = scene.items[0].bounds();
-            assert!((number.top + number.bottom - scene.height).abs() < 0.01);
-            assert!(number.left >= 4.0);
-            if fps == "180" {
-                assert!((number.left - bar::PAD_X).abs() < 0.1);
+fn bar_leading_fps_balances_padding_and_shares_baseline() {
+    for layout in [OverlayLayout::minimal(), OverlayLayout::top_bar()] {
+        for fonts in both_fonts() {
+            let mut vm = build_horizontal_view(&layout, Some(&usual()), None);
+            let reference = bar::build(&layout, &vm, 88.0, &fonts);
+            for fps in ["--", "9", "60", "180", "1000", "9999"] {
+                vm.fps_value = Some(fps.into());
+                let scene = bar::build(&layout, &vm, 88.0, &fonts);
+                let number = scene.items[0].bounds();
+                let label = scene.items[1].bounds();
+                assert!((number.bottom - label.bottom).abs() < 0.01);
+                assert!(number.left >= 4.0);
+                if fps == "180" {
+                    assert!((number.left - bar::PAD_X).abs() < 0.1);
+                }
+                assert_eq!(scene.width, reference.width);
+                assert_eq!(scene.items[1..], reference.items[1..]);
             }
-            assert_eq!(scene.width, reference.width);
-            assert_eq!(scene.items[1..], reference.items[1..]);
         }
     }
 }

@@ -1,6 +1,6 @@
 //! The top bar: where every reading goes on its single line.
 
-use millivolt_shared::{OverlayBlockId, OverlayLayout, PRESET_MINIMAL_ID};
+use millivolt_shared::{OverlayBlockId, OverlayLayout};
 
 use crate::format::{BadgeTone, HeaderBadge, HorizontalHwChip, HorizontalViewModel, MemoryStat};
 use crate::scene::{Font, Fonts, Ink, Item, MARK_W, Rect, Scene, badge_inks};
@@ -29,6 +29,7 @@ const WIDEST_STATES: [(&str, bool); 6] = [
 struct Bar<'a> {
     fonts: &'a Fonts,
     x: f32,
+    baseline: f32,
     items: Vec<Item>,
 }
 
@@ -40,9 +41,15 @@ pub fn build(
     graph_width: f32,
     fonts: &Fonts,
 ) -> Scene {
+    let lead = if vm.fps_value.is_some() {
+        Font::BarFps
+    } else {
+        Font::BarValue
+    };
     let mut bar = Bar {
         fonts,
         x: PAD_X,
+        baseline: (HEIGHT + lead.cap_height()) * 0.5,
         items: Vec::new(),
     };
     let graph = layout.sections.frametime_graph.enabled;
@@ -58,11 +65,7 @@ pub fn build(
                 }
                 frames_done = true;
                 bar.separate();
-                bar.frames(
-                    vm,
-                    graph.then_some(graph_width),
-                    layout.preset_id == PRESET_MINIMAL_ID,
-                );
+                bar.frames(vm, graph.then_some(graph_width));
             }
             OverlayBlockId::Gpu => {
                 let Some(chip) = &vm.gpu else { continue };
@@ -120,9 +123,10 @@ pub fn widest(layout: &OverlayLayout, graph_width: f32, fonts: &Fonts) -> f32 {
 }
 
 impl Bar<'_> {
-    /// Shared baseline, except for the taller leading number in Minimal.
-    fn baseline() -> f32 {
-        (HEIGHT + Font::BarValue.cap_height()) * 0.5
+    /// Shared baseline for every text item in the bar so numbers and labels never drift apart
+    /// across Size levels when baselines snap to whole pixels.
+    fn baseline(&self) -> f32 {
+        self.baseline
     }
 
     fn separate(&mut self) {
@@ -144,7 +148,7 @@ impl Bar<'_> {
     fn label(&mut self, text: &str, ink: Ink) {
         let item = self
             .fonts
-            .left(text, Font::BarLabel, ink, self.x, Self::baseline());
+            .left(text, Font::BarLabel, ink, self.x, self.baseline());
         self.x = item.bounds().right;
         self.items.push(item);
     }
@@ -157,21 +161,22 @@ impl Bar<'_> {
             .width(widest, font)
             .max(self.fonts.width(text, font));
         self.x += slot;
-        let item = self.fonts.right(text, font, ink, self.x, Self::baseline());
+        let item = self.fonts.right(text, font, ink, self.x, self.baseline());
         self.items.push(item);
     }
 
-    fn frames(&mut self, vm: &HorizontalViewModel, graph: Option<f32>, minimal: bool) {
+    fn frames(&mut self, vm: &HorizontalViewModel, graph: Option<f32>) {
         let mut text = false;
         if let Some(fps) = &vm.fps_value {
-            if minimal && self.items.is_empty() {
+            if self.items.is_empty() {
                 // Three digits balance the end padding. A fourth extends into the
-                // left inset, keeping the label, graph and pill stationary.
+                // left inset, keeping the label, graph and bar stationary.
                 let font = Font::BarFps;
                 self.x += self.fonts.width("999", font);
-                let baseline = (HEIGHT + font.cap_height()) * 0.5;
-                self.items
-                    .push(self.fonts.right(fps, font, Ink::Text, self.x, baseline));
+                self.items.push(
+                    self.fonts
+                        .right(fps, font, Ink::Text, self.x, self.baseline()),
+                );
             } else {
                 self.value(fps, "9999", Font::BarFps, Ink::Text);
             }
@@ -262,7 +267,7 @@ impl Bar<'_> {
         self.x += badge.mark_gap() + 1.5;
         self.items.push(Item::Mark {
             x: self.x,
-            baseline: Self::baseline(),
+            baseline: self.baseline(),
             ink: mark_ink,
         });
         self.x += MARK_W;

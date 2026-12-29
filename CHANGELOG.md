@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.5.4 - 2026-12-29
+
+Millivolt v1.5.4 attaches the overlay faster when you switch windows or Alt-Tab between games and keeps overlay alignment steady across Size levels.
+
+### Overlay
+
+- **Switching between games** attaches the overlay right away when you Alt-Tab back to a game already seen during the session, instead of waiting for it to be re-detected, and keeps the overlay visible while Alt-Tab is held down.
+- **Window focus changes** react within a fraction of a second instead of waiting for the next slow reading, while skipping extra sensor reads when clicking between desktop apps.
+- **New game windows** begin collecting frame samples as soon as they start drawing, so the overlay appears and fills in its FPS readout sooner.
+- **Top Bar and Minimal** match the left and right edge padding at three FPS digits (using the left inset for a fourth digit) and keep the leading FPS number on the same baseline as its label across all Size levels, with content centred inside the surface on every layout.
+
 ## v1.5.3 - 2026-12-28
 
 Millivolt v1.5.3 makes the overlay take up less space and keeps readings steady.
