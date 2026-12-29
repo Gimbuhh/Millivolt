@@ -22,6 +22,10 @@ use crate::ring_buffer::{DEFAULT_RING_CAPACITY, FrameRingBuffer};
 use crate::steady::{CpuUsageAverage, OnePercentLow};
 use crate::virtual_frames::{PipeGameFrameClient, VirtualDisplayFrames};
 
+/// Most recently confirmed games remembered so alt-tabbing between games re-attaches without
+/// re-running the steady-frame dwell check.
+const MAX_KNOWN_GAMES: usize = 16;
+
 /// How long a fullscreen app on a virtual display must keep the graphics card busy before it
 /// counts as a game without frame data.
 const UNSEEN_GAME_DWELL_MS: u64 = 3_000;
@@ -129,6 +133,9 @@ where
     tuning_only: bool,
     service_paused: bool,
     active_game: Option<WatchedGame>,
+    /// Games already confirmed during this session (oldest first), so alt-tabbing back to one
+    /// attaches immediately instead of re-qualifying from scratch.
+    known_games: Vec<WatchedGame>,
     probe_candidate: Option<Candidate>,
     /// Frames of a game that was just found, from before it was tracked (PID, frames).
     first_frames: Option<FrameBatch>,
@@ -227,6 +234,7 @@ where
             tuning_only: false,
             service_paused: false,
             active_game: None,
+            known_games: Vec::new(),
             probe_candidate: None,
             first_frames: None,
             unseen_candidate: None,
@@ -265,6 +273,8 @@ where
         {
             self.active_game = None;
         }
+        self.known_games
+            .retain(|g| !self.watcher.is_user_excluded(&g.exe_name));
         if self
             .probe_candidate
             .as_ref()
@@ -295,6 +305,7 @@ where
             self.watcher.clear_tracking();
             self.probe_candidate = None;
             self.active_game = None;
+            self.known_games.clear();
             self.cached_enriched_api = None;
             self.last_pid = None;
             self.clear_frames();
@@ -427,6 +438,26 @@ where
         }
     }
 
+    /// The process that owns the focused window, without opening the process.
+    pub fn focused_pid(&self) -> Option<u32> {
+        self.watcher.focused_pid()
+    }
+
+    /// Whether the currently focused window passes basic non-game exclusions. Only called when
+    /// [`Self::focused_pid`] changes, so desktop-to-desktop switches don't trigger full snapshots.
+    pub fn is_focused_eligible(&self) -> bool {
+        self.watcher.query_eligible_foreground().is_some()
+    }
+
+    /// Remember a confirmed game so switching back to it doesn't re-run the dwell check.
+    fn remember_game(&mut self, game: &WatchedGame) {
+        self.known_games.retain(|g| g.pid != game.pid);
+        if self.known_games.len() >= MAX_KNOWN_GAMES {
+            self.known_games.remove(0);
+        }
+        self.known_games.push(game.clone());
+    }
+
     /// Look at the focused app, which isn't the tracked game: its frame rate, if it has one. Its
     /// frames are kept with the candidate.
     fn look_at(&mut self, app: &WatchedGame) -> Option<f32> {
@@ -437,17 +468,25 @@ where
             _ => Candidate::new(app.clone(), now_ms),
         };
         let candidate = self.probe_candidate.insert(candidate);
-        let sample = sample?;
-        let frames = self
-            .presentmon
-            .consume_probe_frames(sample.swapchain_address);
-        candidate.add(frames, now_ms);
-        Some(sample.frames.fps)
+        if let Some(sample) = sample {
+            let frames = self
+                .presentmon
+                .consume_probe_frames(sample.swapchain_address);
+            candidate.add(frames, now_ms);
+            Some(sample.frames.fps)
+        } else if self.presentmon.is_probing(app.pid) {
+            let frames = self.presentmon.consume_probe_frames(0);
+            candidate.add(frames, now_ms);
+            None
+        } else {
+            None
+        }
     }
 
     /// The candidate is a game: track it from the next snapshot on.
     fn accept_candidate(&mut self) {
         if let Some(candidate) = self.probe_candidate.take() {
+            self.remember_game(&candidate.game);
             self.first_frames = Some(FrameBatch {
                 pid: candidate.game.pid,
                 samples: candidate.frames,
@@ -526,7 +565,9 @@ where
         if let Some(ref active) = self.active_game
             && !self.watcher.is_process_alive(active.pid)
         {
+            let dead_pid = active.pid;
             self.active_game = None;
+            self.known_games.retain(|g| g.pid != dead_pid);
         }
 
         // 4. PresentMon-verified promotion & retargeting:
@@ -543,6 +584,17 @@ where
                     self.probe_candidate = None;
                     self.presentmon.clear_probe();
                     self.unseen_candidate = None;
+                    return self.active_game.clone();
+                }
+
+                // A game already confirmed in this session (same PID and exe name) re-attaches
+                // immediately on Alt-Tab instead of repeating the steady-frame dwell check.
+                if self.known_games.contains(&fg) {
+                    self.probe_candidate = None;
+                    self.presentmon.clear_probe();
+                    self.unseen_candidate = None;
+                    self.remember_game(&fg);
+                    self.active_game = Some(fg);
                     return self.active_game.clone();
                 }
 
@@ -573,6 +625,7 @@ where
                         self.accept_candidate();
                     }
                 } else if self.active_game.is_none() && self.is_unseen_game(fg.pid) {
+                    self.remember_game(&fg);
                     self.active_game = Some(fg);
                     self.probe_candidate = None;
                     self.unseen_candidate = None;
@@ -1248,6 +1301,51 @@ mod tests {
             assert_eq!(hub.look_for_game(), GameSearch::Looking);
             hub.set_tuning_only(true);
             assert_eq!(hub.look_for_game(), GameSearch::Idle);
+        }
+
+        #[test]
+        fn switching_back_to_a_confirmed_game_attaches_immediately() {
+            let (mut hub, desktop) = setup(vec![(7, 0, 99_000, 8), (8, 0, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            assert!(run(&mut hub, &desktop, 7, 15_000).0.is_some());
+
+            // First switch to game 8 still requires full confirmation.
+            desktop.clock.set_unix_ms(20_000);
+            *desktop.focused.lock().unwrap() = 8;
+            assert!(run(&mut hub, &desktop, 8, 30_000).0.is_some());
+
+            // Switching back to game 7 attaches on the very first snapshot with no dwell.
+            desktop.clock.set_unix_ms(35_000);
+            *desktop.focused.lock().unwrap() = 7;
+            let snap = hub.poll_snapshot();
+            assert_eq!(snap.game.map(|g| g.pid), Some(7));
+
+            // And back to game 8 is immediate too.
+            desktop.clock.set_unix_ms(36_000);
+            *desktop.focused.lock().unwrap() = 8;
+            let snap = hub.poll_snapshot();
+            assert_eq!(snap.game.map(|g| g.pid), Some(8));
+        }
+
+        #[test]
+        fn ignoring_or_tuning_only_forgets_remembered_games() {
+            let (mut hub, desktop) = setup(vec![(7, 0, 99_000, 8), (8, 0, 99_000, 8)]);
+            *desktop.focused.lock().unwrap() = 7;
+            assert!(run(&mut hub, &desktop, 7, 15_000).0.is_some());
+
+            // Ignoring game 7 drops it from remembered games.
+            hub.set_ignored_exes(vec!["app7.exe".into()]);
+            assert!(hub.poll_snapshot().game.is_none());
+
+            // Re-enabling it requires normal confirmation again (not immediate).
+            hub.set_ignored_exes(Vec::new());
+            assert!(hub.poll_snapshot().game.is_none());
+            assert!(run(&mut hub, &desktop, 7, 25_000).0.is_some());
+
+            // Tuning only clears remembered games too.
+            hub.set_tuning_only(true);
+            hub.set_tuning_only(false);
+            assert!(hub.poll_snapshot().game.is_none());
         }
     }
 

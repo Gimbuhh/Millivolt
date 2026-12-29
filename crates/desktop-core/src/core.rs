@@ -55,7 +55,8 @@ use millivolt_win32::autostart::{
 use millivolt_win32::hotkey::{HotkeyBinding, HotkeyListener};
 use millivolt_win32::monitor::enumerate_monitors;
 use millivolt_win32::window::{
-    ForegroundPlacement, foreground_placement, is_snipping_surface, windows_of_process,
+    ForegroundPlacement, foreground_placement, is_snipping_surface, is_task_switcher,
+    windows_of_process,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -2571,8 +2572,17 @@ fn compute_effective_overlay_visible(mode: OverlayVisibilityMode, game_active: b
     }
 }
 
-/// Time between two looks at an app that may be a game.
+/// Time between two looks at an app that may be a game, and between focus checks while a game
+/// is tracked.
 const GAME_LOOK_PERIOD: Duration = Duration::from_millis(50);
+
+/// Focus check interval when no game is tracked (idle on desktop), cutting idle wakeups in half
+/// while still reacting quickly when a game is focused.
+const IDLE_FOCUS_CHECK_PERIOD: Duration = Duration::from_millis(100);
+
+/// Follow-up snapshot delay right after switching to a game whose dynamic FPS isn't ready yet,
+/// so the numeric readout fills in quickly without waiting a full slow snapshot.
+const SWITCH_FPS_FOLLOWUP_PERIOD: Duration = Duration::from_millis(150);
 
 /// How long one telemetry step may run before the log names it. A pass normally takes
 /// milliseconds; a driver call can block much longer while the driver resets.
@@ -2685,7 +2695,7 @@ fn run_hub_loop(
     let mut graph_history = GraphHistory::default();
     let mut pm_monitor = PresentModeMonitor::default();
     let mut game_active = false;
-    let mut snipping = None;
+    let mut transient_overlay = None;
     let mut effective_visible = compute_effective_overlay_visible(overlay_mode, game_active);
 
     if effective_visible {
@@ -2704,6 +2714,9 @@ fn run_hub_loop(
     let mut next_snapshot = Instant::now();
     let mut next_frame = Instant::now();
     let mut next_game_look: Option<Instant> = None;
+    let mut next_focus_check: Option<Instant> = None;
+    let mut last_focused_pid: Option<u32> = None;
+    let mut last_tracked_game_pid: Option<u32> = None;
     let mut pending_ctrl: Option<HubControl> = None;
     let mut preview_frames_pid: Option<u32> = None;
 
@@ -2948,16 +2961,20 @@ fn run_hub_loop(
                             f.pid != game.pid && overlay_mode == OverlayVisibilityMode::InGamesOnly
                         })
                         .map(|f| (f.window, f.pid));
-                    // The companion surface can close before the focused window.
-                    snipping = focus.filter(|&(window, pid)| {
-                        snipping == Some((window, pid)) || is_snipping_surface(window)
+                    // Keep previous visibility through transient shell overlays (Win+Shift+S
+                    // snipping and Alt+Tab task switcher). The snipping companion surface can
+                    // close before its focused window, so keep matching until focus changes.
+                    transient_overlay = focus.filter(|&(window, pid)| {
+                        transient_overlay == Some((window, pid))
+                            || is_snipping_surface(window)
+                            || is_task_switcher(window)
                     });
                     (
                         overlay_game_visible(
                             game.pid,
                             fg,
                             windows.monitors(),
-                            snipping.is_some(),
+                            transient_overlay.is_some(),
                             game_active,
                         ),
                         GameWindowState::classify(
@@ -3030,6 +3047,12 @@ fn run_hub_loop(
                 }
             }
 
+            let snap_game_pid = snap.game.as_ref().map(|g| g.pid);
+            let game_switched = snap_game_pid != last_tracked_game_pid;
+            last_tracked_game_pid = snap_game_pid;
+            let awaiting_switch_fps =
+                game_switched && snap_game_pid.is_some() && snap.frames.is_none();
+
             let _ = core.events_tx.send(CoreEvent::Telemetry(Box::new(snap)));
             if pm_state_changed {
                 core.emit_state_changed();
@@ -3046,11 +3069,20 @@ fn run_hub_loop(
                 u64::from(layout.text_hz.clamp(2, 4))
             };
             let snap_period = Duration::from_millis((1_000 / snap_hz).max(250));
-            next_snapshot = now + snap_period;
+            let snap_delay = if awaiting_switch_fps {
+                snap_period.min(SWITCH_FPS_FOLLOWUP_PERIOD)
+            } else {
+                snap_period
+            };
+            next_snapshot = now + snap_delay;
+            if let Some(hub) = live_hub.as_ref() {
+                last_focused_pid = if tuning_only { None } else { hub.focused_pid() };
+            }
             next_game_look = live_hub
                 .as_ref()
                 .is_some_and(LiveTelemetryHub::is_looking_for_game)
                 .then_some(now + GAME_LOOK_PERIOD);
+            next_focus_check = None;
         }
 
         // Closer looks at a newly focused app, for a few seconds at most, so a game that starts
@@ -3059,20 +3091,75 @@ fn run_hub_loop(
             && next_game_look.is_some_and(|at| now >= at)
         {
             HUB_STAGE.enter(Stage::GameWatch);
-            let search = hub.look_for_game();
-            if matches!(search, GameSearch::Likely | GameSearch::Found)
-                && compute_effective_overlay_visible(overlay_mode, true)
-            {
-                // It takes a moment to start and stays hidden until the snapshot shows it.
-                HUB_STAGE.enter(Stage::Overlay);
-                overlay.ensure_started(&layout, effective_visible);
+            // If focus moved to a different real process mid-search, trigger a snapshot right
+            // away if it matters instead of waiting for the next slow snapshot.
+            let switched_to_other = hub
+                .focused_pid()
+                .filter(|&pid| Some(pid) != last_focused_pid);
+            if let Some(pid) = switched_to_other {
+                last_focused_pid = Some(pid);
+                if effective_visible
+                    || last_tracked_game_pid == Some(pid)
+                    || hub.is_focused_eligible()
+                {
+                    next_snapshot = now;
+                    next_game_look = None;
+                }
             }
-            next_game_look = match search {
-                GameSearch::Looking | GameSearch::Likely => Some(now + GAME_LOOK_PERIOD),
-                GameSearch::Idle | GameSearch::Found => None,
-            };
-            if search == GameSearch::Found {
-                next_snapshot = now;
+            if next_game_look.is_some() {
+                let search = hub.look_for_game();
+                if matches!(search, GameSearch::Likely | GameSearch::Found)
+                    && compute_effective_overlay_visible(overlay_mode, true)
+                {
+                    // It takes a moment to start and stays hidden until the snapshot shows it.
+                    HUB_STAGE.enter(Stage::Overlay);
+                    overlay.ensure_started(&layout, effective_visible);
+                }
+                next_game_look = match search {
+                    GameSearch::Looking | GameSearch::Likely => Some(now + GAME_LOOK_PERIOD),
+                    GameSearch::Idle | GameSearch::Found => None,
+                };
+                if search == GameSearch::Found {
+                    next_snapshot = now;
+                }
+            }
+        }
+
+        // Lightweight focus check between snapshots (reads only the foreground PID, never opens
+        // any process while steady) so Alt-Tabbing to another game or back to the tracked game
+        // triggers a snapshot right away. Skips full snapshots on desktop-to-desktop switches.
+        let watch_focus = !tuning_only
+            && overlay_mode != OverlayVisibilityMode::Off
+            && live_hub.is_some()
+            && next_game_look.is_none();
+        let focus_period = if last_tracked_game_pid.is_some() {
+            GAME_LOOK_PERIOD
+        } else {
+            IDLE_FOCUS_CHECK_PERIOD
+        };
+        if !watch_focus {
+            next_focus_check = None;
+        } else if next_focus_check.is_none() {
+            next_focus_check = Some(now + focus_period);
+        }
+        if let Some(hub) = live_hub.as_ref()
+            && next_focus_check.is_some_and(|at| now >= at)
+        {
+            if let Some(focused) = hub.focused_pid()
+                && Some(focused) != last_focused_pid
+            {
+                last_focused_pid = Some(focused);
+                if effective_visible
+                    || last_tracked_game_pid == Some(focused)
+                    || hub.is_focused_eligible()
+                {
+                    next_snapshot = now;
+                    next_focus_check = None;
+                } else {
+                    next_focus_check = Some(now + focus_period);
+                }
+            } else {
+                next_focus_check = Some(now + focus_period);
             }
         }
 
@@ -3119,6 +3206,9 @@ fn run_hub_loop(
             wake_at = next_frame;
         }
         if let Some(at) = next_game_look {
+            wake_at = wake_at.min(at);
+        }
+        if let Some(at) = next_focus_check {
             wake_at = wake_at.min(at);
         }
         let wait_dur = wake_at.saturating_duration_since(Instant::now());

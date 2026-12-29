@@ -19,7 +19,8 @@
 //! doesn't use, so the overlay looks at both windows each time it wakes.
 
 use millivolt_win32::window::{
-    WindowedArea, is_snipping_surface, is_window_in_view, windowed_area, windows_of_process,
+    WindowedArea, is_snipping_surface, is_task_switcher, is_window_in_view, windowed_area,
+    windows_of_process,
 };
 use tracing::warn;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -152,13 +153,13 @@ impl Stacking {
             };
             pid != 0 && process_of(focused) != pid && same_display
         });
-        // Win+Shift+S already sits above us. Do not lower the HUD behind the game
-        // or raise it over the selection surface. Recheck when focus returns.
+        // Win+Shift+S and Alt+Tab already sit above us. Do not lower the HUD behind the game
+        // or raise it over the system surface. Recheck when focus returns.
         if changed
             && below_others.is_some()
             && !buried
             && let Some(last) = self.last
-            && is_snipping_surface(id)
+            && (is_snipping_surface(id) || is_task_switcher(id))
         {
             self.last = Some(Look {
                 focused: id,
